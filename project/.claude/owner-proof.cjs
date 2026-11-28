@@ -279,6 +279,29 @@ function builtFromExpansion(word) {
 	for (const ch of w.toLowerCase()) { at = 'claude'.indexOf(ch, at) + 1; if (!at) return false; }
 	return true;
 }
+// The command lines a git command hands to a shell: rebase --exec, difftool --extcmd, the filter-branch filters, and what
+// follows submodule foreach and bisect run. They sit in quotes, which the light read of a git command never opens.
+function gitPayloads(words) {
+	const out = [];
+	let at = 0;
+	while (at < words.length && /^-/.test(words[at])) at += words[at] === '-c' || words[at] === '-C' ? 2 : 1;
+	const sub = words[at];
+	const rest = words.slice(at + 1);
+	if (sub === 'submodule' || sub === 'bisect') {
+		const verb = rest.findIndex((w) => w === (sub === 'submodule' ? 'foreach' : 'run'));
+		if (verb >= 0) out.push(rest.slice(verb + 1).filter((w) => !/^--recursive$/.test(w)).join(' '));
+	}
+	const flag = sub === 'rebase' ? /^(-x|--exec)$/ : sub === 'difftool' ? /^(-x|--extcmd)$/ : sub === 'filter-branch' ? /^--[\w-]+-filter$/ : null;
+	if (flag) {
+		rest.forEach((w, i) => {
+			const eq = /^(--[\w-]+)=(.*)$/s.exec(w);
+			if (eq && flag.test(eq[1])) out.push(eq[2]);
+			else if (flag.test(w)) out.push(rest[i + 1] ?? '');
+			else if (sub === 'rebase' && /^-x./.test(w)) out.push(w.slice(2));
+		});
+	}
+	return out;
+}
 // The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
 // when a claude command already holds a variable word it may carry flags in.
 function claudeScope(text, depth = 0) {
@@ -299,6 +322,13 @@ function claudeScope(text, depth = 0) {
 		}
 		const name = cmd ? baseName(cmd.v) : '';
 		if (cmd && builtFromExpansion(cmd.v)) return true;
+		if (name === 'git') {
+			for (const p of gitPayloads(rest.map((x) => x.v))) {
+				const r = claudeScope(p, depth + 1);
+				if (r === true) return true;
+				take(r);
+			}
+		}
 		if (paren && toks.some((x) => baseName(x.v) === 'claude') && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node') return true;
 		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
 		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
