@@ -1,4 +1,4 @@
-# E-2: a PR that changes a workflow or the holds file needs the owner's label. pull_request_target runs this file from the
+# E-2: a PR that changes a workflow, the holds file or the test runner files needs the owner's label. pull_request_target runs this file from the
 # base branch, so the PR cannot change the guard that judges it; the job never checks out or runs the PR's code. It reads
 # the PR's changed file list and its labels through the API only, and the token is read-only.
 name: Workflow guard
@@ -48,10 +48,10 @@ jobs:
           if [ "$listed" -lt "$CHANGED" ]; then echo "::error::the file list holds $listed of the PR's $CHANGED files, so it cannot be judged"; exit 1; fi
           files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
           hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
-          # CI runs the PR's own test runner, so a PR that rewrites it judges itself.
-          runner="$(printf '%s\n' "$files" | grep -x 'scripts/test-run.mjs' || true)"
+          # CI runs the PR's own test runner and the temp module it imports, so a PR that rewrites either judges itself.
+          runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|project/\.claude/kit-temp\.cjs' || true)"
           hit="$(printf '%s\n%s\n' "$hit" "$runner" | sed '/^$/d')"
-          if [ -z "$hit" ]; then echo "no workflow or holds file changed"; exit 0; fi
+          if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
           # applied by the repository owner and the PR's head is still the commit the event was sent for. A label from
           # before the latest push, a reopen, an edit or a re-run never carries over.
