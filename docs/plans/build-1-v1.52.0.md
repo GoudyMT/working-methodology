@@ -43,6 +43,7 @@ lead ruling: U1 check round 2 (Opus, FIX, 5): R2-2 and R2-3 fixed test-first, R2
 lead ruling: U2 check round 1 (Opus, FIX 8): C1, C2, C3 (guard.cjs side), C4, C6 fixed test-first; C8 labels dropped; C5 and C7 deferred by closeout.mjs defer; C4 ruled: an owner pop-up yes (ownerYes, no agent_id) lifts the pause card - proof: contract line 139 'owner-yes pause card'; checker record on d2a0ae95.
 lead ruling: C3's agent-model.cjs side (the warm-agents deny names its hold) moves to U6, which flips warm-agents to process; agent-model.cjs joins U6's list after U3 lands - proof: BUILD-1-BRIEF.md:156.
 lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers dual base and head, workflow-guard.yml and O2 - proof: brief 4.1 puts ci-workflows.test.mjs in U8a.
+lead ruling: U2 lock 2 owner calls (Max, 2026-11-28T20:49Z): call 1 (a) accepted, one owner tap on an exact act satisfies every hold asking about that act, each guard still decides; call 2, the .env read fence, stays out of Build 1 with no new list row, as it is locked in Build 2 (agy-adapter.cjs) and Build 4 U1 (NEW-2 in guard-read.cjs and guard.cjs) - proof: owner message cmsg_017VKFidP8L58PmcvcihSUBW25rjbYJ3Kqeo86QBvF3Yni.
 
 ## Lanes
 
