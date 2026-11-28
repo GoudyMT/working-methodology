@@ -36,6 +36,18 @@ lead ruling: U0b (round-zero --day0 against the workbench list) is a lead step, 
 lead ruling: U7 and U8a are tester-only retest commits; the Built by cell names builder only because the template allows no tester value; no builder runs for them - proof: brief section 2 item 3.
 lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers dual base and head, workflow-guard.yml and O2 - proof: brief 4.1 puts ci-workflows.test.mjs in U8a.
 
+## Lanes
+
+| Lane | Units, in order |
+|---|---|
+| A (judge) | U1, then U6 |
+| B (guards) | U2 |
+| C (user hooks) | U3 |
+| D (audits) | U4 |
+| E (sweep words) | U5 |
+| F (retests) | U7, then U8a |
+| G (release) | U8b |
+
 ## Collision list (from a repo-wide search, never from memory)
 
 | Unit | What changes | Search run (exact pattern) | Each hit, and how it is handled |
