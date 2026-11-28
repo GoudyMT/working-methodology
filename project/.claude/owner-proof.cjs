@@ -322,6 +322,13 @@ function claudeScope(text, depth = 0) {
 		}
 		const name = cmd ? baseName(cmd.v) : '';
 		if (cmd && builtFromExpansion(cmd.v)) return true;
+		// gh is in the skip list, yet gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and
+		// gh extension installs or runs a program: both are held.
+		if (name === 'gh') {
+			const w = rest.map((x) => x.v);
+			if (w[0] === 'extension' || w[0] === 'ext') return true;
+			if (w[0] === 'alias' && (w[1] === 'set' || w[1] === 'import') && w.some((x) => x === '--shell' || x === '-s' || x.startsWith('!'))) return true;
+		}
 		if (name === 'git') {
 			for (const p of gitPayloads(rest.map((x) => x.v))) {
 				const r = claudeScope(p, depth + 1);
