@@ -103,7 +103,7 @@ function walk(root, keep) {
 }
 
 // The last character before a "{" that makes it an object literal (a value is expected there), not a block.
-const OBJECT_AFTER = new Set(['=', '(', ',', ':', '[', '?', '&', '|', '!', '+', '-', '*', '%', '<', '>', '~', '^']);
+const OBJECT_AFTER = new Set(['=', '(', ',', '[', '?', '&', '|', '!', '+', '-', '*', '%', '<', '>', '~', '^']);
 const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 
 /**
@@ -121,6 +121,14 @@ export function lexJs(src) {
 	const out = Array.from({ length: n }, (_, k) => (src[k] === '\n' ? '\n' : ' '));
 	const computed = [];
 	const stack = [];
+	// Open ternaries per brace level: a ":" closing one is a value colon, any other is a label, a case or an object key.
+	const qs = [0];
+	const open = (kind) => { stack.push(kind); qs.push(0); };
+	const close = () => { qs.pop(); return stack.pop(); };
+	let paren = 0;
+	// A function or class expression waiting for its body brace: that brace closes a value, so a slash after it divides.
+	let pending = null;
+	let colonValue = false;
 	const fail = (error) => ({ error });
 	const put = (a, b) => { for (let k = a; k < b; k++) out[k] = src[k]; };
 	// The end of template text from `from`: where it stops (after the closing backtick, or after a "${"), or null.
@@ -137,6 +145,9 @@ export function lexJs(src) {
 	let regexOk = true;
 	let last = '';
 	let lastWord = '';
+	// Whether a value (not a statement) starts at the next token; `arrow` also counts the position after =>.
+	const valueAfter = (arrow) => regexOk && (last === ':' ? colonValue : OBJECT_AFTER.has(last) || (arrow && last === '=>')
+		|| (/[\p{L}\p{N}_$]/u.test(last) && REGEX_AFTER.has(lastWord) && lastWord !== 'else' && lastWord !== 'do'));
 	if (src.startsWith('#!')) while (i < n && src[i] !== '\n') i++;
 	while (i < n) {
 		const c = src[i];
@@ -168,17 +179,17 @@ export function lexJs(src) {
 		if (c === '`') {
 			const t = template(i + 1);
 			if (!t) return fail('unterminated template');
-			if (t.open) stack.push('tpl');
+			if (t.open) open('tpl');
 			i = t.next;
 			regexOk = t.open;
 			last = '`';
 			continue;
 		}
 		if (c === '{') {
-			// An object literal opens where a value is expected (after an operator, a bracket or a value keyword); a block
-			// opens after ) => ; } { or else/do. A division follows the closing brace of an object, a regex that of a block.
-			const value = regexOk && (OBJECT_AFTER.has(last) || (/[\p{L}\p{N}_$]/u.test(last) && REGEX_AFTER.has(lastWord) && lastWord !== 'else' && lastWord !== 'do'));
-			stack.push(value ? 'obj' : '{');
+			// An object literal opens where a value is expected (after an operator, a bracket, a value keyword, a ternary
+			// colon or an object key); a block opens after ) => ; } { or else/do, a label or a case. A division follows the
+			// closing brace of an object or of a function or class expression, a regex that of a block.
+			if (pending && pending.paren === paren && pending.depth === stack.length) { open('fexpr'); pending = null; } else open(valueAfter(false) ? 'obj' : '{');
 			put(i, i + 1);
 			i++;
 			regexOk = true;
@@ -186,13 +197,13 @@ export function lexJs(src) {
 			continue;
 		}
 		if (c === '}') {
-			const top = stack.pop();
+			const top = close();
 			if (top === undefined) return fail('a closing brace with no opening one');
-			if (top === 'obj') { put(i, i + 1); i++; regexOk = false; last = c; continue; }
+			if (top === 'obj' || top === 'fexpr') { put(i, i + 1); i++; regexOk = false; last = c; continue; }
 			if (top === 'tpl') {
 				const t = template(i + 1);
 				if (!t) return fail('unterminated template');
-				if (t.open) stack.push('tpl');
+				if (t.open) open('tpl');
 				i = t.next;
 				regexOk = t.open;
 				last = '`';
@@ -228,6 +239,11 @@ export function lexJs(src) {
 			while (k < n && /[\p{L}\p{N}_$]/u.test(src[k])) k++;
 			const word = src.slice(i, k);
 			put(i, k);
+			// async only decorates the function that follows, so it leaves the state as the token before it set it.
+			if (word === 'async' && last !== '.') { i = k; continue; }
+			let after = k;
+			while (after < n && /\s/.test(src[after])) after++;
+			if ((word === 'function' || word === 'class') && last !== '.' && src[after] !== ':' && valueAfter(true)) pending = { paren, depth: stack.length };
 			// A keyword after a dot is a property name (obj.in), so it ends a value like any name.
 			regexOk = REGEX_AFTER.has(word) && last !== '.';
 			lastWord = last === '.' ? '' : word;
@@ -238,6 +254,16 @@ export function lexJs(src) {
 		if (c === '=' && d === '>') { put(i, i + 2); i += 2; regexOk = true; last = '=>'; continue; }
 		// a postfix ++ or -- ends a value, so a slash after it divides
 		if ((c === '+' || c === '-') && d === c) { put(i, i + 2); i += 2; regexOk = false; last = c; continue; }
+		if (c === '?' && (d === '?' || (d === '.' && !/[0-9]/.test(src[i + 2] || '')))) { put(i, i + 2); i += 2; regexOk = true; last = d === '.' ? '.' : '?'; continue; }
+		if (c === '?') qs[qs.length - 1]++;
+		if (c === ':') {
+			const ternary = qs[qs.length - 1] > 0;
+			if (ternary) qs[qs.length - 1]--;
+			colonValue = ternary || stack[stack.length - 1] === 'obj';
+		}
+		if (c === '(') paren++;
+		if (c === ')') { paren = Math.max(0, paren - 1); if (pending && paren < pending.paren) pending = null; }
+		if (c === ';') pending = null;
 		put(i, i + 1);
 		i++;
 		regexOk = c !== ')' && c !== ']';
