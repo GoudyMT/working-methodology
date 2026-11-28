@@ -51,13 +51,24 @@ function actText(input) {
 // transcript past V8's string limit could otherwise never be read at all (the 1.25.0 sweep, R7.3). The first line of
 // a cut read is a partial one and is dropped.
 const TAIL_BYTES = 64 * 1024 * 1024;
+// One guard process asks the same transcript several times for a call, so a read is kept while the file's size and time
+// are the same: the file is read once, and a transcript that grew is read again.
+const TAIL_MEMO = new Map();
 function tailLines(file, cap = TAIL_BYTES) {
-	const size = fs.statSync(file).size;
-	if (size <= cap) return fs.readFileSync(file, 'utf8').split('\n');
-	const buf = Buffer.alloc(cap);
-	const fd = fs.openSync(file, 'r');
-	try { fs.readSync(fd, buf, 0, cap, size - cap); } finally { fs.closeSync(fd); }
-	return buf.toString('utf8').split('\n').slice(1);
+	const st = fs.statSync(file);
+	const stamp = `${cap}:${st.size}:${st.mtimeMs}`;
+	const kept = TAIL_MEMO.get(file);
+	if (kept && kept.stamp === stamp) return kept.lines;
+	let lines;
+	if (st.size <= cap) lines = fs.readFileSync(file, 'utf8').split('\n');
+	else {
+		const buf = Buffer.alloc(cap);
+		const fd = fs.openSync(file, 'r');
+		try { fs.readSync(fd, buf, 0, cap, st.size - cap); } finally { fs.closeSync(fd); }
+		lines = buf.toString('utf8').split('\n').slice(1);
+	}
+	TAIL_MEMO.set(file, { stamp, lines });
+	return lines;
 }
 
 // R7.1 (build 23a): the record shape a person's answer must carry to count, in one place, so the readers here and the

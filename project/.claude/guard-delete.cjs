@@ -148,19 +148,28 @@ function programName(raw) {
 
 // The path with every junction and link in its existing part followed, so a link inside the project that points
 // outside it is placed where it points. A path that does not exist yet keeps its missing tail as written.
+// Each path is resolved once for a command: its two readings, as written and through its links, ask the same folders
+// again and again. The memo is emptied at the start of every decide.
+const REAL_MEMO = new Map();
 function realOf(p, api) {
+	const memoKey = `${api === path.win32 ? 'w' : 'p'}|${p}`;
+	if (REAL_MEMO.has(memoKey)) return REAL_MEMO.get(memoKey);
 	const tail = [];
 	let head = p;
+	let found = p;
 	for (;;) {
 		try {
-			return api.join(fs.realpathSync.native(head), ...tail.reverse());
+			found = api.join(fs.realpathSync.native(head), ...tail.reverse());
+			break;
 		} catch {
 			const up = api.dirname(head);
-			if (up === head) return p;
+			if (up === head) break;
 			tail.push(api.basename(head));
 			head = up;
 		}
 	}
+	REAL_MEMO.set(memoKey, found);
+	return found;
 }
 
 // Walks a written path part by part from its start, reading each ".." from where the link before it points, the
@@ -731,6 +740,7 @@ function collectStrings(value, out, depth) {
 
 // where: { tmpdir, projectDir } for tests; by default the system temp and the project Claude Code names.
 function decide(input, where = {}) {
+	REAL_MEMO.clear();
 	if (!input || input.tool_input === undefined || input.tool_input === null) return 'a tool call with nothing the guard can read';
 	const strings = [];
 	collectStrings(input.tool_input, strings, 0);

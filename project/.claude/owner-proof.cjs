@@ -102,7 +102,162 @@ const LOADED = ['agents', 'skills', 'commands', 'plugins'];
 const NAMES = ['claude', 'mcp', 'plugin', 'plugins'];
 const globMay = (w) => { let re; try { re = new RegExp('^' + w.split(/[\\/]/).pop().replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\[[^\]]*\]/g, '.').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i'); } catch { return true; } return NAMES.some((n) => re.test(n)); };
 const globNames = (t) => t.split(/[\s;&|<>()`{}]+/).map((x) => x.replace(/^[^\w./\\*?[]+|[^\w./\\*?\]]+$/g, '').split(/[\\/]/).pop()).some((x) => /[?*[]/.test(x) && /[a-z]/i.test(x) && globMay(x));
+// L4: the claude, MCP and glob words are read only where a claude command can run. The command is cut into its commands
+// (quotes kept whole, each $(...) and backquote read as a command of its own, the payload of a wrapper that runs text read
+// as one more), and a command is left out of the word checks when its program is a plain one that is not claude (ls c*,
+// git commit -m "... plugin loader", node tool.mjs --devtools) and no claude word stands in it. A claude command with an
+// unquoted variable word ($FLAGS, $args, %FLAGS%) is held at once: the variable may hold a flag that loads plugins.
+const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'git', 'gh', 'node', 'echo', 'printf']);
+const baseName = (w) => String(w).replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
+// The inner text of each balanced $(...) and each backquote pair in s (nested ones are found when the inner text is cut).
+function substitutions(s) {
+	const out = [];
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] === '`') { const j = s.indexOf('`', i + 1); out.push(s.slice(i + 1, j < 0 ? s.length : j)); if (j < 0) break; i = j; continue; }
+		if (s[i] === '$' && s[i + 1] === '(') {
+			let depth = 1;
+			let j = i + 2;
+			for (; j < s.length && depth; j++) depth += s[j] === '(' ? 1 : s[j] === ')' ? -1 : 0;
+			out.push(s.slice(i + 2, depth ? s.length : j - 1));
+			i = j - 1;
+		}
+	}
+	return out;
+}
+// The commands of s as { raw, toks }: toks are { v, q } (the word with quotes taken off, and whether any part was quoted).
+function commandsOf(s) {
+	const cmds = [];
+	let toks = [];
+	let cur = null;
+	let q = null;
+	let sub = 0;
+	let from = 0;
+	const word = () => { if (cur) toks.push(cur); cur = null; };
+	const cut = (to) => { word(); if (toks.length) cmds.push({ raw: s.slice(from, to), toks }); toks = []; from = to + 1; };
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (q) {
+			if (ch === q) q = null;
+			else if (ch === '\\' && q === '"' && i + 1 < s.length) cur.v += s[++i];
+			else cur.v += ch;
+			continue;
+		}
+		if (ch === '"' || ch === "'") { q = ch; cur = cur || { v: '', q: true }; cur.q = true; continue; }
+		if (ch === '$' && s[i + 1] === '(') { sub++; (cur ||= { v: '', q: false }).v += '$('; i++; continue; }
+		if (sub && ch === ')') { sub--; (cur ||= { v: '', q: false }).v += ')'; continue; }
+		if (sub) { if (/\s/.test(ch)) word(); else (cur ||= { v: '', q: false }).v += ch; continue; }
+		if (ch === '\\' && i + 1 < s.length) { (cur ||= { v: '', q: false }).v += s[++i]; continue; }
+		if (/[ \t\r]/.test(ch)) { word(); continue; }
+		if (/[;&|\n()]/.test(ch)) { cut(i); continue; }
+		(cur ||= { v: '', q: false }).v += ch;
+	}
+	cut(s.length);
+	return cmds;
+}
+// The program a command runs once its wrappers are off, and the texts those wrappers run (payloads). env -S, eval, npx -c,
+// npm exec -c and cmd /c hand their text on as a whole command line.
+function unwrapped(toks) {
+	const payloads = [];
+	const joined = (from) => toks.slice(from).map((x) => x.v).join(' ');
+	let i = 0;
+	for (let n = 0; n < 16 && i < toks.length; n++) {
+		const w = toks[i].v;
+		const b = baseName(w);
+		if (/^[A-Za-z_]\w*=/.test(w)) { i++; continue; }
+		if (b === 'eval') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+		if (b === 'cmd') {
+			const k = toks.findIndex((x, j) => j > i && /^\/[ck]$/i.test(x.v));
+			if (k < 0) break;
+			payloads.push(joined(k + 1));
+			return { cmd: null, rest: [], payloads };
+		}
+		if (b === 'env') {
+			i++;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				const attached = /^--split-string=(.*)$/s.exec(a) || /^-S(.+)$/s.exec(a);
+				if (attached) { payloads.push([attached[1], ...toks.slice(i + 1).map((x) => x.v)].join(' ')); return { cmd: null, rest: [], payloads }; }
+				if (a === '-S' || a === '--split-string') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+				if (/^(-u|-C|--unset|--chdir)$/.test(a)) { i++; continue; }
+				if (/^-/.test(a) || /^[A-Za-z_]\w*=/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'sudo' || b === 'doas') {
+			i++;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				if (/^-[ughpCDRTrtU]$/.test(a)) { i++; continue; }
+				if (/^-/.test(a) || /^[A-Za-z_]\w*=/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'nice' || b === 'ionice') {
+			i++;
+			for (; i < toks.length; i++) {
+				if (/^-[nc]$/.test(toks[i].v)) { i++; continue; }
+				if (/^-/.test(toks[i].v)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'command' || b === 'builtin' || b === 'exec' || b === 'time' || b === 'nohup') {
+			i++;
+			while (i < toks.length && /^-/.test(toks[i].v)) i++;
+			continue;
+		}
+		const runner = b === 'npx' || ((b === 'npm' || b === 'pnpm') && /^(exec|x|dlx)$/.test((toks[i + 1] || {}).v || ''));
+		if (runner) {
+			i += b === 'npx' ? 1 : 2;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				const attached = /^--call=(.*)$/s.exec(a);
+				if (attached) { payloads.push(attached[1]); return { cmd: null, rest: [], payloads }; }
+				if (a === '-c' || a === '--call') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+				if (/^(-p|--package)$/.test(a)) { i++; continue; }
+				if (/^-/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		break;
+	}
+	return { cmd: toks[i] || null, rest: toks.slice(i + 1), payloads };
+}
+// The flags that load plugins, settings or agents name no claude word, so a plain program's command holds them still.
+const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\b/i;
+const CLAUDE_BARE =/(^|[^\w./\\-])claude(?![\w.-])/i;
+// The text of every command that may run claude, or true when one already holds a variable word a claude call may carry flags in.
+function claudeScope(text, depth = 0) {
+	const keep = [];
+	if (depth > 6) return [text];
+	for (const { raw, toks } of commandsOf(text)) {
+		for (const inner of substitutions(raw)) {
+			const r = claudeScope(inner, depth + 1);
+			if (r === true) return true;
+			keep.push(...r);
+		}
+		const { cmd, rest, payloads } = unwrapped(toks);
+		for (const p of payloads) {
+			const r = claudeScope(p, depth + 1);
+			if (r === true) return true;
+			keep.push(...r);
+		}
+		const name = cmd ? baseName(cmd.v) : '';
+		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
+		if (cmd && /^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, '')) && OTHER_PROGRAMS.has(name) && !CLAUDE_BARE.test(raw) && !LOADING_FLAG.test(raw)) continue;
+		keep.push(raw);
+	}
+	return keep;
+}
 const mcpCommand = (c) => {
+	const scope = claudeScope(String(c || ''));
+	if (scope === true) return true;
+	return scope.length > 0 && mcpText(scope.join(' ; '));
+};
+const mcpText = (c) => {
 	let t = String(c || '');
 	const bare0 = t.replace(/["'`\\^]/g, '');
 	if ((CLAUDE_WORD.test(bare0) && /[{`]|\$['"(]/.test(t)) || globNames(bare0)) return true;

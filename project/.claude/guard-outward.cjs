@@ -126,7 +126,7 @@ function gitHooksOff(words, start, at) {
 	return '';
 }
 
-function gitOutward(words, start) {
+function gitOutward(words, start, written) {
 	// An alias defined on the command line can stand for anything, push included.
 	const at = gitSubAt(words, start);
 	for (let i = start; i < at; i++) if (words[i] === '-c' && (words[i + 1] ?? '').startsWith('alias.')) return 'git with an inline alias';
@@ -138,8 +138,9 @@ function gitOutward(words, start) {
 	if (hooks) return hooks;
 	// A read that writes a file anywhere or runs a program (--output, grep's -O pager, an external diff or textconv)
 	// is no read: the allow list lets git diff, log and show run without a prompt, so these spellings are held (T2).
-	// The words are read in lower case, so grep's -O (a pager) and -o (only the match) look alike: both are held.
-	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w) || (sub === 'grep' && /^-o/.test(w)))) return 'git that writes a file or runs a program';
+	// The words are read in lower case, so grep's -O (a pager, alone or in a cluster) is read from the words as written:
+	// -o (only the match) prints and runs nothing.
+	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w)) || (sub === 'grep' && (written || words).slice(at + 1).some((w) => /^-[A-Za-z]*O/.test(w)))) return 'git that writes a file or runs a program';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
 	const after = words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
@@ -330,7 +331,16 @@ function findOutward(text, depth) {
 	// curl http://x/$(cat .env)). The config files the clients read by themselves (.curlrc, CURL_HOME, .wgetrc) can
 	// add a body to a plain GET, so naming one asks too.
 	const client = /(^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(\.exe)?($|[^\w.-])/i.test(text);
-	if (client && (/\$|`|<\(|\bxargs\b|\bread\b/.test(text))) return 'an HTTP request built at run time';
+	// I4: a plain assignment to a variable ($r = irm https://fixed) builds nothing at run time, so its left side is not read
+	// as a variable; $r = irm $u still is.
+	const dynamic = text.replace(/(^|[;&|\n]\s*)\$[A-Za-z_]\w*\s*=(?![=~])/g, '$1');
+	if (client && (/\$|`|<\(|\bxargs\b|\bread\b/.test(dynamic))) return 'an HTTP request built at run time';
+	// I4: the tokenizer ends a command at a parenthesis, so irm ("https://...") -Method Post leaves its parameters in a
+	// command of their own with no client in it; the words after the closing parenthesis are read as the client's.
+	for (const m of text.matchAll(/(?:^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\s*\((?:[^()]|\([^()]*\))*\)([^;|&\n]*)/gi)) {
+		const hit = httpWrite(m[1].toLowerCase(), m[2].split(/\s+/).filter(Boolean));
+		if (hit) return hit;
+	}
 	if (/[._]curlrc|CURL_HOME|[._]wgetrc|WGETRC/i.test(text)) return 'an HTTP client\'s config';
 	// A shell fed its script on its input (a pipe, -s, a < file) runs a body the text does not show unless that body is
 	// written out in the command (echo or printf of plain text, read as a nested command): base64 -d | sh pushed main
@@ -358,7 +368,7 @@ function findOutward(text, depth) {
 			// git-svn and git-p4 are the bridges' own programs: git-svn dcommit is git svn dcommit.
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
-				hit = gitOutward(words, i + 1);
+				hit = gitOutward(words, i + 1, segment.map((word) => word.value));
 				// xargs hands git its subcommand from input, so a git with none after xargs could be a push.
 				const x = words.slice(0, i).findIndex((w) => programName(w) === 'xargs' || programName(w) === 'xargs.exe');
 				// With -I (or -i, --replace) the input may stand in any word, the subcommand too: git % is git push.

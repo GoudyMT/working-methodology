@@ -113,10 +113,96 @@ function ownerYesHold(answer, input) {
 	return require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input) ? null : answer;
 }
 
+// The tier of the hold a user hook stands for (holds.json in the kit-hooks folder: the hold's id is the hook's file name
+// without .cjs). Null when none names it or the file cannot be read.
+function holdOf(file) {
+	const id = file.replace(/\.cjs$/, '');
+	try {
+		const hit = JSON.parse(fs.readFileSync(path.join(userHooks(), 'holds.json'), 'utf8')).holds.find((h) => h && (h.id === id || h.hook === file));
+		return hit ? { id, tier: hit.tier } : null;
+	} catch {
+		return null;
+	}
+}
+
+// One row per project guard asked on this call, appended to the git common dir's kit-guard-latency.log.
+function recordLatency(cwd, rows) {
+	if (!rows.length) return;
+	try {
+		const common = gitCommonDir(cwd);
+		if (common) fs.appendFileSync(path.join(common, 'kit-guard-latency.log'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+	} catch {
+		/* a row that does not write costs the call nothing */
+	}
+}
+
+function writeOpenLog(cwd, row) {
+	try {
+		const common = gitCommonDir(cwd);
+		if (common) fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ ...row, at: new Date().toISOString() })}\n`);
+	} catch {
+		/* the row did not write: the card still holds the call */
+	}
+}
+
+// The args of a call as one text that does not depend on key order, unicode form or the session: the same call from
+// another session id is the same call (a loop that rotates its session id keeps its count).
+function canonicalArgs(value) {
+	if (typeof value === 'string') return JSON.stringify(value.normalize('NFC'));
+	if (Array.isArray(value)) return `[${value.map(canonicalArgs).join(',')}]`;
+	if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k.normalize('NFC'))}:${canonicalArgs(value[k])}`).join(',')}}`;
+	return JSON.stringify(value === undefined ? null : value);
+}
+
+function strikeKey(holdId, input) {
+	const len = (bytes) => { const b = Buffer.alloc(4); b.writeUInt32BE(bytes.length, 0); return b; };
+	const id = Buffer.from(holdId);
+	const args = Buffer.from(canonicalArgs({ tool_name: input.tool_name, tool_input: input.tool_input }));
+	return require('crypto').createHash('sha256').update(Buffer.concat([len(id), id, len(args), args])).digest('hex');
+}
+
+// The pause card: no reason text of the hold, so it names no rule; the owner's pop-up yes is what lets the call go on.
+function pauseCard(holdId, why) {
+	return refuse(`Pause card: the hold ${holdId} stopped this call again and again (${why}). The loop is paused: the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on or changes the call.`);
+}
+
+// The process-tier pause valve. A deny from a hold whose tier is process counts one strike for this hold and call; the
+// third and every later one is the pause card. A call with no session id, or from a subagent, gets the card at once and
+// no count. A strike file that cannot be read or written holds the call with the card too: never a silent allow.
+function valve(file, answer, input) {
+	const h = answer && answer.hookSpecificOutput;
+	if (!h || h.permissionDecision !== 'deny') return answer;
+	const hold = holdOf(file);
+	if (!hold || hold.tier !== 'process') return answer;
+	if (!input.session_id || input.agent_id) {
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'no session or a subagent call' });
+		return pauseCard(hold.id, 'no session to count in');
+	}
+	const common = gitCommonDir(input.cwd);
+	if (!common) return pauseCard(hold.id, 'no strike file to count in');
+	const where = path.join(common, 'kit-process-strikes.json');
+	try {
+		let strikes = {};
+		try { strikes = JSON.parse(fs.readFileSync(where, 'utf8')); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+		if (!strikes || typeof strikes !== 'object' || Array.isArray(strikes)) throw new Error('not an object');
+		const key = strikeKey(hold.id, input);
+		const count = (Number.isInteger(strikes[key]) && strikes[key] > 0 ? strikes[key] : 0) + 1;
+		strikes[key] = count;
+		fs.writeFileSync(where, JSON.stringify(strikes));
+		if (count < 3) return answer;
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, strikes: count });
+		return pauseCard(hold.id, `strike ${count}`);
+	} catch (e) {
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: `strike file unreadable or unwritable (${String((e && e.code) || (e && e.message) || e).slice(0, 60)})` });
+		return pauseCard(hold.id, 'its strike file cannot be used');
+	}
+}
+
 // Every answer for this call, in order: [name, output or null].
 function answers(input) {
 	const tool = String(input.tool_name || '');
 	const out = [];
+	const timed = [];
 	// The shared reader's second reading (T16b, design B2): the command with each spelling written one way. Every guard
 	// reads it beside the text as written (the push guard does so itself); it only adds a hold, and one that is not a
 	// bypass gives way to the owner's yes for the command as written, which is what the owner was shown.
@@ -131,6 +217,7 @@ function answers(input) {
 	}
 	for (const [file, reads] of PROJECT) {
 		if (!reads(tool, input)) continue;
+		const began = process.hrtime.bigint();
 		try {
 			const guard = require(path.join(__dirname, file));
 			const first = guard.check(input);
@@ -145,7 +232,9 @@ function answers(input) {
 		} catch (e) {
 			out.push([file, refuse(`Held: the kit guard ${file} could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
 		}
+		timed.push({ hook: file, tool, ms: Math.round(Number(process.hrtime.bigint() - began) / 1e4) / 100 });
 	}
+	recordLatency(input.cwd, timed);
 	// The kit hooks run only with the bytes install user recorded (B23, and the 1.26.0 sweep: one in the old shape ran
 	// as its own process, past the loader's check). A changed or unrecorded one is skipped, never run.
 	let stamp = {};
@@ -178,7 +267,7 @@ function answers(input) {
 					const yes = require(path.join(__dirname, 'owner-yes.cjs'));
 					out.push([file, input.agent_id || !yes.ownerYes(input) ? refuse(yes.askText(a.kitWhat, input)) : null]);
 				}
-			} else if (/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(text)) out.push([file, file === 'ci-fix.cjs' ? ownerYesHold(require(where).check(input), input) : require(where).check(input)]);
+			} else if (/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(text)) out.push([file, valve(file, file === 'ci-fix.cjs' ? ownerYesHold(require(where).check(input), input) : require(where).check(input), input)]);
 			else {
 				// The old-shape hooks share one budget well inside the launcher's 10 s, so a slow one is skipped rather than
 				// timing out the whole guard, which blocks the call (the 1.25.0 sweep, R4.2).
@@ -188,7 +277,7 @@ function answers(input) {
 				const r = require('child_process').spawnSync(process.execPath, ['-e', text], { input: JSON.stringify(input), encoding: 'utf8', timeout: Math.min(2000, left) });
 				// A child that times out, is killed or exits non-zero is that hook's error, as a throw in its own code is.
 					if (r.error || r.signal || r.status !== 0) throw new Error(r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : `exit ${r.status}: ${String(r.stderr || '').split('\n')[0]}`);
-				out.push([file, r.stdout && r.stdout.trim() ? JSON.parse(r.stdout) : null]);
+				out.push([file, valve(file, r.stdout && r.stdout.trim() ? JSON.parse(r.stdout) : null, input)]);
 			}
 		} catch (e) {
 				// A user hook that fails is that hook's error: its tier decides the answer, and the open log gets its row.
