@@ -299,15 +299,15 @@ test('kit-start.cjs hands the launcher tool_name and tool_input when the host se
 	assert.deepEqual(snake.input.tool_input, { command: 'pwd' });
 });
 
-// why: catches kit-launch accepts both the legacy sh entry and the shell-free node entry (U6 B1-5)
-test('launcherWired accepts the legacy sh entry and the shell-free node entry, and refuses a node entry for another script', () => {
+// why: catches launcherWired counting the node entry as wired though it cannot clear NODE_OPTIONS (U6 B1-5, sweep S6F2)
+test('launcherWired accepts the legacy sh entry only in build 1: the shell-free node entry and every node lookalike are refused', () => {
 	const { home, file, L } = launcher();
 	const node = process.execPath;
 	const start = path.join(home, 'kit-tools', 'kit-start.cjs');
 	const cc = { type: 'command', command: L.launchCommand(file, node, 'config-change'), onFailure: 'block' };
 	const wired = (h) => L.launcherWired({ hooks: { PreToolUse: [{ matcher: '*', hooks: [h] }], ConfigChange: [{ hooks: [cc] }] } }, file, node);
 	assert.equal(wired({ type: 'command', command: L.launchCommand(file, node, ''), onFailure: 'block' }), true, 'the legacy sh entry');
-	assert.equal(wired({ type: 'command', command: node, args: [start, file], onFailure: 'block' }), true, 'the shell-free node entry');
+	assert.equal(wired({ type: 'command', command: node, args: [start, file], onFailure: 'block' }), false, 'the shell-free node entry stays unwired in build 1');
 	assert.equal(wired({ type: 'command', command: node, args: [start, file] }), false, 'a node entry that does not block on failure');
 	assert.equal(wired({ type: 'command', command: 'sh', args: [start, file], onFailure: 'block' }), false, 'a node-shaped entry run by sh, not the node path');
 	assert.equal(wired({ type: 'command', command: node, args: [path.join(home, 'kit-tools', 'other.cjs'), file], onFailure: 'block' }), false, 'a node entry that runs another script');
