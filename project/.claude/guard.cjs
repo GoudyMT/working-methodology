@@ -172,7 +172,13 @@ function strikeKey(holdId, input) {
 // the call go on. The way to ask is owner-yes's own wording (a subagent is told to hand it back).
 function pauseCard(holdId, why, input, reason = '') {
 	const said = reason ? `; the hold said: ${String(reason).replace(/\s+/g, ' ').slice(0, 300)}` : '';
-	const what = `a pause card: the hold ${holdId} stopped this call again and again (${why}${said}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
+	// A call with no act (a pop-up with answers filled in) quotes nothing, so the card shows the start of its question.
+	const qs = input && input.tool_input && Array.isArray(input.tool_input.questions) ? input.tool_input.questions : [];
+	const first = qs[0] && typeof qs[0].question === 'string' ? qs[0].question : '';
+	let act = '';
+	try { act = require(path.join(__dirname, 'owner-yes.cjs')).actText(input); } catch { /* the card below falls back to its plain text */ }
+	const shown = !first || act ? '' : `; the call: ${first.replace(/[\s`]+/g, ' ').slice(0, 120)}`;
+	const what = `a pause card: the hold ${holdId} stopped this call again and again (${why}${said}${shown}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
 	try {
 		const yes = require(path.join(__dirname, 'owner-yes.cjs'));
 		return refuse(yes.askText(what, input, yes.actText(input), 'To go on'));
