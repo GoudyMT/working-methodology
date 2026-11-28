@@ -288,6 +288,9 @@ function claudeScope(text, depth = 0) {
 		}
 		const name = cmd ? baseName(cmd.v) : '';
 		if (paren && toks.some((x) => baseName(x.v) === 'claude') && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node') return true;
+		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
+		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
+		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && toks.some((x) => baseName(x.v) === 'claude') && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
 		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
 		// Its options and wrappers are not parsed: any claude word in the command holds it.
