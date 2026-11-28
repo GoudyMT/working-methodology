@@ -101,4 +101,4 @@ lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers d
 
 ## Progress (ticked with evidence)
 
-- [ ] U1 - <commit> - <checker PASS> - <evidence>
+- [x] U1 - 6741060e..f75a4c54 - Opus check rounds 1 (FIX 14) and 2 (FIX 5), every finding fixed or deferred by ruling; lead break checks on the C5 list path and the link refusal - 10 U1 test files 218/218 pass; round-zero, spawn-check, word-check, test-integrity 44c432b7 exit 0 (2026-11-28)
