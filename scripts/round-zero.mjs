@@ -233,8 +233,9 @@ const CLOCKS = [
 	['new Date', /\bnew\s+Date\b/g],
 	['performance.now', /\bperformance\s*\.\s*now\b/g],
 	['process.hrtime', /\bprocess\s*\.\s*hrtime\b/g],
+	['Date()', /(?<!\bnew\s+)(?<![\w$.])Date\s*\(/g],
 ];
-const COMPUTED_CLOCK = new Set(['Date', 'performance', 'hrtime']);
+const COMPUTED_CLOCK = new Set(['Date', 'performance', 'hrtime', 'now', 'uptime', 'timeOrigin']);
 const lineAt = (text, at) => text.slice(0, at).split('\n').length;
 
 function isTestOrGate(file) {
