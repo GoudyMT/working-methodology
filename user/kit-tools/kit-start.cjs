@@ -67,10 +67,10 @@ function hookProblem() {
 function safePath() {
 	const dirs = [path.dirname(process.execPath)];
 	if (process.platform === 'win32') {
-		const root = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
-		dirs.push(path.join(root, 'System32'), root);
-		const pf = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
-		const git = path.join(pf, 'Git', 'cmd');
+		// Fixed folders, not SystemRoot, windir or ProgramFiles: those are environment values a session can point at a
+		// planted folder, and a pinned PATH must not take its folders from the environment it exists to ignore.
+		dirs.push('C:\\Windows\\System32', 'C:\\Windows');
+		const git = 'C:\\Program Files\\Git\\cmd';
 		if (fs.existsSync(path.join(git, 'git.exe'))) dirs.push(git);
 	} else {
 		dirs.push('/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin');
