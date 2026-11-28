@@ -50,6 +50,8 @@ function log(commonDir, entry) {
 	try { fs.appendFileSync(path.join(commonDir, 'kit-canary.log'), JSON.stringify({ time: new Date().toISOString(), ...entry }) + '\n'); } catch { /* a log that cannot be written never blocks */ }
 }
 
+const deny = (reason) => ({ out: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } });
+
 const CLOSE_OUT = [
 	'Your message did not open the way your rules require, so this run is void (rule:agent-canary). Close out now:',
 	'1. Stop editing. Commit nothing half-done, and leave your changes where they are.',
@@ -138,23 +140,23 @@ function run(input) {
 			const counted = countRecord(report, cwd);
 			if (counted.failed) return counted.held ? { out: counted.held } : {};
 			const shaped = path.join(found.commonDir, 'kit-canary-shape', key);
+			const faults = reportFaults(report, counted.record);
 			if (fs.existsSync(shaped)) {
 				fs.rmSync(shaped, { force: true });
-				log(found.commonDir, { ...who, result: reportFaults(report, counted.record).length ? 'shape-after-miss' : 'hit' });
+				log(found.commonDir, { ...who, result: faults.length ? 'shape-after-miss' : 'hit' });
 				touch(seen);
 				return {};
 			}
-			const faults = reportFaults(report, counted.record);
 			if (faults.length) {
 				log(found.commonDir, { ...who, result: 'shape-miss' });
 				touch(shaped);
-				return { out: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Your report is out of the shape your brief gives, so the sweep cannot count it. Send it again with: ${faults.join('; ')}.` } } };
+				return deny(`Your report is out of the shape your brief gives, so the sweep cannot count it. Send it again with: ${faults.join('; ')}.`);
 			}
 		}
 		log(found.commonDir, { ...who, result: opens ? 'hit' : 'miss' });
 		if (opens) { touch(seen); return {}; }
 		touch(mark);
-		return { out: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: CLOSE_OUT } } };
+		return deny(CLOSE_OUT);
 	}
 
 	if (input.hook_event_name === 'PreToolUse') {
@@ -163,8 +165,7 @@ function run(input) {
 		const ownReport = input.tool_name === 'SendMessage' && REPORTING_ROLES.includes(input.agent_type) && words(t.message).startsWith(phrase);
 		if (!ownReport && words([t.prompt, t.message, t.description, t.name].filter(Boolean).join(' ')).includes(phrase)) {
 			log(found.commonDir, { tool: input.tool_name || 'unknown', session: input.session_id || '', result: 'leak-refused' });
-			return { out: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-				permissionDecisionReason: 'A brief or message to an agent must never carry the confirmation phrase: the agent finds it by reading its rules (rule:agent-canary). Remove it and send again.' } } };
+			return deny('A brief or message to an agent must never carry the confirmation phrase: the agent finds it by reading its rules (rule:agent-canary). Remove it and send again.');
 		}
 		return {};
 	}
@@ -193,7 +194,9 @@ const fail = (id, e, cwd) => {
 	if (h) return h.onError(id, e, cwd || process.cwd());
 	try {
 		let d = path.resolve(cwd || process.cwd()), g;
-		while (!fs.existsSync(g = path.join(d, '.git')) && path.dirname(d) !== d) d = path.dirname(d);
+		// A .git file with no gitdir: line names nothing: the walk goes on to the repo above.
+		const named = (p) => { try { return /^gitdir:/m.test(fs.readFileSync(p, 'utf8')); } catch { return fs.existsSync(p); } };
+		while (!named(g = path.join(d, '.git')) && path.dirname(d) !== d) d = path.dirname(d);
 		if (fs.statSync(g).isFile()) { const x = path.resolve(d, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(g, 'utf8'))[1].trim()); try { g = path.resolve(x, fs.readFileSync(path.join(x, 'commondir'), 'utf8').trim()); } catch { g = x; } }
 		fs.appendFileSync(path.join(g, 'kit-guard-open.log'), JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: 'canary.cjs', error: 'hook-error.cjs is missing', at: new Date().toISOString() }) + '\n');
 	} catch { /* the deny stands without its row */ }

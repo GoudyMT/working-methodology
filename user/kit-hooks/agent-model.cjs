@@ -205,13 +205,13 @@ function planKey(raw, cwd) {
 	return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
-// The canonical unit ids in a text: each match of /[A-Z]+\d+[a-z]?/i, upper-cased, so case, markup and trailing text cannot change an id.
+// The canonical unit ids in a text: each finding id (S1F10) or unit id (K431a), whole and upper-cased, so case, markup and trailing text cannot change an id.
 // A range of one prefix (U17-U19) names every id in it, so a range counts each unit it holds (K399 F1).
 const idsOf = (text) => (String(text).replace(/\b([A-Z]+)(\d+)-(?:\1)?(\d+)\b/gi, (m, p, a, b) => {
   const lo = Number(a);
   const hi = Number(b);
   return hi >= lo && hi - lo <= 100 ? Array.from({ length: hi - lo + 1 }, (_, i) => `${p}${lo + i}`).join(' ') : m;
-}).match(/[A-Z]+\d+[a-z]?/gi) || []).map((s) => s.toUpperCase().replace(/^([A-Z]+)0+(?=\d)/, '$1'));
+}).match(/\b(?:S\d+F\d+|[A-Z]+\d+[a-z]?)\b/gi) || []).map((s) => s.toUpperCase().replace(/^([A-Z]+)0+(?=\d)/, '$1'));
 
 // The unit ids on every Unit: (or Units:) line of a spawn; [] when there is no such line or it names no id.
 function unitsOf(prompt) {
@@ -790,4 +790,4 @@ function check(input) {
 	return refuse;
 }
 
-module.exports = { check, GUARD_PATHS };
+module.exports = { check, GUARD_PATHS, idsOf };

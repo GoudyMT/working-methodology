@@ -1,5 +1,5 @@
 'use strict';
-// K375: the one answer a hook gives when its own code throws. onError(id, error, where) appends one row to the kit's hook
+// K375: the one answer a hook gives when its own code throws. onError(id, error, where, payload) appends one row to the kit's hook
 // error log, then returns what the hook's tier asks: a deny for security or high, nothing for small. The log is
 // kit-guard-open.log in the git common dir of `where` (the hook call's cwd), the file checklist.mjs reads for hook errors.
 // A row that fails to write does not lift a deny, so a high or security hook stays refused.
@@ -44,7 +44,13 @@ function commonDir(where) {
   }
 }
 
-function onError(id, error, where) {
+// The payload is the hook call's own input, when the caller has it. An active Stop retry is answered first with nothing
+// (the retry already crashed once and was logged), and an event that cannot block prints nothing: the deny below is
+// PreToolUse's shape only. No payload keeps the answer every caller got before.
+function onError(id, error, where, payload) {
+  if (payload && typeof payload === 'object' && payload.stop_hook_active === true) return null;
+  const event = payload && typeof payload === 'object' ? payload.hook_event_name : undefined;
+  const quiet = typeof event === 'string' && event !== '' && event !== 'PreToolUse';
   const hook = hookOf(id);
   const level = tier(id);
   const text = String((error && error.message) || error);
@@ -57,7 +63,7 @@ function onError(id, error, where) {
   } catch {
     /* the row did not write: the answer below still stands */
   }
-  if (level === 'small') return null;
+  if (level === 'small' || quiet) return null;
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `hook error: lead review: ${hook}` } };
 }
 
