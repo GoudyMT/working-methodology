@@ -280,7 +280,7 @@ function jsGate(root) {
 // The shell tokens of one hook command, quoted text left out (a quoted ; is text); $( and a backtick run even in "...".
 function shellTokens(command) {
 	const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
-	const found = [...new Set(bare.match(/\|\||&&|\||;|&/g) || [])];
+	const found = [...new Set(bare.match(/<\(|>\(|\|\||&&|\||;|&/g) || [])];
 	if (/[\r\n]/.test(bare)) found.push('a newline');
 	if (/\$\(|`/.test(command.replace(/'[^']*'/g, "''"))) found.push('$( or a backtick');
 	return found;
