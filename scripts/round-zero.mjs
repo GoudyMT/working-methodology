@@ -450,6 +450,9 @@ function openCount(stateFile, dir) {
 	return String(r.stdout || r.stderr || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'no list output';
 }
 
+// The only keys a day-0 plan row may carry: close rows give the id and the note text, fold rows the id and the target.
+const PLAN_KEYS = { close: ['id', 'reason'], fold: ['id', 'into'] };
+
 function day0(args) {
 	const at = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 	const list = at('--list');
@@ -463,6 +466,13 @@ function day0(args) {
 	const fold = Array.isArray(plan.fold) ? plan.fold : [];
 	const bad = [...close.filter((r) => !r || typeof r.id !== 'string' || typeof r.reason !== 'string'), ...fold.filter((r) => !r || typeof r.id !== 'string' || typeof r.into !== 'string')];
 	if (!fs.existsSync(state) || bad.length) { console.error(`round-zero: ${fs.existsSync(state) ? 'a plan row lacks its id, reason or into' : `${clean(state)} is not there`}`); return 2; }
+	// A plan row names what to close and why; any other key (a severity, a status) would grade or reopen the row, so the
+	// whole plan is refused, with the keys named, before one command runs.
+	const stray = [];
+	for (const [kind, entries, allowed] of [['close', close, PLAN_KEYS.close], ['fold', fold, PLAN_KEYS.fold]]) {
+		for (const r of entries) for (const k of Object.keys(r)) if (!allowed.includes(k)) stray.push(`${kind} ${clean(r.id, 40)} sets ${clean(k, 40)}`);
+	}
+	if (stray.length) { console.error(`round-zero: the plan sets a key beyond the close tag and the note, nothing written: ${stray.join('; ')}`); return 1; }
 	// Each row is two state.mjs commands: its tag first (it may refuse a row that needs proof, and says so), then its note,
 	// written only once the tag held and added after the row's old note, never over it.
 	const rows = [...close.map((r) => ({ id: r.id, text: r.reason })), ...fold.map((r) => ({ id: r.id, text: `folded into ${r.into}` }))];
