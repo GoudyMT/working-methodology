@@ -389,19 +389,36 @@ function day0(args) {
 	const fold = Array.isArray(plan.fold) ? plan.fold : [];
 	const bad = [...close.filter((r) => !r || typeof r.id !== 'string' || typeof r.reason !== 'string'), ...fold.filter((r) => !r || typeof r.id !== 'string' || typeof r.into !== 'string')];
 	if (!fs.existsSync(state) || bad.length) { console.error(`round-zero: ${fs.existsSync(state) ? 'a plan row lacks its id, reason or into' : `${clean(state)} is not there`}`); return 2; }
-	// Each row is two state.mjs commands: its note, then its tag (the tag may refuse a row that needs proof, and says so).
-	const commands = [
-		...close.map((r) => [['item', 'set', r.id, 'note', r.reason], ['item', 'set', r.id, 'tag', 'closed']]),
-		...fold.map((r) => [['item', 'set', r.id, 'note', `folded into ${r.into}`], ['item', 'set', r.id, 'tag', 'closed']]),
-	].flat();
+	// Each row is two state.mjs commands: its tag first (it may refuse a row that needs proof, and says so), then its note,
+	// written only once the tag held and added after the row's old note, never over it.
+	const rows = [...close.map((r) => ({ id: r.id, text: r.reason })), ...fold.map((r) => ({ id: r.id, text: `folded into ${r.into}` }))];
+	const oldNote = (id) => {
+		try {
+			for (const line of fs.readFileSync(path.resolve(list), 'utf8').split('\n')) {
+				try { const row = JSON.parse(line); if (row && row.id === id) return typeof row.note === 'string' ? row.note.trim() : ''; } catch { /* not a row line */ }
+			}
+		} catch { /* no list to read */ }
+		return '';
+	};
+	const show = (c) => c.map((x) => clean(x, 60)).join(' ');
+	const run = (c) => {
+		const r = spawnSync(process.execPath, [state, ...c], { cwd: dir, shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000 });
+		console.log(`${r.status === 0 ? 'done' : 'refused'}: ${show(c)}${r.status === 0 ? '' : ` -> ${clean(String(r.stdout || r.stderr).trim().split('\n')[0], 120)}`}`);
+		return r.status === 0;
+	};
 	const apply = args.includes('--apply');
 	console.log(`open before: ${openCount(state, dir)}`);
 	let refused = 0;
-	for (const c of commands) {
-		if (!apply) { console.log(`would run: node .claude/state.mjs ${c.map((x) => clean(x, 60)).join(' ')}`); continue; }
-		const r = spawnSync(process.execPath, [state, ...c], { cwd: dir, shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000 });
-		if (r.status !== 0) refused++;
-		console.log(`${r.status === 0 ? 'done' : 'refused'}: ${c.map((x) => clean(x, 60)).join(' ')}${r.status === 0 ? '' : ` -> ${clean(String(r.stdout || r.stderr).trim().split('\n')[0], 120)}`}`);
+	for (const row of rows) {
+		const tag = ['item', 'set', row.id, 'tag', 'closed'];
+		if (!apply) {
+			console.log(`would run: node .claude/state.mjs ${show(tag)}`);
+			console.log(`would run: node .claude/state.mjs ${show(['item', 'set', row.id, 'note', row.text])} (after the old note)`);
+			continue;
+		}
+		if (!run(tag)) { refused++; continue; }
+		const before = oldNote(row.id);
+		if (!run(['item', 'set', row.id, 'note', before ? `${before} | ${row.text}` : row.text])) refused++;
 	}
 	if (apply) console.log(`open after: ${openCount(state, dir)}`);
 	return refused ? 1 : 0;
