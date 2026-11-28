@@ -142,3 +142,16 @@ test('the kit\'s own installed files hold no bare-name launch outside node\'s ow
 	const r = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+// why: catches spawn-check on computed shell: true, a .. path and a trailing-dot .bat. (U1 each)
+test('the check names a launch with a shell option it cannot read, a .. path and a .bat with a trailing dot, and passes shell: false', () => {
+	const src = [
+		"spawnSync('/usr/bin/git', a, { shell: flag });",
+		"spawnSync('/usr/bin/git', a, { shell: process.platform === 'win32' });",
+		"spawnSync('/usr/bin/git', a, { ['shell']: true });",
+		"spawnSync('../bin/tool', a);",
+		"spawnSync('build.bat.', a, { cwd: path.dirname(process.execPath) });",
+		"spawnSync('/usr/bin/git', a, { shell: false });",
+	].join('\n');
+	assert.deepEqual(scanText(src).map((f) => f.line), [1, 2, 3, 4, 5]);
+});

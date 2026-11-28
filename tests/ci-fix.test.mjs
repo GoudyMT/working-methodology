@@ -1275,3 +1275,33 @@ test('closeout.mjs check allows a lost timeout: line only when the test that hel
 	const gone = uCheck(U_OLD.replace("// why: catches p in a fixture file\ntest('p', { timeout: 1000 }, () => {});\n\n", ''));
 	assert.equal(gone.status, 0, `control: a test deleted with its own timeout: line passes: ${gone.stderr}`);
 });
+
+// why: catches ci-digest on a zero-step failed job (U1 classed)
+test('ci-digest classes a failed job that ran no step as a runner or billing failure, in both copies, and keeps a real test red a test', async () => {
+	const toUrl = (await import('node:url')).pathToFileURL;
+	for (const rel of ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs']) {
+		const mod = await import(toUrl(path.resolve(rel)).href);
+		const doc = { jobs: [
+			{ id: 1, name: 'build', status: 'completed', conclusion: 'failure', steps: [] },
+			{ id: 2, name: 'unit', status: 'completed', conclusion: 'failure', steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion: 'failure' }] },
+		] };
+		const { items } = mod.digest(doc, (job) => (job.id === 2 ? 'not ok 1 - a real red\n' : null));
+		const empty = items.filter((i) => i.job === 'build');
+		assert.equal(empty.length, 1, `${rel}: the zero-step job gives one item`);
+		assert.equal(empty[0].shape, 'runner', `${rel}: a job that ran no step is a runner or billing failure, not a test red`);
+		assert.equal(items.find((i) => i.job === 'unit').shape, 'test', `${rel}: a real red stays a test`);
+	}
+});
+
+// why: catches ci-wait with one cancelled and one failed run (U1 fails)
+test('ci-wait fails on the failed run when a cancelled run sits beside it, and still fails when every run was cancelled', async () => {
+	const cancelled = { ...runOf('completed', 'cancelled'), databaseId: 11 };
+	const failed = { ...runOf('completed', 'failure'), databaseId: 12 };
+	const common = kitTemp.makeTemp('cw-cancel-');
+	const both = await waitWith({ common }, fakeGh({ runs: () => [cancelled, failed], jobs: () => fixtureJobs() }));
+	assert.equal(both.code, 1);
+	assert.match(both.lines.join('\n'), /CI done: 1 red,/, 'the cancelled run is not counted as red beside a failed one');
+	assert.equal(readState(common).run, 12, 'the state names the failed run, not the cancelled one');
+	const only = await waitWith({ common: kitTemp.makeTemp('cw-cancel-') }, fakeGh({ runs: () => [cancelled], jobs: () => fixtureJobs() }));
+	assert.equal(only.code, 1, 'a cancelled run with no failed one still fails');
+});

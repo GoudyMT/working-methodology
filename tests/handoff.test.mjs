@@ -666,3 +666,34 @@ test('a finding merged onto the role line is refused, not passed and dropped', (
 		assert.ok(atLine(m.errors, 1), `no refusal names line 1 for ${roleLine}: ${m.errors.join('; ')}`);
 	}
 });
+
+// why: catches commonDirFs where gitdir/gitdir does not point back (U1 null)
+test('commonDirFs returns null for a worktree whose gitdir file does not point back at its .git file', async () => {
+	// U1: commonDirFs of project/.claude/cli.mjs, reached by a dynamic import so this file loads before that module exists.
+	const CLI_MJS = path.resolve('project/.claude/cli.mjs');
+	assert.ok(fs.existsSync(CLI_MJS), 'project/.claude/cli.mjs exists');
+	const mod = await import((await import('node:url')).pathToFileURL(CLI_MJS).href);
+	assert.equal(typeof mod.commonDirFs, 'function', 'cli.mjs exports commonDirFs');
+	const commonDirFs = mod.commonDirFs;
+	// A main repo folder with a worktree whose .git file, gitdir, commondir and back pointer are all as git writes them.
+	const root = kitTemp.makeTemp('common-dir-');
+	const gd = path.join(root, 'main', '.git');
+	const wtGit = path.join(gd, 'worktrees', 'wt');
+	const wt = path.join(root, 'wt');
+	for (const [file, text] of [[path.join(gd, 'HEAD'), 'ref: refs/heads/main\n'], [path.join(wtGit, 'HEAD'), 'ref: refs/heads/wt\n'], [path.join(wtGit, 'commondir'), '../..\n'], [path.join(wtGit, 'gitdir'), `${path.join(wt, '.git')}\n`], [path.join(wt, '.git'), `gitdir: ${wtGit}\n`]]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	const L = { root, gd, wt, wtGit };
+	assert.equal(fs.realpathSync.native(commonDirFs(L.wt)), fs.realpathSync.native(L.gd), 'a layout git wrote names its common folder');
+	// A second, real worktree: its own .git file and gitdir folder. The first one's back pointer now names that real file, so only a check that the pointer names THIS worktree's .git file refuses it.
+	const wt2 = path.join(L.root, 'wt2');
+	const wt2Git = path.join(L.gd, 'worktrees', 'wt2');
+	for (const [file, text] of [[path.join(wt2Git, 'HEAD'), 'ref: refs/heads/wt2\n'], [path.join(wt2Git, 'commondir'), '../..\n'], [path.join(wt2Git, 'gitdir'), `${path.join(wt2, '.git')}\n`], [path.join(wt2, '.git'), `gitdir: ${wt2Git}\n`]]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	assert.ok(fs.existsSync(path.join(wt2, '.git')), 'the second worktree has a real .git file');
+	fs.writeFileSync(path.join(L.wtGit, 'gitdir'), `${path.join(wt2, '.git')}\n`);
+	assert.equal(commonDirFs(L.wt), null);
+});

@@ -373,3 +373,30 @@ test('a plugin build whose files differ from a build of the release copy is miss
 	assert.match(all(releaseCheck({ ...t.opts, copy: t.copy, plugin }, { ...t.deps, buildPlugin: buildFrom({ 'launch.cjs': 'aa' }) })), /not the clean tag/);
 	assert.deepEqual(built, [], 'the build ran from a changed copy');
 });
+
+// why: catches commonDirFs on a .git file with no commondir (U1 null)
+test('commonDirFs returns null, and never throws, for a .git file with no commondir, no gitdir line or a missing target', async () => {
+	// U1: commonDirFs of project/.claude/cli.mjs, reached by a dynamic import so this file loads before that module exists.
+	const CLI_MJS = path.resolve('project/.claude/cli.mjs');
+	assert.ok(fs.existsSync(CLI_MJS), 'project/.claude/cli.mjs exists');
+	const mod = await import((await import('node:url')).pathToFileURL(CLI_MJS).href);
+	assert.equal(typeof mod.commonDirFs, 'function', 'cli.mjs exports commonDirFs');
+	const commonDirFs = mod.commonDirFs;
+	// A main repo folder with a worktree whose .git file, gitdir, commondir and back pointer are all as git writes them.
+	const root = kitTemp.makeTemp('common-dir-');
+	const gd = path.join(root, 'main', '.git');
+	const wtGit = path.join(gd, 'worktrees', 'wt');
+	const wt = path.join(root, 'wt');
+	for (const [file, text] of [[path.join(gd, 'HEAD'), 'ref: refs/heads/main\n'], [path.join(wtGit, 'HEAD'), 'ref: refs/heads/wt\n'], [path.join(wtGit, 'commondir'), '../..\n'], [path.join(wtGit, 'gitdir'), `${path.join(wt, '.git')}\n`], [path.join(wt, '.git'), `gitdir: ${wtGit}\n`]]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	const L = { root, gd, wt, wtGit };
+	assert.equal(fs.realpathSync.native(commonDirFs(L.wt)), fs.realpathSync.native(L.gd), 'a layout git wrote names its common folder');
+	fs.rmSync(path.join(L.wtGit, 'commondir'));
+	assert.equal(commonDirFs(L.wt), null, 'no commondir');
+	fs.writeFileSync(path.join(L.wt, '.git'), 'not a pointer\n');
+	assert.equal(commonDirFs(L.wt), null, 'no gitdir line');
+	fs.writeFileSync(path.join(L.wt, '.git'), `gitdir: ${path.join(L.root, 'gone')}\n`);
+	assert.equal(commonDirFs(L.wt), null, 'a gitdir that is not there');
+});

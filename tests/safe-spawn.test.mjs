@@ -194,3 +194,23 @@ test('a git read through the helper runs no program the repo or the environment 
 	const who = s.gitRead(dir, ['var', 'GIT_AUTHOR_IDENT'], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Kept Name', GIT_AUTHOR_EMAIL: 'k@x' } });
 	assert.match(who.stdout, /^Kept Name <k@x>/);
 });
+
+// why: catches safe-spawn child writing over 1 MB (U1 full)
+test('every safe-spawn twin returns a child\'s whole output past 1 MB, and runs it with a private temp folder removed after', () => {
+	const BIG = 3 * 1024 * 1024;
+	const child = `process.stdout.write('x'.repeat(${BIG})); process.stdout.write('\\n' + JSON.stringify({ tmp: process.env.TMP, temp: process.env.TEMP }) + '\\n');`;
+	for (const rel of [...COPIES, 'user/kit-tools/safe-spawn.cjs']) {
+		assert.ok(fs.existsSync(path.resolve(rel)), `${rel} exists`);
+		const s = require(path.resolve(rel));
+		const r = s.tool(process.execPath, ['-e', child], { encoding: 'utf8' });
+		assert.equal(r.error, undefined, `${rel}: the output fits the buffer (${r.error && r.error.code})`);
+		assert.equal(r.status, 0, rel);
+		assert.ok(r.stdout.length >= BIG, `${rel}: the whole output came back (${r.stdout.length} of ${BIG})`);
+		const seen = JSON.parse(r.stdout.trim().split('\n').pop());
+		for (const name of ['tmp', 'temp']) {
+			assert.ok(seen[name], `${rel}: the child was given its own ${name} folder`);
+			assert.notEqual(path.resolve(seen[name]), path.resolve(process.env[name.toUpperCase()] || require('node:os').tmpdir()), `${rel}: the ${name} folder is private to the run`);
+			assert.equal(fs.existsSync(seen[name]), false, `${rel}: the ${name} folder is gone after the run`);
+		}
+	}
+});
