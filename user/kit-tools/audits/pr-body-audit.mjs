@@ -74,8 +74,9 @@ function shownLines(all) {
 				keep = '';
 			} else if (!blank) {
 				code = false;
-				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows.
-				if (/^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*\S/.test(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
+				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows. Only a whole line (a
+				// destination and an optional title) is a definition; words after the destination make a paragraph.
+				if (/^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(?:<[^<>]*>|\S+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/.test(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
 			}
 		}
 		prevBlank = blank;
