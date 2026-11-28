@@ -11,7 +11,7 @@
 //    an unreadable worktree or a share path lets the call through and logs it (fail-open).
 //  - the round cap (round-cap, high tier): a third check round on a unit under one plan is refused. Any error on a checker
 //    spawn refuses with "hook error: lead review" and logs one row to kit-guard-open.log (fail-closed).
-//  - the warm hold (warm-agents, small tier): a fresh tester or builder spawn, or a SendMessage to an agent over the limit, is
+//  - the warm hold (warm-agents, process tier): a fresh tester or builder spawn, or a SendMessage to an agent over the limit, is
 //    held. Under log mode the would-be hold passes and is logged. Any error lets the call through and logs it (fail-open).
 //  - the closeout gate (closeout-spawn, high tier): in closeout a checker spawn, or a tester or writer spawn with no ticket, is
 //    refused. Any error inside it refuses with "hook error: lead review" and logs it (fail-closed).
@@ -340,7 +340,7 @@ function warmGate(cwd, input, decide) {
 			const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
 			logRow(cwd, { type: String(call.subagent_type == null ? '' : call.subagent_type), model: null, want: null, why: `warm-agents would hold: ${refusal.hookSpecificOutput.permissionDecisionReason}` }, hold);
 		}
-		return refusal && hold.mode === 'enforce' ? refusal : null;
+		return refusal && hold.mode === 'enforce' ? { ...refusal, kitHold: 'warm-agents' } : null;
 	} catch (err) {
 		openRow(cwd, String((err && err.message) || err));
 		return null;
