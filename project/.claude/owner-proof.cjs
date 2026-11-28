@@ -268,6 +268,17 @@ function skippable(name, cmd, rest, raw) {
 	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
 	return OTHER_PROGRAMS.has(name);
 }
+// A program word that holds an expansion (${c}aude, "$(printf cla)ude", $c) can come out as claude: held when the letters
+// it spells out are in order the letters of claude (a path like $HOME/bin/tool spells others).
+function builtFromExpansion(word) {
+	let w = String(word);
+	const inner = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`|%[^%\s]+%/g;
+	if (!inner.test(w)) return false;
+	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, ''); }
+	let at = 0;
+	for (const ch of w.toLowerCase()) { at = 'claude'.indexOf(ch, at) + 1; if (!at) return false; }
+	return true;
+}
 // The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
 // when a claude command already holds a variable word it may carry flags in.
 function claudeScope(text, depth = 0) {
@@ -287,6 +298,7 @@ function claudeScope(text, depth = 0) {
 			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
+		if (cmd && builtFromExpansion(cmd.v)) return true;
 		if (paren && toks.some((x) => baseName(x.v) === 'claude') && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node') return true;
 		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
 		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
