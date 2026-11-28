@@ -47,6 +47,7 @@ lead ruling: U2 lock 2 owner calls (Max, 2026-11-28T20:49Z): call 1 (a) accepted
 lead ruling: U6 test review round 1 (Sonnet, 6): R1 not real, the tracking vs worktree-local cwd split is the spec - proof: KIT-2.0-T3-HANDOFF.md:114; R4 accepted as the confirmed same-hook-set reading; R2, R3, R5 and R6 (the non-SessionStart control) fixed in the red commit before the builder starts; R6 worktree log case deferred to the U6 check.
 lead ruling: U6 check round 1 (Sonnet, FIX 6): C1 (word-form sweep severity) and C5 (worktree plan cwd) fixed test-first; C2 gets a real kit-prompt.mjs parity test; C3 and C4 wording fixed; C6 accepted, the shell-free deny always says stop retrying (the safe direction, no strike count kept in the Claude folder) - proof: kit-start.sh next= branch vs kit-start.cjs deny().
 lead ruling: U8a (voided tester a7eefdbc, canary miss; picked up): 17 git init calls in branch-added tests name no branch, so rule:branching's kit-rules test is red; the -b main fixes are U8a retests, and those 8 test files join its list. ci-workflows dual base and head, workflow-guard.yml, O2 and the C2 step order get pin tests in U8a, green on the U6 head by design (the code landed in U1). hook-error denying a crashed process-tier hook (only small is exempt) is accepted as the fail-closed direction - proof: user/kit-hooks/hook-error.cjs:66.
+lead ruling: phone-safe loop.mjs (U6 contract 3) deferred: rules/loop-mode.md:21 (GRADED) says any owner message halts loop mode and tests/loop.test.mjs guards rule:loop-workflow-mode, so the code change waits for the build that may edit rules/ - proof: rules/loop-mode.md:21; owner told 21:30Z, no other call given.
 
 ## Lanes
 
@@ -108,3 +109,10 @@ lead ruling: U8a (voided tester a7eefdbc, canary miss; picked up): 17 git init c
 ## Progress (ticked with evidence)
 
 - [x] U1 - 6741060e..f75a4c54 - Opus check rounds 1 (FIX 14) and 2 (FIX 5), every finding fixed or deferred by ruling; lead break checks on the C5 list path and the link refusal - 10 U1 test files 218/218 pass; round-zero, spawn-check, word-check, test-integrity 44c432b7 exit 0 (2026-11-28)
+- [x] U4 - e91aa276..5abd3f39 - Sonnet check round 1 (FIX), fences and entities, footnotes, open-finding match; git-hooks 11/11
+- [x] U2 - c2cc3b82..48656a1f - Opus check rounds 1 (FIX 8) and 2 (FIX), owner locks 1 and 2 met (owner calls 1a, 2a); 6 U2 files 128/128; count gate 12 tests vs 9 lines at the first red (extra tests, none missing)
+- [x] U3 - cfd139e9..11498523 - Sonnet check round 1 (FIX), hook-error, plugin-launch, call-cap heredoc; count gate not measured (kit-sweep-budget run past 400 s)
+- [x] U7 - e77ad1b2 - retest, worker marker by argv
+- [x] U5 - e41b64ba..f7ba0ad7 - notify and kit-sweep 71/71; count gate not measured (kit-sweep run past 120 s)
+- [x] U6 - 3f34b2cb..16639fd4 - test review (6, 4 fixed), Sonnet check round 1 (FIX 6, C1-C5 fixed, C6 ruled); canary two strikes on voided runs, resumed by owner 21:55Z with every voided output rechecked; count gate 10/10; launcher, loop, build-record, kit-install 137/137; phone-safe deferred
+- [x] U8a - 72553d46..a975ff82 - 5 retest commits, 17 suites green incl. kit-rules 113/113; ci-workflows pins mutation-proven

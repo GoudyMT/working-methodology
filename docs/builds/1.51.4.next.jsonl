@@ -66,3 +66,4 @@
 {"text":"U2 C5 (low, pre-existing): a quoted variable word in a claude call (claude with a quoted F holding --mcp-config) passes owner-proof; holding every quoted variable would also hold claude -p with a quoted prompt. Named limit; owner to rule in a later build.","at":"2026-11-28T19:49:09.669Z"}
 {"text":"count-gate testsIn masks a regex literal apostrophe as a string, so a later test( is missed (git-hooks.test.mjs 8 tests counted 7); a lead hand count stands in","at":"2026-11-28T20:58:23.880Z"}
 {"text":"U8a: the hook-error stop_hook_active test asserts exit 0 but not empty stdout, and guard-hook-error and own-hook-error carry no stop_hook_active case (role-hook-error.test.mjs:289)","at":"2026-11-28T21:54:54.021Z"}
+{"text":"U6 phone-safe loop.mjs (disarm only on stop words, BUILD-1-BRIEF U6.3) waits for the build that edits rules/loop-mode.md:21 (any owner message halts loop mode)","at":"2026-11-28T21:59:26.337Z"}
