@@ -295,9 +295,9 @@ function powershellFindings(commands) {
 	return { out };
 }
 
-const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh']);
+const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh', 'fish', 'csh', 'tcsh', 'ash', 'mksh', 'wsl']);
 const baseName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
-// The shell a command starts with, or '' : the first word that is not a NAME=value, nor an env word with its options
+// The shell a command runs through, or '' : the first shell word after any NAME=value and env words with their options
 // (-i, -u NAME, -C DIR, -S STRING, --, NAME=value), with the folder, the case and a .exe dropped.
 function shellWrapper(command) {
 	const words = [...String(command).matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
@@ -320,8 +320,8 @@ function shellWrapper(command) {
 			}
 			continue;
 		}
-		const name = baseName(w);
-		return SHELL_WRAPPERS.has(name) ? name : '';
+		// A prefix command (nice, timeout, nohup, xargs, busybox) hands the rest to a shell, so a shell word anywhere counts.
+		return words.slice(i).map(baseName).find((name) => SHELL_WRAPPERS.has(name)) || '';
 	}
 	return '';
 }
