@@ -148,8 +148,12 @@ function commandsOf(s) {
 		toks = [];
 		from = to + 1;
 	};
+	// Whether the character before was an unquoted, unescaped < or >: only then is an & part of a redirect.
+	let redirect = false;
 	for (let i = 0; i < s.length; i++) {
 		const ch = s[i];
+		const after = redirect;
+		redirect = false;
 		if (q) {
 			if (ch === q) q = null;
 			else if (ch === '\\' && q === '"' && i + 1 < s.length) cur.v += s[++i];
@@ -163,8 +167,9 @@ function commandsOf(s) {
 		if (ch === '\\' && i + 1 < s.length) { (cur ||= { v: '', q: false }).v += s[++i]; continue; }
 		if (/[ \t\r]/.test(ch)) { word(); continue; }
 		// An & that is part of a redirect (>&2, 2>&1, <&3, &>file) ends no command.
-		if (ch === '&' && (/[<>]/.test(s[i - 1] || '') || s[i + 1] === '>')) { (cur ||= { v: '', q: false }).v += ch; continue; }
+		if (ch === '&' && (after || s[i + 1] === '>')) { (cur ||= { v: '', q: false }).v += ch; continue; }
 		if (/[;&|\n()]/.test(ch)) { cut(i); continue; }
+		redirect = ch === '<' || ch === '>';
 		(cur ||= { v: '', q: false }).v += ch;
 	}
 	cut(s.length);
@@ -261,14 +266,6 @@ function skippable(name, cmd, rest, raw) {
 	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
 	return OTHER_PROGRAMS.has(name);
 }
-// Whether the program xargs or parallel runs (past its options, and past any wrapper such as env or sudo) is claude.
-const OPTION_WITH_VALUE = /^-([IndPLsEaJlj]|-(replace|max-args|delimiter|max-procs|max-lines|max-chars|arg-file|jobs))$/;
-function runsClaude(rest) {
-	let i = 0;
-	while (i < rest.length && /^-/.test(rest[i].v)) i += OPTION_WITH_VALUE.test(rest[i].v) ? 2 : 1;
-	const { cmd } = unwrapped(rest.slice(i));
-	return !!cmd && baseName(cmd.v) === 'claude';
-}
 // The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
 // when a claude command already holds a variable word it may carry flags in.
 function claudeScope(text, depth = 0) {
@@ -290,7 +287,8 @@ function claudeScope(text, depth = 0) {
 		const name = cmd ? baseName(cmd.v) : '';
 		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
-		if ((name === 'xargs' || name === 'parallel') && runsClaude(rest)) return true;
+		// Its options and wrappers are not parsed: any claude word in the command holds it.
+		if ((name === 'xargs' || name === 'parallel') && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || rest.some((x) => baseName(x.v) === 'claude'))) return true;
 		// Only node and git can run another program by a name the command does not show (a wrapper script, an alias), so only
 		// theirs are read for the verbs and flags; ls, grep and the like name a folder or a word, not a program.
 		if (!piped && skippable(name, cmd, rest, raw)) {
