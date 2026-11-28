@@ -179,3 +179,61 @@ test('all six hooks are mode 100755 and the kit pre-push carries the shared owne
 		assert.ok(kit.includes(line), `.githooks/pre-push holds: ${line}`);
 	}
 });
+
+// why: catches an entity-encoded fence, indent or ref hiding a banned word GitHub shows as prose (U4)
+test('an entity-encoded fence, indent or ref does not hide a banned word', () => {
+	const bodies = {
+		fence: ['## Docs: entity case', '', 'Plain framing line.', '', '&#96;&#96;&#96;', 'the agent did this', '&#96;&#96;&#96;', ''],
+		indent: ['## Docs: entity case', '', 'Plain framing line.', '', '&#32;&#32;&#32;&#32;the agent did this', ''],
+		ref: ['## Docs: entity case', '', 'Plain framing line.', '', '&#91;a&#93;: the agent did this', ''],
+	};
+	for (const script of AUDITS) {
+		for (const [kind, lines] of Object.entries(bodies)) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, lines.join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: entity case'], { cwd: dir, encoding: 'utf8' });
+			assert.match(r.stdout, /^FAIL {2}no mechanism or AI words/m, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a footnote or an interrupting [a]: line being hidden as a link definition, while a real one stays hidden (U4)
+test('a footnote and a [a]: line right after text are shown as prose, a [a]: after a blank line is not', () => {
+	const bodies = [
+		[['## Docs: ref case', '', 'A line.[^1]', '', '[^1]: the agent did this', ''], /^FAIL {2}no mechanism or AI words/m, 'footnote'],
+		[['## Docs: ref case', '', 'A line of text', '[a]: the agent did this', ''], /^FAIL {2}no mechanism or AI words/m, 'no blank before'],
+		[['## Docs: ref case', '', 'A line of text', '', '[a]: the agent did this', ''], /^PASS {2}no mechanism or AI words/m, 'control: blank before'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, want, kind] of bodies) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, lines.join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
+			assert.match(r.stdout, want, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a closing row that is itself open, or a junk closer such as "fixed a", settling a real high finding (U4)
+test('next.jsonl: a real closing row closes the finding, a junk closer closes nothing', () => {
+	const cases = [
+		[['{"text":"high: a real flaw in guard","at":"x"}', '{"text":"fixed: high: a real flaw in guard","at":"y"}'], false, 'closed by its own text'],
+		[['{"text":"high: a real flaw in guard"}', '{"text":"fixed a"}'], true, 'junk closer "fixed a"'],
+		[['{"text":"high: a real flaw in guard"}', '{"text":"closed:"}'], true, 'empty closer "closed:"'],
+	];
+	for (const script of AUDITS) {
+		for (const [rows, stillOpen, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
+			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), `${rows.join('\n')}\n`);
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: risk case', '', 'Plain framing line.', '', '**Accepted risks:** none', ''].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: risk case'], { cwd: dir, encoding: 'utf8' });
+			const open = /^FAIL .*no open above-low finding/m.test(r.stdout);
+			assert.equal(open, stillOpen, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
