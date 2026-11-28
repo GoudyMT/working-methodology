@@ -100,6 +100,8 @@ function walk(root, keep) {
 	return out;
 }
 
+// The last character before a "{" that makes it an object literal (a value is expected there), not a block.
+const OBJECT_AFTER = new Set(['=', '(', ',', ':', '[', '?', '&', '|', '!', '+', '-', '*', '%', '<', '>', '~', '^']);
 const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 
 /**
@@ -132,6 +134,7 @@ export function lexJs(src) {
 	let i = 0;
 	let regexOk = true;
 	let last = '';
+	let lastWord = '';
 	if (src.startsWith('#!')) while (i < n && src[i] !== '\n') i++;
 	while (i < n) {
 		const c = src[i];
@@ -169,10 +172,21 @@ export function lexJs(src) {
 			last = '`';
 			continue;
 		}
-		if (c === '{') { stack.push('{'); put(i, i + 1); i++; regexOk = true; last = c; continue; }
+		if (c === '{') {
+			// An object literal opens where a value is expected (after an operator, a bracket or a value keyword); a block
+			// opens after ) => ; } { or else/do. A division follows the closing brace of an object, a regex that of a block.
+			const value = regexOk && (OBJECT_AFTER.has(last) || (/[\p{L}\p{N}_$]/u.test(last) && REGEX_AFTER.has(lastWord) && lastWord !== 'else' && lastWord !== 'do'));
+			stack.push(value ? 'obj' : '{');
+			put(i, i + 1);
+			i++;
+			regexOk = true;
+			last = c;
+			continue;
+		}
 		if (c === '}') {
 			const top = stack.pop();
 			if (top === undefined) return fail('a closing brace with no opening one');
+			if (top === 'obj') { put(i, i + 1); i++; regexOk = false; last = c; continue; }
 			if (top === 'tpl') {
 				const t = template(i + 1);
 				if (!t) return fail('unterminated template');
@@ -214,10 +228,14 @@ export function lexJs(src) {
 			put(i, k);
 			// A keyword after a dot is a property name (obj.in), so it ends a value like any name.
 			regexOk = REGEX_AFTER.has(word) && last !== '.';
+			lastWord = last === '.' ? '' : word;
 			last = word[word.length - 1];
 			i = k;
 			continue;
 		}
+		if (c === '=' && d === '>') { put(i, i + 2); i += 2; regexOk = true; last = '=>'; continue; }
+		// a postfix ++ or -- ends a value, so a slash after it divides
+		if ((c === '+' || c === '-') && d === c) { put(i, i + 2); i += 2; regexOk = false; last = c; continue; }
 		put(i, i + 1);
 		i++;
 		regexOk = c !== ')' && c !== ']';
