@@ -128,7 +128,7 @@ function substitutions(s) {
 	return out;
 }
 // The commands of s as { raw, toks }: toks are { v, q } (the word with quotes taken off, and whether any part was quoted).
-function commandsOf(s) {
+function commandsOf(s, ps = false) {
 	const cmds = [];
 	let toks = [];
 	let cur = null;
@@ -158,7 +158,8 @@ function commandsOf(s) {
 		redirect = false;
 		if (q) {
 			if (ch === q) q = null;
-			else if (ch === '\\' && q === '"' && i + 1 < s.length) cur.v += s[++i];
+			// PowerShell's escape is the backtick: a backslash in its double quotes is a path separator and stays.
+			else if (ch === '\\' && q === '"' && !ps && i + 1 < s.length) cur.v += s[++i];
 			else cur.v += ch;
 			continue;
 		}
@@ -271,7 +272,7 @@ function skippable(name, cmd, rest, raw) {
 }
 // gh runs what its aliases and extensions name, so only these read-only verbs are left out of the full scan; any other
 // gh command is read in full.
-const GH_READS = { pr: ['view', 'list', 'diff', 'checks', 'status'], issue: ['view', 'list'], repo: ['view'], run: ['view', 'list', 'watch'], auth: ['status'] };
+const GH_READS = { search: ['issues', 'prs', 'repos', 'code', 'commits'], pr: ['view', 'list', 'diff', 'checks', 'status', 'create'], issue: ['view', 'list'], repo: ['view'], run: ['view', 'list', 'watch'], auth: ['status'] };
 function ghReadOnly(w) {
 	if (w[0] === 'api') return !w.some((x, i) => /^(-f|-F|--field|--raw-field|--input)/.test(x) || (/^(-X|--method)$/i.test(x) && !/^get$/i.test(w[i + 1] || '')) || (/^-X./.test(x) && !/^-Xget$/i.test(x)) || (/^--method=/i.test(x) && !/^--method=get$/i.test(x)));
 	return Object.hasOwn(GH_READS, w[0]) && GH_READS[w[0]].includes(w[1]);
@@ -336,7 +337,7 @@ function claudeScope(text, depth = 0, ps = false) {
 	const scope = { full: [], light: [] };
 	if (depth > 6) { scope.full.push(text); return scope; }
 	const take = (r) => { scope.full.push(...r.full); scope.light.push(...r.light); };
-	for (const { raw, toks, piped, paren } of commandsOf(text)) {
+	for (const { raw, toks, piped, paren } of commandsOf(text, ps)) {
 		for (const inner of substitutions(raw)) {
 			const r = claudeScope(inner, depth + 1, ps);
 			if (r === true) return true;
