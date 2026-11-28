@@ -25,9 +25,11 @@ function shownLines(all) {
 	let fence = null;
 	let code = false;
 	let prevBlank = true;
+	let prevDef = false;
 	const out = all.map((l, i) => {
 		const blank = l.trim() === '';
 		let keep = l;
+		let isDef = false;
 		if (fence) {
 			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
 			keep = '';
@@ -42,10 +44,12 @@ function shownLines(all) {
 				keep = '';
 			} else if (!blank) {
 				code = false;
-				if (/^ {0,3}\[[^\]]+\]:[ \t]*\S/.test(l)) keep = '';
+				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows.
+				if (/^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*\S/.test(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
 			}
 		}
 		prevBlank = blank;
+		prevDef = isDef;
 		return keep;
 	});
 	return { out, unclosed: fence ? fence.line : 0 };
