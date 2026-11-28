@@ -1285,3 +1285,140 @@ test('K218: an untracked rule index or a rewritten copy cannot change the rules 
   assert.equal(stop('k1', 'Alpha Bravo\nROLE: x\nNo findings\nNot checked: nothing'), 0);
   assert.equal(stop('k2', 'Charlie Delta\nROLE: x\nNo findings\nNot checked: nothing'), 2);
 });
+
+// why: catches an outcome that tallies a finding whose verdict is outside confirmed or plausible (U5)
+test('approve.mjs refuses an outcome whose hand-back carries a verdict outside confirmed and plausible, and logs nothing', () => {
+  const dir = sweepRepo();
+  const r = approveRun(featureContract(), dir);
+  assert.equal(r.status, 0, r.stdout);
+  const outcome = (verdict) => {
+    const ids = cheapRoles(5);
+    const own = ['P', 'ROLE: a role', `high | ${verdict} | an import writes outside | src/import.ts:12 | ran it`, 'Not checked: nothing'].join('\n');
+    const clean = ['P', 'ROLE: reviewer', 'No findings', 'Not checked: nothing'].join('\n');
+    const cfg = transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? own : clean }]])));
+    return approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', '1', '--real', '1', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+  };
+  const logged = () => approvalLog(dir).filter((e) => e.kind === 'outcome').length;
+  const bad = outcome('MAYBE');
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(bad.stdout, /verdict/i);
+  assert.match(bad.stdout, /MAYBE/);
+  assert.match(bad.stdout, /Nothing logged/);
+  assert.equal(logged(), 0, 'nothing logged for the bad verdict');
+  // Control: the same hand-back with a verdict in the set is tallied, so the refusal above is for the verdict alone.
+  const good = outcome('CONFIRMED');
+  assert.equal(good.status, 0, good.stdout);
+  assert.equal(logged(), 1);
+});
+
+// why: catches a malformed fail-closed row slipping past plan-check's guard row faults (U5)
+test('guard-rows reports a fault for a malformed verdict row, and none for the three good rows', async () => {
+  const { guardRowFaults } = await import(pathToFileURL(path.resolve('user/kit-tools/guard-rows.mjs')).href);
+  const good = ['bypass: the call through another shell is still refused', 'repeat: the guard run twice gives the same verdict', 'fail-closed: a broken guard blocks the call, logged'];
+  assert.deepEqual(guardRowFaults('U9', good), [], 'control: three good rows are no fault');
+  for (const bad of ['fail-maybe: a broken guard might block the call, logged', 'fail-closed-ish: a broken guard blocks, logged', 'fail-: logged']) {
+    const faults = guardRowFaults('U9', [...good, bad]);
+    assert.ok(faults.length > 0, `a malformed row passed: ${bad}`);
+    assert.ok(faults.some((f) => f.includes(bad)), `the fault names the row: ${bad}`);
+  }
+});
+
+// why: catches a bad verdict getting through by changing its letter case or adding spaces (U5)
+test('approve.mjs still refuses a bad verdict in another letter case or with leading or trailing space', () => {
+  const dir = sweepRepo();
+  const r = approveRun(featureContract(), dir);
+  assert.equal(r.status, 0, r.stdout);
+  const outcome = (verdict) => {
+    const ids = cheapRoles(5);
+    const own = ['P', 'ROLE: a role', `high |${verdict}| an import writes outside | src/import.ts:12 | ran it`, 'Not checked: nothing'].join('\n');
+    const clean = ['P', 'ROLE: reviewer', 'No findings', 'Not checked: nothing'].join('\n');
+    const cfg = transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? own : clean }]])));
+    return approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', '1', '--real', '1', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+  };
+  const logged = () => approvalLog(dir).filter((e) => e.kind === 'outcome').length;
+  for (const verdict of [' maybe ', ' Maybe', 'MAYBE   ', ' unconfirmed ', ' Confirmed-ish ', ' CONFIRMED2 ']) {
+    const res = outcome(verdict);
+    assert.equal(res.status, 1, `"${verdict}" was not refused: ${res.stdout}`);
+    assert.match(res.stdout, /verdict/i);
+    assert.match(res.stdout, /Nothing logged/);
+  }
+  assert.equal(logged(), 0, 'nothing logged for any spelling of a bad verdict');
+  // Control: a verdict in the set, with the same padding, is still tallied.
+  const good = outcome(' CONFIRMED ');
+  assert.equal(good.status, 0, good.stdout);
+  assert.equal(logged(), 1);
+});
+
+// why: catches two runs on one hand-back giving a different tally or a different refusal (U5)
+test('approve.mjs gives the same tally on one hand-back twice, and refuses the same bad verdict both times', () => {
+  const dir = sweepRepo();
+  const r = approveRun(featureContract(), dir);
+  assert.equal(r.status, 0, r.stdout);
+  const rows = ['high | CONFIRMED | an import writes outside | src/import.ts:12 | ran it', 'low | PLAUSIBLE | a log names a path | src/routes.ts:4 | read it'];
+  const outcome = (extra, findings) => {
+    const ids = cheapRoles(5);
+    const own = ['P', 'ROLE: a role', ...rows, ...extra, 'Not checked: nothing'].join('\n');
+    const clean = ['P', 'ROLE: reviewer', 'No findings', 'Not checked: nothing'].join('\n');
+    const cfg = transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? own : clean }]])));
+    return approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', String(findings), '--real', '1', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+  };
+  const outcomes = () => approvalLog(dir).filter((e) => e.kind === 'outcome');
+  const ledger = () => read(path.join(dir, 'sweeps', 'contract-ledger.md')).split('\n').filter((l) => /^\| \d/.test(l)).join('\n');
+  // The same hand-back with a third row of a bad verdict: both runs refuse and log nothing.
+  const maybe = ['medium | MAYBE | a third claim | src/a.ts:1 | guessed'];
+  const refusals = [outcome(maybe, 3), outcome(maybe, 3)];
+  for (const res of refusals) { assert.equal(res.status, 1, res.stdout); assert.match(res.stdout, /MAYBE/); }
+  assert.equal(outcomes().length, 0, 'neither refused run logged an outcome');
+  // Control: the good hand-back run twice gives the same tally and the same ledger.
+  const first = outcome([], 2);
+  assert.equal(first.status, 0, first.stdout);
+  const ledgerFirst = ledger();
+  const second = outcome([], 2);
+  assert.equal(second.status, 0, second.stdout);
+  assert.equal(ledger(), ledgerFirst, 'the ledger is the same on the second run');
+  assert.equal(ledgerFirst.split('\n').length, 2);
+  const [a, b] = outcomes();
+  assert.equal(a.findings, 2);
+  assert.equal(b.findings, a.findings, 'the tally is the same');
+  assert.equal(b.findingsChecked, a.findingsChecked);
+});
+
+// why: catches an unreadable hand-back being tallied with no refusal and no guard-log row (U5)
+test('approve.mjs refuses to tally a hand-back whose record cannot be read, and writes a guard-log row', () => {
+  const dir = sweepRepo();
+  const r = approveRun(featureContract(), dir);
+  assert.equal(r.status, 0, r.stdout);
+  const clean = ['P', 'ROLE: reviewer', 'No findings', 'Not checked: nothing'].join('\n');
+  const outcome = (own) => {
+    const ids = cheapRoles(5);
+    const cfg = transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? own : clean }]])));
+    return approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', '0', '--real', '0', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+  };
+  const guardLog = path.join(dir, '.git', 'kit-guard-open.log');
+  const rowsFor = () => (fs.existsSync(guardLog) ? read(guardLog).split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => /^approve/.test(String(e.hook))) : []);
+  const logged = () => approvalLog(dir).filter((e) => e.kind === 'outcome').length;
+  // The record block is not JSON at all: the reader cannot tell what the reviewer found.
+  const garbled = ['P', 'ROLE: reviewer', 'RECORD:', '{this is not json at all', 'Not checked: nothing'].join('\n');
+  const bad = outcome(garbled);
+  assert.equal(bad.status, 1, bad.stdout);
+  assert.match(bad.stdout, /Nothing logged/);
+  assert.equal(logged(), 0, 'nothing tallied');
+  assert.ok(rowsFor().length >= 1, 'a refusal to tally leaves a row in the guard log');
+  // Control: a readable hand-back of no findings is tallied and leaves no new row.
+  const before = rowsFor().length;
+  const good = outcome(clean);
+  assert.equal(good.status, 0, good.stdout);
+  assert.equal(logged(), 1);
+  assert.equal(rowsFor().length, before, 'a readable hand-back adds no guard-log row');
+  // Control: a readable RECORD block with one confirmed finding is tallied too, so a refusal of every RECORD fails here.
+  const head = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const finding = { id: 'F1', severity: 'high', status: 'confirmed', where: 'src/import.ts:12', claim: 'an import writes outside the project', proof: 'ran it', fix: 'guard it' };
+  const record = ['Prose.', 'RECORD:', JSON.stringify({ role: featureContract().roles[0].role, commit: head }), JSON.stringify(finding), JSON.stringify({ notChecked: 'nothing' })].join('\n');
+  const ids = cheapRoles(5);
+  const cfg = transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? record : clean }]])));
+  const logs = logged();
+  const rec = approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', '1', '--real', '1', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+  assert.equal(rec.status, 0, rec.stdout);
+  assert.equal(logged(), logs + 1, 'the RECORD hand-back is tallied');
+  assert.equal(rowsFor().length, before, 'a readable RECORD adds no guard-log row');
+});
