@@ -312,3 +312,102 @@ test('round-zero --day0 --apply refuses a plan entry that sets any key but the c
 		assert.match(fs.readFileSync(list, 'utf8'), /"A-2"/, 'a plan of close and fold entries only still applies');
 	} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// why: catches a labelled or case block read as an object so a slash after it hides a clock read or reports an unclosed brace (sweep SD-C1)
+test('round-zero reads a slash after a labelled or case block as a regex and after an object value as a division', () => {
+	withTree((root) => {
+		write(root, 'tests/label.test.mjs', "L: { } /'/.test(s); const t = Date.now(); const u = /'/;\nexport { t, u };\n");
+		write(root, 'tests/case.test.mjs', "export function f(k, s) { switch (k) { case 1: { } /'/.test(s); const t = Date.now(); break; } }\n");
+		write(root, 'tests/object.test.mjs', 'const o = { a: 1 } / 2; const t = Date.now(); let z = 4/ 2;\nexport { o, t, z };\n');
+		write(root, 'tests/case-clean.test.mjs', 'export function g(k) { switch (k) { case 1: { x(); } break; } }\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /label\.test\.mjs:1 clock read Date\.now/);
+		assert.match(r.out, /case\.test\.mjs:1 clock read Date\.now/);
+		assert.match(r.out, /object\.test\.mjs:1 clock read Date\.now/);
+		assert.doesNotMatch(r.out, /case-clean\.test\.mjs/, 'a case block with a plain call is clean');
+		assert.doesNotMatch(r.out, /cannot be read as JavaScript/);
+	});
+});
+
+// why: catches a function or class expression body read as a block so a slash after it starts a regex and hides a clock read (sweep SD-C2)
+test('round-zero reads a slash after a function or class expression body as a division, and after a declaration as a regex', () => {
+	withTree((root) => {
+		write(root, 'tests/fn-expr.test.mjs', 'const f = function () { return 1; } / 2; const t = Date.now(); let z = 4/ 2;\nexport { f, t, z };\n');
+		write(root, 'tests/class-expr.test.mjs', 'const C = class { } / 2; const t = Date.now(); let z = 4/ 2;\nexport { C, t, z };\n');
+		write(root, 'tests/arg-expr.test.mjs', 'run(1, function () { } / 2, 3); const t = Date.now(); let z = 4/ 2;\nexport { t, z };\n');
+		write(root, 'tests/decl.test.mjs', "function g() { }\n/'/.test(s); const t = Date.now(); const u = /'/;\nexport { g, t, u };\n");
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const f of ['fn-expr', 'class-expr', 'arg-expr']) assert.match(r.out, new RegExp(`${f}\\.test\\.mjs:1 clock read Date\\.now`), `${f} is named: ${r.out}`);
+		assert.match(r.out, /decl\.test\.mjs:2 clock read Date\.now/, 'a declaration body then a regex still reads the clock');
+		assert.doesNotMatch(r.out, /cannot be read as JavaScript/);
+	});
+});
+
+// why: catches optional-chain, globalThis, computed-member, destructured and aliased clock reads passing the clock gate (sweep SD-C3)
+test('round-zero flags Date?.now(), globalThis.Date(), Date[k](), { now } = Date, an alias of Date, process.uptime() and performance.timeOrigin', () => {
+	withTree((root) => {
+		const planted = {
+			optional: 'export const a = Date?.now();\n',
+			'global-call': 'export const b = globalThis.Date();\n',
+			'global-new': 'export const c = new globalThis.Date();\n',
+			'computed-var': "const k = 'now';\nexport const d = Date[k]();\n",
+			'computed-tpl': 'export const e = Date[`now`]();\n',
+			destructure: 'const { now } = Date;\nexport const f = now();\n',
+			alias: 'const D = Date;\nexport const g = D.now();\n',
+			uptime: 'export const h = process.uptime();\n',
+			origin: 'export const i = performance.timeOrigin;\n',
+		};
+		for (const [name, text] of Object.entries(planted)) write(root, `tests/${name}.test.mjs`, text);
+		write(root, 'tests/lookalike.test.mjs', "// Date, performance and process.uptime are only named here\nconst myDate = 1;\nconst note = 'Date and performance';\nexport const j = { Date: 1, myDate }.myDate;\n");
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const name of Object.keys(planted)) assert.match(r.out, new RegExp(`tests/${name}\\.test\\.mjs:\\d+ clock read`), `${name} is named: ${r.out}`);
+		assert.doesNotMatch(r.out, /lookalike\.test\.mjs/, 'a name, a string and a comment are no clock read');
+	});
+});
+
+// why: catches a shell behind env -S after a prefix, and watch or flock -c running its argument through a shell (sweep SD-C4)
+test('round-zero fails env -S behind a prefix, watch and flock -c, and passes nice node and flock with no -c', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		write(root, '.claude/settings.json', hookSettings([
+			'nice env -S "sh -c \'node s1.cjs\'"', 'FOO=1 nice env -S "bash -c \'node s2.cjs\'"', 'watch -n 5 "node s3.cjs"', 'flock /tmp/rz.lock -c "node s4.cjs"',
+		]));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const n of ['s1', 's2', 's3', 's4']) assert.ok(r.out.includes(`${n}.cjs`), `${n}.cjs is named: ${r.out}`);
+		write(root, '.claude/settings.json', hookSettings(['nice node a.js', 'flock /tmp/rz.lock node b.cjs']));
+		assert.equal(roundZero(root).code, 0, 'a prefix or a lock with no shell behind it passes');
+	});
+});
+
+// why: catches a duplicate basename passing because two twin groups each list a copy, or because case or .mjs/.cjs hides it (sweep SD-C5)
+test('round-zero covers a duplicate name only when one twin group lists every copy, comparing case-folded stems of .mjs/.cjs/.js', () => {
+	withTree((root) => {
+		write(root, 'user/a/shared.cjs', TWIN);
+		write(root, 'project/b/shared.cjs', TWIN);
+		write(root, 'user/c/shared.cjs', TWIN);
+		write(root, 'project/d/shared.cjs', TWIN);
+		const twinGroup = { name: 'twin-group', files: ['user/a/twin.cjs', 'project/b/twin.cjs'] };
+		write(root, '.kit/twin-manifest.json', JSON.stringify({ groups: [
+			twinGroup,
+			{ name: 'shared-1', files: ['user/a/shared.cjs', 'project/b/shared.cjs'] },
+			{ name: 'shared-2', files: ['user/c/shared.cjs', 'project/d/shared.cjs'] },
+		] }));
+		const split = roundZero(root);
+		assert.equal(split.code, 1, split.out);
+		assert.match(split.out, /duplicate basename shared\.cjs/, 'four copies split across two groups are unwatched');
+		write(root, '.kit/twin-manifest.json', JSON.stringify({ groups: [
+			twinGroup,
+			{ name: 'shared-all', files: ['user/a/shared.cjs', 'project/b/shared.cjs', 'user/c/shared.cjs', 'project/d/shared.cjs'] },
+		] }));
+		assert.equal(roundZero(root).code, 0, 'one group listing every copy passes');
+		write(root, 'user/e/Helper.cjs', TWIN);
+		write(root, 'project/f/helper.mjs', TWIN);
+		const folded = roundZero(root);
+		assert.equal(folded.code, 1, folded.out);
+		assert.match(folded.out, /duplicate basename/i, 'Helper.cjs and helper.mjs are one name');
+	});
+});
