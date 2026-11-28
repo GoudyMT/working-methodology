@@ -248,7 +248,7 @@ function openAboveLow(root, version) {
 	let rows = [];
 	try { rows = fs.readFileSync(path.join(root, 'docs', 'builds', `${version}.next.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => { try { return String(JSON.parse(l).text || '').trim(); } catch { return ''; } }); } catch { return []; }
 	const level = (t) => {
-		const m = /\bsweep\s+([CHML])\d+\b/i.exec(t) || /\((critical|high|medium|low)\b/i.exec(t) || /^(critical|high|medium|low)\b/i.exec(t);
+		const m = /\bsweep\s+([CHML])\d+\b/i.exec(t) || /\bsweep\s+(critical|high|medium|low)\b/i.exec(t) || /\((critical|high|medium|low)\b/i.exec(t) || /^(critical|high|medium|low)\b/i.exec(t);
 		return m ? ({ c: 'critical', h: 'high', m: 'medium', l: 'low' }[m[1].toLowerCase()] || m[1].toLowerCase()) : '';
 	};
 	return rows.filter((t, i) => !/^fixed:/i.test(t) && /^(critical|high|medium)$/.test(level(t)) && !rows.slice(i + 1).some((r) => /^fixed:/i.test(r) && r.replace(/^fixed:\s*/i, '') === t));
