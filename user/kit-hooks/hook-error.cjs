@@ -45,12 +45,12 @@ function commonDir(where) {
 }
 
 // The payload is the hook call's own input, when the caller has it. An active Stop retry is answered first with nothing
-// (the retry already crashed once and was logged), and an event that cannot block prints nothing: the deny below is
-// PreToolUse's shape only. No payload keeps the answer every caller got before.
+// (the retry already crashed once and was logged), and SessionStart and PostToolUse, which cannot block, print nothing.
+// A first Stop, SubagentStop or UserPromptSubmit keeps its deny. No payload keeps the answer every caller got before.
 function onError(id, error, where, payload) {
   if (payload && typeof payload === 'object' && payload.stop_hook_active === true) return null;
   const event = payload && typeof payload === 'object' ? payload.hook_event_name : undefined;
-  const quiet = typeof event === 'string' && event !== '' && event !== 'PreToolUse';
+  const quiet = event === 'SessionStart' || event === 'PostToolUse';
   const hook = hookOf(id);
   const level = tier(id);
   const text = String((error && error.message) || error);
