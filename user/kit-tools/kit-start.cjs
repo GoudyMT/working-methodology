@@ -1,5 +1,7 @@
 'use strict';
 // Starts the kit's guard launcher for every hook call without a shell (the shell-free successor of kit-start.sh).
+// Not wired in Build 1: install writes the sh entry (kit-start.sh), which clears NODE_OPTIONS before node loads, and
+// launcherWired does not count this node entry. It is accepted only when Build 5 retires kit-start.sh.
 // Usage (settings.json, written by install user):
 //   { "type": "command", "command": "<node>", "args": ["<home>/kit-tools/kit-start.cjs", "<launcher>"], "onFailure": "block" }
 // The hook input is read once from stdin. The launcher runs with process.execPath from node's own folder, so a program
