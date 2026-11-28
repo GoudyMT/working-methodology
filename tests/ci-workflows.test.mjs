@@ -202,6 +202,24 @@ test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner 
 	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
 });
 
+// why: catches a PR that rewrites project/.claude/kit-temp.cjs, which the runner imports from the PR tree, passing the guard unlabeled (sweep SE-C1)
+test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with no owner label event', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const os = await import('node:os');
+	const g = read('.github/workflows/workflow-guard.yml');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-sec1-'));
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
+	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	assert.equal(r.status, 1, `the runner's temp module is a protected path: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /project\/\.claude\/kit-temp\.cjs/, 'the protected path is named');
+	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F project/.claude/other.cjs' }, encoding: 'utf8' });
+	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
+});
+
 // why: catches a guard check missing from the branch rule, so a PR can merge with the guard red or never run (sweep S2F2)
 test('branch-protection.json requires the workflow guard check by its job name', () => {
 	const rule = JSON.parse(read('project/.claude/kit/branch-protection.json'));
