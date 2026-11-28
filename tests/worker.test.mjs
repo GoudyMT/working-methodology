@@ -288,6 +288,7 @@ test('the start check takes the line only from a start hook, and stops on a seco
 });
 
 // why: guards the owner's fixed cloud jobs decision (a worker that never ends, or whose tools outlive the stop)
+// planted: {"file":"user/kit-tools/worker.mjs","was":"['/T', '/F', '/PID', String(child.pid)]","to":"['/F', '/PID', String(child.pid)]","os":"win32"}
 test('a worker past its time is stopped, and the stop ends the programs it started', async () => {
 	const r = repo();
 	// A worker that started well and then never ends.
@@ -309,7 +310,9 @@ test('a worker past its time is stopped, and the stop ends the programs it start
 	// A real worker that started a program of its own: the stop ends that program too.
 	const t = repo();
 	const marker = path.join(t.root, 'child.pid');
-	const real = (cmd, args, opts) => spawn(process.execPath, ['-e', `const { spawn } = require('child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(${JSON.stringify(marker)}, String(c.pid)); console.log(JSON.stringify({ type: 'system', subtype: '${INIT}', permissionMode: 'acceptEdits', plugins: [] })); setInterval(() => {}, 1000);`], { ...opts, stdio: ['pipe', 'pipe', 'inherit'] });
+	// The script is a constant: the marker path and the init subtype arrive as argv, never as script text.
+	const REAL_SCRIPT = "const { spawn } = require('child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(process.argv[1], String(c.pid)); console.log(JSON.stringify({ type: 'system', subtype: process.argv[2], permissionMode: 'acceptEdits', plugins: [] })); setInterval(() => {}, 1000);";
+	const real = (cmd, args, opts) => spawn(process.execPath, ['-e', REAL_SCRIPT, marker, INIT], { ...opts, stdio: ['pipe', 'pipe', 'inherit'] });
 	const out = [];
 	const c2 = await main(['run', '--plugin', t.plugin, '--branch', 'feat/add-login', '--brief', t.brief, '--repo', t.dir, '--job', 'tests'], { env: cloud, start: real, which: WHICH, print: (s) => out.push(s) });
 	assert.equal(c2, 1, out.join('\n'));
