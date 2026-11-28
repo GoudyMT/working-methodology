@@ -70,6 +70,19 @@ function paragraphRest(all, i) {
 	for (let j = i + 1; j < all.length && all[j].trim() !== '' && !/^ {0,3}(`{3,}|~{3,})/.test(all[j]); j++) rest.push(all[j]);
 	return rest;
 }
+// A reference definition is a whole line: a destination (in <> or bare; a bare one does not start with < and its
+// parentheses balance) and an optional title.
+function isDefinition(l) {
+	const m = /^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/.exec(l);
+	if (!m) return false;
+	if (m[1][0] === '<') return true;
+	let depth = 0;
+	for (const c of m[1]) {
+		if (c === '(') depth++;
+		else if (c === ')' && --depth < 0) return false;
+	}
+	return depth === 0;
+}
 function shownLines(all) {
 	let fence = null;
 	let code = false;
@@ -100,7 +113,7 @@ function shownLines(all) {
 				code = false;
 				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows. Only a whole line (a
 				// destination and an optional title) is a definition; words after the destination make a paragraph.
-				if (/^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(?:<[^<>]*>|\S+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/.test(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
+				if (isDefinition(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
 			}
 		}
 		prevBlank = blank;
