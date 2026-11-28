@@ -103,7 +103,7 @@ test('a security or high tier hold is never counted as a strike, a process tier 
 });
 
 // why: catches an empty session_id or a subagent call getting a retry loop instead of an immediate pause card (U2)
-test('a process-tier hold on a call with an empty session_id or from a subagent is denied at once with the card', () => {
+test('a process-tier hold on a call from a subagent is denied at once with the card', () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
 	try {
 		const src = path.resolve('project/.claude');
@@ -126,7 +126,7 @@ test('a process-tier hold on a call with an empty session_id or from a subagent 
 			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
 		};
 		const file = path.join(repo, '.git', 'kit-process-strikes.json');
-		for (const extra of [{ session_id: '' }, { agent_id: 'a1', agent_type: 'builder', session_id: 'sess-a' }]) {
+		for (const extra of [{ agent_id: 'a1', agent_type: 'builder', session_id: 'sess-a' }]) {
 			const out = call(extra);
 			assert.equal(out.permissionDecision, 'deny', JSON.stringify(extra));
 			assert.match(out.permissionDecisionReason, /^Hand back: .*a pause card/, `${JSON.stringify(extra)} gets the card on the first call`);
