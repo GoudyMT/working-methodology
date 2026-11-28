@@ -51,11 +51,41 @@ const row = (name, ok, detail) => rows.push({ name, ok, detail });
 // that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
 // fails the audit (K470). Known CommonMark gaps, accepted: a fence opener inside an HTML comment still opens a fence
 // here, and a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
+// One raw line with its HTML comments cut out; a marker inside a code span is text. The state says whether the line
+// starts inside a comment left open by an earlier line.
+function cutComments(l, inComment) {
+	let text = '';
+	let i = 0;
+	while (i < l.length) {
+		if (inComment) {
+			const end = l.indexOf('-->', i);
+			if (end < 0) return { text, inComment: true };
+			i = end + 3;
+			inComment = false;
+			continue;
+		}
+		const ticks = /^`+/.exec(l.slice(i));
+		if (ticks) {
+			const close = l.indexOf(ticks[0], i + ticks[0].length);
+			const stop = close < 0 ? i + ticks[0].length : close + ticks[0].length;
+			text += l.slice(i, stop);
+			i = stop;
+		} else if (l.startsWith('<!--', i)) {
+			inComment = true;
+			i += 4;
+		} else {
+			text += l[i++];
+		}
+	}
+	return { text, inComment };
+}
 function shownLines(all) {
 	let fence = null;
 	let code = false;
 	let prevBlank = true;
 	let prevDef = false;
+	let comment = false;
+	const page = [];
 	const out = all.map((l, i) => {
 		const blank = l.trim() === '';
 		let keep = l;
@@ -81,14 +111,22 @@ function shownLines(all) {
 		}
 		prevBlank = blank;
 		prevDef = isDef;
+		if (keep === '') page.push('');
+		else {
+			const cut = cutComments(l, comment);
+			comment = cut.inComment;
+			page.push(cut.text);
+		}
 		return keep;
 	});
-	return { out, unclosed: fence ? fence.line : 0 };
+	return { out, page, unclosed: fence ? fence.line : 0 };
 }
 // Fences, indents and definitions are read on the raw text, as GitHub reads them; an entity such as &#96; is no fence
 // mark. Each line that stays is then decoded, as the page shows it.
 const shownBody = shownLines(written.split('\n'));
 const proseLines = shownBody.out.map((l) => entities(l));
+// The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
+const pageLines = shownBody.page.map((l) => entities(l));
 row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 // 1.25.0 renamed the key; an old file would otherwise drop its rows to the default without a word.
 if (project.gates !== undefined) row('.kit/pr-body.json: "gates" is now "dimensions"', false, 'rename the key');
@@ -254,7 +292,7 @@ if (process.env.PR_BASE) {
 	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const log = safeSpawn.gitRead(top.status === 0 ? top.stdout.trim() : process.cwd(), ['--no-replace-objects', 'log', '--format=%H %s', 'HEAD', '--not', process.env.PR_BASE], { encoding: 'utf8' });
 	const retests = log.status === 0 ? log.stdout.split('\n').filter((l) => /^[0-9a-f]{40} retest(\([^)]*\))?!?:/.test(l)) : [];
-	const shown = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+	const shown = pageLines.join('\n');
 	const unnamed = retests.map((l) => l.slice(0, 7)).filter((s) => !shown.includes(`retest: ${s}`));
 	row('every retest: commit of the PR is named in the body', log.status === 0 && unnamed.length === 0,
 		log.status !== 0 ? 'the PR commits cannot be read' : unnamed.length ? `not named: ${unnamed.map((s) => `retest: ${s} <subject>`).join(', ')}` : `${retests.length} retest commit(s)`);
@@ -265,7 +303,7 @@ if (process.env.PR_BASE) {
 // its text names high, medium or critical and no later row of the form "closed|fixed|resolved: <that text>" closes it.
 // A file that exists but cannot be read fails closed; a missing one or one with nothing open adds no row. The same block
 // is in pr-body-audit-lean.mjs; keep the two alike.
-const pageText = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+const pageText = pageLines.join('\n');
 // Emphasis marks are dropped first, so **none**, _none_ and "nothing" read as the claim they are.
 if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(pageText.replace(/[*_~`]/g, ''))) {
 	let version = '';
