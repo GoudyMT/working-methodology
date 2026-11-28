@@ -21,6 +21,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../project/.claude/cli.mjs';
+import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const JS = /\.(mjs|cjs|js)$/;
@@ -61,8 +62,28 @@ const TWINS = [
 const clean = (s, max = 100) => String(s).replace(/[^\x20-\x7e]+/g, '?').slice(0, max);
 const rel = (root, p) => path.relative(root, p).split(path.sep).join('/');
 
-// The files under dir (a folder tree walk in name order, no link followed) that pass keep.
+// The files git lists under root (tracked, or new and not ignored), or null when root is not a git work tree. A file git
+// ignores is no part of the code a commit holds, so it is never judged.
+function gitFiles(root) {
+	const inside = safeSpawn.gitRead(root, ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
+	if (inside.status !== 0 || String(inside.stdout).trim() !== 'true') return null;
+	const r = safeSpawn.gitRead(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' });
+	if (r.status !== 0) return null;
+	return [...new Set(String(r.stdout).split('\0').filter(Boolean))].sort();
+}
+
+// The files under dir that pass keep: git's own list in a git work tree, else a folder tree walk in name order, no link
+// followed.
 function walk(root, keep) {
+	const listed = gitFiles(root);
+	if (listed) {
+		const skip = (parts) => parts.some((s, k) => SKIP_DIRS.has(s) || (s === 'worktrees' && parts[k - 1] === '.claude'));
+		return listed.filter((f) => {
+			const parts = f.split('/');
+			if (skip(parts.slice(0, -1)) || !keep(parts[parts.length - 1])) return false;
+			try { return fs.lstatSync(path.join(root, f)).isFile(); } catch { return false; }
+		}).map((f) => path.join(root, f));
+	}
 	const out = [];
 	const visit = (d) => {
 		let es = [];
@@ -257,19 +278,29 @@ const PS_SCRIPT = [
 ].join('\n');
 
 // PowerShell's own parser over the commands (Windows only, and only where powershell.exe is found): its errors and the
-// pipe, chain, semicolon, call and sub-expression tokens. Returns { index: message }.
+// pipe, chain, semicolon, call and sub-expression tokens. Returns { out: Map(index -> message), error }. On Windows a
+// missing powershell.exe or a run that does not end cleanly is an error: a hook is never passed unread.
 function powershellFindings(commands) {
-	if (process.platform !== 'win32' || !commands.length) return new Map();
-	const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-	if (!fs.existsSync(exe)) return new Map();
-	const r = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT], { cwd: path.dirname(process.execPath), shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...process.env, RZ_CMDS: JSON.stringify(commands) } });
 	const out = new Map();
-	if (r.status !== 0 && !r.stdout) return out;
+	if (process.platform !== 'win32' || !commands.length) return { out };
+	const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+	if (!fs.existsSync(exe)) return { out, error: 'powershell.exe is not found' };
+	const r = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT], { cwd: path.dirname(process.execPath), shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...process.env, RZ_CMDS: JSON.stringify(commands) } });
+	if (r.error || r.status !== 0) return { out, error: 'its parser run did not finish' };
 	for (const line of String(r.stdout).split(/\r?\n/)) {
 		const m = /^(\d+):(.*)$/.exec(line);
 		if (m) out.set(Number(m[1]), clean(m[2], 80));
 	}
-	return out;
+	return { out };
+}
+
+const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh']);
+// The shell a command starts with, or '' : its first word with the folder, the case and a .exe dropped.
+function shellWrapper(command) {
+	const m = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
+	const word = m ? (m[1] ?? m[2] ?? m[3]) : '';
+	const name = word.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+	return SHELL_WRAPPERS.has(name) ? name : '';
 }
 
 // The command strings of a parsed settings file: every "command" string at any depth, in file order.
@@ -294,11 +325,14 @@ function hookGate(root) {
 		const open = [];
 		commands.forEach((cmd, n) => {
 			const tokens = shellTokens(cmd);
+			const wrapper = shellWrapper(cmd);
 			if (tokens.length) found.push(`${file}: hook command ${n + 1} holds the shell token ${tokens.map((t) => `"${t}"`).join(', ')}: ${clean(cmd, 60)}`);
+			else if (wrapper) found.push(`${file}: hook command ${n + 1} runs through the shell ${wrapper}: ${clean(cmd, 60)}`);
 			else open.push(n);
 		});
 		const ps = powershellFindings(open.map((n) => commands[n]));
-		open.forEach((n, k) => { if (ps.has(k)) found.push(`${file}: hook command ${n + 1} fails PowerShell's parser (${ps.get(k)}): ${clean(commands[n], 60)}`); });
+		if (ps.error) found.push(`${file}: the hook commands were not read by PowerShell's parser (${ps.error})`);
+		open.forEach((n, k) => { if (ps.out.has(k)) found.push(`${file}: hook command ${n + 1} fails PowerShell's parser (${ps.out.get(k)}): ${clean(commands[n], 60)}`); });
 	}
 	return found;
 }
