@@ -247,3 +247,129 @@ test('a settings check that throws holds the change with the cause named (K216)'
 	assert.equal(L.configChangeAnswer(null), null, 'no input: no settings file named, nothing to hold');
 	assert.equal(L.configChangeAnswer({ source: 'skills' }), null, 'a change outside the settings files passes as before');
 });
+
+// why: catches kit-start.cjs with NODE_OPTIONS set in any case (U6 scrubbed)
+test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE before the launcher child runs', () => {
+	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
+	const startWorld = () => {
+		const start = path.resolve('user/kit-tools/kit-start.cjs');
+		assert.ok(fs.existsSync(start), 'user/kit-tools/kit-start.cjs exists');
+		const home = kitTemp.makeTemp('ks-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
+		const proj = kitTemp.makeTemp('ks-proj-');
+		spawnSync('git', ['init', '-q'], { cwd: proj });
+		const run = (input, env = {}) => {
+			const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
+			return spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8', env: { ...base, ...env } });
+		};
+		return { home, proj, run };
+	};
+	const { proj, run } = startWorld();
+	const r = run({ tool_name: 'Bash', tool_input: { command: 'ls' } }, { NODE_OPTIONS: '--no-deprecation', NODE_PATH: proj, NODE_REPL_EXTERNAL_MODULE: 'x' });
+	assert.equal(r.status, 0, r.stderr);
+	const out = JSON.parse(r.stdout);
+	assert.equal(out.stub, true, 'the launcher ran and its answer came back');
+	assert.deepEqual(out.env, [], 'no module-loading variable reached the launcher child');
+});
+
+// why: catches kit-start.cjs given camel-case toolName and toolInput fields (U6 passed)
+test('kit-start.cjs hands the launcher tool_name and tool_input when the host sent toolName and toolInput', () => {
+	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
+	const startWorld = () => {
+		const start = path.resolve('user/kit-tools/kit-start.cjs');
+		assert.ok(fs.existsSync(start), 'user/kit-tools/kit-start.cjs exists');
+		const home = kitTemp.makeTemp('ks-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input })); });\n");
+		const proj = kitTemp.makeTemp('ks-proj-');
+		const run = (input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
+		return { run };
+	};
+	const { run } = startWorld();
+	const camel = JSON.parse(run({ toolName: 'Bash', toolInput: { command: 'ls' } }).stdout);
+	assert.equal(camel.input.tool_name, 'Bash');
+	assert.deepEqual(camel.input.tool_input, { command: 'ls' });
+	// Control: the snake-case input a Claude host sends arrives unchanged.
+	const snake = JSON.parse(run({ tool_name: 'Bash', tool_input: { command: 'pwd' } }).stdout);
+	assert.equal(snake.input.tool_name, 'Bash');
+	assert.deepEqual(snake.input.tool_input, { command: 'pwd' });
+});
+
+// why: catches kit-launch accepts both the legacy sh entry and the shell-free node entry (U6 B1-5)
+test('launcherWired accepts the legacy sh entry and the shell-free node entry, and refuses a node entry for another script', () => {
+	const { home, file, L } = launcher();
+	const node = process.execPath;
+	const start = path.join(home, 'kit-tools', 'kit-start.cjs');
+	const cc = { type: 'command', command: L.launchCommand(file, node, 'config-change'), onFailure: 'block' };
+	const wired = (h) => L.launcherWired({ hooks: { PreToolUse: [{ matcher: '*', hooks: [h] }], ConfigChange: [{ hooks: [cc] }] } }, file, node);
+	assert.equal(wired({ type: 'command', command: L.launchCommand(file, node, ''), onFailure: 'block' }), true, 'the legacy sh entry');
+	assert.equal(wired({ type: 'command', command: node, args: [start, file], onFailure: 'block' }), true, 'the shell-free node entry');
+	assert.equal(wired({ type: 'command', command: node, args: [start, file] }), false, 'a node entry that does not block on failure');
+	assert.equal(wired({ type: 'command', command: 'sh', args: [start, file], onFailure: 'block' }), false, 'a node-shaped entry run by sh, not the node path');
+	assert.equal(wired({ type: 'command', command: node, args: [path.join(home, 'kit-tools', 'other.cjs'), file], onFailure: 'block' }), false, 'a node entry that runs another script');
+	assert.equal(wired({ type: 'command', command: node, args: [start, path.join(home, 'kit-tools', 'other.cjs')], onFailure: 'block' }), false, 'a node entry that starts another launcher');
+});
+
+// why: catches bypass: NODE_OPTIONS spelled in lower case as node_options (U6 still)
+test('bypass: node_options, node_path and node_repl_external_module in lower case are still scrubbed (Windows env is case-folded)', () => {
+	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
+	const startWorld = () => {
+		const start = path.resolve('user/kit-tools/kit-start.cjs');
+		assert.ok(fs.existsSync(start), 'user/kit-tools/kit-start.cjs exists');
+		const home = kitTemp.makeTemp('ks-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
+		const proj = kitTemp.makeTemp('ks-proj-');
+		const run = (input, env = {}) => {
+			const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
+			return spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8', env: { ...base, ...env } });
+		};
+		return { proj, run };
+	};
+	const { proj, run } = startWorld();
+	const out = JSON.parse(run({ tool_name: 'Bash', tool_input: { command: 'ls' } }, { node_options: '--no-deprecation', node_path: proj, Node_Repl_External_Module: 'x' }).stdout);
+	assert.equal(out.stub, true, 'the launcher ran');
+	assert.deepEqual(out.env, [], 'no spelling of a module-loading variable reached the launcher child');
+});
+
+// why: catches fail-closed: kit-start.cjs with a changed user hook SHA (U6 blocks)
+test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no longer matches its install SHA, and the block is logged', () => {
+	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
+	const startWorld = () => {
+		const start = path.resolve('user/kit-tools/kit-start.cjs');
+		assert.ok(fs.existsSync(start), 'user/kit-tools/kit-start.cjs exists');
+		const home = kitTemp.makeTemp('ks-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true })); });\n");
+		const proj = kitTemp.makeTemp('ks-proj-');
+		spawnSync('git', ['init', '-q'], { cwd: proj });
+		const run = (input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
+		return { home, proj, run };
+	};
+	const { home, proj, run } = startWorld();
+	const hook = path.join(home, 'kit-hooks', 'agent-model.cjs');
+	fs.writeFileSync(hook, 'as installed\n');
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/agent-model.cjs': sha('as installed\n') } }));
+	const input = { hook_event_name: 'SessionStart', session_id: 'abc', source: 'startup' };
+	const same = run(input);
+	assert.equal(JSON.parse(same.stdout).stub, true, 'control: an unchanged hook starts the launcher');
+	fs.writeFileSync(hook, 'swapped\n');
+	const r = run(input);
+	let out = null;
+	try { out = JSON.parse(r.stdout); } catch { /* no JSON */ }
+	assert.notEqual(out && out.stub, true, 'the launcher did not run past a changed hook');
+	assert.ok(r.status === 2 || (out && (out.decision === 'block' || out.hookSpecificOutput?.permissionDecision === 'deny')), `the start is blocked (status ${r.status}, stdout ${r.stdout})`);
+	const log = path.join(proj, '.git', 'kit-guard-open.log');
+	assert.ok(fs.existsSync(log), 'the block is logged in the git folder');
+	assert.match(fs.readFileSync(log, 'utf8'), /agent-model\.cjs/);
+	// Control: the same changed hook on another event still runs the launcher; only SessionStart is blocked.
+	const pre = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 'abc', tool_name: 'Bash', tool_input: { command: 'ls' } }).stdout);
+	assert.equal(pre.stub, true, 'PreToolUse with the changed hook still runs the launcher');
+});

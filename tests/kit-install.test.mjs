@@ -1570,3 +1570,46 @@ test('scratch clean starts the system PowerShell, never one in the current folde
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(p), 'the probe folder was not moved to the Recycle Bin');
 });
+
+// why: catches kit-hook.cjs outside the kit repo (U6 inline)
+test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its inline report when the kit has none', () => {
+  const hook = path.resolve('project/.claude/kit-hook.cjs');
+  const stubKit = (withPrompt) => {
+    const kit = makeTemp('kh-kit-');
+    fs.mkdirSync(path.join(kit, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(kit, 'scripts', 'kit.mjs'), "export const promptCheckReport = () => 'INLINE-FALLBACK-RAN';\nexport const sessionStartReport = () => '';\n");
+    if (withPrompt) fs.writeFileSync(path.join(kit, 'scripts', 'kit-prompt.mjs'), "import fs from 'node:fs';\nfs.writeFileSync(process.env.KP_MARK, 'ran');\nconst report = () => 'KIT-PROMPT-STUB-RAN';\nexport const promptCheckReport = report;\nexport default report;\n");
+    return kit;
+  };
+  const go = (kit) => {
+    const home = makeTemp('kh-home-');
+    fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: kit.replace(/\\/g, '/') }));
+    const proj = makeTemp('kh-proj-');
+    const mark = path.join(proj, 'kit-prompt-ran');
+    const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: proj, KP_MARK: mark };
+    delete env.CLAUDE_PLUGIN_ROOT;
+    const r = spawnSync(process.execPath, [hook, 'prompt'], { cwd: proj, input: JSON.stringify({ prompt: 'hello', session_id: '0aaaaaaa-1bbb-2ccc-3ddd-4eeeeeeeeeee' }), encoding: 'utf8', env });
+    return { r, ran: fs.existsSync(mark) };
+  };
+  const inside = go(stubKit(true));
+  assert.equal(inside.ran, true, 'the kit that has scripts/kit-prompt.mjs is asked through it');
+  assert.match(inside.r.stdout, /KIT-PROMPT-STUB-RAN/, 'its answer reaches the hook output');
+  assert.doesNotMatch(inside.r.stdout, /INLINE-FALLBACK-RAN/, 'the inline report is not used when the kit has one');
+  const outside = go(stubKit(false));
+  assert.equal(outside.r.status, 0, outside.r.stderr);
+  assert.match(outside.r.stdout, /INLINE-FALLBACK-RAN/, 'a kit with no kit-prompt.mjs gets the inline report');
+  assert.equal(outside.ran, false);
+});
+
+// why: catches holds.json read after the tier flip lands (U6 B1-5)
+test('holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce', () => {
+  const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+  const count = (t) => holds.filter((h) => h.tier === t).length;
+  assert.deepEqual([count('security'), count('high'), count('process')], [5, 16, 2]);
+  const tierOf = (id) => holds.find((h) => h.id === id)?.tier;
+  assert.equal(tierOf('grounding'), 'process');
+  assert.equal(tierOf('warm-agents'), 'process');
+  for (const id of ['kit-gate', 'spawn-list', 'record-counts']) assert.equal(tierOf(id), 'high', id);
+  assert.equal(holds.find((h) => h.id === 'ci-fix').mode, 'enforce');
+  assert.equal(holds.length, 23, 'no hold added or dropped by the flip');
+});

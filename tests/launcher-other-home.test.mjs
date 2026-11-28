@@ -129,3 +129,29 @@ test('the guard start script is a guarded file, so a fix to it owes a test', () 
 	assert.equal(GUARDED.test('user/kit-tools/kit-launch.cjs'), true);
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.sh.bak'), false, 'the name ends the match');
 });
+
+// why: catches repeat: the launcher run twice on one project (U6 same)
+test('repeat: kit-start.cjs run twice on one project hands the launcher the same hook set both times', () => {
+	const { spawnSync } = require('node:child_process');
+	const start = path.resolve('user/kit-tools/kit-start.cjs');
+	assert.ok(fs.existsSync(start), 'user/kit-tools/kit-start.cjs exists');
+	const home = kitTemp.makeTemp('rp-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), `let s = '';
+process.stdin.on('data', (d) => { s += d; }).on('end', () => {
+	const cwd = JSON.parse(s).cwd;
+	process.stdout.write(JSON.stringify({ hooks: require('fs').readdirSync(require('path').join(cwd, '.claude')).sort(), env: Object.keys(process.env).filter((k) => /^node_options$/i.test(k)) }));
+});
+`);
+	const proj = kitTemp.makeTemp('rp-proj-');
+	fs.mkdirSync(path.join(proj, '.claude'));
+	for (const f of ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs']) fs.writeFileSync(path.join(proj, '.claude', f), f);
+	const go = () => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '--no-deprecation' } });
+	const a = go();
+	const b = go();
+	assert.equal(a.status, 0, a.stderr);
+	assert.equal(b.status, 0, b.stderr);
+	assert.deepEqual(JSON.parse(a.stdout).hooks, ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs']);
+	assert.deepEqual(JSON.parse(b.stdout), JSON.parse(a.stdout), 'the second run saw the same hook set and the same scrubbed env');
+});
