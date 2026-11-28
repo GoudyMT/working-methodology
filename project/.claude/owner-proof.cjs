@@ -142,7 +142,9 @@ function commandsOf(s) {
 	const cut = (to) => {
 		word();
 		const piped = s[to] === '|' && s[to - 1] !== '|' && s[to + 1] !== '|';
-		if (toks.length) cmds.push({ raw: s.slice(from, to), toks, piped });
+		// A ( that ends a command with words already read is a PowerShell parenthesized argument, ('mc'+'p'): the words
+		// inside it are cut off as commands of their own, so the command is marked.
+		if (toks.length) cmds.push({ raw: s.slice(from, to), toks, piped, paren: s[to] === '(' });
 		if (piped && (!toks.length || toks[0].v === '}')) for (const c of cmds.slice(line)) c.piped = true;
 		if (s[to] === '\n') line = cmds.length;
 		toks = [];
@@ -272,7 +274,7 @@ function claudeScope(text, depth = 0) {
 	const scope = { full: [], light: [] };
 	if (depth > 6) { scope.full.push(text); return scope; }
 	const take = (r) => { scope.full.push(...r.full); scope.light.push(...r.light); };
-	for (const { raw, toks, piped } of commandsOf(text)) {
+	for (const { raw, toks, piped, paren } of commandsOf(text)) {
 		for (const inner of substitutions(raw)) {
 			const r = claudeScope(inner, depth + 1);
 			if (r === true) return true;
@@ -285,6 +287,7 @@ function claudeScope(text, depth = 0) {
 			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
+		if (paren && toks.some((x) => baseName(x.v) === 'claude') && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node') return true;
 		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
 		// Its options and wrappers are not parsed: any claude word in the command holds it.
