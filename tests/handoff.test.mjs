@@ -711,3 +711,18 @@ test('edit-fence holds a builder with no unit list on a Bash or PowerShell call'
 		assert.equal(run(tool, '').status, 0, `no agent type is not held on ${tool}`);
 	}
 });
+
+// why: catches edit-fence holding every builder shell call, even with a unit list (R2-3)
+test('edit-fence lets a builder with a unit list run Bash and PowerShell calls', () => {
+	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const repo = kitTemp.makeTemp('fence-shell-list-');
+	const init = spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const where = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'], { encoding: 'utf8' });
+	assert.equal(where.status, 0, where.stderr);
+	fs.writeFileSync(where.stdout.trim(), `# red ${'a'.repeat(40)}\nsrc/a.cjs\n`);
+	for (const tool of ['Bash', 'PowerShell']) {
+		const r = spawnSync(process.execPath, [FENCE], { encoding: 'utf8', input: JSON.stringify({ tool_name: tool, tool_input: { command: 'echo hi' }, agent_type: 'builder', cwd: repo }) });
+		assert.equal(r.status, 0, `a builder with a list was held on a ${tool} call: ${r.stdout}${r.stderr}`);
+	}
+});

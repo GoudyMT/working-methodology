@@ -145,3 +145,14 @@ test('round-zero skips a gitignored file in a git root', () => {
 		assert.match(control.out, /kept[\\/]x\.test\.mjs/, 'the same file outside the ignored folder is named');
 	});
 });
+
+// why: catches round-zero letting a shell through when env or NAME=value comes first (R2-2)
+test('round-zero fails a shell wrapper behind env or a variable assignment', () => {
+	withTree((root) => {
+		const commands = ['env bash -c "node b.cjs"', 'FOO=1 bash -c "node c.cjs"', '/usr/bin/env sh -c "node d.cjs"'];
+		write(root, '.claude/settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } }));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const file of ['b.cjs', 'c.cjs', 'd.cjs']) assert.ok(r.out.includes(file), `${file} is named: ${r.out}`);
+	});
+});
