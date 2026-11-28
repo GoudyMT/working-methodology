@@ -87,6 +87,8 @@ function fromDotGit(dotGit) {
 	if (!named) return null;
 	const common = path.resolve(gitdir, named);
 	if (!plainDir(common) || !plainFile(path.join(common, 'HEAD'))) return null;
+	// A common folder named .git keeps every file the proof trusts under the .git/kit-* shape the owner proof protects.
+	if (fold(path.basename(common)) !== '.git') return null;
 	const back = read(path.join(gitdir, 'gitdir')).trim();
 	if (!back) return null;
 	if (fold(fs.realpathSync.native(path.resolve(gitdir, back))) !== fold(fs.realpathSync.native(dotGit))) return null;
