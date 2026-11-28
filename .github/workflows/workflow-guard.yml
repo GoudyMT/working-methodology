@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   guard:
+    name: Owner label for protected paths
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -47,6 +48,9 @@ jobs:
           if [ "$listed" -lt "$CHANGED" ]; then echo "::error::the file list holds $listed of the PR's $CHANGED files, so it cannot be judged"; exit 1; fi
           files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
           hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
+          # CI runs the PR's own test runner, so a PR that rewrites it judges itself.
+          runner="$(printf '%s\n' "$files" | grep -x 'scripts/test-run.mjs' || true)"
+          hit="$(printf '%s\n%s\n' "$hit" "$runner" | sed '/^$/d')"
           if [ -z "$hit" ]; then echo "no workflow or holds file changed"; exit 0; fi
           # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
           # applied by the repository owner and the PR's head is still the commit the event was sent for. A label from
