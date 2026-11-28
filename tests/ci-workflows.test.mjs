@@ -220,27 +220,35 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
 });
 
-// why: catches a guard check missing from the branch rule, so a PR can merge with the guard red or never run (sweep S2F2)
-test('branch-protection.json requires the workflow guard check by its job name', () => {
+// why: catches the shipped branch rule requiring a guard check that install never ships a workflow for, so every project's merges block (sweep SE-C2)
+test('the shipped branch-protection.json requires exactly the one gate check, not the workflow guard', () => {
 	const rule = JSON.parse(read('project/.claude/kit/branch-protection.json'));
-	const g = job(read('.github/workflows/workflow-guard.yml'), 'guard');
-	const name = /^    name: ["']?([^"'\n]+)["']?$/m.exec(g);
-	assert.ok(name, 'the guard job has a name');
-	assert.ok(rule.required_status_checks.contexts.includes(name[1]), `contexts ${JSON.stringify(rule.required_status_checks.contexts)} hold ${name[1]}`);
+	assert.deepEqual(rule.required_status_checks.contexts, ['<the CI gate check name, adapter A26>']);
 });
 
-// why: catches another job named like the guard, whose green check satisfies the required guard context (sweep S2F3)
+// why: catches another job named like the guard, whose green check satisfies the required guard context (sweep S2F3, SE-C3)
 test('the guard job has a unique name that no other job in .github/workflows carries', () => {
+	// Comments are dropped first, so a commented job or `jobs: # c` cannot hide a name; a name that is an expression
+	// cannot be compared, so it throws.
+	const jobNames = (file, text) => {
+		const body = text.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n').split(/^jobs:[ \t]*$/m)[1] || '';
+		const out = [];
+		for (const m of body.matchAll(/^  ([A-Za-z0-9_-]+):[ \t]*\n((?:    .*\n|\n)*)/gm)) {
+			const nm = /^    name:[ \t]*["']?([^"'\n]+?)["']?[ \t]*$/m.exec(m[2]);
+			if (nm && nm[1].includes('${{')) throw new Error(`${file}: job ${m[1]} has an expression name`);
+			out.push({ file, id: m[1], name: nm ? nm[1] : m[1] });
+		}
+		return out;
+	};
+	const dup = (t) => { const j = jobNames('x.yml', t); return j.length !== new Set(j.map((x) => x.name)).size; };
+	assert.equal(dup('jobs:\n  a:\n    name: Same\n  b:\n    name: Same\n'), true, 'a plain duplicate is caught');
+	assert.equal(dup('jobs:\n  a:\n    name: One\n  b:\n    name: Two\n'), false, 'distinct names pass');
+	assert.equal(dup('jobs: # c\n  a:\n    name: Same\n  b:\n    name: Same\n'), true, 'jobs: with a comment is read');
+	assert.equal(dup('jobs:\n  a:\n    name: Same # c\n  b:\n    name: Same\n'), true, 'a comment after a name is stripped');
+	assert.throws(() => jobNames('x.yml', 'jobs:\n  a:\n    name: ${{ matrix.n }}\n'), /expression name/, 'an expression name is refused');
 	const dir = path.resolve('.github/workflows');
 	const jobs = [];
-	for (const f of fs.readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
-		const text = fs.readFileSync(path.join(dir, f), 'utf8');
-		const body = text.split(/^jobs:$/m)[1] || '';
-		for (const m of body.matchAll(/^  ([A-Za-z0-9_-]+):\n((?:    .*\n|\n|\s+#.*\n)*)/gm)) {
-			const nm = /^    name: ["']?([^"'\n]+)["']?$/m.exec(m[2]);
-			jobs.push({ file: f, id: m[1], name: nm ? nm[1] : m[1] });
-		}
-	}
+	for (const f of fs.readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) jobs.push(...jobNames(f, fs.readFileSync(path.join(dir, f), 'utf8')));
 	const guard = jobs.find((j) => j.file === 'workflow-guard.yml');
 	assert.ok(guard, 'the guard job is found');
 	assert.notEqual(guard.name, 'guard', 'the check name is not the bare id');
