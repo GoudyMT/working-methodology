@@ -266,7 +266,8 @@ if (process.env.PR_BASE) {
 // A file that exists but cannot be read fails closed; a missing one or one with nothing open adds no row. The same block
 // is in pr-body-audit-lean.mjs; keep the two alike.
 const pageText = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
-if (/accepted risks:?\**\s*:?\s*none\b|every finding above low fixed/i.test(pageText)) {
+// Emphasis marks are dropped first, so **none**, _none_ and "nothing" read as the claim they are.
+if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(pageText.replace(/[*_~`]/g, ''))) {
 	let version = '';
 	try { version = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no build record */ }
 	const next = path.join(root, 'docs', 'builds', `${version}.next.jsonl`);

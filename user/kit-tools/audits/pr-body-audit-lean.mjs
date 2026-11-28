@@ -150,7 +150,8 @@ if (process.env.PR_BASE) {
 // A file that exists but cannot be read fails closed; a missing one or one with nothing open adds no row. The same block
 // is in pr-body-audit.mjs; keep the two alike.
 const pageText = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
-if (/accepted risks:?\**\s*:?\s*none\b|every finding above low fixed/i.test(pageText)) {
+// Emphasis marks are dropped first, so **none**, _none_ and "nothing" read as the claim they are.
+if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(pageText.replace(/[*_~`]/g, ''))) {
 	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const root = top.status === 0 ? top.stdout.trim() : process.cwd();
 	let version = '';
