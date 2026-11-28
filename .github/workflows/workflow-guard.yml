@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: workflow-guard-${{ github.event.pull_request.number }}
@@ -26,12 +27,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+          ACTION: ${{ github.event.action }}
         run: |
           set -euo pipefail
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "the PR number is not an integer" >&2; exit 1; }
-          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')"
+          [[ "$CHANGED" =~ ^[0-9]+$ ]] || { echo "the changed file count is not an integer" >&2; exit 1; }
+          # F lines are the files of the PR, P lines the names a rename left behind.
+          rows="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | "F " + .filename, (if .previous_filename then "P " + .previous_filename else empty end)')"
+          # The file list can stop short of the PR (the API lists at most 3000 files): a short list is not read as clean.
+          listed="$(printf '%s\n' "$rows" | grep -c '^F ' || true)"
+          if [ "$listed" -lt "$CHANGED" ]; then echo "::error::the file list holds $listed of the PR's $CHANGED files, so it cannot be judged"; exit 1; fi
+          files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
           hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
           if [ -z "$hit" ]; then echo "no workflow or holds file changed"; exit 0; fi
+          # A label judged on one push must not carry over to the next: the owner re-applies it after the push, which runs
+          # this check again as a labeled event.
+          if [ "$ACTION" = "synchronize" ]; then
+            echo "::error::a push changed a PR that touches a protected path: the owner re-applies owner-approved after the push"
+            printf '%s\n' "$hit"
+            exit 1
+          fi
           labels="$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')"
           if printf '%s\n' "$labels" | grep -qx 'owner-approved'; then echo "owner-approved: the protected paths below may change"; printf '%s\n' "$hit"; exit 0; fi
           echo "::error::this PR changes a protected path and has no owner-approved label"
