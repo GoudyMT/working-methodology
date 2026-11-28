@@ -6,6 +6,7 @@
 // ref makes (B). Exit 0: nothing held. Exit 10: a test change or a retest: subject, named on stdout. Exit 2: a read
 // failed, the repo is shallow, or a remote value is not fetched, which holds whatever the owner says.
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import safeSpawn from './safe-spawn.cjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ const ZERO = /^0*$/;
 const SHORT = 7;
 // Every git read ignores replace objects and grafts, so no object can hide a change from the hold. The graft file is
 // a path that must not exist: git reads that as no grafts.
-const GRAFTS = path.join(os.tmpdir(), `kit-no-grafts-${process.pid}-${Date.now()}`);
+const GRAFTS = path.join(os.tmpdir(), `kit-no-grafts-${process.pid}-${randomBytes(6).toString('hex')}`);
 const { tool, gitArgs, gitEnv, NO_FSMONITOR } = safeSpawn;
 // gitEnv drops the GIT_* names it does not keep, which includes both of these, so they are added after it.
 const ENV = { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: GRAFTS };

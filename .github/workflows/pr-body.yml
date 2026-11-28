@@ -75,3 +75,16 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if git diff --quiet "origin/$BASE_REF" HEAD -- VERSION; then echo "VERSION unchanged: no build record to match"; else B="$RUNNER_TEMP/base/scripts/build-record.mjs"; [ -f "$B" ] || { echo "the base has no build-record.mjs: this PR's copy runs"; B=scripts/build-record.mjs; }; KIT_RECORD_ROOT=. node "$B" body "$RUNNER_TEMP/pr-body.md"; fi
+
+      # The base's audit above is the judge; this runs the PR's own copy of the same audit after it, so a PR that changes the
+      # audit is held to its own new rules too. Both must pass. It runs last and judges nothing the base has not judged.
+      - name: PR body audit, the PR's own copy
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: origin/${{ github.base_ref }}
+        run: |
+          if grep -q '^### Summary$' "$RUNNER_TEMP/pr-body.md"; then A=pr-body-audit.mjs; else A=pr-body-audit-lean.mjs; fi
+          [ -f "project/.claude/$A" ] || { echo "the PR has no $A: nothing of its own to run"; exit 0; }
+          node "project/.claude/$A" "$RUNNER_TEMP/pr-body.md" "$PR_TITLE" "$PR_NUMBER"

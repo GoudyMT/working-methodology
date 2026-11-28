@@ -21,6 +21,8 @@ jobs:
       started: ${{ steps.clock.outputs.started }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: clock
         run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
       - id: size
@@ -32,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: <"3.12">
@@ -61,6 +65,8 @@ jobs:
       slow: ${{ steps.find.outputs.slow }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: find
         run: if [ -n "$(find tests/slow -type f 2>/dev/null | head -n 1)" ]; then echo slow=true >> "$GITHUB_OUTPUT"; else echo slow=false >> "$GITHUB_OUTPUT"; fi
   slow:
@@ -70,6 +76,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: <"3.12">
