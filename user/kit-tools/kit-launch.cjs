@@ -1051,13 +1051,11 @@ const everyTool = (m) => m === undefined || m === null || m === '' || m === '*' 
 function launcherWired(s, launcher = __filename, nodePath = installedNode()) {
 	if (!nodePath) return false;
 	const eq = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
-	// The shell-free entry (kit-start.cjs): the recorded node run directly on kit-start.cjs beside the launcher, naming it.
-	const start = path.join(path.dirname(launcher), 'kit-start.cjs');
-	const nodeEntry = (h) => Array.isArray(h.args) && h.args.length === 2 && eq(String(h.command || ''), nodePath)
-		&& eq(String(h.args[0]), start) && eq(String(h.args[1]), launcher);
+	// The shell-free node entry (kit-start.cjs) is not counted: node has no way to clear NODE_OPTIONS before it loads, so
+	// only the sh entry that clears it is wired until the node entry has an env-clearing form.
 	const has = (event, mode, extra) => (((s && s.hooks) || {})[event] || []).some((e) => everyTool(e.matcher)
-		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && extra(h)
-			&& ((!h.args && eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))) || (!mode && event === 'PreToolUse' && nodeEntry(h)))));
+		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && extra(h) && !h.args
+			&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))));
 	// K216: both entries block on failure; a settings check that cannot start must hold the change, not apply it.
 	return has('PreToolUse', '', (h) => h.onFailure === 'block') && has('ConfigChange', 'config-change', (h) => h.onFailure === 'block');
 }
