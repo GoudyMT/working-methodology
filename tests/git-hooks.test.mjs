@@ -204,7 +204,7 @@ test('a footnote and a [a]: line right after text are shown as prose, a [a]: aft
 	const bodies = [
 		[['## Docs: ref case', '', 'A line.[^1]', '', '[^1]: the agent did this', ''], /^FAIL {2}no mechanism or AI words/m, 'footnote'],
 		[['## Docs: ref case', '', 'A line of text', '[a]: the agent did this', ''], /^FAIL {2}no mechanism or AI words/m, 'no blank before'],
-		[['## Docs: ref case', '', 'A line of text', '', '[a]: the agent did this', ''], /^PASS {2}no mechanism or AI words/m, 'control: blank before'],
+		[['## Docs: ref case', '', 'A line of text', '', '[a]: https://example.com/the-agent "the agent"', ''], /^PASS {2}no mechanism or AI words/m, 'control: blank before'],
 	];
 	for (const script of AUDITS) {
 		for (const [lines, want, kind] of bodies) {
