@@ -12,6 +12,8 @@
 //                   finding; on Windows each other command is also read by PowerShell's own parser.
 //   twins           .kit/twin-manifest.json ({ "groups": [ { "name", "files": [...] } ] }), else the kit's own list: the
 //                   files of a group must be byte for byte the same, and a file that cannot be read is a finding.
+//   duplicates      a code file name that appears twice across user/, project/ and scripts/ with no twin group is a finding,
+//                   except the names DUPLICATE_ALLOWED lists.
 // Exit 0 clean, 1 any finding, 2 a usage error. The report holds no time, so a run on one tree twice is the same text.
 // --day0 moves list rows only by running the project's own .claude/state.mjs (it never writes the list file), one command
 // per row of the plan, and prints the open count before and after; with no --apply it prints the commands and runs none.
@@ -395,8 +397,9 @@ function twinGate(root) {
 		try {
 			groups = JSON.parse(fs.readFileSync(manifest, 'utf8')).groups;
 			if (!Array.isArray(groups) || !groups.every((g) => g && typeof g.name === 'string' && Array.isArray(g.files) && g.files.every((f) => typeof f === 'string'))) throw new Error('shape');
-		} catch { return ['.kit/twin-manifest.json: cannot be read as { "groups": [ { "name", "files": [...] } ] }']; }
+		} catch { return { found: ['.kit/twin-manifest.json: cannot be read as { "groups": [ { "name", "files": [...] } ] }'], listed: new Set() }; }
 	}
+	const listed = new Set(groups.flatMap((g) => g.files.map((f) => rel(root, path.resolve(root, f)))));
 	for (const g of groups) {
 		// The kit's own list asks only of a tree that holds the group: a root with none of its files is another project.
 		if (own && !g.files.some((f) => fs.existsSync(path.join(root, f)))) continue;
@@ -409,13 +412,36 @@ function twinGate(root) {
 		const good = sums.filter((x) => x.sum);
 		for (const s of good.filter((x) => x.sum !== good[0].sum)) found.push(`twin group ${clean(g.name, 40)}: ${clean(s.f)} differs from ${clean(good[0].f)}`);
 	}
+	return { found, listed };
+}
+
+// The only code files that may share a basename without a twin group: each skill's own audit.mjs (one per skill folder, a
+// different check each) and the two test-value.mjs tools (the scripts/ gate and the older user/ tool, retired in Build 6).
+const DUPLICATE_ALLOWED = [/^user\/skills\/[^/]+\/audit\.mjs$/, /^scripts\/test-value\.mjs$/, /^user\/kit-tools\/test-value\.mjs$/];
+
+// A code file name that appears more than once across user/, project/ and scripts/ is a copy that no twin group watches,
+// so it can drift unseen. A file a twin group lists, or DUPLICATE_ALLOWED names, is not counted as unwatched.
+function duplicateGate(root, listed) {
+	const byName = new Map();
+	for (const p of walk(root, (name) => JS.test(name))) {
+		const file = rel(root, p);
+		if (!/^(user|project|scripts)\//.test(file)) continue;
+		const name = file.split('/').pop();
+		byName.set(name, [...(byName.get(name) || []), file]);
+	}
+	const found = [];
+	for (const [name, files] of [...byName].sort()) {
+		const open = files.filter((f) => !listed.has(f) && !DUPLICATE_ALLOWED.some((re) => re.test(f)));
+		if (files.length > 1 && open.length) found.push(`duplicate basename ${clean(name, 60)}: ${files.map((f) => clean(f)).join(', ')} (no twin group lists it)`);
+	}
 	return found;
 }
 
 /** Every gate over the tree under root, none stopping the others: the finding lines, sorted. */
 export function runAllChecks(root) {
 	const base = path.resolve(root);
-	return [...jsGate(base), ...hookGate(base), ...twinGate(base)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+	const twins = twinGate(base);
+	return [...jsGate(base), ...hookGate(base), ...twins.found, ...duplicateGate(base, twins.listed)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 // The count line of a state.mjs list: its last non-empty line, as the list prints it.
