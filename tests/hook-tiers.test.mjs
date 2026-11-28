@@ -18,12 +18,13 @@ const TOOLS_DIR = path.resolve('user/kit-tools');
 const GUARD = path.resolve('project/.claude/guard.cjs');
 // Files in kit-hooks that are libraries, not hooks: they are never listed in holds.json.
 const LIBRARIES = new Set(['hold-mode', 'hook-error', 'prices', 'safe-spawn', 'why-rule']);
-const TIERS = new Set(['security', 'high', 'small']);
-// Max, 2026-11-23 03:16Z (security, high, small) plus ci-fix: high (K375 F2).
+const TIERS = new Set(['security', 'high', 'process']);
+// Max, 2026-11-23 03:16Z plus ci-fix: high (K375 F2); build 1 U6 flips the holds to 5 security, 16 high, 2 process.
 const EXPECTED = {
 	'owner-proof': 'security', 'task-gate': 'security', 'guard-outward': 'security', 'guard-delete': 'security', 'guard-read': 'security',
 	'agent-model': 'high', 'sweep-guard': 'high', canary: 'high', 'handoff-gate': 'high', 'edit-fence': 'high', 'clean-tree': 'high', 'test-scope': 'high', 'call-cap': 'high', 'ci-fix': 'high',
-	grounding: 'small', 'kit-gate': 'small', 'record-counts': 'small',
+	'spawn-list': 'high', 'round-cap': 'high', 'closeout-spawn': 'high', 'lead-state': 'high', 'sweep-lock': 'high', 'kit-gate': 'high', 'record-counts': 'high',
+	grounding: 'process', 'warm-agents': 'process',
 };
 
 // A hook folder: the real one, or a copy of it with holds.json replaced (text given) or removed (null).
@@ -91,7 +92,7 @@ test('tier(id) reads security, high or small from holds.json', () => {
 	const real = load(HOOK_DIR);
 	needTier(real);
 	assert.equal(real.tier('owner-proof'), 'security');
-	assert.equal(real.tier('grounding'), 'small');
+	assert.equal(real.tier('grounding'), 'process');
 	const { mode } = createRequire(path.join(HOOK_DIR, 'x.cjs'))('./hold-mode.cjs');
 	assert.equal(mode('agent-model'), 'log', 'agent-model keeps its log mode');
 	assert.equal(mode('grounding'), 'enforce', 'a hook listed only for its tier reads as enforce');
@@ -121,6 +122,8 @@ test("every hook the kit installs (kit-hooks/*.cjs and guard.cjs's PROJECT and U
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_DIR, 'holds.json'), 'utf8')).holds;
 	const missing = [...ids].filter((id) => !holds.some((h) => h && h.id === id && TIERS.has(h.tier)));
 	assert.deepEqual(missing, [], `hooks with no tier entry in holds.json: ${missing.join(', ')}`);
+	const count = (t) => holds.filter((h) => h && h.tier === t).length;
+	assert.deepEqual([count('security'), count('high'), count('process')], [5, 16, 2], 'the holds are 5 security, 16 high, 2 process');
 	// Max's list: each hook has exactly the tier he approved, and ci-fix is high.
 	for (const [id, tier] of Object.entries(EXPECTED)) {
 		const tiers = holds.filter((h) => h && h.id === id).map((h) => h.tier);
@@ -193,7 +196,7 @@ test('repeat: the same id gives the same tier', () => {
 	const first = ids.map((id) => real.tier(id));
 	const second = ids.map((id) => real.tier(id));
 	assert.deepEqual(second, first, 'a second read gives the same tiers');
-	assert.deepEqual(first, ['security', 'small', 'high', 'high']);
+	assert.deepEqual(first, ['security', 'process', 'high', 'high']);
 	const m = load(hookDir(holdsOf([['sec-hook', 'security']])));
 	needOnError(m);
 	const dir = repo();
