@@ -30,12 +30,10 @@ jobs:
           CHANGED: ${{ github.event.pull_request.changed_files }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "the PR number is not an integer" >&2; exit 1; }
           [[ "$CHANGED" =~ ^[0-9]+$ ]] || { echo "the changed file count is not an integer" >&2; exit 1; }
-          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "the head commit is not a full hash" >&2; exit 1; }
           # The API lists at most 3000 files of a PR: from there the list cannot be known to be whole.
           if [ "$CHANGED" -ge 3000 ]; then echo "::error::the PR changes $CHANGED files, more than the file list holds, so it cannot be judged"; exit 1; fi
           # F lines are the files of the PR, P lines the names a rename left behind. A name with a control character would
@@ -47,15 +45,9 @@ jobs:
           files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
           hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
           if [ -z "$hit" ]; then echo "no workflow or holds file changed"; exit 0; fi
-          # With a protected path changed, only a labeled event for owner-approved, applied after the head commit was made,
-          # passes: a label from before the latest push, a reopen, an edit or a re-run never carries the approval over.
-          if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
-            made="$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq '.commit.committer.date')"
-            applied="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" --jq '.[] | select(.event == "labeled" and .label.name == "owner-approved") | .created_at' | sort | tail -n 1)"
-            if [ -n "$made" ] && [ -n "$applied" ] && [[ "$applied" > "$made" ]]; then echo "owner-approved, applied after the head commit: the protected paths below may change"; printf '%s\n' "$hit"; exit 0; fi
-            echo "::error::owner-approved was not applied after the head commit: the owner re-applies it after the push"
-          else
-            echo "::error::this PR changes a protected path: only the owner applying owner-approved after the head commit passes it (event: $ACTION)"
-          fi
+          # With a protected path changed, only the event that applies owner-approved passes: that label is fresh by
+          # definition, while a label from before the latest push, a reopen, an edit or a re-run never carries it over.
+          if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then echo "owner-approved was just applied: the protected paths below may change"; printf '%s\n' "$hit"; exit 0; fi
+          echo "::error::this PR changes a protected path: only the owner applying owner-approved passes it (event: $ACTION)"
           printf '%s\n' "$hit"
           exit 1

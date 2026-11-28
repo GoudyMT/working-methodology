@@ -294,6 +294,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      # No PR-copy twin on purpose: CI never runs the PR's own copy of test-integrity (pinned in tests/test-integrity.test.mjs).
       - name: Test integrity, the base commit's copy
         shell: bash
         env:
