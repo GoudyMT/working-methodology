@@ -110,7 +110,7 @@ const globNames = (t) => t.split(/[\s;&|<>()`{}]+/).map((x) => x.replace(/^[^\w.
 // goes into a pipe is never left out: its text may be what a later command runs. A claude command with an
 // unquoted variable word ($FLAGS, $args, %FLAGS%) is held at once: the variable may hold a flag that loads plugins.
 const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'gh', 'echo', 'printf']);
-const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(?!(list|get)(?![\w-]))\S|--[\w-]*(permission|dangerously)[\w-]*\b/i;
+const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(add|add-json|add-from-claude-desktop|remove|rm|serve|install|uninstall|update|enable|disable|marketplace|reset-project-choices|import)(?![\w-])|--[\w-]*(permission|dangerously)[\w-]*\b/i;
 const baseName = (w) => String(w).replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
 // The inner text of each balanced $(...) and each backquote pair in s (nested ones are found when the inner text is cut).
 function substitutions(s) {
@@ -249,13 +249,15 @@ const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\
 const CLAUDE_BARE = /(^|[^\w./\\-])claude(?![\w.-])|claude-code|@anthropic-ai/i;
 // git runs a program through -c (a pager, an alias), an alias or an environment setting; node runs text through -e and
 // its kin, a variable word or a script that is not one literal path.
-const GIT_RUNS = /^(-c|--config-env)|^-c./;
+// A -c setting that is one plain key=value word (user.name=x) runs nothing; any other value may be a command line.
+const PLAIN_SETTING = /^[\w.-]+=[\w.@+/:-]*$/;
+const gitRuns = (rest) => rest.some((x, k) => /^--config-env/.test(x.v) || (x.v === '-c' ? !PLAIN_SETTING.test((rest[k + 1] || {}).v || '') : /^-c./.test(x.v) && !PLAIN_SETTING.test(x.v.slice(2))));
 const NODE_RUNS = /^(-e|-p|--eval|--print|-r|--require|--import)\b|^(-[a-z]*[ep])$|[$%]/i;
 function skippable(name, cmd, rest, raw) {
 	if (!cmd || !/^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, ''))) return false;
 	const bare = raw.replace(/["'`\\^]/g, '');
 	if (CLAUDE_BARE.test(bare) || LOADING_FLAG.test(bare)) return false;
-	if (name === 'git') return !rest.some((x) => GIT_RUNS.test(x.v)) && !/alias|GIT_|PAGER/i.test(bare);
+	if (name === 'git') return !gitRuns(rest) && !/alias|GIT_|PAGER/i.test(bare);
 	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
 	return OTHER_PROGRAMS.has(name);
 }
@@ -289,7 +291,12 @@ function claudeScope(text, depth = 0) {
 		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
 		if ((name === 'xargs' || name === 'parallel') && runsClaude(rest)) return true;
-		if (!piped && skippable(name, cmd, rest, raw)) { scope.light.push(toks.filter((x) => !x.q).map((x) => x.v).join(' ')); continue; }
+		// Only node and git can run another program by a name the command does not show (a wrapper script, an alias), so only
+		// theirs are read for the verbs and flags; ls, grep and the like name a folder or a word, not a program.
+		if (!piped && skippable(name, cmd, rest, raw)) {
+			if (name === 'node' || name === 'git') scope.light.push(toks.filter((x) => !x.q).map((x) => x.v).join(' '));
+			continue;
+		}
 		scope.full.push(raw);
 	}
 	return scope;
