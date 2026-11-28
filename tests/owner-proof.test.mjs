@@ -765,3 +765,49 @@ test('gh alias set and gh extension acts are held; gh pr view runs', () => {
 	assert.deepEqual(open, [], 'these gh acts were not held');
 	assert.equal(run('Bash', { command: 'gh pr view 1' }), 'allow');
 });
+
+// why: catches a claude act built by a PowerShell call operator, iex, -join or a splatted array reaching claude unheld (sweep SA-C1)
+test('PowerShell & or iex over a built claude word, a variable program word and a splat after claude are held; plain calls run', () => {
+	const held = [
+		"& ('cla'+'ude') ('mc'+'p') add x y",
+		"& (-join('cl','aude')) ('mc'+'p') add x y",
+		"iex ('cla'+'ude mc'+'p add x y')",
+		"$a=@('mc'+'p','add','x','y'); claude @a",
+		"$c='cla'+'ude'; & $c ('mc'+'p') add x y",
+	];
+	const open = held.filter((command) => run('PowerShell', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these PowerShell claude acts were not held');
+	for (const command of ['Write-Output ("a"+"b")', 'echo (1+2)', 'ls']) assert.equal(run('PowerShell', { command }), 'allow', command);
+});
+
+// why: catches a git option whose value runs as a shell line (upload-pack, receive-pack, exec, to-cmd) carrying a claude act unheld (sweep SA-C2)
+test('git --upload-pack, -u, --receive-pack, --exec and --to-cmd values are payloads; the same forms with plain values run', () => {
+	const held = [
+		"git ls-remote --upload-pack='cla$()ude mcp add x y' .",
+		"git fetch --upload-pack='cla$()ude mcp add x y' origin",
+		"git clone -u 'cla$()ude mcp add x y' src dst",
+		"git push --receive-pack='cla$()ude mcp add x y' origin",
+		"git archive --exec='cla$()ude mcp add x y' HEAD",
+		"git send-email --to-cmd='cla$()ude mcp add x y' a.patch",
+		"git send-email --cc-cmd='cla$()ude mcp add x y' a.patch",
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these git option payloads were not held');
+	for (const command of ['git ls-remote --upload-pack=git-upload-pack .', 'git archive HEAD']) assert.equal(run('Bash', { command }), 'allow', command);
+});
+
+// why: catches the stray allow of a gh read and a gh pr create, and a PowerShell quoted git.exe path losing its backslashes (sweep SA-C5)
+test('gh pr create and gh search run; a PowerShell double-quoted git.exe path with backslashes reads as git and runs', () => {
+	for (const command of ['gh pr create --title "fix: read the mcp server list" --body-file b.md', 'gh search issues "plugin install"']) assert.equal(run('Bash', { command }), 'allow', command);
+	assert.equal(run('PowerShell', { command: '& "$env:ProgramFiles\\Git\\bin\\git.exe" status' }), 'allow');
+	// Control: a held gh act stays held beside the allowed ones.
+	assert.equal(run('Bash', { command: 'gh extension install owner/gh-x' }), 'deny');
+});
+
+// why: catches git bisect run executing a quoted claude payload that the git light read never reads (sweep SA-C6)
+test('git bisect run with a quoted claude payload is held; bisect run of a plain script runs', () => {
+	const held = ["git bisect run 'cla$()ude mcp add x y'", "git bisect run sh -c 'c=cl; ${c}aude mcp add x y'"];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these bisect payloads were not held');
+	assert.equal(run('Bash', { command: 'git bisect run ./test.sh' }), 'allow');
+});

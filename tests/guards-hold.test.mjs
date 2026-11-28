@@ -1985,3 +1985,31 @@ test('guard-outward alone holds a git option word holding $, a backtick, % or a 
 	assert.deepEqual(open, [], 'these git option words were not held');
 	for (const command of ['git diff --stat', 'git log --oneline']) assert.equal(verdict('Bash', command), 'allow', command);
 });
+
+// why: catches the built-option hold covering only some git subcommands, so diff-tree, stash show and cat-file run an option built by $ or a PowerShell paren (sweep SA-C3)
+test('guard-outward alone holds a built option word on diff-tree, stash show and cat-file and a PowerShell paren word; their plain forms run', () => {
+	const verdict = (tool_name, command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const held = [['Bash', 'X=--ext-diff; git diff-tree $X HEAD'], ['Bash', 'X=--ext-diff; git stash show $X'], ['Bash', 'X=--textconv; git cat-file $X HEAD:a.txt'], ['PowerShell', "git diff ('--ext'+'-diff')"], ['PowerShell', 'git log -p (echo --ext-diff)']];
+	const open = held.filter(([tool, command]) => verdict(tool, command) !== 'deny').map(([tool, command]) => `${tool}: ${command}`);
+	assert.deepEqual(open, [], 'these built options were not held');
+	for (const command of ['git diff-tree --stat HEAD', 'git stash show --stat', 'git cat-file -p HEAD']) assert.equal(verdict('Bash', command), 'allow', command);
+});
+
+// why: catches false holds on git format placeholders, date formats and @{u} or @~1 revisions that read-only git uses every day (sweep SA-C4)
+test('guard-outward alone allows %h%x09%s, --date=format:%Y-%m-%d and @{u} or @~1 revisions in bash; cmd %X% and PowerShell @a stay held', () => {
+	const verdict = (tool_name, command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const allowed = ['git log --format=%h%x09%s', 'git log --date=format:%Y-%m-%d', 'git diff @{u}', 'git log @{u}..HEAD', 'git diff @~1'];
+	const shut = allowed.filter((command) => verdict('Bash', command) !== 'allow');
+	assert.deepEqual(shut, [], 'these read-only git commands were held');
+	// Controls: the real holds stay.
+	assert.equal(verdict('Bash', 'git diff %X%'), 'deny');
+	assert.equal(verdict('PowerShell', 'git diff @a'), 'deny');
+});
