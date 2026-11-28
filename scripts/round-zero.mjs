@@ -295,12 +295,34 @@ function powershellFindings(commands) {
 }
 
 const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh']);
-// The shell a command starts with, or '' : its first word with the folder, the case and a .exe dropped.
+const baseName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+// The shell a command starts with, or '' : the first word that is not a NAME=value, nor an env word with its options
+// (-i, -u NAME, -C DIR, -S STRING, --, NAME=value), with the folder, the case and a .exe dropped.
 function shellWrapper(command) {
-	const m = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command);
-	const word = m ? (m[1] ?? m[2] ?? m[3]) : '';
-	const name = word.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
-	return SHELL_WRAPPERS.has(name) ? name : '';
+	const words = [...String(command).matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+	let i = 0;
+	while (i < words.length) {
+		const w = words[i];
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
+		if (baseName(w) === 'env') {
+			i++;
+			while (i < words.length) {
+				const o = words[i];
+				if (o === '--') { i++; break; }
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(o)) { i++; continue; }
+				if (/^(-S|--split-string)$/.test(o)) return shellWrapper(words.slice(i + 1).join(' '));
+				const joined = /^(?:-S|--split-string=)(.+)$/.exec(o);
+				if (joined) return shellWrapper(joined[1]);
+				if (/^(-u|-C|--unset|--chdir)$/.test(o)) { i += 2; continue; }
+				if (o.startsWith('-')) { i++; continue; }
+				break;
+			}
+			continue;
+		}
+		const name = baseName(w);
+		return SHELL_WRAPPERS.has(name) ? name : '';
+	}
+	return '';
 }
 
 // The command strings of a parsed settings file: every "command" string at any depth, in file order.
