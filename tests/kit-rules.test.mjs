@@ -813,9 +813,10 @@ test('the edit fence refuses a tester or writer edit when the unit has no file l
     const out = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, agent_type, tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
     assert.equal(out.status, 2, `${agent_type} edit with no list: ${out.stderr}`);
   }
-  // A builder with no file list keeps its worktree edits, as it does today.
+  // E-1: a builder with no file list is refused too, so a unit started before its list was written edits nothing.
   const builder = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, agent_type: 'builder', tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
-  assert.equal(builder.status, 0, builder.stderr);
+  assert.equal(builder.status, 2, builder.stderr);
+  assert.match(builder.stderr, /builder has no file list/);
 });
 
 // why: guards rule:agent-team-adapter
@@ -882,7 +883,7 @@ test('the git pre-push hook stops every pusher without approval, a plain termina
 // why: guards rule:sweep-auto-approval
 test('the builder and checker role files wire their guards to the installed hook scripts', () => {
   // pin: 1 (Claude Code reads the role file's hook block)
-  assert.match(read(path.resolve('user/agents/builder.md')), /matcher: "Edit\|Write\|NotebookEdit"\n      hooks:\n        - type: command\n          command: node "\{\{CLAUDE_HOME\}\}\/kit-hooks\/edit-fence\.cjs"/);
+  assert.match(read(path.resolve('user/agents/builder.md')), /matcher: "Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|PowerShell"\n      hooks:\n        - type: command\n          command: node "\{\{CLAUDE_HOME\}\}\/kit-hooks\/edit-fence\.cjs"/);
   const checker = read(path.resolve('user/agents/checker.md'));
   assert.match(checker, /matcher: "Bash\|PowerShell"[\s\S]*clean-tree\.cjs[\s\S]*Stop:[\s\S]*clean-tree\.cjs/);
   assert.equal(render('node "{{CLAUDE_HOME}}/kit-hooks/x.cjs"', { claudeHome: 'D:/home-of-pat/.claude' }), 'node "D:/home-of-pat/.claude/kit-hooks/x.cjs"');
@@ -1630,9 +1631,10 @@ test('the edit fence refuses a tester or writer edit when the session folder is 
     const out = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, agent_type, tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
     assert.equal(out.status, 2, `${agent_type} edit outside git: ${out.stderr}`);
   }
-  // A builder outside any git repo keeps the pass-through it has today.
+  // E-1: a builder outside any git repo has no list to be held to, so it is refused too.
   const builder = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, agent_type: 'builder', tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
-  assert.equal(builder.status, 0, builder.stderr);
+  assert.equal(builder.status, 2, builder.stderr);
+  assert.match(builder.stderr, /no git worktree to check its file list/);
 });
 
 // why: guards rule:agent-role-table (a finding example copied with its blanks still is refused by the handoff check)
