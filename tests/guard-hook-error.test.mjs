@@ -199,3 +199,57 @@ test('call-cap crashing for an agent answers by its tier high, with one hook-err
 	// Folded control: a call that does not crash is passed.
 	assert.equal(cap.check({ cwd: repo, agent_id: 'a1', agent_type: 'builder', tool_name: 'Read', tool_input: {} }), null);
 });
+
+// why: catches a crash in the real grounding or ci-fix hook on the real tier list letting the call through unlogged (sweep S10F1)
+test('a crash in the real grounding (process tier) and ci-fix (high) hooks denies with one row each, on the real holds.json', () => {
+	// The real hook text with one throw put at the top of its check(): the id, the tier and the guard path stay the real ones.
+	const crashed = (file, anchor) => {
+		const text = fs.readFileSync(path.join(USER_SRC, file), 'utf8');
+		assert.ok(text.includes(anchor), `${file} still has ${anchor}`);
+		return text.replace(anchor, `${anchor} throw new Error('real hook boom');`);
+	};
+	const holds = JSON.parse(fs.readFileSync(path.join(USER_SRC, 'holds.json'), 'utf8')).holds;
+	assert.equal(holds.find((h) => h.id === 'grounding').tier, 'process');
+	assert.equal(holds.find((h) => h.id === 'ci-fix').tier, 'high');
+	const g = setup({ hooks: { 'grounding.cjs': crashed('grounding.cjs', 'function check(input) {') } });
+	const asked = ask(g);
+	assert.equal(asked.permissionDecision, 'deny', `a process-tier crash denies like high: ${JSON.stringify(asked)}`);
+	assert.match(asked.permissionDecisionReason || '', /hook error: lead review: grounding/);
+	const gRows = g.rows().filter((r) => r.kind === 'hook-error');
+	assert.equal(gRows.length, 1, JSON.stringify(g.rows()));
+	assert.equal(gRows[0].id, 'grounding');
+	assert.equal(gRows[0].tier, 'process');
+	const c = setup({ hooks: { 'ci-fix.cjs': crashed('ci-fix.cjs', 'function check(input) {') } });
+	const ran = c.call('Bash', { command: 'echo hi' });
+	assert.equal(ran.permissionDecision, 'deny', JSON.stringify(ran));
+	assert.match(ran.permissionDecisionReason || '', /hook error: lead review: ci-fix/);
+	const cRows = c.rows().filter((r) => r.kind === 'hook-error');
+	assert.equal(cRows.length, 1, JSON.stringify(c.rows()));
+	assert.equal(cRows[0].id, 'ci-fix');
+	assert.equal(cRows[0].tier, 'high');
+	// Folded control: the real, unbroken hook answers nothing and logs nothing.
+	const fine = setup({ hooks: { 'grounding.cjs': fs.readFileSync(path.join(USER_SRC, 'grounding.cjs'), 'utf8') } });
+	assert.doesNotMatch(ask(fine).permissionDecisionReason || '', /hook error/);
+	assert.deepEqual(fine.rows(), []);
+});
+
+// why: catches the guard answering a Stop retry (stop_hook_active) with output or a nonzero exit when a user hook is broken (sweep S13F3)
+test('a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present', () => {
+	const dir = kitTemp.makeTemp('guard-hook-error-stop-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const cfg = kitTemp.makeTemp('guard-hook-error-stop-cfg-');
+	const kit = path.join(cfg, 'kit-hooks');
+	fs.mkdirSync(kit);
+	for (const f of HELPERS) fs.copyFileSync(path.join(USER_SRC, f), path.join(kit, f));
+	fs.writeFileSync(path.join(kit, 'canary.cjs'), THROWS);
+	fs.writeFileSync(path.join(kit, 'grounding.cjs'), THROWS);
+	const files = {};
+	for (const f of fs.readdirSync(kit)) files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(kit, f))).digest('hex');
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));
+	const repo = kitTemp.makeTemp('guard-hook-error-stop-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
+	const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: true, cwd: repo }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(r.stdout, '', 'a stop retry is never denied or noted by the guard');
+	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-guard-open.log')), false, 'no hook ran, so no row');
+});

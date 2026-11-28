@@ -272,6 +272,62 @@ test('a plugin stop with hook-error.cjs missing is denied with its own row', () 
 	assert.equal(rows.length, 1, JSON.stringify(rowsOf(repo)));
 });
 
+// why: catches a crashed process-tier grounding role hook or high record-counts hook passing the call on the real holds.json (sweep S9F4)
+test('a crashed role hook named grounding (process tier) and a throwing record-counts (high) deny with a row on the real holds.json', () => {
+	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
+	assert.equal(holds.find((h) => h.id === 'grounding').tier, 'process');
+	assert.equal(holds.find((h) => h.id === 'record-counts').tier, 'high');
+	const p = pluginRoot({ file: 'grounding.cjs', stub: 'process.exit(1);\n' });
+	const out = roleCall(p);
+	assert.equal(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision, 'deny', `a process-tier crash denies like high: ${JSON.stringify(out)}`);
+	assert.match(denyReason(out), /hook error: lead review: grounding/);
+	const rows = errorRows(p.repo);
+	assert.equal(rows.length, 1, JSON.stringify(rowsOf(p.repo)));
+	assert.equal(rows[0].id, 'grounding');
+	assert.equal(rows[0].tier, 'process');
+	const s = setup({ hooks: { 'record-counts.cjs': COUNTS_THROW } });
+	const report = `${PHRASE}\nROLE: reviewer\nNo findings\nNot checked: nothing`;
+	const r = canary(s, { hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: report }, agent_type: 'reviewer' });
+	assert.equal(r.out && r.out.permissionDecision, 'deny', `record-counts is high on the real list, so its crash blocks: ${r.stdout}`);
+	assert.match(reasonOf(r), /hook error: lead review: record-counts/);
+	const cRows = errorRows(s.repo);
+	assert.equal(cRows.length, 1, JSON.stringify(rowsOf(s.repo)));
+	assert.equal(cRows[0].id, 'record-counts');
+	assert.equal(cRows[0].tier, 'high');
+	// Folded control: a role hook that exits 0 answers nothing and logs nothing.
+	const fine = pluginRoot({ file: 'grounding.cjs', stub: 'process.exit(0);\n' });
+	assert.equal(roleCall(fine), null);
+	assert.deepEqual(errorRows(fine.repo), []);
+});
+
+// why: catches a canary Stop retry (stop_hook_active) that crashes printing output or exiting nonzero, which traps the agent (sweep S13F3)
+test('a canary Stop crash with stop_hook_active true exits 0 with empty stdout', () => {
+	const s = setup();
+	fs.writeFileSync(path.join(s.repo, '.git', 'kit-canary-blocked'), 'in the way');
+	const r = canary(s, { hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: 'a1', stop_hook_active: true, last_assistant_message: 'a report with no phrase' });
+	assert.equal(r.status, 0, `the retry goes through: exit ${r.status}, stderr ${r.stderr}`);
+	assert.equal(r.stdout, '', 'the retry prints nothing');
+	assert.equal(errorRows(s.repo).length, 1, JSON.stringify(rowsOf(s.repo)));
+	// Folded control: the same crash without stop_hook_active blocks the stop.
+	const first = canary(s, { hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: 'a1', last_assistant_message: 'a report with no phrase' });
+	assert.equal(first.status, 2, first.stderr);
+});
+
+// why: catches a role hook crash on a stop retry (stop_hook_active) that writes no log row because onError returns first (sweep S5F1)
+test('a role hook crash on a Stop with stop_hook_active true lets the stop end and still writes its row', () => {
+	const s = pluginRoot({ file: 'edit-fence.cjs', stub: 'process.exit(1);\n', event: 'Stop' });
+	const lib = createRequire(import.meta.url)(LAUNCH);
+	const retry = lib.roleHooks({ agent_type: 'kit:builder', cwd: s.repo, stop_hook_active: true }, 'Stop', s.kit);
+	assert.equal(retry, null, `the retry is let through: ${JSON.stringify(retry)}`);
+	const rows = errorRows(s.repo);
+	assert.equal(rows.length, 1, `the crash is logged even on a retry: ${JSON.stringify(rowsOf(s.repo))}`);
+	assert.equal(rows[0].id, 'edit-fence');
+	assert.equal(rows[0].tier, 'high');
+	// Folded control: the first stop of the same crash is held.
+	const first = lib.roleHooks({ agent_type: 'kit:builder', cwd: s.repo }, 'Stop', s.kit);
+	assert.match(String(first && first.stop), /hook error: lead review: edit-fence/);
+});
+
 // why: catches a Stop crash that repeats exiting 2 on every stop so the agent can never stop (S1F5)
 test('a Stop crash with stop_hook_active true lets the stop through and logs the row', async () => {
 	const { default: os } = await import('node:os');

@@ -219,3 +219,65 @@ test('a crash at module load in edit-fence, clean-tree and canary blocks like an
 	const fine = setup();
 	assert.equal(runHook(fine, 'edit-fence.cjs', editCall(fine)).status, 0);
 });
+
+// why: catches a crash in the real kit-gate (high) or the real grounding (process) answering nothing on the real holds.json (sweep S8F3)
+test('a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json', async () => {
+	const { createRequire } = await import('node:module');
+	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
+	assert.equal(holds.find((h) => h.id === 'kit-gate').tier, 'high');
+	assert.equal(holds.find((h) => h.id === 'grounding').tier, 'process');
+	// kit-gate runs as its own process: a git that throws is a crash, and the real tier list makes it a block.
+	const s = setup({ spawnStub: true });
+	const r = runHook(s, 'kit-gate.cjs', gateCall(s));
+	assert.equal(r.status, 2, `kit-gate is high on the real list, so a crash blocks: exit ${r.status}, stderr ${r.stderr}`);
+	assert.match(r.stderr, /hook error: lead review: kit-gate/);
+	const rows = errorRows(s.repo);
+	assert.equal(rows.length, 1, JSON.stringify(rowsOf(s.repo)));
+	assert.equal(rows[0].id, 'kit-gate');
+	assert.equal(rows[0].tier, 'high');
+	// grounding is a module the guard loads, not a process: its crash answer is the kit copy's own hook-error.cjs, on the real list.
+	const g = setup();
+	const answer = createRequire(import.meta.url)(path.join(g.kit, 'kit-hooks', 'hook-error.cjs')).onError('grounding', new Error('grounding boom\nsecond line'), g.repo);
+	assert.equal(answer && answer.hookSpecificOutput.permissionDecision, 'deny', `a process-tier crash denies like high: ${JSON.stringify(answer)}`);
+	assert.match(answer.hookSpecificOutput.permissionDecisionReason, /hook error: lead review: grounding/);
+	const gRows = errorRows(g.repo);
+	assert.equal(gRows.length, 1, JSON.stringify(rowsOf(g.repo)));
+	assert.equal(gRows[0].id, 'grounding');
+	assert.equal(gRows[0].tier, 'process');
+	// Folded control: a working git logs no hook error for the same prompt.
+	const fine = setup();
+	assert.equal(runHook(fine, 'kit-gate.cjs', gateCall(fine)).status, 0);
+	assert.deepEqual(errorRows(fine.repo), []);
+});
+
+// why: catches a crashed clean-tree stop retry (stop_hook_active) printing output or exiting nonzero, which traps the agent (sweep S13F3)
+test('a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row', () => {
+	const s = setup();
+	const call = { hook_event_name: 'SubagentStop', session_id: `own-hook-error-${process.pid}-retry${counter++}`, agent_id: 'a1', cwd: s.repo };
+	const snap = path.join(os.tmpdir(), `kit-clean-tree-${`${call.session_id}-${call.agent_id}`.replace(/[^\w-]/g, '')}.json`);
+	fs.writeFileSync(snap, '{ corrupt snapshot');
+	try {
+		const first = runHook(s, 'clean-tree.cjs', call);
+		assert.equal(first.status, 2, `the first crashing stop blocks: ${first.stderr}`);
+		const again = runHook(s, 'clean-tree.cjs', { ...call, stop_hook_active: true });
+		assert.equal(again.status, 0, `the retry goes through: exit ${again.status}, stderr ${again.stderr}`);
+		assert.equal(again.stdout, '', 'the retry prints nothing');
+		assert.equal(errorRows(s.repo).length, 2, JSON.stringify(rowsOf(s.repo)));
+	} finally {
+		fs.rmSync(snap, { force: true });
+	}
+});
+
+// why: catches a listed-role shell call outside any git top level told "has no file list" instead of the no-worktree message (sweep S11F6)
+test('edit-fence: a builder shell call outside any git top level gets the no-worktree message', () => {
+	const s = setup();
+	const bare = kitTemp.makeTemp('own-hook-error-nogit-');
+	assert.notEqual(spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: bare, encoding: 'utf8' }).status, 0, 'the folder is in no repo');
+	const r = runHook(s, 'edit-fence.cjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', agent_type: 'builder', cwd: bare, tool_input: { command: 'ls' } }, undefined, bare);
+	assert.equal(r.status, 2, r.stderr);
+	assert.match(r.stderr, /no git worktree/);
+	assert.doesNotMatch(r.stderr, /has no file list/);
+	// Folded control: the same shell call from a repo with a list passes.
+	const ok = runHook(s, 'edit-fence.cjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', agent_type: 'builder', cwd: s.repo, tool_input: { command: 'ls' } });
+	assert.equal(ok.status, 0, ok.stderr);
+});
