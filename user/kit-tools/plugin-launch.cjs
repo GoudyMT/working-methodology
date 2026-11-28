@@ -216,7 +216,12 @@ function liftOwnerHold(answer, input, root = ROOT) {
 			try {
 				const hook = path.join(root, 'kit-hooks', 'agent-model.cjs');
 				if (fs.existsSync(hook)) { const mod = require(hook); if (typeof mod.lifted === 'function') mod.lifted(input); }
-			} catch { /* the hold stays lifted without its record */ }
+			} catch (e) {
+				try {
+					const common = commonDirFs(input.cwd || process.cwd());
+					if (common) fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause: `agent-model.cjs lifted() failed: ${e && e.message}`, at: new Date().toISOString() })}\n`);
+				} catch { /* the log is best effort */ }
+			}
 		}
 		return out;
 	} catch { return answer; }
