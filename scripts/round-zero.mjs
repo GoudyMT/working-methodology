@@ -262,6 +262,7 @@ function jsGate(root) {
 function shellTokens(command) {
 	const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
 	const found = [...new Set(bare.match(/\|\||&&|\||;|&/g) || [])];
+	if (/[\r\n]/.test(bare)) found.push('a newline');
 	if (/\$\(|`/.test(command.replace(/'[^']*'/g, "''"))) found.push('$( or a backtick');
 	return found;
 }
@@ -271,7 +272,7 @@ const PS_SCRIPT = [
 	'for ($i = 0; $i -lt $cmds.Count; $i++) {',
 	'  $t = $null; $e = $null',
 	'  [void][System.Management.Automation.Language.Parser]::ParseInput([string]$cmds[$i], [ref]$t, [ref]$e)',
-	'  $bad = @($t | Where-Object { @("Pipe","AndAnd","OrOr","Semi","Ampersand","DollarParen") -contains [string]$_.Kind } | ForEach-Object { [string]$_.Kind })',
+	'  $bad = @($t | Where-Object { @("Pipe","AndAnd","OrOr","Semi","Ampersand","DollarParen","NewLine") -contains [string]$_.Kind } | ForEach-Object { [string]$_.Kind })',
 	'  if ($e.Count -gt 0) { Write-Output ([string]$i + ":parse error: " + $e[0].Message) }',
 	'  elseif ($bad.Count -gt 0) { Write-Output ([string]$i + ":" + ($bad -join ",")) }',
 	'}',
