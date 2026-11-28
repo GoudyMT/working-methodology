@@ -158,7 +158,7 @@ function gitOutward(words, start, written, read = {}) {
 	};
 	if (words.slice(at + 1).some(built) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
-	const after =words.slice(at + 1).filter((w) => !w.startsWith('-'));
+	const after = words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
 	// The local origin/HEAD names the default branch the pre-push hook holds when the remote names none (K29).
 	if ((sub === 'symbolic-ref' || sub === 'update-ref') && after.some((w) => /^refs\/remotes\/[^/]+\/head$/i.test(w))) return 'git with its remote changed';
