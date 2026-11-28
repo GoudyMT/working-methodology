@@ -102,12 +102,15 @@ const LOADED = ['agents', 'skills', 'commands', 'plugins'];
 const NAMES = ['claude', 'mcp', 'plugin', 'plugins'];
 const globMay = (w) => { let re; try { re = new RegExp('^' + w.split(/[\\/]/).pop().replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\[[^\]]*\]/g, '.').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i'); } catch { return true; } return NAMES.some((n) => re.test(n)); };
 const globNames = (t) => t.split(/[\s;&|<>()`{}]+/).map((x) => x.replace(/^[^\w./\\*?[]+|[^\w./\\*?\]]+$/g, '').split(/[\\/]/).pop()).some((x) => /[?*[]/.test(x) && /[a-z]/i.test(x) && globMay(x));
-// L4: the claude, MCP and glob words are read only where a claude command can run. The command is cut into its commands
+// The claude, MCP and glob words are read only where a claude command can run. The command is cut into its commands
 // (quotes kept whole, each $(...) and backquote read as a command of its own, the payload of a wrapper that runs text read
-// as one more), and a command is left out of the word checks when its program is a plain one that is not claude (ls c*,
-// git commit -m "... plugin loader", node tool.mjs --devtools) and no claude word stands in it. A claude command with an
+// as one more), and a command is left out of the full word checks when its program is a plain one that is not claude (ls c*,
+// git commit -m "... plugin loader", node tool.mjs --devtools) and no claude word stands in it. A left-out command still
+// has its unquoted words read for an mcp or plugin verb and for a permission or dangerously flag. A command whose output
+// goes into a pipe is never left out: its text may be what a later command runs. A claude command with an
 // unquoted variable word ($FLAGS, $args, %FLAGS%) is held at once: the variable may hold a flag that loads plugins.
-const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'git', 'gh', 'node', 'echo', 'printf']);
+const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'gh', 'echo', 'printf']);
+const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(?!(list|get)(?![\w-]))\S|--[\w-]*(permission|dangerously)[\w-]*\b/i;
 const baseName = (w) => String(w).replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
 // The inner text of each balanced $(...) and each backquote pair in s (nested ones are found when the inner text is cut).
 function substitutions(s) {
@@ -132,8 +135,19 @@ function commandsOf(s) {
 	let q = null;
 	let sub = 0;
 	let from = 0;
+	let line = 0;
 	const word = () => { if (cur) toks.push(cur); cur = null; };
-	const cut = (to) => { word(); if (toks.length) cmds.push({ raw: s.slice(from, to), toks }); toks = []; from = to + 1; };
+	// A cut at | (not ||) means the command's output goes into a pipe. A pipe after a group (empty command or }) may take the
+	// output of any command of that line, so each is marked.
+	const cut = (to) => {
+		word();
+		const piped = s[to] === '|' && s[to - 1] !== '|' && s[to + 1] !== '|';
+		if (toks.length) cmds.push({ raw: s.slice(from, to), toks, piped });
+		if (piped && (!toks.length || toks[0].v === '}')) for (const c of cmds.slice(line)) c.piped = true;
+		if (s[to] === '\n') line = cmds.length;
+		toks = [];
+		from = to + 1;
+	};
 	for (let i = 0; i < s.length; i++) {
 		const ch = s[i];
 		if (q) {
@@ -228,34 +242,50 @@ function unwrapped(toks) {
 }
 // The flags that load plugins, settings or agents name no claude word, so a plain program's command holds them still.
 const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\b/i;
-const CLAUDE_BARE =/(^|[^\w./\\-])claude(?![\w.-])/i;
-// The text of every command that may run claude, or true when one already holds a variable word a claude call may carry flags in.
+// Read with quotes, backslashes, backticks and carets taken out, so cl''aude is claude; the package folders of the claude
+// program (claude-code, @anthropic-ai) name it as a script path too.
+const CLAUDE_BARE = /(^|[^\w./\\-])claude(?![\w.-])|claude-code|@anthropic-ai/i;
+// git runs a program through -c (a pager, an alias), an alias or an environment setting; node runs text through -e and
+// its kin, a variable word or a script that is not one literal path.
+const GIT_RUNS = /^(-c|--config-env)|^-c./;
+const NODE_RUNS = /^(-e|-p|--eval|--print|-r|--require|--import)\b|^(-[a-z]*[ep])$|[$%]/i;
+function skippable(name, cmd, rest, raw) {
+	if (!cmd || !/^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, ''))) return false;
+	const bare = raw.replace(/["'`\\^]/g, '');
+	if (CLAUDE_BARE.test(bare) || LOADING_FLAG.test(bare)) return false;
+	if (name === 'git') return !rest.some((x) => GIT_RUNS.test(x.v)) && !/alias|GIT_|PAGER/i.test(bare);
+	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
+	return OTHER_PROGRAMS.has(name);
+}
+// The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
+// when a claude command already holds a variable word it may carry flags in.
 function claudeScope(text, depth = 0) {
-	const keep = [];
-	if (depth > 6) return [text];
-	for (const { raw, toks } of commandsOf(text)) {
+	const scope = { full: [], light: [] };
+	if (depth > 6) { scope.full.push(text); return scope; }
+	const take = (r) => { scope.full.push(...r.full); scope.light.push(...r.light); };
+	for (const { raw, toks, piped } of commandsOf(text)) {
 		for (const inner of substitutions(raw)) {
 			const r = claudeScope(inner, depth + 1);
 			if (r === true) return true;
-			keep.push(...r);
+			take(r);
 		}
 		const { cmd, rest, payloads } = unwrapped(toks);
 		for (const p of payloads) {
 			const r = claudeScope(p, depth + 1);
 			if (r === true) return true;
-			keep.push(...r);
+			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
 		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
-		if (cmd && /^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, '')) && OTHER_PROGRAMS.has(name) && !CLAUDE_BARE.test(raw) && !LOADING_FLAG.test(raw)) continue;
-		keep.push(raw);
+		if (!piped && skippable(name, cmd, rest, raw)) { scope.light.push(toks.filter((x) => !x.q).map((x) => x.v).join(' ')); continue; }
+		scope.full.push(raw);
 	}
-	return keep;
+	return scope;
 }
 const mcpCommand = (c) => {
 	const scope = claudeScope(String(c || ''));
 	if (scope === true) return true;
-	return scope.length > 0 && mcpText(scope.join(' ; '));
+	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
 };
 const mcpText = (c) => {
 	let t = String(c || '');
