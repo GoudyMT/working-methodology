@@ -331,14 +331,16 @@ function findOutward(text, depth) {
 	// curl http://x/$(cat .env)). The config files the clients read by themselves (.curlrc, CURL_HOME, .wgetrc) can
 	// add a body to a plain GET, so naming one asks too.
 	const client = /(^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(\.exe)?($|[^\w.-])/i.test(text);
-	// I4: a plain assignment to a variable ($r = irm https://fixed) builds nothing at run time, so its left side is not read
-	// as a variable; $r = irm $u still is.
-	const dynamic = text.replace(/(^|[;&|\n]\s*)\$[A-Za-z_]\w*\s*=(?![=~])/g, '$1');
+	// I4: the left side of $r = irm https://fixed is not a variable read, but only when the right side is one client and one
+	// literal address (no parenthesis, $, backtick or +); any other right side keeps the variable and asks as before.
+	const dynamic = text.replace(/(^|[;&|\n]\s*)\$[A-Za-z_]\w*\s*=[ \t]*((?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?[ \t]+[^\s()$`+;&|]+)(?=[ \t]*(?:[;&|\n]|$))/gi, '$1$2');
 	if (client && (/\$|`|<\(|\bxargs\b|\bread\b/.test(dynamic))) return 'an HTTP request built at run time';
 	// I4: the tokenizer ends a command at a parenthesis, so irm ("https://...") -Method Post leaves its parameters in a
-	// command of their own with no client in it; the words after the closing parenthesis are read as the client's.
-	for (const m of text.matchAll(/(?:^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\s*\((?:[^()]|\([^()]*\))*\)([^;|&\n]*)/gi)) {
-		const hit = httpWrite(m[1].toLowerCase(), m[2].split(/\s+/).filter(Boolean));
+	// command of their own with no client in it. An address in parentheses is held unless it is one quoted literal; the
+	// words after the closing parenthesis are read as the client's.
+	for (const m of text.matchAll(/(?:^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\s*\(((?:[^()]|\([^()]*\))*)\)([^;|&\n]*)/gi)) {
+		if (!/^\s*("[^"$`]*"|'[^']*')\s*$/.test(m[2])) return 'an HTTP request built at run time';
+		const hit = httpWrite(m[1].toLowerCase(), m[3].split(/\s+/).filter(Boolean));
 		if (hit) return hit;
 	}
 	if (/[._]curlrc|CURL_HOME|[._]wgetrc|WGETRC/i.test(text)) return 'an HTTP client\'s config';
