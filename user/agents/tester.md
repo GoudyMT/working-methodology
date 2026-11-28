@@ -13,7 +13,7 @@ hooks:
       hooks:
         - type: command
           command: node "{{CLAUDE_HOME}}/kit-hooks/canary.cjs"
-    - matcher: "Edit|Write|NotebookEdit"
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
       hooks:
         - type: command
           command: node "{{CLAUDE_HOME}}/kit-hooks/edit-fence.cjs"
@@ -44,7 +44,7 @@ compares the tests your red commit adds with that cell, so an extra test is rais
 
 Guard units. When the unit's test budget is guard (test-budget.mjs: Category guard, Risk high, or a GUARD_PATHS file), its Tests cell carries three fixed rows, one test each, and each line starts with its tag: `bypass:` (a variant of the call that the guard must still refuse: another shell, a wrapper, a path spelling), `repeat:` (the guard run twice gives the same verdict), and `fail-closed:` or `fail-open:` (a broken guard blocks or lets the call through, and the line says logged). plan-check refuses a guard unit without them. A `wiring:` line (the guard is registered where it must run) is an extra proof beside the three, never a stand-in for one. Whether a bypass test is a real variant is your judgment and the reviewer's.
 
-If a spec line is unclear, stop and ask the lead; never guess. Your role line names the clarity field: `clear` when every spec line was clear, `asked` when you stopped and the lead answered in a `lead answer:` note, and never `assumed`: `handoff.mjs check` refuses it, and the hand-back gate only logs that refusal (its hold ships log; the hook cannot refuse yet).
+If a spec line is unclear, stop and ask the lead; never guess. Your role line names the clarity field: `clear` when every spec line was clear, `asked` when you stopped and the lead answered in a `lead answer:` note, and never `assumed`: `handoff.mjs check` refuses it, and the hand-back gate enforces that refusal (the handoff-gate hold is enforce, so the hand-back is refused).
 
 ## Report (your final message)
 

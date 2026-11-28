@@ -131,17 +131,26 @@ jobs:
           node "$RUNNER_TEMP/pr-scope.mjs" "$BASE_SHA" | tee -a "$GITHUB_OUTPUT"
 
       # E36 (build 24): each step's model, effort and floor must agree with its role file and script, so a drifted role
-      # file fails the PR. This runs the PR's own copy of the table, so a PR can edit the table it is checked against. It
-      # sits below the step that holds GH_TOKEN, so no PR code runs with that token in its environment.
+      # file fails the PR. O2: on a PR the base commit's copy of the table (unpacked above) reads the PR's tree, so a PR
+      # cannot edit the table it is checked against; a push to main has no base and runs its own copy. It sits below the
+      # step that holds GH_TOKEN, so no PR code runs with that token in its environment.
       - name: Model table check
+        if: ${{ !cancelled() }}
         shell: bash
-        run: node user/kit-tools/model-table.mjs check .
+        run: |
+          M="$RUNNER_TEMP/base/user/kit-tools/model-table.mjs"
+          if [ -f "$M" ]; then
+            node "$M" check .
+          else
+            echo "the base has no model-table.mjs: this run's copy runs"
+            node user/kit-tools/model-table.mjs check .
+          fi
 
       # E36/U9 (build 24): a release may not drop an enforced hold; this reads the holds against the latest release tag.
-      # Report only, as the minimal-code job is: a failing hold prints its line, and this job still passes.
-      - name: Hold check, report only
+      # O2: it blocks, as the owner ratified: a failing hold fails this job.
+      - name: Hold check
         shell: bash
-        run: node user/kit-tools/hold-check.mjs . || echo "hold-check exit $? is report only, so this job still passes"
+        run: node user/kit-tools/hold-check.mjs .
 
       - name: Every test
         if: github.event_name == 'pull_request' && steps.scope.outputs.scope != 'changed'
@@ -777,15 +786,28 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'links OUTSIDE: 0$'
 
-      # The built copies (AGENTS.md, the project rule files) must match their sources.
+      # The built copies (AGENTS.md, the project rule files) must match their sources. E-3: when the PR changes scripts/,
+      # the build is the PR's own (the base's build cannot write what a changed script writes); otherwise the base's.
       - name: Build is fresh
         id: fresh
         if: ${{ !cancelled() }}
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           K="$RUNNER_TEMP/base/scripts/kit.mjs"; grep -qs KIT_CHECK_ROOT "$K" || { echo "the base has no kit.mjs that reads another tree: this PR's copy runs"; K=scripts/kit.mjs; }
+          if [ -n "$BASE_SHA" ] && ! git diff --quiet "$BASE_SHA" HEAD -- scripts; then echo "this PR changes scripts/: the build is the PR's own"; K=scripts/kit.mjs; fi
           KIT_CHECK_ROOT=. node "$K" build
           git diff --exit-code
+
+      # E-3: the scrub also runs the PR's own copy, after every step that judges by the base's copy, so a leak is held by
+      # whichever copy sees it and a PR that weakens the scrub cannot hide behind the base's. A push to main already ran
+      # its own copy above.
+      - name: Scrub, the PR's own copy
+        id: scrubhead
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        shell: bash
+        run: KIT_CHECK_ROOT=. node scripts/kit.mjs scrub
 
       # N11: every workflow is linted, its expressions and its shell steps. The release file is pinned by its sha256, so
       # a replaced download fails here before it runs.
@@ -846,8 +868,10 @@ jobs:
       contents: read
       actions: read
     steps:
+      # F1-1: a gate that finds a failed job fails this job at once, and every step below runs on (!cancelled()), so the time
+      # budget and the reports are still written; the last step ends the job non-zero for any failed job after them.
       - name: Every test job passed
-        if: needs.unit-tests.result != 'success' || needs.windows-tests.result != 'success' || needs.lanes.result != 'success' || (needs.slow-tests.result != 'success' && needs.slow-tests.result != 'skipped') || (needs.map-merge.result != 'success' && needs.map-merge.result != 'skipped') || needs.static.result != 'success' || (needs.test-check.result != 'success' && needs.test-check.result != 'skipped')
+        if: needs.unit-tests.result != 'success' || needs.windows-tests.result != 'success' || needs.lanes.result != 'success' || (needs.slow-tests.result != 'success' && needs.slow-tests.result != 'skipped') || (needs.map-merge.result != 'success' && needs.map-merge.result != 'skipped') || needs.static.result != 'success' || (needs.test-check.result != 'success' && needs.test-check.result != 'skipped') || (needs.test-check-all.result != 'success' && needs.test-check-all.result != 'skipped')
         run: exit 1
 
       # Skipped on a push to main (it judges pull requests); on a PR it must pass.
@@ -861,19 +885,21 @@ jobs:
         run: exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: 22
           package-manager-cache: false
 
       # K128 (build 17): the time budget reads the base commit's ci-budget.mjs, unpacked before any step of the PR's code runs.
       - name: The base commit's scripts
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -945,17 +971,26 @@ jobs:
           node "$( [ -f "$RUNNER_TEMP/base/scripts/ci-budget.mjs" ] && echo "$RUNNER_TEMP/base/" )scripts/ci-budget.mjs" --jobs "$RUNNER_TEMP/jobs.json" --self "${{ github.job }}" --skip minimal-code "${history[@]}"
 
       # K373: one block for every base-copy step that failed in this run, static's (its output) and this job's own.
+      # F1-1: this is also the last step, so the report is written first and then any failed or cancelled job of the run ends
+      # the required check non-zero; a job skipped by its own condition is not a failure.
       - name: Base-copy report
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() }}
         shell: bash
         env:
           STATIC_FAULTS: ${{ needs.static.outputs.base_faults }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           faults=()
           for f in $STATIC_FAULTS; do faults+=("static: $f"); done
           if [ "${{ steps.budget.outcome == 'failure' }}" = "true" ]; then faults+=("kit-tests: budget"); fi
           if [ "${{ steps.attempt.outcome == 'failure' }}" = "true" ]; then faults+=("kit-tests: attempt"); fi
           echo "Base-copy report"
-          if [ "${#faults[@]}" -eq 0 ]; then echo "no base-copy faults"; exit 0; fi
-          for f in "${faults[@]}"; do echo "  $f failed"; done
-          echo "Each fault above is judged by main's copy: plan one lands-first patch to main holding all of them, then rerun this PR."
+          if [ "${#faults[@]}" -eq 0 ]; then
+            echo "no base-copy faults"
+          else
+            for f in "${faults[@]}"; do echo "  $f failed"; done
+            echo "Each fault above is judged by main's copy: plan one lands-first patch to main holding all of them, then rerun this PR."
+          fi
+          for r in $RESULTS; do
+            case "$r" in failure|cancelled) echo "a job of this run ended $r: the required check fails"; exit 1;; esac
+          done

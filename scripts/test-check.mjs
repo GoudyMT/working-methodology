@@ -122,7 +122,41 @@ function run(dir, keys, env, left) {
 	return red;
 }
 
-export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false } = {}) {
+/**
+ * The names of the tests that run in every test file under a folder: each test( at the margin with a literal name, less
+ * a test marked skip or todo and less a line inside a block comment (E-4). A test.skip( or test.todo( is no test( call, and
+ * a line comment never starts with test(, so neither reaches the match.
+ *
+ * Args:
+ *     dir: the tests folder
+ *
+ * Returns:
+ *     [name] in file order
+ */
+export function executingNames(dir) {
+	const out = [];
+	const walk = (d) => {
+		let es = [];
+		try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+		for (const e of es.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+			const p = path.join(d, e.name);
+			if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p); } else if (/\.test\.mjs$/.test(e.name)) {
+				let text = '';
+				try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
+				text = text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+				for (const m of text.matchAll(/^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/gm)) {
+					const opt = /^\s*,\s*\{([^}]*)\}/.exec(m[3]);
+					if (opt && /\b(skip|todo)\s*:\s*(?!false\b)/.test(opt[1])) continue;
+					out.push(m[2]);
+				}
+			}
+		}
+	};
+	walk(dir);
+	return out;
+}
+
+export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false, mustCoverIds = [] } = {}) {
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
 	const left = () => Math.max(0, deadline - Date.now());
@@ -479,6 +513,11 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		const fault = whyFault(t.body);
 		if (fault) note(t.key, 'A6', fault);
 	}
+	// E-4: each id the build record says a test must cover is named by a test that runs. Checked once, by the first slice.
+	if (mustCoverIds.length && !windowsPart && (!slice || slice.i === 0)) {
+		const names = executingNames(path.join(root, 'tests'));
+		for (const id of mustCoverIds) if (!names.some((n) => n.includes(id))) note(id, 'E-4', 'no test that runs has this id in its name (a skipped, todo or commented test does not count)');
+	}
 	const lines = [`Test check: ${newOrChanged.length} new or changed test(s) since ${baseSha.slice(0, 9)}, ${findings.length} finding(s)`];
 	for (const f of findings) lines.push(`    ${f.rule} ${f.key}: ${f.text}`);
 	if (proven.length) lines.push(`Proven on the new code instead of the base: ${proven.length}`, ...proven);
@@ -507,16 +546,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 		let record = null;
 		let items = [];
 		let sweepCommit = null;
+		let mustCoverIds = [];
 		let bad = null;
 		if (rt >= 0) {
-			try { const j = JSON.parse(fs.readFileSync(args[rt + 1] || '', 'utf8')); record = j.sweep.fixes; items = Array.isArray(j.items) ? j.items : []; sweepCommit = typeof j.sweep.commit === 'string' ? j.sweep.commit : null; } catch { /* named below */ }
+			try {
+				const j = JSON.parse(fs.readFileSync(args[rt + 1] || '', 'utf8'));
+				record = j.sweep.fixes; items = Array.isArray(j.items) ? j.items : []; sweepCommit = typeof j.sweep.commit === 'string' ? j.sweep.commit : null;
+				if (j.mustCoverIds !== undefined) mustCoverIds = Array.isArray(j.mustCoverIds) && j.mustCoverIds.every((x) => typeof x === 'string' && x.trim()) ? j.mustCoverIds : null;
+			} catch { /* named below */ }
 			if (!Array.isArray(record)) bad = `test check: cannot read the fix ledger (sweep.fixes) in "${args[rt + 1] || ''}"`;
+			else if (mustCoverIds === null) bad = `test check: mustCoverIds in "${args[rt + 1] || ''}" must be a list of ids`;
 		}
 		const r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
-							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows') });
+							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
 		process.stdout.write(r.text + '\n');
 		process.exitCode = r.code;
 	}

@@ -31,7 +31,7 @@ A weak test here ships a green bug, so you find the weak ones before any code is
 5. Check the tests reveal intent: a reader can tell which behaviour each one protects.
 6. Quote the file and line for every finding. You cannot edit, write or run anything.
 
-If a spec line is unclear, stop and ask the lead; never guess. Your role line names the clarity field: `clear` when every spec line was clear, `asked` when you stopped and the lead answered in a `lead answer:` note, and never `assumed`: `handoff.mjs check` refuses it, and the hand-back gate only logs that refusal (its hold ships log; the hook cannot refuse yet).
+If a spec line is unclear, stop and ask the lead; never guess. Your role line names the clarity field: `clear` when every spec line was clear, `asked` when you stopped and the lead answered in a `lead answer:` note, and never `assumed`: `handoff.mjs check` refuses it, and the hand-back gate enforces that refusal (the handoff-gate hold is enforce, so the hand-back is refused).
 
 ## Report (your final message)
 
