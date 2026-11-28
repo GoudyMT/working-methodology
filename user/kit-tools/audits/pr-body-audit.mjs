@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
@@ -38,11 +38,50 @@ const DIMENSIONS = Array.isArray(project.dimensions) && project.dimensions.lengt
 const AUDIT_LINE = typeof project.auditLine === 'string' && project.auditLine ? project.auditLine : null;
 const CLEAN = ['secrets or account information in the diff', ...(Array.isArray(project.verifiedClean) ? project.verifiedClean : [])];
 // Read as the page shows it: an entity (&#65;I) is the character it stands for.
-const written = readFileSync(file, 'utf8');
+// A CRLF body reads as the LF body GitHub shows.
+const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
-const lines = body.split(/\r?\n/);
+const lines = body.split('\n');
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
+
+// The body as the page shows it: a fenced block (0-3 spaces, backticks or tildes), an indented code block after a blank
+// line and a [ref]: definition are blanked, line for line, so a line number still points at the body. This runs before
+// any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
+// that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
+// fails the audit (K470).
+function shownLines(all) {
+	let fence = null;
+	let code = false;
+	let prevBlank = true;
+	const out = all.map((l, i) => {
+		const blank = l.trim() === '';
+		let keep = l;
+		if (fence) {
+			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
+			keep = '';
+		} else {
+			const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+			if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+				fence = { ch: open[1][0], len: open[1].length, line: i + 1 };
+				code = false;
+				keep = '';
+			} else if (!blank && /^(    |\t)/.test(l) && (prevBlank || code)) {
+				code = true;
+				keep = '';
+			} else if (!blank) {
+				code = false;
+				if (/^ {0,3}\[[^\]]+\]:[ \t]*\S/.test(l)) keep = '';
+			}
+		}
+		prevBlank = blank;
+		return keep;
+	});
+	return { out, unclosed: fence ? fence.line : 0 };
+}
+const shownBody = shownLines(lines);
+const proseLines = shownBody.out;
+row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 // 1.25.0 renamed the key; an old file would otherwise drop its rows to the default without a word.
 if (project.gates !== undefined) row('.kit/pr-body.json: "gates" is now "dimensions"', false, 'rename the key');
 const attribution = attributionFaults(written);
@@ -96,7 +135,7 @@ const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\ba
 const codeSpan = (s) => /[/.]|(^|\s)-/.test(s.slice(1, -1));
 const prose = (l) => l.replace(/`[^`]*`/g, (s) => (codeSpan(s) ? '``' : s))
 	.replace(/(?:[\w~.-]*\/)*[\w-]+\.(md|mjs|cjs|js|json|ya?ml|txt|sh|ps1|py|ts|png|svg)\b|(?<![\w.])\.[a-z][\w-]*\/[\w./-]*/gi, ' ');
-const bannedHits = banned.flatMap((re) => lines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
+const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
 row('no mechanism or AI words', bannedHits.length === 0, bannedHits.join(', ') || 'none');
 
 const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_Active|_Session|_Loop|\.claude\//;
@@ -207,10 +246,35 @@ if (process.env.PR_BASE) {
 	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const log = safeSpawn.gitRead(top.status === 0 ? top.stdout.trim() : process.cwd(), ['--no-replace-objects', 'log', '--format=%H %s', 'HEAD', '--not', process.env.PR_BASE], { encoding: 'utf8' });
 	const retests = log.status === 0 ? log.stdout.split('\n').filter((l) => /^[0-9a-f]{40} retest(\([^)]*\))?!?:/.test(l)) : [];
-	const shown = body.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+	const shown = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
 	const unnamed = retests.map((l) => l.slice(0, 7)).filter((s) => !shown.includes(`retest: ${s}`));
 	row('every retest: commit of the PR is named in the body', log.status === 0 && unnamed.length === 0,
 		log.status !== 0 ? 'the PR commits cannot be read' : unnamed.length ? `not named: ${unnamed.map((s) => `retest: ${s} <subject>`).join(', ')}` : `${retests.length} retest commit(s)`);
+}
+
+// O1: a body that says no risk is accepted, or every finding above low is fixed, is held to the build's own deferred list
+// (closeout.mjs defer writes {text, at} lines to docs/builds/<ver>.next.jsonl). A row is an open above-low finding when
+// its text names high, medium or critical and no later row of the form "closed|fixed|resolved: <that text>" closes it.
+// A file that exists but cannot be read fails closed; a missing one or one with nothing open adds no row. The same block
+// is in pr-body-audit-lean.mjs; keep the two alike.
+const pageText = proseLines.join('\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+if (/accepted risks:?\**\s*:?\s*none\b|every finding above low fixed/i.test(pageText)) {
+	let version = '';
+	try { version = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no build record */ }
+	const next = path.join(root, 'docs', 'builds', `${version}.next.jsonl`);
+	if (/^[\w.+-]+$/.test(version) && existsSync(next)) {
+		const name = `docs/builds/${version}.next.jsonl`;
+		try {
+			const texts = readFileSync(next, 'utf8').split('\n').filter((l) => l.trim()).map((l) => String(JSON.parse(l).text ?? ''));
+			const open = texts.filter((t, i) => /\b(high|medium|critical)\b/i.test(t) && !texts.slice(i + 1).some((c) => {
+				const m = /^(?:closed|fixed|resolved)\b[: -]*(.+)$/i.exec(c.trim());
+				return m && (t.includes(m[1].trim()) || m[1].trim().includes(t));
+			}));
+			if (open.length) row('no open above-low finding behind "no risk" claims', false, `${open.length} open in ${name}: ${open[0].slice(0, 60)}`);
+		} catch {
+			row(`${path.basename(name)} is readable`, false, `${name} exists but cannot be read`);
+		}
+	}
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

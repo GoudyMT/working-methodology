@@ -4,6 +4,40 @@
 # no merge), but a head armed by hand is still held. Pushes stay the owner's by the permission rules; this only stops a push
 # over a head still armed, since GitHub documents no head pin past a writer's push (rule:standing-grants).
 refs=$(cat)
+# KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
+# marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
+if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE" ]; then
+  echo "Push blocked: KIT_OWNER_PUSH is the owner's own, from their own terminal; this shell is an AI's. Ask the owner; after a yes, run the push with KIT_PUSH_APPROVED=1." >&2
+  exit 1
+elif [ "$KIT_OWNER_PUSH" = "1" ]; then
+  while read -r lref lsha rref rsha; do
+    [ -n "$rref" ] || continue
+    kind=""
+    case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
+    case "$rsha" in *[!0]*)
+      [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
+    esac
+    if [ -z "$CLAUDE_CODE_SESSION_ID" ]; then
+      # No session: the owner types the ref's name at their own terminal.
+      short=${rref#refs/heads/}
+      short=${short#refs/tags/}
+      if ! (exec 3<>/dev/tty) 2>/dev/null; then
+        echo "Push blocked: KIT_OWNER_PUSH with no Claude session asks the owner to type the ref's name at their own terminal, and this shell has none. Run the push in your own terminal." >&2
+        exit 1
+      fi
+      exec 3<>/dev/tty
+      printf 'KIT_OWNER_PUSH: type %s%s to push it past the bound: ' "${kind:+$kind }" "$short" >&3
+      IFS= read -r typed <&3 || typed=""
+      exec 3<&-
+      if [ "$typed" != "${kind:+$kind }$short" ]; then
+        echo "Push blocked: the name typed was not ${kind:+$kind }$short." >&2
+        exit 1
+      fi
+    fi
+  done <<EOF
+$refs
+EOF
+fi
 # A test change needs the owner's yes when the push is to main or the default branch, a tag or a force (K367: a
 # feature-branch push is judged by CI's test-integrity instead). The helper holds each test path such a push changes, by
 # net effect, and each retest: subject; a history it cannot read, or a shallow repo, is held too, and no yes lifts that.
