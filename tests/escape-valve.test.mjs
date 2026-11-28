@@ -618,3 +618,133 @@ test('a builder spawn naming a worktree with no kit-unit-files.txt is held with 
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+// why: catches a yes on spawn A lifting spawn B that shares A's first 120 characters of prompt or message (sweep SB-C2)
+test('a call B sharing the first 120 characters with A is held after the owner yes on A', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	try {
+		const src = path.resolve('project/.claude');
+		const head = 'shared start of the brief '.repeat(6);
+		assert.ok(head.length > 120, 'the shared start is longer than the 120 character excerpt');
+		const shapes = [
+			{ tool: 'Agent', input: (n) => ({ subagent_type: 'tester', description: 'unit', prompt: `${head}tail ${n}` }) },
+			{ tool: 'SendMessage', input: (n) => ({ to: 'a2', message: `${head}tail ${n}` }) },
+		];
+		for (const shape of shapes) {
+			const dir = path.join(root, shape.tool);
+			const guards = path.join(dir, 'g');
+			const repo = path.join(dir, 'repo');
+			const cfg = path.join(dir, 'cfg');
+			const hooks = path.join(cfg, 'kit-hooks');
+			fs.mkdirSync(guards, { recursive: true });
+			fs.mkdirSync(repo);
+			fs.mkdirSync(hooks, { recursive: true });
+			for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
+			assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
+			const hold = 'process.stdout.write(JSON.stringify({kitHold:"warm-agents",hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"warm-agents held"}}));';
+			fs.writeFileSync(path.join(hooks, 'agent-model.cjs'), hold);
+			fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'warm-agents', hook: 'agent-model.cjs', mode: 'enforce', tier: 'process' }] }));
+			fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/agent-model.cjs': crypto.createHash('sha256').update(hold).digest('hex') } }));
+			const transcript = path.join(cfg, 'projects', 'proj', 'sess-a.jsonl');
+			let id = 0;
+			const call = (n) => {
+				const input = { hook_event_name: 'PreToolUse', tool_name: shape.tool, tool_input: shape.input(n), cwd: repo, session_id: 'sess-a', transcript_path: transcript, tool_use_id: `toolu_${++id}` };
+				const r = spawnSync(process.execPath, [path.join(guards, 'guard.cjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+				assert.equal(r.status, 0, r.stderr);
+				return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+			};
+			const spanOf = (card) => /one code span: `([^`]+)`/.exec(card.permissionDecisionReason);
+			for (let n = 1; n <= 2; n++) call('A');
+			const actA = spanOf(call('A'));
+			assert.ok(actA, `${shape.tool}: card A quotes its act`);
+			for (let n = 1; n <= 2; n++) call('B');
+			const actB = spanOf(call('B'));
+			assert.ok(actB, `${shape.tool}: card B quotes its act`);
+			assert.notEqual(actA[1], actB[1], `${shape.tool}: the two acts differ though their first 120 characters match`);
+			fs.mkdirSync(path.dirname(transcript), { recursive: true });
+			const at = new Date().toISOString();
+			const question = `May I run this in ${shape.tool}: \`${actA[1]}\`?`;
+			const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+			fs.writeFileSync(transcript, [
+				{ type: 'assistant', isSidechain: false, timestamp: at, message: { content: [{ type: 'tool_use', id: 'toolu_ask', name: 'AskUserQuestion', input: { questions } }] } },
+				{ type: 'user', isSidechain: false, timestamp: at, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: 'Yes' } }, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_ask', content: 'answered' }] } },
+			].map((l) => JSON.stringify(l)).join('\n') + '\n');
+			const other = call('B');
+			assert.equal(other.permissionDecision, 'deny', `${shape.tool}: the yes on A never lifts B`);
+			assert.match(other.permissionDecisionReason, /^Owner's yes needed: a pause card: /, shape.tool);
+			assert.equal(call('A').permissionDecision, undefined, `${shape.tool}: the yes still lifts A itself`);
+		}
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+// why: catches a pop-up with filled-in answers getting an act, or a card that hides the prompt it holds (sweep SB-C3)
+test('a held pop-up with answers filled in has no act in its card and the card shows the prompt excerpt', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	try {
+		const src = path.resolve('project/.claude');
+		const guards = path.join(root, 'g');
+		const repo = path.join(root, 'repo');
+		const cfg = path.join(root, 'cfg');
+		const hooks = path.join(cfg, 'kit-hooks');
+		fs.mkdirSync(guards);
+		fs.mkdirSync(repo);
+		fs.mkdirSync(hooks, { recursive: true });
+		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
+		const hold = 'process.stdout.write(JSON.stringify({kitHold:"grounding",hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"grounding held"}}));';
+		fs.writeFileSync(path.join(hooks, 'grounding.cjs'), hold);
+		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'grounding', hook: 'grounding.cjs', mode: 'enforce', tier: 'process' }] }));
+		fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/grounding.cjs': crypto.createHash('sha256').update(hold).digest('hex') } }));
+		const question = 'Which storage engine should the cache use?';
+		const toolInput = { questions: [{ question, header: 'h', multiSelect: false, options: [{ label: 'A', description: '' }, { label: 'B', description: '' }] }], answers: { [question]: 'A' } };
+		const call = () => {
+			const input = { hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion', tool_input: toolInput, cwd: repo, session_id: 'sess-a', transcript_path: path.join(cfg, 'projects', 'proj', 'sess-a.jsonl'), tool_use_id: 'toolu_x' };
+			const r = spawnSync(process.execPath, [path.join(guards, 'guard.cjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		};
+		for (let n = 1; n <= 2; n++) call();
+		const card = call();
+		assert.equal(card.permissionDecision, 'deny');
+		assert.match(card.permissionDecisionReason, /^Owner's yes needed: a pause card: /);
+		assert.doesNotMatch(card.permissionDecisionReason, /code span: `/, 'answers filled in: the card quotes no act');
+		assert.ok(card.permissionDecisionReason.includes('Which storage engine'), `the card shows the prompt excerpt: ${card.permissionDecisionReason}`);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+// why: catches the act digest shrinking back to 16 hex characters so two acts can collide (sweep SB-C4)
+test('the act digest in a held Agent card is 32 hex characters', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	try {
+		const src = path.resolve('project/.claude');
+		const guards = path.join(root, 'g');
+		const repo = path.join(root, 'repo');
+		const cfg = path.join(root, 'cfg');
+		const hooks = path.join(cfg, 'kit-hooks');
+		fs.mkdirSync(guards);
+		fs.mkdirSync(repo);
+		fs.mkdirSync(hooks, { recursive: true });
+		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
+		const hold = 'process.stdout.write(JSON.stringify({kitHold:"warm-agents",hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"warm-agents held"}}));';
+		fs.writeFileSync(path.join(hooks, 'agent-model.cjs'), hold);
+		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'warm-agents', hook: 'agent-model.cjs', mode: 'enforce', tier: 'process' }] }));
+		fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/agent-model.cjs': crypto.createHash('sha256').update(hold).digest('hex') } }));
+		const call = () => {
+			const input = { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: 'tester', description: 'unit', prompt: 'Role: tester' }, cwd: repo, session_id: 'sess-a', transcript_path: path.join(cfg, 'projects', 'proj', 'sess-a.jsonl'), tool_use_id: 'toolu_x' };
+			const r = spawnSync(process.execPath, [path.join(guards, 'guard.cjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		};
+		for (let n = 1; n <= 2; n++) call();
+		const span = /one code span: `([^`]+)`/.exec(call().permissionDecisionReason);
+		assert.ok(span, 'the card quotes the act');
+		assert.match(span[1], / #[0-9a-f]{32}$/, 'the act ends in a 32 hex digest');
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
