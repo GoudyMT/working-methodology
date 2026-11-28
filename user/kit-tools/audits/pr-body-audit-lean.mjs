@@ -158,10 +158,17 @@ if (/accepted risks:?\**\s*:?\s*none\b|every finding above low fixed/i.test(page
 		const name = `docs/builds/${version}.next.jsonl`;
 		try {
 			const texts = readFileSync(next, 'utf8').split('\n').filter((l) => l.trim()).map((l) => String(JSON.parse(l).text ?? ''));
-			const open = texts.filter((t, i) => /\b(high|medium|critical)\b/i.test(t) && !texts.slice(i + 1).some((c) => {
-				const m = /^(?:closed|fixed|resolved)\b[: -]*(.+)$/i.exec(c.trim());
-				return m && (t.includes(m[1].trim()) || m[1].trim().includes(t));
-			}));
+			// A closing row is never an open finding itself, and it settles one only by its text: equal after the prefix, or one
+			// holds the other and the shorter is at least 12 characters, so "fixed a" or "closed:" settle nothing.
+			const CLOSER = /^(?:closed|fixed|resolved)\b[: -]*(.*)$/i;
+			const closes = (c, t) => {
+				const rest = (CLOSER.exec(c.trim()) || [, ''])[1].trim();
+				const mine = t.trim();
+				const [short, long] = rest.length <= mine.length ? [rest, mine] : [mine, rest];
+				return rest === mine || (short.length >= 12 && long.includes(short));
+			};
+			const open = texts.filter((t, i) => !CLOSER.test(t.trim()) && /\b(high|medium|critical)\b/i.test(t)
+				&& !texts.slice(i + 1).some((c) => CLOSER.test(c.trim()) && closes(c, t)));
 			if (open.length) row('no open above-low finding behind "no risk" claims', false, `${open.length} open in ${name}: ${open[0].slice(0, 60)}`);
 		} catch {
 			row(`${path.basename(name)} is readable`, false, `${name} exists but cannot be read`);
