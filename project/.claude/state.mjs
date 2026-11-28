@@ -791,7 +791,7 @@ function doneProof(row, was, named) {
 		if (home) logged = fs.readFileSync(path.join(home, 'kit-release-checks.jsonl'), 'utf8');
 	} catch { /* named below */ }
 	const ran = logged.split('\n').some((l) => { try { return JSON.parse(l).version === m[1]; } catch { return false; } });
-	return ran ? null : `${id}: no complete release check of ${m[1]} is logged in this project's .git folder: run the release check here, from the main checkout`;
+	return ran ? null : `${id}: no complete release check of ${m[1]} is logged in this project's .git folder: run the release check here, from the main checkout or a proven linked worktree`;
 }
 
 /** list [text] [--all] | list caught | list audit | list import <file.md> | item add --from <file.json> | item set <id> <field> <value> */
