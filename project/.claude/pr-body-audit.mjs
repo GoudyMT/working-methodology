@@ -50,7 +50,8 @@ const row = (name, ok, detail) => rows.push({ name, ok, detail });
 // any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
 // that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
 // fails the audit (K470). Known CommonMark gap, accepted: a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
-// One raw line with its HTML comments cut out; a marker inside a code span is text. Only a line-start `<!--` (an HTML
+// One raw line with its HTML comments cut out; a marker inside a code span is text, and a span runs over the soft
+// breaks of its paragraph. Only a line-start `<!--` (an HTML
 // block), or an inline one that closes later in the same paragraph, holds comment state over the lines after it; an
 // inline one that never closes is text.
 function cutComments(l, st, restOf) {
@@ -64,9 +65,21 @@ function cutComments(l, st, restOf) {
 			st.comment = false;
 			continue;
 		}
+		if (st.span) {
+			const end = l.indexOf(st.span, i);
+			if (end < 0) return text + l.slice(i);
+			text += l.slice(i, end + st.span.length);
+			i = end + st.span.length;
+			st.span = '';
+			continue;
+		}
 		const ticks = /^`+/.exec(l.slice(i));
 		if (ticks) {
 			const close = l.indexOf(ticks[0], i + ticks[0].length);
+			if (close < 0 && restOf().some((r) => r.includes(ticks[0]))) {
+				st.span = ticks[0];
+				return text + l.slice(i);
+			}
 			const stop = close < 0 ? i + ticks[0].length : close + ticks[0].length;
 			text += l.slice(i, stop);
 			i = stop;
@@ -91,7 +104,7 @@ function shownLines(all) {
 	let code = false;
 	let prevBlank = true;
 	let prevDef = false;
-	const st = { comment: false };
+	const st = { comment: false, span: '' };
 	const page = [];
 	const out = all.map((l, i) => {
 		const blank = l.trim() === '';
