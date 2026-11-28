@@ -1426,3 +1426,198 @@ test('a small PR body is refused when the diff is more than a small change (K184
 	assert.match(fit(() => put('src/a.mjs', read(path.join(dir, 'src/a.mjs')).replace(/= (\d+);/g, '= $1 + 1;'))), /^FAIL.*changed lines of code/);
 	assert.match(fit(() => put('tests/a.test.mjs', 'x\n'.repeat(90))), /^PASS/, 'tests are not the change the format follows');
 });
+
+// why: catches a repeated Stop crash printing a PreToolUse deny on stdout instead of exiting 0 silently (U3)
+test('hook-error given a Stop payload with stop_hook_active true exits 0 with empty stdout, and still denies on PreToolUse', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-he-'));
+  const hooks = path.join(root, 'kit-hooks');
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const f of ['hook-error.cjs', 'hold-mode.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
+  fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'u3-high', hook: 'u3-high.cjs', mode: 'enforce', tier: 'high' }] }));
+  fs.writeFileSync(path.join(hooks, 'drive.cjs'), [
+    "const fs = require('fs');",
+    "const { onError } = require('./hook-error.cjs');",
+    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const answer = onError('u3-high', new Error('boom'), input.where, input.payload);",
+    'if (answer) process.stdout.write(JSON.stringify(answer));',
+  ].join('\n'));
+  const drive = (payload) => spawnSync(process.execPath, [path.join(hooks, 'drive.cjs')], { input: JSON.stringify({ where: repo, payload }), encoding: 'utf8' });
+  const stop = drive({ hook_event_name: 'Stop', stop_hook_active: true });
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.equal(stop.stdout, '', 'an active Stop retry prints nothing');
+  const pre = drive({ hook_event_name: 'PreToolUse', stop_hook_active: false });
+  assert.equal(JSON.parse(pre.stdout).hookSpecificOutput.permissionDecision, 'deny', 'a PreToolUse crash of a high hook still denies');
+  const first = drive({ hook_event_name: 'PreToolUse', stop_hook_active: true });
+  assert.equal(first.stdout, '', 'stop_hook_active is checked first, whatever the event');
+});
+
+// why: catches a repeated hook-error run giving a different answer the second time on one payload (U3)
+test('repeat: hook-error run twice on one payload gives the same output', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-rep-'));
+  const hooks = path.join(root, 'kit-hooks');
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const f of ['hook-error.cjs', 'hold-mode.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
+  fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'u3-high', hook: 'u3-high.cjs', mode: 'enforce', tier: 'high' }] }));
+  fs.writeFileSync(path.join(hooks, 'drive.cjs'), [
+    "const fs = require('fs');",
+    "const { onError } = require('./hook-error.cjs');",
+    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const answer = onError('u3-high', new Error('boom'), input.where, input.payload);",
+    'if (answer) process.stdout.write(JSON.stringify(answer));',
+  ].join('\n'));
+  const drive = (payload) => spawnSync(process.execPath, [path.join(hooks, 'drive.cjs')], { input: JSON.stringify({ where: repo, payload }), encoding: 'utf8' });
+  for (const payload of [{ hook_event_name: 'Stop', stop_hook_active: true }, { hook_event_name: 'PreToolUse' }]) {
+    const one = drive(payload);
+    const two = drive(payload);
+    assert.equal(one.status, two.status);
+    assert.equal(one.stdout, two.stdout, JSON.stringify(payload));
+  }
+  assert.equal(drive({ hook_event_name: 'Stop', stop_hook_active: true }).stdout, '', 'the repeated answer for an active Stop is empty');
+  assert.notEqual(drive({ hook_event_name: 'PreToolUse' }).stdout, '', 'the repeated answer for PreToolUse is the block');
+});
+
+// why: catches hold-mode reading the process tier as unknown, so it fails closed to high instead of staying process (U3)
+test('hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-hm-'));
+  fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(root, 'hold-mode.cjs'));
+  const spelled = { a: 'security', b: 'high', c: 'small', d: 'process', e: 'bogus', f: 'Process', g: '' };
+  fs.writeFileSync(path.join(root, 'holds.json'), JSON.stringify({ holds: Object.entries(spelled).map(([id, tier]) => ({ id, hook: `${id}.cjs`, mode: 'enforce', tier })) }));
+  const out = JSON.parse(spawnSync(process.execPath, ['-e', `const { tier } = require(${JSON.stringify(path.join(root, 'hold-mode.cjs'))}); const o = {}; for (const id of ${JSON.stringify(Object.keys(spelled))}) o[id] = tier(id); o.missing = tier('missing'); process.stdout.write(JSON.stringify(o));`], { encoding: 'utf8' }).stdout);
+  assert.equal(out.c, 'small', 'small stays in the allowlist during wave 2');
+  assert.equal(out.e, 'high', 'an unknown tier fails closed to high');
+  assert.equal(out.f, 'high', 'only the exact spelling counts');
+  assert.equal(out.g, 'high', 'an empty tier fails closed to high');
+  assert.equal(out.missing, 'high', 'an id with no entry fails closed to high');
+  assert.deepEqual([out.a, out.b, out.d], ['security', 'high', 'process'], 'process is a known tier');
+});
+
+// why: catches a canary crash in a gitdir: file worktree throwing instead of answering with its deny and its row (U3)
+test('canary with .git as a gitdir: file and no hook-error helper answers with its deny and logs its row, without throwing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-cn-'));
+  const kit = path.join(root, 'kit-hooks');
+  fs.mkdirSync(kit, { recursive: true });
+  fs.copyFileSync(path.resolve('user/kit-hooks/canary.cjs'), path.join(kit, 'canary.cjs'));
+  const git = (dir, ...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' });
+  const hook = (cwd) => spawnSync(process.execPath, [path.join(kit, 'canary.cjs')], { input: JSON.stringify({ hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: 'u3a', session_id: 'u3', cwd, last_assistant_message: 'a report' }), encoding: 'utf8' });
+  // A real linked worktree: its .git is a gitdir: file, and its row belongs in the common dir.
+  const main = path.join(root, 'main');
+  fs.mkdirSync(main);
+  git(main, 'init', '-q');
+  git(main, 'commit', '-q', '--allow-empty', '-m', 'a');
+  const wt = path.join(root, 'wt');
+  assert.equal(git(main, 'worktree', 'add', '-q', wt).status, 0);
+  assert.match(fs.readFileSync(path.join(wt, '.git'), 'utf8'), /^gitdir:/);
+  const linked = hook(wt);
+  assert.equal(linked.status, 2, linked.stderr);
+  assert.match(linked.stderr, /hook error: lead review/);
+  assert.match(fs.readFileSync(path.join(main, '.git', 'kit-guard-open.log'), 'utf8'), /"kind":"hook-error"/, 'the row lands in the common dir');
+  // A gitdir: file that names nothing usable, inside a repo: the walk skips it and the row lands in the repo above.
+  const nested = path.join(main, 'sub');
+  fs.mkdirSync(nested);
+  fs.writeFileSync(path.join(nested, '.git'), 'not a gitdir line\n');
+  fs.rmSync(path.join(main, '.git', 'kit-guard-open.log'));
+  const broken = hook(nested);
+  assert.equal(broken.status, 2, broken.stderr);
+  assert.doesNotMatch(broken.stderr, /TypeError|Cannot read prop/, 'no throw reaches stderr');
+  const log = path.join(main, '.git', 'kit-guard-open.log');
+  assert.match(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', /"kind":"hook-error"/, 'the row still lands in the repo above');
+});
+
+// why: catches idsOf merging S1F1 with S1F10 and dropping the suffix of K431a into one id (U3)
+test('agent-model idsOf reads S1F1, S1F10 and K431a as three distinct upper-case ids', () => {
+  const r = spawnSync(process.execPath, ['-e', `const m = require(${JSON.stringify(path.resolve('user/kit-hooks/agent-model.cjs'))}); process.stdout.write(JSON.stringify(typeof m.idsOf === 'function' ? ['S1F1 S1F10 K431a', 'k431a, s2f3 and U17', 'S1F10', 'none'].map((t) => m.idsOf(t)) : null));`], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const all = JSON.parse(r.stdout);
+  assert.ok(Array.isArray(all), 'agent-model.cjs exports idsOf');
+  assert.deepEqual(all[0], ['S1F1', 'S1F10', 'K431A']);
+  assert.deepEqual(all[1], ['K431A', 'S2F3', 'U17'], 'case, commas and prose around ids');
+  assert.deepEqual(all[2], ['S1F10'], 'S1F10 alone keeps its whole id');
+  assert.deepEqual(all[3], [], 'a word that is no id gives none');
+});
+
+// why: catches a broken holds file letting a hook error through on PreToolUse or blocking a non-blocking SessionStart (U3)
+test('fail-closed: hold-mode given a broken holds file blocks PreToolUse and logs the row, and prints nothing on SessionStart', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-fc-'));
+  const hooks = path.join(root, 'kit-hooks');
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const f of ['hook-error.cjs', 'hold-mode.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
+  fs.writeFileSync(path.join(hooks, 'holds.json'), '{ "holds": [ { "id": "u3-small", "tier": "sma');
+  fs.writeFileSync(path.join(hooks, 'drive.cjs'), [
+    "const fs = require('fs');",
+    "const { onError } = require('./hook-error.cjs');",
+    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const answer = onError('u3-small', new Error('boom'), input.where, input.payload);",
+    'if (answer) process.stdout.write(JSON.stringify(answer));',
+  ].join('\n'));
+  const drive = (payload) => spawnSync(process.execPath, [path.join(hooks, 'drive.cjs')], { input: JSON.stringify({ where: repo, payload }), encoding: 'utf8' });
+  const pre = drive({ hook_event_name: 'PreToolUse' });
+  assert.equal(JSON.parse(pre.stdout).hookSpecificOutput.permissionDecision, 'deny', 'a broken holds file reads every hook as high: blocked');
+  const rows = fs.readFileSync(path.join(repo, '.git', 'kit-guard-open.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1, 'the block is logged');
+  assert.equal(rows[0].tier, 'high');
+  const start = drive({ hook_event_name: 'SessionStart' });
+  assert.equal(start.stdout, '', 'a non-blocking event prints nothing even with a broken holds file');
+});
+
+// why: catches hook-error answering nothing on a first Stop crash, so a high hook fails open on its first stop (U3)
+test('hook-error on a first Stop payload still denies for a high hook, and answers nothing on SessionStart and PostToolUse', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f2-'));
+  const hooks = path.join(root, 'kit-hooks');
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const f of ['hook-error.cjs', 'hold-mode.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hooks, f));
+  fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'u3-high', hook: 'u3-high.cjs', mode: 'enforce', tier: 'high' }] }));
+  fs.writeFileSync(path.join(hooks, 'drive.cjs'), [
+    "const fs = require('fs');",
+    "const { onError } = require('./hook-error.cjs');",
+    "const input = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "const answer = onError('u3-high', new Error('boom'), input.where, input.payload);",
+    "process.stdout.write(JSON.stringify(answer === undefined ? 'undefined' : answer));",
+  ].join('\n'));
+  const drive = (payload) => JSON.parse(spawnSync(process.execPath, [path.join(hooks, 'drive.cjs')], { input: JSON.stringify({ where: repo, payload }), encoding: 'utf8' }).stdout);
+  for (const stop of [{ hook_event_name: 'Stop', stop_hook_active: false }, { hook_event_name: 'Stop' }, { hook_event_name: 'SubagentStop' }]) {
+    const answer = drive(stop);
+    assert.notEqual(answer, null, `a first stop crash of a high hook answers: ${JSON.stringify(stop)}`);
+    assert.match(JSON.stringify(answer), /hook error: lead review/, JSON.stringify(stop));
+  }
+  assert.equal(drive({ hook_event_name: 'SessionStart' }), null, 'SessionStart cannot block');
+  assert.equal(drive({ hook_event_name: 'PostToolUse' }), null, 'PostToolUse cannot block');
+  assert.equal(drive({ hook_event_name: 'Stop', stop_hook_active: true }), null, 'an active Stop retry answers nothing');
+});
+
+// why: catches the plugin launcher blocking a repeated Stop whose role hook crashed again, trapping the agent (U3)
+test('plugin-launch with a high role hook crashing on Stop exits 0 silently when stop_hook_active is true, and exits 2 on a first Stop', () => {
+  const crypto = createRequire(import.meta.url)('node:crypto');
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f3r-'));
+  assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f3p-'));
+  const real = (f) => fs.readFileSync(path.resolve('user', f), 'utf8');
+  const files = {
+    'launch.cjs': '// stub\n', 'hooks/hooks.json': '{}\n', 'roles.json': JSON.stringify({ builder: { Stop: ['edit-fence.cjs'] } }), 'kit-install.json': '{}\n',
+    'kit-tools/kit-launch.cjs': '// stub\n', 'kit/project/.claude/guard.cjs': '// stub\n', 'kit-hooks/edit-fence.cjs': 'process.exit(3);\n',
+    'kit-hooks/hook-error.cjs': real('kit-hooks/hook-error.cjs'), 'kit-hooks/hold-mode.cjs': real('kit-hooks/hold-mode.cjs'),
+    'kit-hooks/holds.json': JSON.stringify({ holds: [{ id: 'edit-fence', hook: 'edit-fence.cjs', mode: 'enforce', tier: 'high' }] }),
+    'plugin-launch.cjs': real('kit-tools/plugin-launch.cjs'),
+  };
+  const sums = {};
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+    sums[rel] = crypto.createHash('sha256').update(text).digest('hex');
+  }
+  fs.writeFileSync(path.join(root, 'guard-manifest.json'), JSON.stringify({ files: sums }));
+  const stop = (extra) => spawnSync(process.execPath, [path.join(root, 'plugin-launch.cjs'), 'subagent-stop'], { input: JSON.stringify({ agent_type: 'kit:builder', cwd: repo, hook_event_name: 'SubagentStop', ...extra }), cwd: repo, encoding: 'utf8' });
+  const first = stop({ stop_hook_active: false });
+  assert.equal(first.status, 2, `a first crashing stop blocks: ${first.stderr}`);
+  assert.match(first.stderr, /hook error: lead review/);
+  const again = stop({ stop_hook_active: true });
+  assert.equal(again.status, 0, `a repeated crash lets the stop through: ${again.stderr}`);
+  assert.equal(again.stdout, '', 'and prints nothing');
+});
