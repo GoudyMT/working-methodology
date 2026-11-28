@@ -516,7 +516,9 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	// E-4: each id the build record says a test must cover is named by a test that runs. Checked once, by the first slice.
 	if (mustCoverIds.length && !windowsPart && (!slice || slice.i === 0)) {
 		const names = executingNames(path.join(root, 'tests'));
-		for (const id of mustCoverIds) if (!names.some((n) => n.includes(id))) note(id, 'E-4', 'no test that runs has this id in its name (a skipped, todo or commented test does not count)');
+		// The id is a whole token: K48 is not covered by a test named K480 or xK48.
+		const named = (id) => new RegExp(`(^|[^A-Za-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9]|$)`);
+		for (const id of mustCoverIds) if (!names.some((n) => named(id).test(n))) note(id, 'E-4', 'no test that runs has this id in its name (a skipped, todo or commented test does not count)');
 	}
 	const lines = [`Test check: ${newOrChanged.length} new or changed test(s) since ${baseSha.slice(0, 9)}, ${findings.length} finding(s)`];
 	for (const f of findings) lines.push(`    ${f.rule} ${f.key}: ${f.text}`);
