@@ -30,6 +30,9 @@ jobs:
           CHANGED: ${{ github.event.pull_request.changed_files }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          SENDER: ${{ github.event.sender.login }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "the PR number is not an integer" >&2; exit 1; }
@@ -45,9 +48,15 @@ jobs:
           files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
           hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
           if [ -z "$hit" ]; then echo "no workflow or holds file changed"; exit 0; fi
-          # With a protected path changed, only the event that applies owner-approved passes: that label is fresh by
-          # definition, while a label from before the latest push, a reopen, an edit or a re-run never carries it over.
-          if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then echo "owner-approved was just applied: the protected paths below may change"; printf '%s\n' "$hit"; exit 0; fi
+          # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
+          # applied by the repository owner and the PR's head is still the commit the event was sent for. A label from
+          # before the latest push, a reopen, an edit or a re-run never carries over.
+          if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
+            [ -n "$SENDER" ] && [ "$SENDER" = "$OWNER" ] || { echo "::error::owner-approved was applied by '$SENDER', not by the repository owner"; exit 1; }
+            now="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha || true)"
+            [ -n "$HEAD" ] && [ "$now" = "$HEAD" ] || { echo "::error::the PR head is not the commit owner-approved was applied to, so it cannot be judged"; exit 1; }
+            echo "owner-approved was just applied by the owner to the current head: the protected paths below may change"; printf '%s\n' "$hit"; exit 0
+          fi
           echo "::error::this PR changes a protected path: only the owner applying owner-approved passes it (event: $ACTION)"
           printf '%s\n' "$hit"
           exit 1
