@@ -109,7 +109,15 @@ async function main() {
 		try { cue = typeof lib.closeoutCue === 'function' ? lib.closeoutCue({ ...ctx, prompt }) : ''; } catch { cue = ''; }
 		// K192: the rule a message names, in the rule's own words.
 		const rules = typeof lib.ruleCues === 'function' ? lib.ruleCues({ kit, prompt }) : '';
-		const text = [lib.promptCheckReport(ctx), cue, rules].filter(Boolean).join('\n');
+		// U6: the banner comes from the kit's small scripts/kit-prompt.mjs when it has one, else from kit.mjs itself.
+		let banner;
+		const promptFile = path.join(kit, 'scripts', 'kit-prompt.mjs');
+		if (fs.existsSync(promptFile)) {
+			const mod = await import(pathToFileURL(promptFile).href);
+			const report = typeof mod.promptCheckReport === 'function' ? mod.promptCheckReport : mod.default;
+			banner = report(ctx);
+		} else banner = lib.promptCheckReport(ctx);
+		const text = [banner, cue, rules].filter(Boolean).join('\n');
 		if (text) emit(text);
 	} else if (MODE === 'pre-compact') {
 		emit(`${packet}\n${lib.preCompactReport(ctx)}`);
