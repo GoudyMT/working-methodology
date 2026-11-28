@@ -44,11 +44,11 @@ function commonDir(where) {
   }
 }
 
-// The payload is the hook call's own input, when the caller has it. An active Stop retry is answered first with nothing
-// (the retry already crashed once and was logged), and SessionStart and PostToolUse, which cannot block, print nothing.
-// A first Stop, SubagentStop or UserPromptSubmit keeps its deny. No payload keeps the answer every caller got before.
+// The payload is the hook call's own input, when the caller has it. Every crash is logged, an active Stop retry included;
+// the retry is then answered with nothing (a deny would trap the agent in a loop), and SessionStart and PostToolUse,
+// which cannot block, print nothing. A first Stop, SubagentStop or UserPromptSubmit keeps its deny. No payload keeps the
+// answer every caller got before.
 function onError(id, error, where, payload) {
-  if (payload && typeof payload === 'object' && payload.stop_hook_active === true) return null;
   const event = payload && typeof payload === 'object' ? payload.hook_event_name : undefined;
   const quiet = event === 'SessionStart' || event === 'PostToolUse';
   const hook = hookOf(id);
@@ -63,7 +63,7 @@ function onError(id, error, where, payload) {
   } catch {
     /* the row did not write: the answer below still stands */
   }
-  if (level === 'small' || quiet) return null;
+  if (level === 'small' || quiet || (payload && typeof payload === 'object' && payload.stop_hook_active === true)) return null;
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `hook error: lead review: ${hook}` } };
 }
 
