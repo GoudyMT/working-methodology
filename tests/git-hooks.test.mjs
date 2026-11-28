@@ -27,6 +27,7 @@ test('a banned word inside a fenced block of a CRLF body is not flagged by any o
 	for (const script of AUDITS) {
 		const r = run(script, body);
 		assert.match(r.stdout, /^PASS {2}no mechanism or AI words/m, `${script}: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /^PASS {2}no unclosed code fence/m, `${script}: the closed fence is not an unclosed one: ${r.stdout}`);
 	}
 });
 
@@ -42,7 +43,7 @@ test('an unclosed fence makes every audit exit 1 with a failing row that names t
 	for (const script of AUDITS) {
 		const r = run(script, body);
 		assert.equal(r.status, 1, `${script}: exit`);
-		assert.match(r.stdout, /^FAIL .*fence/im, `${script}: a FAIL row names the unclosed fence: ${r.stdout}`);
+		assert.match(r.stdout, /^FAIL {2}no unclosed code fence/m, `${script}: a FAIL row names the unclosed fence: ${r.stdout}`);
 	}
 });
 
