@@ -46,7 +46,7 @@ function actText(input) {
 	}
 	// A process hold (a spawn, a message, a question) stops a call with no file or command to quote: its act is the tool, its
 	// target and a hash of the whole input, so the quote names the call and no other (a backtick in a named part ends the quote).
-	const digest = (v) => require('crypto').createHash('sha256').update(stable(v)).digest('hex').slice(0, 16);
+	const digest = (v) => require('crypto').createHash('sha256').update(stable(v)).digest('hex').slice(0, 32);
 	const plain = (v) => str(v) && !v.includes('`');
 	// A readable start of the text the call sends, so the owner sees what the yes lifts; the hash binds the rest.
 	const gist = (v) => squash((str(v) ? v : stable(v)).replace(/\s+/g, ' ').slice(0, 120));
