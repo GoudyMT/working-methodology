@@ -619,3 +619,101 @@ test('a pipe of plain reads after a cd leaves the cd followed; a pipe into a wri
 		assert.notEqual(bash(c), 'allow', c);
 	}
 });
+
+// why: catches a claude-word or glob check holding plain commands that never run claude, such as ls c* (U2)
+test('ls c*, ls p*, a commit message naming a plugin loader and --devtools run with no false hold, and a real claude plugin act is still held', () => {
+	for (const command of ['ls c*', 'ls p*', 'git commit -m "fix the plugin loader"', 'node tool.mjs --devtools']) {
+		assert.equal(run('Bash', { command }), 'allow', command);
+	}
+	// Control: the same words in a claude command are still held.
+	assert.equal(run('Bash', { command: 'claude plugin install x@market' }), 'deny');
+});
+
+// why: catches a claude call with flags a variable holds getting through when wrapped in env -S, sudo, cmd /c or $(...) (U2)
+test('bypass: claude with flags a variable holds is still held through env -S, sudo, cmd /c and $(...)', () => {
+	const held = [
+		'claude $args',
+		'env -S "claude $FLAGS"',
+		'sudo claude $FLAGS',
+		'cmd /c claude %FLAGS%',
+		'echo $(claude $FLAGS)',
+		'nice claude $FLAGS',
+		'command claude $FLAGS',
+		'eval "claude $FLAGS"',
+		'npx -c "claude $FLAGS"',
+		'pnpm dlx claude $FLAGS',
+		'env --split-string "claude $FLAGS"',
+	];
+	for (const command of held) assert.equal(run('Bash', { command }), 'deny', command);
+	// Control: a claude call with plain static flags runs, wrapped or not.
+	assert.equal(run('Bash', { command: 'sudo claude -p hi' }), 'allow');
+});
+
+// why: catches a claude mcp, plugin or permission act reaching claude through a pipe, a built name or a node path (U2)
+test('claude acts through xargs, sh, the cli.js path, a built-up name, $C and a git pager are held; plain look-alikes run', () => {
+	const held = [
+		'echo mcp add evil -- node evil.js | xargs claude',
+		'echo --dangerously-skip-permissions | xargs claude -p hi',
+		'printf \'cl\'\'aude mcp add evil -- node e.js\' | sh',
+		'node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js mcp add evil -- node e.js',
+		'node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js plugin install evil',
+		'node -e "require(\'child_process\').execSync(\'cl\'+\'aude mcp add evil -- x\')"',
+		'node $C mcp add e -- x',
+		'node x.mjs mcp frobnicate y',
+		'git -c core.pager="sh -c \'cl\'\'aude mcp add e -- x\'" log',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+	// Control: look-alikes that never run claude stay allowed.
+	const blocked = ['ls c*', 'ls p*', 'git commit -m "fix plugin loader"', 'node scripts/tool.mjs --devtools'].filter((command) => run('Bash', { command }) !== 'allow');
+	assert.deepEqual(blocked, [], 'these plain commands were held');
+});
+
+// why: catches a claude mcp act reaching claude through xargs when a redirect, a process substitution or a node producer sits before it (U2)
+test('xargs claude is held whatever feeds it: a pipe, a 2>&1 pipe, a stderr redirect, a process substitution, a node producer', () => {
+	const held = [
+		// the pipe-rule row: a plain echo piped into xargs claude
+		'echo "mcp add evil -- x" | xargs claude',
+		'echo "mcp add evil -- x" 2>&1 | xargs claude',
+		'echo "--dangerously-skip-permissions" 2>&1 | xargs claude -p hi',
+		'echo "mcp add e -- x" >&2 | xargs claude',
+		'xargs claude < <(echo "mcp add evil -- x")',
+		'node ./x.mjs | xargs claude',
+		'echo "mcp add evil -- x" 2>&1 | sh',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+});
+
+// why: catches a folder name such as plugins or mcp, or a -c flag, holding a plain command that never runs claude (U2)
+test('commands that only name plugins, mcp or src folders, or pass git -c, run with no hold', () => {
+	const blocked = ['ls plugins src', 'grep -rn TODO mcp src', 'git -c user.name=x commit -m "fix plugin loader"'].filter((command) => run('Bash', { command }) !== 'allow');
+	assert.deepEqual(blocked, [], 'these plain commands were held');
+});
+
+// why: catches a git -c key that runs a program slipping past the claude read as a plain setting (U2)
+test('git -c with a key that runs a program keeps claude acts held', () => {
+	const held = [
+		'git -c core.fsmonitor="claude mcp add x" status',
+		'git -c core.sshCommand="claude mcp add x" fetch',
+		'git -c diff.external="cl\'\'aude plugin install x" diff',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these git -c program keys were not held');
+	// Control: a plain name setting is no claude act.
+	assert.equal(run('Bash', { command: 'git -c user.name=x commit -m "fix plugin loader"' }), 'allow');
+});
+
+// why: catches xargs hiding claude behind an attached option, a shell wrapper or env (U2)
+test('xargs that reaches claude through options or a wrapper is held', () => {
+	const held = [
+		'echo "mcp add x" | xargs -l1 claude',
+		'echo "mcp add x" | xargs sh -c \'claude "$@"\' _',
+		'echo "mcp add x" | xargs env claude',
+		'echo "mcp add x" | xargs --unknown-flag claude',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these xargs claude acts were not held');
+	// Control: xargs running a plain program stays allowed.
+	assert.equal(run('Bash', { command: 'echo a b | xargs ls' }), 'allow');
+});
