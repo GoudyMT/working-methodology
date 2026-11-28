@@ -21,17 +21,18 @@ const row = (name, ok, detail) => rows.push({ name, ok, detail });
 // any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
 // that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
 // fails the audit (K470). Known CommonMark gap, accepted: a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
-// One raw line with its HTML comments cut out; a marker inside a code span is text. The state says whether the line
-// starts inside a comment left open by an earlier line.
-function cutComments(l, inComment) {
+// One raw line with its HTML comments cut out; a marker inside a code span is text. Only a line-start `<!--` (an HTML
+// block), or an inline one that closes later in the same paragraph, holds comment state over the lines after it; an
+// inline one that never closes is text.
+function cutComments(l, st, restOf) {
 	let text = '';
 	let i = 0;
 	while (i < l.length) {
-		if (inComment) {
+		if (st.comment) {
 			const end = l.indexOf('-->', i);
-			if (end < 0) return { text, inComment: true };
+			if (end < 0) return text;
 			i = end + 3;
-			inComment = false;
+			st.comment = false;
 			continue;
 		}
 		const ticks = /^`+/.exec(l.slice(i));
@@ -41,27 +42,34 @@ function cutComments(l, inComment) {
 			text += l.slice(i, stop);
 			i = stop;
 		} else if (l.startsWith('<!--', i)) {
-			inComment = true;
+			if (l.indexOf('-->', i + 4) >= 0 || /^ {0,3}$/.test(l.slice(0, i)) || restOf().some((r) => r.includes('-->'))) st.comment = true;
+			else text += '<!--';
 			i += 4;
 		} else {
 			text += l[i++];
 		}
 	}
-	return { text, inComment };
+	return text;
+}
+// The raw lines that follow in the same paragraph: up to a blank line or a fence opener.
+function paragraphRest(all, i) {
+	const rest = [];
+	for (let j = i + 1; j < all.length && all[j].trim() !== '' && !/^ {0,3}(`{3,}|~{3,})/.test(all[j]); j++) rest.push(all[j]);
+	return rest;
 }
 function shownLines(all) {
 	let fence = null;
 	let code = false;
 	let prevBlank = true;
 	let prevDef = false;
-	let comment = false;
+	const st = { comment: false };
 	const page = [];
 	const out = all.map((l, i) => {
 		const blank = l.trim() === '';
 		let keep = l;
 		let isDef = false;
 		// A line that starts inside an HTML comment is comment text: a fence marker there opens or closes nothing.
-		if (comment) {
+		if (st.comment) {
 			code = false;
 		} else if (fence) {
 			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
@@ -86,9 +94,7 @@ function shownLines(all) {
 		prevDef = isDef;
 		if (keep === '') page.push('');
 		else {
-			const cut = cutComments(l, comment);
-			comment = cut.inComment;
-			page.push(cut.text);
+			page.push(cutComments(l, st, () => paragraphRest(all, i)));
 		}
 		return keep;
 	});
