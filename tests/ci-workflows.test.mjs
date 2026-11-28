@@ -182,3 +182,113 @@ test('ci.yml checks the model table from the base copy, blocks on the hold check
 	for (const n of ['test-check', 'test-check-all', 'static', 'test-integrity']) assert.ok(needs.includes(n), `kit-tests needs ${n}`);
 	assert.match(kt, /\(needs\.test-check\.result != 'success' && needs\.test-check\.result != 'skipped'\) \|\| \(needs\.test-check-all\.result != 'success' && needs\.test-check-all\.result != 'skipped'\)/);
 });
+
+// why: catches a PR that rewrites scripts/test-run.mjs, the runner CI runs from the PR tree, passing the guard unlabeled (sweep S2F1)
+test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner label event', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const os = await import('node:os');
+	const g = read('.github/workflows/workflow-guard.yml');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const script = lines.slice(at + 1).map((l) => l.slice(10)).join('\n');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-s2f1-'));
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), script);
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F scripts/test-run.mjs', STUB_NOW: 'aaa' };
+	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	assert.equal(r.status, 1, `the runner is a protected path: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /scripts\/test-run\.mjs/, 'the protected path is named');
+	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F src/app.js' }, encoding: 'utf8' });
+	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
+});
+
+// why: catches a guard check missing from the branch rule, so a PR can merge with the guard red or never run (sweep S2F2)
+test('branch-protection.json requires the workflow guard check by its job name', () => {
+	const rule = JSON.parse(read('project/.claude/kit/branch-protection.json'));
+	const g = job(read('.github/workflows/workflow-guard.yml'), 'guard');
+	const name = /^    name: ["']?([^"'\n]+)["']?$/m.exec(g);
+	assert.ok(name, 'the guard job has a name');
+	assert.ok(rule.required_status_checks.contexts.includes(name[1]), `contexts ${JSON.stringify(rule.required_status_checks.contexts)} hold ${name[1]}`);
+});
+
+// why: catches another job named like the guard, whose green check satisfies the required guard context (sweep S2F3)
+test('the guard job has a unique name that no other job in .github/workflows carries', () => {
+	const dir = path.resolve('.github/workflows');
+	const jobs = [];
+	for (const f of fs.readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+		const text = fs.readFileSync(path.join(dir, f), 'utf8');
+		const body = text.split(/^jobs:$/m)[1] || '';
+		for (const m of body.matchAll(/^  ([A-Za-z0-9_-]+):\n((?:    .*\n|\n|\s+#.*\n)*)/gm)) {
+			const nm = /^    name: ["']?([^"'\n]+)["']?$/m.exec(m[2]);
+			jobs.push({ file: f, id: m[1], name: nm ? nm[1] : m[1] });
+		}
+	}
+	const guard = jobs.find((j) => j.file === 'workflow-guard.yml');
+	assert.ok(guard, 'the guard job is found');
+	assert.notEqual(guard.name, 'guard', 'the check name is not the bare id');
+	assert.notEqual(guard.name, guard.id, 'the guard job sets its own name');
+	const same = jobs.filter((j) => j.name === guard.name || j.id === guard.name);
+	assert.equal(same.length, 1, `only the guard carries ${guard.name}: ${JSON.stringify(same)}`);
+});
+
+// why: catches a PR that changes an unrelated script skipping the base build freshness check (sweep S2F4)
+test('Build is fresh skips only when scripts/kit.mjs or a module it imports changed', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const os = await import('node:os');
+	const t = step(job(read('.github/workflows/ci.yml'), 'static'), 'Build is fresh');
+	const lines = t.split('\n');
+	const at = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+	const indent = lines[at].match(/^\s*/)[0].length + 2;
+	const script = lines.slice(at + 1).map((l) => l.slice(indent)).join('\n');
+	const mk = (changed) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-s2f4-'));
+		const sh = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+		sh('init', '-q');
+		sh('config', 'user.email', 'a@b.c');
+		sh('config', 'user.name', 'n');
+		fs.mkdirSync(path.join(dir, 'scripts'));
+		fs.writeFileSync(path.join(dir, 'scripts/kit.mjs'), "import './helper.mjs';\nconsole.log('BUILD RAN');\n");
+		fs.writeFileSync(path.join(dir, 'scripts/helper.mjs'), 'export const a = 1;\n');
+		fs.writeFileSync(path.join(dir, 'scripts/other.mjs'), 'export const b = 1;\n');
+		sh('add', '-A');
+		sh('commit', '-q', '-m', 'base');
+		const base = sh('rev-parse', 'HEAD').stdout.trim();
+		fs.writeFileSync(path.join(dir, changed), 'export const c = 2;\n');
+		sh('add', '-A');
+		sh('commit', '-q', '-m', 'change');
+		return spawnSync('bash', ['-c', script], { cwd: dir, env: { ...process.env, BASE_SHA: base, RUNNER_TEMP: path.join(dir, 'tmp') }, encoding: 'utf8' });
+	};
+	const unrelated = mk('scripts/other.mjs');
+	assert.match(unrelated.stdout, /BUILD RAN/, `a script kit.mjs does not import leaves the base build check running: ${unrelated.stdout}${unrelated.stderr}`);
+	const imported = mk('scripts/helper.mjs');
+	assert.match(imported.stdout, /this PR changes scripts\//, `an imported module skips it: ${imported.stdout}${imported.stderr}`);
+	assert.doesNotMatch(imported.stdout, /BUILD RAN/);
+});
+
+// why: catches a guard-path test that only greps substrings, so a guard that exits 0 early or has a job-level permission passes (sweep S8F1)
+test('workflow-guard run block exits as the owner label rules say, under bash with a stub gh', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const os = await import('node:os');
+	const g = read('.github/workflows/workflow-guard.yml');
+	assert.doesNotMatch(job(g, 'guard'), /^    permissions:/m, 'no job-level permissions widen the read-only token');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-s8f1-'));
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const base = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'labeled', LABEL: 'owner-approved', HEAD: 'aaa', SENDER: 'owner', OWNER: 'owner', STUB_ROWS: 'F .github/workflows/ci.yml', STUB_NOW: 'aaa' };
+	const code = (over) => spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...base, ...over }, encoding: 'utf8' }).status;
+	assert.equal(code({}), 0, 'the owner label on the current head passes');
+	assert.equal(code({ SENDER: 'dev' }), 1, 'a label from a non-owner fails');
+	assert.equal(code({ STUB_NOW: 'bbb' }), 1, 'a head that moved since the label fails');
+	assert.equal(code({ STUB_ROWS: 'F src/app.js' }), 0, 'no protected path passes with no label');
+	assert.equal(code({ ACTION: 'synchronize' }), 1, 'a protected path on a non-label event fails');
+});
+
+// why: catches a Hold check that a trailing || true, || exit 0 or set +e turns into a pass (sweep S8F2)
+test('the Hold check step has no || true, || exit 0, || : or set +e after its node lines', () => {
+	const hold = step(job(read('.github/workflows/ci.yml'), 'unit-tests'), 'Hold check');
+	assert.match(hold, /node "\$H" \./, 'the hold check still runs');
+	assert.doesNotMatch(hold, /\|\|\s*(true|exit\s+0|:)(\s|$)/, 'no softening || after the check');
+	assert.doesNotMatch(hold, /set\s+\+e/, 'errexit stays on');
+});
