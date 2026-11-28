@@ -76,7 +76,11 @@ function hereSplit(c, tool) {
 	if (tool === 'Bash') {
 		const nl = c.indexOf('\n');
 		const m = nl < 0 ? null : /^([^\n]*?)<<'([A-Za-z_]\w*)'[ \t]*$/.exec(c.slice(0, nl));
-		if (!m || !/^\s*cat(\s|$)/.test(m[1])) return null;
+		if (!m) return null;
+		// The line before the marker is plain cat, alone or with one redirect to scratch: anything else (a comment, a quote,
+		// a backslash, a second command, <<<) could make the shell read the marker differently from this hook.
+		const head = /^[ \t]*cat(?:[ \t]+>[ \t]*(\S+))?[ \t]*$/.exec(m[1]);
+		if (!head || (head[1] !== undefined && !SCRATCH.test(head[1]))) return { fault: 'a here-document line the hook cannot read as plain cat' };
 		if (c.includes('\r')) return { fault: 'a carriage return in a here-document' };
 		const lines = c.slice(nl + 1).split('\n');
 		const end = lines.indexOf(m[2]);
