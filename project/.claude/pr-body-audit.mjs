@@ -49,8 +49,7 @@ const row = (name, ok, detail) => rows.push({ name, ok, detail });
 // line and a [ref]: definition are blanked, line for line, so a line number still points at the body. This runs before
 // any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
 // that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
-// fails the audit (K470). Known CommonMark gaps, accepted: a fence opener inside an HTML comment still opens a fence
-// here, and a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
+// fails the audit (K470). Known CommonMark gap, accepted: a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
 // One raw line with its HTML comments cut out; a marker inside a code span is text. The state says whether the line
 // starts inside a comment left open by an earlier line.
 function cutComments(l, inComment) {
@@ -90,7 +89,10 @@ function shownLines(all) {
 		const blank = l.trim() === '';
 		let keep = l;
 		let isDef = false;
-		if (fence) {
+		// A line that starts inside an HTML comment is comment text: a fence marker there opens or closes nothing.
+		if (comment) {
+			code = false;
+		} else if (fence) {
 			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
 			keep = '';
 		} else {
