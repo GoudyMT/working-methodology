@@ -57,6 +57,7 @@ function failed(error) {
 // A plugin role is named kit:builder, so a role matches by its last name after a colon, as sweep-guard matches it.
 const LISTED_ROLE = /(^|:)(builder|tester|writer)$/i;
 const BUILDER_ROLE = /(^|:)builder$/i;
+const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
 // whatever list there is.
 const LIST = 'kit-unit-files.txt';
@@ -122,8 +123,17 @@ function main() {
 	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	where = input.cwd || where;
 	const file = input.tool_input && (input.tool_input.file_path || input.tool_input.notebook_path);
-	if (!file) return 0;
 	const cwd = input.cwd || process.cwd();
+	if (!file) {
+		// A shell call names no file, so which files it writes stays with guard.cjs; but a listed role with no list to be held
+		// to must not run shell calls either, or a unit started before its list was written could write anything.
+		if (!SHELL_TOOL.test(String(input.tool_name)) || !LISTED_ROLE.test(String(input.agent_type))) return 0;
+		const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+		const gitPath = top.status === 0 ? safeSpawn.gitRead(top.stdout.trim(), ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' }) : null;
+		if (gitPath && gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;
+		process.stderr.write(`Blocked: ${input.agent_type} has no file list. The lead writes kit-unit-files.txt before the unit starts; stop and report it.\n`);
+		return 2;
+	}
 	// git from node's own folder, never the worktree (build 23).
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	if (top.status !== 0) {
