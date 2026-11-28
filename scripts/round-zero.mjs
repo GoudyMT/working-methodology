@@ -359,7 +359,13 @@ function commandsOf(node, out = []) {
 
 function hookGate(root) {
 	const found = [];
-	for (const p of walk(root, (name) => /^settings.*\.json$/i.test(name))) {
+	// A project's own .claude/settings*.json is often gitignored (the local one) yet it still runs hooks, so it is read from
+	// the folder whatever git lists.
+	const named = (name) => /^settings.*\.json$/i.test(name);
+	const own = [];
+	try { for (const e of fs.readdirSync(path.join(root, '.claude'), { withFileTypes: true })) if (e.isFile() && named(e.name)) own.push(path.join(root, '.claude', e.name)); } catch { /* no .claude folder */ }
+	const files = [...new Set([...walk(root, named), ...own])].sort();
+	for (const p of files) {
 		const file = rel(root, p);
 		let doc;
 		try { doc = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { found.push(`${file}: cannot be read as JSON`); continue; }
