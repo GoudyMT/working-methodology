@@ -114,11 +114,15 @@ function ownerYesHold(answer, input) {
 }
 
 // The tier of the hold a user hook stands for (holds.json in the kit-hooks folder: the hold's id is the hook's file name
-// without .cjs). Null when none names it or the file cannot be read.
-function holdOf(file) {
+// without .cjs). A hook that answers for several holds names the one in the deny's kitHold field, and that hold is used
+// first, when it is one of this hook's. Null when none names it or the file cannot be read.
+function holdOf(file, answer) {
 	const id = file.replace(/\.cjs$/, '');
 	try {
-		const hit = JSON.parse(fs.readFileSync(path.join(userHooks(), 'holds.json'), 'utf8')).holds.find((h) => h && (h.id === id || h.hook === file));
+		const holds = JSON.parse(fs.readFileSync(path.join(userHooks(), 'holds.json'), 'utf8')).holds;
+		const named = answer && typeof answer.kitHold === 'string' ? holds.find((h) => h && h.id === answer.kitHold && (h.hook === file || h.id === id)) : null;
+		if (named) return { id: named.id, tier: named.tier };
+		const hit = holds.find((h) => h && (h.id === id || h.hook === file));
 		return hit ? { id, tier: hit.tier } : null;
 	} catch {
 		return null;
@@ -162,8 +166,15 @@ function strikeKey(holdId, input) {
 }
 
 // The pause card: no reason text of the hold, so it names no rule; the owner's pop-up yes is what lets the call go on.
-function pauseCard(holdId, why) {
-	return refuse(`Pause card: the hold ${holdId} stopped this call again and again (${why}). The loop is paused: the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on or changes the call.`);
+// The way to ask is owner-yes's own wording (a subagent is told to hand it back).
+function pauseCard(holdId, why, input) {
+	const what = `the hold ${holdId} stopped this call again and again (${why}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
+	try {
+		const yes = require(path.join(__dirname, 'owner-yes.cjs'));
+		return refuse(`Pause card: ${yes.askText(what, input, yes.actText(input), 'To go on')}`);
+	} catch {
+		return refuse(`Pause card: ${what}.`);
+	}
 }
 
 // The process-tier pause valve. A deny from a hold whose tier is process counts one strike for this hold and call; the
@@ -172,14 +183,14 @@ function pauseCard(holdId, why) {
 function valve(file, answer, input) {
 	const h = answer && answer.hookSpecificOutput;
 	if (!h || h.permissionDecision !== 'deny') return answer;
-	const hold = holdOf(file);
+	const hold = holdOf(file, answer);
 	if (!hold || hold.tier !== 'process') return answer;
 	if (!input.session_id || input.agent_id) {
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'no session or a subagent call' });
-		return pauseCard(hold.id, 'no session to count in');
+		return pauseCard(hold.id, 'no session to count in', input);
 	}
 	const common = gitCommonDir(input.cwd);
-	if (!common) return pauseCard(hold.id, 'no strike file to count in');
+	if (!common) return pauseCard(hold.id, 'no strike file to count in', input);
 	const where = path.join(common, 'kit-process-strikes.json');
 	try {
 		let strikes = {};
@@ -190,11 +201,17 @@ function valve(file, answer, input) {
 		strikes[key] = count;
 		fs.writeFileSync(where, JSON.stringify(strikes));
 		if (count < 3) return answer;
+		// The owner's own pop-up yes for this call goes on and starts the count over; a subagent never reaches here.
+		if (require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)) {
+			delete strikes[key];
+			fs.writeFileSync(where, JSON.stringify(strikes));
+			return null;
+		}
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, strikes: count });
-		return pauseCard(hold.id, `strike ${count}`);
+		return pauseCard(hold.id, `strike ${count}`, input);
 	} catch (e) {
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: `strike file unreadable or unwritable (${String((e && e.code) || (e && e.message) || e).slice(0, 60)})` });
-		return pauseCard(hold.id, 'its strike file cannot be used');
+		return pauseCard(hold.id, 'its strike file cannot be used', input);
 	}
 }
 
