@@ -141,7 +141,7 @@ test('.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses
 	// The remote is a local bare repo that already holds the clone's history, and the pushed commit changes no test, so
 	// the test-change hold stays out of the way and only the owner confirmation is judged.
 	const remote = path.join(dir, 'remote.git');
-	assert.equal(spawnSync('git', ['init', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
 	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: clone, encoding: 'utf8' });
 	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feature').status, 0);
 	const old = git('rev-parse', 'HEAD').stdout.trim();

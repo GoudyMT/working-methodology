@@ -260,7 +260,7 @@ test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
 		const proj = kitTemp.makeTemp('ks-proj-');
-		spawnSync('git', ['init', '-q'], { cwd: proj });
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: proj });
 		const run = (input, env = {}) => {
 			const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
 			return spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8', env: { ...base, ...env } });
@@ -349,7 +349,7 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true })); });\n");
 		const proj = kitTemp.makeTemp('ks-proj-');
-		spawnSync('git', ['init', '-q'], { cwd: proj });
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: proj });
 		const run = (input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
 		return { home, proj, run };
 	};

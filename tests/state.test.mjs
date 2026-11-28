@@ -454,7 +454,7 @@ test('commonDirFs returns null for a worktree whose common folder is not named .
 		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
 	};
 	fs.mkdirSync(path.join(root, 'sep'));
-	git(['init', '-q', `--separate-git-dir=${path.join(root, 'sep', 'common')}`, main]);
+	git(['init', '-q', '-b', 'main', `--separate-git-dir=${path.join(root, 'sep', 'common')}`, main]);
 	git(['-C', main, 'commit', '-q', '--allow-empty', '-m', 'chore: base']);
 	git(['-C', main, 'worktree', 'add', '-q', wt]);
 	assert.ok(fs.statSync(path.join(wt, '.git')).isFile(), 'git wrote a .git file for the worktree');

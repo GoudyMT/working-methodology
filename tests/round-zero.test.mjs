@@ -132,7 +132,7 @@ test('round-zero fails a hook command run through a shell wrapper', () => {
 // why: catches round-zero judging ignored files that no commit holds (C7)
 test('round-zero skips a gitignored file in a git root', () => {
 	withTree((root) => {
-		const init = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
+		const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: root, encoding: 'utf8' });
 		assert.equal(init.status, 0, init.stderr);
 		write(root, '.gitignore', 'ignored/\n');
 		write(root, 'ignored/x.test.mjs', 'export const stamp = Date.now();\n');

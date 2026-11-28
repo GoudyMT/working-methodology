@@ -19,7 +19,7 @@ test('each guard call appends one latency row per project guard with a numeric m
 		fs.mkdirSync(repo);
 		fs.mkdirSync(cfg);
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: repo, session_id: 'sess-a' };
 		// Two calls: the log is appended to, never overwritten.
 		for (let n = 0; n < 2; n++) {

@@ -22,7 +22,7 @@ test('strike 3 on one process-tier hold writes the owner-yes pause card and keep
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
@@ -71,7 +71,7 @@ test('a security or high tier hold is never counted as a strike, a process tier 
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(root, 'cfg', 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/call-cap.cjs': crypto.createHash('sha256').update(hold).digest('hex') } }));
@@ -114,7 +114,7 @@ test('a process-tier hold on a call with an empty session_id or from a subagent 
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
@@ -153,7 +153,7 @@ test('repeat: the strike key ignores session_id, so new session ids still reach 
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
@@ -187,7 +187,7 @@ test('fail-closed: an unreadable strike file holds the call with the card and wr
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
@@ -221,7 +221,7 @@ test('the strike key holds the canonical args: echo a twice and echo b once coun
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
@@ -257,7 +257,7 @@ test('two holds sharing one hook file: the deny names its hold by kitHold, and o
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		// One hook file (call-cap.cjs is a file the guard loads) that answers for two holds, naming the hold in kitHold.
 		const hold = 'const i=JSON.parse(require("fs").readFileSync(0,"utf8"));const id=/proc/.test(i.tool_input.command)?"b-proc":"a-high";process.stdout.write(JSON.stringify({kitHold:id,hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
@@ -295,7 +295,7 @@ test('after strike 3 a 4th call carrying the owner pop-up yes is let through, an
 		fs.mkdirSync(repo);
 		fs.mkdirSync(hooks, { recursive: true });
 		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
-		assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0, 'git init');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
 		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
 		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
 		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));

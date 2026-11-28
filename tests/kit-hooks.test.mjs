@@ -1506,7 +1506,7 @@ test('canary with .git as a gitdir: file and no hook-error helper answers with i
   // A real linked worktree: its .git is a gitdir: file, and its row belongs in the common dir.
   const main = path.join(root, 'main');
   fs.mkdirSync(main);
-  git(main, 'init', '-q');
+  git(main, 'init', '-q', '-b', 'main');
   git(main, 'commit', '-q', '--allow-empty', '-m', 'a');
   const wt = path.join(root, 'wt');
   assert.equal(git(main, 'worktree', 'add', '-q', wt).status, 0);

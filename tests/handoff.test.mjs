@@ -702,7 +702,7 @@ test('commonDirFs returns null for a worktree whose gitdir file does not point b
 test('edit-fence holds a builder with no unit list on a Bash or PowerShell call', () => {
 	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
 	const repo = kitTemp.makeTemp('fence-shell-');
-	const init = spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8' });
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
 	assert.equal(init.status, 0, init.stderr);
 	const run = (tool, agent) => spawnSync(process.execPath, [FENCE], { encoding: 'utf8', input: JSON.stringify({ tool_name: tool, tool_input: { command: 'echo hi' }, agent_type: agent, cwd: repo }) });
 	for (const tool of ['Bash', 'PowerShell']) {
@@ -716,7 +716,7 @@ test('edit-fence holds a builder with no unit list on a Bash or PowerShell call'
 test('edit-fence lets a builder with a unit list run Bash and PowerShell calls', () => {
 	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
 	const repo = kitTemp.makeTemp('fence-shell-list-');
-	const init = spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8' });
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
 	assert.equal(init.status, 0, init.stderr);
 	const where = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'], { encoding: 'utf8' });
 	assert.equal(where.status, 0, where.stderr);
