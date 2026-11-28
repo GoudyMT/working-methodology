@@ -140,9 +140,10 @@ function gitOutward(words, start, written) {
 	// is no read: the allow list lets git diff, log and show run without a prompt, so these spellings are held (T2).
 	// The words are read in lower case, so grep's -O (a pager, alone or in a cluster) is read from the words as written:
 	// -o (only the match) prints and runs nothing.
-	// git grep takes any unambiguous prefix of a long option, so --open and --open-files-in-pa name the pager flag too.
-	const pagerPrefix = (w) => { const name = w.split('=')[0]; return name.length >= 6 && '--open-files-in-pager'.startsWith(name); };
-	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w) || pagerPrefix(w)) || (sub === 'grep' && (written || words).slice(at + 1).some((w) => /^-[A-Za-z]*O/.test(w)))) return 'git that writes a file or runs a program';
+	// git takes any unambiguous prefix of a long option, so --op, --open-files-in-pa, --ext and --outp name these too; a
+	// prefix of four or more characters is held. --text is a plain diff option of its own.
+	const runsProgram = (w) => { const name = w.split('=')[0]; return name !== '--text' && name.length >= 4 && ['--output', '--open-files-in-pager', '--ext-diff', '--textconv'].some((o) => o.startsWith(name)); };
+	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w) || runsProgram(w)) || (sub === 'grep' && (written || words).slice(at + 1).some((w) => /^-[A-Za-z]*O/.test(w)))) return 'git that writes a file or runs a program';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
 	const after = words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
