@@ -46,24 +46,42 @@ function commonDir(start) {
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
-// The user hooks that no longer match the install record (a missing one counts), by name.
-function changedHooks() {
+// Why the user hooks cannot be trusted, or '': an install record that is missing, unreadable, unparsable or lists no
+// kit-hooks file fails closed; so does a hook that no longer matches it (a missing one counts), named.
+function hookProblem() {
 	let files = null;
-	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { return []; }
-	if (!files || typeof files !== 'object') return [];
+	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { /* below */ }
+	const keys = files && typeof files === 'object' ? Object.keys(files).filter((k) => k.startsWith('kit-hooks/')) : [];
+	if (!keys.length) return 'the install record missing or unreadable, or listing no protected file in the Claude folder';
 	const bad = [];
-	for (const key of Object.keys(files)) {
-		if (!key.startsWith('kit-hooks/')) continue;
+	for (const key of keys) {
 		let now = null;
 		try { now = sha(fs.readFileSync(path.join(HOME, key))); } catch { /* gone */ }
 		if (now !== files[key]) bad.push(key.slice('kit-hooks/'.length));
 	}
-	return bad;
+	return bad.length ? `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote` : '';
+}
+
+// The child's PATH: fixed system folders, node's own folder and Git for Windows' cmd folder when present, never the
+// session's PATH, so a planted program cannot answer for the launcher (as kit-start.sh pinned it).
+function safePath() {
+	const dirs = [path.dirname(process.execPath)];
+	if (process.platform === 'win32') {
+		const root = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
+		dirs.push(path.join(root, 'System32'), root);
+		const pf = process.env.ProgramFiles || process.env.PROGRAMFILES || 'C:\\Program Files';
+		const git = path.join(pf, 'Git', 'cmd');
+		if (fs.existsSync(path.join(git, 'git.exe'))) dirs.push(git);
+	} else {
+		dirs.push('/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin');
+	}
+	return dirs.join(path.delimiter);
 }
 
 function normalize(input) {
 	if (!input || typeof input !== 'object') return input;
 	const out = { ...input };
+	if (out.cwd === undefined || out.cwd === null || out.cwd === '') out.cwd = process.cwd();
 	if (out.tool_name === undefined && out.toolName !== undefined) out.tool_name = out.toolName;
 	if (out.tool_input === undefined && out.toolInput !== undefined) out.tool_input = out.toolInput;
 	return out;
@@ -80,9 +98,8 @@ function main() {
 	try { input = JSON.parse(raw); } catch { /* the launcher answers for input it cannot read */ }
 	const event = input && typeof input === 'object' ? input.hook_event_name : null;
 	if (event === 'SessionStart') {
-		const bad = changedHooks();
-		if (bad.length) {
-			const cause = `the protected file ${bad.join(', ')} in the Claude folder no longer matches what install wrote`;
+		const cause = hookProblem();
+		if (cause) {
 			try {
 				const dir = commonDir(input.cwd);
 				if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'kit-start', cause })}\n`);
@@ -93,7 +110,8 @@ function main() {
 		}
 	}
 	const body = input && typeof input === 'object' ? JSON.stringify(normalize(input)) : raw;
-	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SCRUB.test(k)));
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SCRUB.test(k) && !/^path$/i.test(k)));
+	env[process.platform === 'win32' ? 'Path' : 'PATH'] = safePath();
 	const run = () => spawnSync(process.execPath, [LAUNCHER], { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
 	let r = run();
 	if (r.status !== 0 && !(r.error && r.error.code === 'ENOENT')) r = run();
