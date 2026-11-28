@@ -167,11 +167,11 @@ function checkerWhy(prompt, cwd) {
 
 // The role a spawn runs as for the list gate: tester or writer, by its subagent_type (a plugin prefix dropped, any case) or,
 // for a general agent, by its brief's Role: line. Null for every other spawn.
-function listRole(type, prompt) {
+function listRole(type, prompt, roles = ['tester', 'writer']) {
 	const bare = String(type).split(':').pop().toLowerCase();
-	if (bare === 'tester' || bare === 'writer') return bare;
+	if (roles.includes(bare)) return bare;
 	if (bare !== 'general-purpose' && bare !== '') return null;
-	return roleNamed(prompt, ['tester', 'writer']);
+	return roleNamed(prompt, roles);
 }
 
 // The folder a spawn's brief names with its Worktree: line (resolved from the hook's cwd), else the hook's cwd.
@@ -750,9 +750,9 @@ function check(input) {
 			if (hold.mode === 'enforce') refuse = deny(`${why}: a role runs on its own model family. Call it with the role's model.`);
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
-		// The list gate: a tester or writer spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated spawns
-		// pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
-		const role = listRole(type, prompt);
+		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
+		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
+		const role = listRole(type, prompt, ['tester', 'writer', 'builder']);
 		if (role && call.isolation !== 'worktree') {
 			const wt = worktreeOf(prompt, cwd);
 			const gate = holdMode('spawn-list');
