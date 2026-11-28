@@ -34,6 +34,7 @@ Settled at approval too: no copy lines change outside the brief; no size raise; 
 
 lead ruling: U0b (round-zero --day0 against the workbench list) is a lead step, not a unit row: it edits no kit file - proof: brief 3.2 names the workbench _List.jsonl as its only target.
 lead ruling: U7 and U8a are tester-only retest commits; the Built by cell names builder only because the template allows no tester value; no builder runs for them - proof: brief section 2 item 3.
+lead ruling: E-1 also adds builder to LISTED_ROLE (`/(^|:)(builder|tester|writer)$/i`), failing closed with no kit-unit-files.txt; U1's builder brief carries it - proof: KIT-2.0-T3-HANDOFF.md:122.
 lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers dual base and head, workflow-guard.yml and O2 - proof: brief 4.1 puts ci-workflows.test.mjs in U8a.
 
 ## Lanes
