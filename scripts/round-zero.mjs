@@ -6,14 +6,17 @@
 // The gates, each skipped when its input is absent under the root:
 //   JS files        every .mjs, .cjs and .js file is read by a small lexer (regex literals before strings and comments,
 //                   escapes, ${...} inside templates); one it cannot read to the end is a finding, never passed.
-//   clock oracles   a test or gate file that reads the clock (Date.now, new Date, Date.parse, Date.UTC, performance.now,
-//                   process.hrtime, or one of them through a computed key) is a finding unless CLOCK_ALLOWED names it.
-//   hooks           every settings*.json: a hook command with a shell token (||, &&, |, ;, &, $( or a backtick) is a
-//                   finding; on Windows each other command is also read by PowerShell's own parser.
+//   clock oracles   a test or gate file that reads the clock (Date.now, new Date, Date(), Date.parse, Date.UTC,
+//                   performance.now, process.hrtime, process.uptime, one of them through a computed key, or the bare name
+//                   Date or performance used as a value: an alias, a destructure, Date[k](), globalThis.Date) is a finding
+//                   unless CLOCK_ALLOWED names the file.
+//   hooks           every settings*.json: a hook command with a shell token (||, &&, |, ;, &, <(, >(, $(, a backtick or a
+//                   newline) is a finding, as is a command that runs a shell (sh -c, env -S, watch, flock -c, behind any
+//                   prefix); on Windows each other command is also read by PowerShell's own parser.
 //   twins           .kit/twin-manifest.json ({ "groups": [ { "name", "files": [...] } ] }), else the kit's own list: the
 //                   files of a group must be byte for byte the same, and a file that cannot be read is a finding.
-//   duplicates      a code file name that appears twice across user/, project/ and scripts/ with no twin group is a finding,
-//                   except the names DUPLICATE_ALLOWED lists.
+//   duplicates      a code file name (case-folded, .mjs/.cjs/.js of one stem the same name) that appears twice across user/,
+//                   project/ and scripts/ is a finding unless one twin group lists every copy or DUPLICATE_ALLOWED names it.
 // Exit 0 clean, 1 any finding, 2 a usage error. The report holds no time, so a run on one tree twice is the same text.
 // --day0 moves list rows only by running the project's own .claude/state.mjs (it never writes the list file), one command
 // per row of the plan, and prints the open count before and after; with no --apply it prints the commands and runs none.
@@ -65,7 +68,8 @@ const clean = (s, max = 100) => String(s).replace(/[^\x20-\x7e]+/g, '?').slice(0
 const rel = (root, p) => path.relative(root, p).split(path.sep).join('/');
 
 // The files git lists under root (tracked, or new and not ignored), or null when root is not a git work tree. A file git
-// ignores is no part of the code a commit holds, so it is never judged.
+// ignores is no part of the code a commit holds, so it is never judged. The one exception is .claude/settings*.json: hookGate
+// reads those from disk too, because an ignored local settings file still runs hooks.
 function gitFiles(root) {
 	const inside = safeSpawn.gitRead(root, ['rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
 	if (inside.status !== 0 || String(inside.stdout).trim() !== 'true') return null;
@@ -278,9 +282,14 @@ const CLOCKS = [
 	['Date.UTC', /\bDate\s*\.\s*UTC\b/g],
 	['new Date', /\bnew\s+Date\b/g],
 	['performance.now', /\bperformance\s*\.\s*now\b/g],
-	['process.hrtime', /\bprocess\s*\.\s*hrtime\b/g],
+	['process.hrtime', /\bprocess\s*\??\.\s*hrtime\b/g],
+	['process.uptime', /\bprocess\s*\??\.\s*uptime\b/g],
 	['Date()', /(?<!\bnew\s+)(?<![\w$.])Date\s*\(/g],
 ];
+// A bare Date or performance used as a value (an alias, a destructure, Date[k](), Date?.now(), globalThis.Date) reads the
+// clock however it is spelled later, so the name itself is the finding; an object key `{ Date: 1 }` and a property
+// `x.Date` are not the global.
+const CLOCK_GLOBAL = /(?<![\w$.])((?:(?:globalThis|global|self|window)\s*\??\.\s*)?)(Date|performance)(?![\w$])/g;
 const COMPUTED_CLOCK = new Set(['Date', 'performance', 'hrtime', 'now', 'uptime', 'timeOrigin']);
 const lineAt = (text, at) => text.slice(0, at).split('\n').length;
 
@@ -299,7 +308,12 @@ function jsGate(root) {
 		const lexed = lexJs(src);
 		if (lexed.error) { found.push(`${file}: cannot be read as JavaScript (${lexed.error})`); continue; }
 		if (!isTestOrGate(file) || CLOCK_ALLOWED.has(file)) continue;
-		for (const [name, re] of CLOCKS) for (const m of lexed.code.matchAll(re)) found.push(`${file}:${lineAt(lexed.code, m.index)} clock read ${name}`);
+		const named = new Set();
+		for (const [name, re] of CLOCKS) for (const m of lexed.code.matchAll(re)) { for (let k = 0; k < m[0].length; k++) named.add(m.index + k); found.push(`${file}:${lineAt(lexed.code, m.index)} clock read ${name}`); }
+		for (const m of lexed.code.matchAll(CLOCK_GLOBAL)) {
+			const key = !m[1] && /[{,]\s*$/.test(lexed.code.slice(0, m.index)) && /^\s*:/.test(lexed.code.slice(m.index + m[2].length));
+			if (!key && !named.has(m.index + m[1].length)) found.push(`${file}:${lineAt(lexed.code, m.index)} clock read through the bare name ${m[2]}`);
+		}
 		for (const k of lexed.computed) if (COMPUTED_CLOCK.has(k.key)) found.push(`${file}:${lineAt(src, k.at)} clock read through a computed key ['${k.key}']`);
 	}
 	return found;
@@ -342,7 +356,8 @@ function powershellFindings(commands) {
 	return { out };
 }
 
-const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh', 'fish', 'csh', 'tcsh', 'ash', 'mksh', 'wsl']);
+// watch hands its argument to sh -c; flock does so only with -c (or --command), checked apart in shellWrapper.
+const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'cmd', 'powershell', 'pwsh', 'fish', 'csh', 'tcsh', 'ash', 'mksh', 'wsl', 'watch']);
 const baseName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 // The shell a command runs through, or '' : the first shell word after any NAME=value and env words with their options
 // (-i, -u NAME, -C DIR, -S STRING, --, NAME=value), with the folder, the case and a .exe dropped.
@@ -368,7 +383,14 @@ function shellWrapper(command) {
 			continue;
 		}
 		// A prefix command (nice, timeout, nohup, xargs, busybox) hands the rest to a shell, so a shell word anywhere counts.
-		return words.slice(i).map(baseName).find((name) => SHELL_WRAPPERS.has(name)) || '';
+		const names = words.slice(i).map(baseName);
+		const shell = names.find((name) => SHELL_WRAPPERS.has(name));
+		if (shell) return shell;
+		const lock = names.indexOf('flock');
+		if (lock >= 0 && words.slice(lock + 1).some((o) => /^(?:--command(?:=.*)?|-[A-Za-z]*c.*)$/.test(o))) return 'flock -c';
+		// env anywhere behind a prefix still takes -S, so its words are read again from the env word on.
+		const env = names.indexOf('env', 1);
+		return env > 0 ? shellWrapper(words.slice(i + env).join(' ')) : '';
 	}
 	return '';
 }
@@ -423,9 +445,9 @@ function twinGate(root) {
 		try {
 			groups = JSON.parse(fs.readFileSync(manifest, 'utf8')).groups;
 			if (!Array.isArray(groups) || !groups.every((g) => g && typeof g.name === 'string' && Array.isArray(g.files) && g.files.every((f) => typeof f === 'string'))) throw new Error('shape');
-		} catch { return { found: ['.kit/twin-manifest.json: cannot be read as { "groups": [ { "name", "files": [...] } ] }'], listed: new Set() }; }
+		} catch { return { found: ['.kit/twin-manifest.json: cannot be read as { "groups": [ { "name", "files": [...] } ] }'], listed: [] }; }
 	}
-	const listed = new Set(groups.flatMap((g) => g.files.map((f) => rel(root, path.resolve(root, f)))));
+	const listed = groups.map((g) => new Set(g.files.map((f) => rel(root, path.resolve(root, f)))));
 	for (const g of groups) {
 		// The kit's own list asks only of a tree that holds the group: a root with none of its files is another project.
 		if (own && !g.files.some((f) => fs.existsSync(path.join(root, f)))) continue;
@@ -441,24 +463,29 @@ function twinGate(root) {
 	return { found, listed };
 }
 
-// The only code files that may share a basename without a twin group: each skill's own audit.mjs (one per skill folder, a
-// different check each) and the two test-value.mjs tools (the scripts/ gate and the older user/ tool, retired in Build 6).
-const DUPLICATE_ALLOWED = [/^user\/skills\/[^/]+\/audit\.mjs$/, /^scripts\/test-value\.mjs$/, /^user\/kit-tools\/test-value\.mjs$/];
+// The only code files that may share a name without a twin group: each skill's own audit.mjs (one per skill folder, a
+// different check each), the two test-value.mjs tools (the scripts/ gate and the older user/ tool, retired in Build 6), and
+// the ci-fix hook and its tool (one stem, two programs: the hook fence and the fixer CLI).
+const DUPLICATE_ALLOWED = [/^user\/skills\/[^/]+\/audit\.mjs$/, /^scripts\/test-value\.mjs$/, /^user\/kit-tools\/test-value\.mjs$/, /^user\/kit-hooks\/ci-fix\.cjs$/, /^user\/kit-tools\/ci-fix\.mjs$/];
 
 // A code file name that appears more than once across user/, project/ and scripts/ is a copy that no twin group watches,
-// so it can drift unseen. A file a twin group lists, or DUPLICATE_ALLOWED names, is not counted as unwatched.
-function duplicateGate(root, listed) {
+// so it can drift unseen. `groups` is one Set of root-relative files per twin group.
+function duplicateGate(root, groups) {
 	const byName = new Map();
 	for (const p of walk(root, (name) => JS.test(name))) {
 		const file = rel(root, p);
 		if (!/^(user|project|scripts)\//.test(file)) continue;
-		const name = file.split('/').pop();
+		// One name per case-folded stem: Helper.cjs and helper.mjs are the same module name to a reader and a case-blind disk.
+		const name = file.split('/').pop().toLowerCase().replace(/\.(mjs|cjs|js)$/, '');
 		byName.set(name, [...(byName.get(name) || []), file]);
 	}
 	const found = [];
-	for (const [name, files] of [...byName].sort()) {
-		const open = files.filter((f) => !listed.has(f) && !DUPLICATE_ALLOWED.some((re) => re.test(f)));
-		if (files.length > 1 && open.length) found.push(`duplicate basename ${clean(name, 60)}: ${files.map((f) => clean(f)).join(', ')} (no twin group lists it)`);
+	for (const [, files] of [...byName].sort()) {
+		const name = files[0].split('/').pop();
+		const open = files.filter((f) => !DUPLICATE_ALLOWED.some((re) => re.test(f)));
+		// The copies are watched only when one group lists every one of them: two groups of two leave the pairs free to drift.
+		const covered = groups.some((g) => open.every((f) => g.has(f)));
+		if (files.length > 1 && open.length && !covered) found.push(`duplicate basename ${clean(name, 60)}: ${files.map((f) => clean(f)).join(', ')} (no twin group lists it)`);
 	}
 	return found;
 }
