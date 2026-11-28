@@ -336,7 +336,7 @@ function claudeScope(text, depth = 0) {
 				take(r);
 			}
 		}
-		if (paren && toks.some((x) => baseName(x.v) === 'claude') && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node') return true;
+		if (paren && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || toks.some((x) => baseName(x.v) === 'claude'))) return true;
 		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
 		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
 		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && toks.some((x) => baseName(x.v) === 'claude') && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
