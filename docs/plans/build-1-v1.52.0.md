@@ -45,6 +45,7 @@ lead ruling: C3's agent-model.cjs side (the warm-agents deny names its hold) mov
 lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers dual base and head, workflow-guard.yml and O2 - proof: brief 4.1 puts ci-workflows.test.mjs in U8a.
 lead ruling: U2 lock 2 owner calls (Max, 2026-11-28T20:49Z): call 1 (a) accepted, one owner tap on an exact act satisfies every hold asking about that act, each guard still decides; call 2, the .env read fence, stays out of Build 1 with no new list row, as it is locked in Build 2 (agy-adapter.cjs) and Build 4 U1 (NEW-2 in guard-read.cjs and guard.cjs) - proof: owner message cmsg_017VKFidP8L58PmcvcihSUBW25rjbYJ3Kqeo86QBvF3Yni.
 lead ruling: U6 test review round 1 (Sonnet, 6): R1 not real, the tracking vs worktree-local cwd split is the spec - proof: KIT-2.0-T3-HANDOFF.md:114; R4 accepted as the confirmed same-hook-set reading; R2, R3, R5 and R6 (the non-SessionStart control) fixed in the red commit before the builder starts; R6 worktree log case deferred to the U6 check.
+lead ruling: U6 check round 1 (Sonnet, FIX 6): C1 (word-form sweep severity) and C5 (worktree plan cwd) fixed test-first; C2 gets a real kit-prompt.mjs parity test; C3 and C4 wording fixed; C6 accepted, the shell-free deny always says stop retrying (the safe direction, no strike count kept in the Claude folder) - proof: kit-start.sh next= branch vs kit-start.cjs deny().
 
 ## Lanes
 
