@@ -1450,7 +1450,7 @@ test('hook-error given a Stop payload with stop_hook_active true exits 0 with em
   const pre = drive({ hook_event_name: 'PreToolUse', stop_hook_active: false });
   assert.equal(JSON.parse(pre.stdout).hookSpecificOutput.permissionDecision, 'deny', 'a PreToolUse crash of a high hook still denies');
   const first = drive({ hook_event_name: 'PreToolUse', stop_hook_active: true });
-  assert.equal(first.stdout, '', 'stop_hook_active is checked first, whatever the event');
+  assert.equal(first.stdout, '', 'an active stop retry answers nothing, whatever the event');
 });
 
 // why: catches a repeated hook-error run giving a different answer the second time on one payload (U3)
