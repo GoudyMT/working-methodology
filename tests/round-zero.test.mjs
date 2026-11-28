@@ -287,3 +287,28 @@ test('round-zero bans an unlisted basename that appears twice across user, proje
 		assert.equal(roundZero(root).code, 0, 'one copy of the name passes');
 	});
 });
+
+// why: catches a day-0 plan writing a row key beyond the close tag and the note through state.mjs (U1 brief line 125)
+test('round-zero --day0 --apply refuses a plan entry that sets any key but the close tag and the note, and writes nothing', () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'round-zero-day0-'));
+	try {
+		const list = path.join(dir, '_List.jsonl');
+		const seed = '{"id":"A-1","note":"old"}\n';
+		fs.writeFileSync(list, seed);
+		write(dir, '.claude/state.mjs', "import fs from 'node:fs';\nconst a = process.argv.slice(2);\nif (a[0] === 'item') fs.appendFileSync(new URL('../_List.jsonl', import.meta.url), `${JSON.stringify(a)}\\n`);\nelse console.log('open: 1');\n");
+		const run = (plan) => {
+			const planFile = path.join(dir, 'plan.json');
+			fs.writeFileSync(planFile, JSON.stringify(plan));
+			const r = spawnSync(process.execPath, [SCRIPT, '--day0', '--list', list, '--plan', planFile, '--apply'], { encoding: 'utf8' });
+			return { code: r.status, out: `${r.stdout}${r.stderr}` };
+		};
+		const bad = run({ close: [{ id: 'A-1', reason: 'done', severity: 'low' }], fold: [{ id: 'A-2', into: 'A-1', status: 'open' }] });
+		assert.equal(bad.code, 1, bad.out);
+		assert.match(bad.out, /severity/, 'the first stray key is named');
+		assert.match(bad.out, /status/, 'the second stray key is named');
+		assert.equal(fs.readFileSync(list, 'utf8'), seed, 'nothing is written to the list');
+		const ok = run({ close: [{ id: 'A-1', reason: 'done' }], fold: [{ id: 'A-2', into: 'A-1' }] });
+		assert.equal(ok.code, 0, ok.out);
+		assert.match(fs.readFileSync(list, 'utf8'), /"A-2"/, 'a plan of close and fold entries only still applies');
+	} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
