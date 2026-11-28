@@ -237,3 +237,83 @@ test('next.jsonl: a real closing row closes the finding, a junk closer closes no
 		}
 	}
 });
+
+// why: catches an entity-encoded or code-span comment opener dropping the rest of the page before the O1 check (sweep S7F1)
+test('an &lt;!-- or a code span holding <!-- in prose hides nothing, a real comment still hides its text', () => {
+	const open = '{"text":"high: a real flaw in guard"}\n';
+	const cases = [
+		[['Plain framing line.', '', 'See &lt;!-- here for the marker.', '', '**Accepted risks:** none', ''], true, 'entity opener'],
+		[['Plain framing line.', '', 'The marker `<!--` is plain text.', '', '**Accepted risks:** none', ''], true, 'code span opener'],
+		[['Plain framing line.', '', '<!-- **Accepted risks:** none -->', ''], false, 'control: a real comment hides the claim'],
+		[['Plain framing line.', '', '<!--', '**Accepted risks:** none', ''], false, 'control: an unclosed real comment hides the claim'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, flagged, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
+			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: comment case', ...lines].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: comment case'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(/^FAIL .*no open above-low finding/m.test(r.stdout), flagged, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches emphasis or a plain wording of a no-risk claim slipping past the open-finding check (sweep S7F2)
+test('a no-risk claim in emphasis, italics or other words is held to the open finding list', () => {
+	const open = '{"text":"high: a real flaw in guard"}\n';
+	const cases = [
+		[['**Accepted risks:** **none**'], true, 'bold none'],
+		[['**Accepted risks:** _none_'], true, 'italic none'],
+		[['**Accepted risks:** nothing'], true, 'nothing'],
+		[['Every finding above low is fixed.'], true, 'is fixed'],
+		[['**Accepted risks:** see the deferred list'], false, 'control: no claim'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, flagged, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
+			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: risk case', '', 'Plain framing line.', '', ...lines, ''].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: risk case'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(/^FAIL .*no open above-low finding/m.test(r.stdout), flagged, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a [note]: line with trailing words being blanked as a definition though the page shows it as prose (sweep S7F3)
+test('a [note]: line with words after its destination is prose, a whole-line definition stays hidden', () => {
+	const cases = [
+		[['[note]: x Claude wrote this', ''], /^FAIL {2}no mechanism or AI words/m, 'trailing words'],
+		[['[note]: https://example.com/agent "the agent guide"', ''], /^PASS {2}no mechanism or AI words/m, 'control: valid definition'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, want, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: ref case', '', 'Plain framing line.', '', ...lines].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
+			assert.match(r.stdout, want, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a fence opener inside an HTML comment pairing with a real fence and hiding the prose between (sweep S7F5)
+test('a fence marker inside an HTML comment opens nothing, so prose after the comment is still checked', () => {
+	// Lines 3-5 are the comment; line 6 is prose; lines 7-9 are a real fenced block.
+	const body = ['## Docs: comment fence', '', '<!--', '```', '-->', 'the agent is prose here', '```', 'code line', '```', ''].join('\n');
+	for (const script of AUDITS) {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const file = path.join(dir, 'body.md');
+		fs.writeFileSync(file, body);
+		const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: comment fence'], { cwd: dir, encoding: 'utf8' });
+		const row = /^(PASS|FAIL) {2}no mechanism or AI words.*$/m.exec(r.stdout);
+		assert.ok(row, `${script}: the row is printed: ${r.stdout}`);
+		assert.match(row[0], /^FAIL.*@6\b/, `${script}: the prose line is flagged: ${row[0]}`);
+		assert.match(r.stdout, /^PASS {2}no unclosed code fence/m, `${script}: the real fence pair closes: ${r.stdout}`);
+	}
+});
