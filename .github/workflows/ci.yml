@@ -822,7 +822,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           K="$RUNNER_TEMP/base/scripts/kit.mjs"; grep -qs KIT_CHECK_ROOT "$K" || { echo "the base has no kit.mjs that reads another tree: this PR's copy runs"; K=scripts/kit.mjs; }
-          if [ -n "$BASE_SHA" ] && ! git diff --quiet "$BASE_SHA" HEAD -- scripts; then echo "this PR changes scripts/: the PR's own copy builds in the last steps"; exit 0; fi
+          # Only a change to kit.mjs or a module it imports (followed through relative imports) can leave the base's build
+          # unable to write what the PR's copy writes; any other script change keeps this check running.
+          deps="$(node -e 'const fs=require("fs"),p=require("path");const seen=new Set();const walk=(f)=>{if(seen.has(f)||!fs.existsSync(f))return;seen.add(f);const s=fs.readFileSync(f,"utf8");for(const m of s.matchAll(/(?:from\s*|import\s*\(?\s*|require\(\s*)[\x27\x22](\.[^\x27\x22]+)[\x27\x22]/g))walk(p.join(p.dirname(f),m[1]).split(p.sep).join("/"))};walk("scripts/kit.mjs");console.log([...seen].join("\n"))')"
+          if [ -n "$BASE_SHA" ] && git diff --name-only "$BASE_SHA" HEAD -- scripts | grep -qxFf <(printf '%s\n' "$deps"); then echo "this PR changes scripts/kit.mjs or a module it imports: the PR's own copy builds in the last steps"; exit 0; fi
           KIT_CHECK_ROOT=. node "$K" build
           git diff --exit-code
 
