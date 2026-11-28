@@ -437,3 +437,26 @@ test('bypass: commonDirFs given the junction .git through a mixed-case backslash
 	assert.equal(commonDirFs(spelled), null);
 	assert.equal(commonDirFs(`${spelled}${path.sep}`), null, 'a trailing separator changes nothing');
 });
+
+// why: catches commonDirFs trusting a common folder not named .git, whose log the guard leaves writable (C1)
+test('commonDirFs returns null for a worktree whose common folder is not named .git', async () => {
+	const CLI_MJS = path.resolve('project/.claude/cli.mjs');
+	assert.ok(fs.existsSync(CLI_MJS), 'project/.claude/cli.mjs exists');
+	const mod = await import((await import('node:url')).pathToFileURL(CLI_MJS).href);
+	assert.equal(typeof mod.commonDirFs, 'function', 'cli.mjs exports commonDirFs');
+	const root = kitTemp.makeTemp('common-dir-');
+	const main = path.join(root, 'main');
+	const wt = path.join(root, 'wt');
+	const env = { ...process.env };
+	for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+	const git = (args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+	};
+	fs.mkdirSync(path.join(root, 'sep'));
+	git(['init', '-q', `--separate-git-dir=${path.join(root, 'sep', 'common')}`, main]);
+	git(['-C', main, 'commit', '-q', '--allow-empty', '-m', 'chore: base']);
+	git(['-C', main, 'worktree', 'add', '-q', wt]);
+	assert.ok(fs.statSync(path.join(wt, '.git')).isFile(), 'git wrote a .git file for the worktree');
+	assert.equal(mod.commonDirFs(wt), null);
+});

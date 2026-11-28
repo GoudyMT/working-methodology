@@ -938,3 +938,24 @@ test('test-check fails a mustCoverIds sub-ID that no test names, and passes one 
 	assert.match(missing.out, /K9001\.2/, 'the uncovered sub-ID is named');
 	assert.doesNotMatch(missing.out, /K9001\.1/, 'the covered sub-ID is not');
 });
+
+// why: catches test-check counting a sub-ID covered by a longer id that holds it (C11)
+test('test-check does not count K48 as covered by a test named K480', () => {
+	const CHECK = path.resolve('scripts/test-check.mjs');
+	const dir = kitTemp.makeTemp('integrity-must-');
+	for (const f of ['scripts/test-run.mjs', 'scripts/mutation-check.mjs', 'tests/harness.mjs', 'tests/map-trace.cjs', 'project/.claude/kit-temp.cjs', 'project/standards/INDEX.md']) {
+		put(dir, { [f]: fs.readFileSync(path.resolve(f), 'utf8') });
+	}
+	const head = "import { test } from './harness.mjs';\nimport assert from 'node:assert/strict';\nimport { createRequire } from 'node:module';\nconst a = createRequire(import.meta.url)('../src/a.cjs');\n";
+	put(dir, { '.gitignore': 'tests/.map.json\n', 'src/a.cjs': 'exports.isPos = (x) => x >= 0;\n', 'tests/a.test.mjs': `${head}test('one is positive', () => { assert.equal(a.isPos(1), true); });\n` });
+	git(dir, ['init', '-q', '-b', 'main']);
+	const base = commit(dir, 'chore: base');
+	put(dir, { 'src/a.cjs': 'exports.isPos = (x) => x > 0;\n', 'tests/a.test.mjs': `${head}test('one is positive', () => { assert.equal(a.isPos(1), true); });\n// why: guards rule:test-value\ntest('K480 zero is not positive', () => { assert.equal(a.isPos(0), false); });\n` });
+	commit(dir, 'fix: zero is not positive');
+	const rec = path.join(dir, 'record.json');
+	fs.writeFileSync(rec, JSON.stringify({ items: [{ id: 'I1', text: 'zero', test: 'tests/a.test.mjs::K480 zero is not positive' }], mustCoverIds: ['K48'], sweep: { fixes: [] } }));
+	const r = spawnSync(process.execPath, [CHECK, base, '--record', rec, '--strict'], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+	const out = `${r.stdout}${r.stderr}`;
+	assert.equal(r.status, 1, `K48 is not covered by a test named K480: ${out}`);
+	assert.match(out, /K48\b/, 'the uncovered id is named');
+});

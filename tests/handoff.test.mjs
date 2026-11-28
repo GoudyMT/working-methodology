@@ -697,3 +697,17 @@ test('commonDirFs returns null for a worktree whose gitdir file does not point b
 	fs.writeFileSync(path.join(L.wtGit, 'gitdir'), `${path.join(wt2, '.git')}\n`);
 	assert.equal(commonDirFs(L.wt), null);
 });
+
+// why: catches edit-fence letting a builder with no file list run shell calls (C5)
+test('edit-fence holds a builder with no unit list on a Bash or PowerShell call', () => {
+	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const repo = kitTemp.makeTemp('fence-shell-');
+	const init = spawnSync('git', ['init', '-q'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const run = (tool, agent) => spawnSync(process.execPath, [FENCE], { encoding: 'utf8', input: JSON.stringify({ tool_name: tool, tool_input: { command: 'echo hi' }, agent_type: agent, cwd: repo }) });
+	for (const tool of ['Bash', 'PowerShell']) {
+		const held = run(tool, 'builder');
+		assert.equal(held.status, 2, `a builder with no list ran a ${tool} call: ${held.stdout}${held.stderr}`);
+		assert.equal(run(tool, '').status, 0, `no agent type is not held on ${tool}`);
+	}
+});

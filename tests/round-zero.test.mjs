@@ -117,3 +117,31 @@ test('fail-closed: round-zero given a twin file it cannot read exits 1 and logs 
 		assert.match(r.out, /project[\\/]b[\\/]twin\.cjs/, 'the unreadable file is named');
 	});
 });
+
+// why: catches round-zero letting a POSIX or cmd shell wrapper through the hook gate (C4)
+test('round-zero fails a hook command run through a shell wrapper', () => {
+	withTree((root) => {
+		const commands = ['bash -c "node a.cjs"', 'sh -c "node b.cjs"', 'cmd /c node c.cjs'];
+		write(root, '.claude/settings.json', JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } }));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const file of ['a.cjs', 'b.cjs', 'c.cjs']) assert.ok(r.out.includes(file), `${file} is named: ${r.out}`);
+	});
+});
+
+// why: catches round-zero judging ignored files that no commit holds (C7)
+test('round-zero skips a gitignored file in a git root', () => {
+	withTree((root) => {
+		const init = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
+		assert.equal(init.status, 0, init.stderr);
+		write(root, '.gitignore', 'ignored/\n');
+		write(root, 'ignored/x.test.mjs', 'export const stamp = Date.now();\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 0, `an ignored file is not judged: ${r.out}`);
+		assert.doesNotMatch(r.out, /x\.test\.mjs/, 'the ignored file is not named');
+		write(root, 'kept/x.test.mjs', 'export const stamp = Date.now();\n');
+		const control = roundZero(root);
+		assert.equal(control.code, 1, control.out);
+		assert.match(control.out, /kept[\\/]x\.test\.mjs/, 'the same file outside the ignored folder is named');
+	});
+});
