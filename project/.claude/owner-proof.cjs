@@ -313,6 +313,23 @@ function gitPayloads(words) {
 	}
 	return out;
 }
+// git runs the value of these options as a shell line: --upload-pack and --receive-pack (a name or a prefix of four
+// letters or more), --exec, any --*-cmd (send-email --to-cmd), and clone's, fetch's and ls-remote's -u. The value is the
+// text after = or the next word.
+const GIT_RUN_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--upload-archive'];
+function gitOptionPayloads(words) {
+	const out = [];
+	const short = words.some((w) => /^(clone|fetch|ls-remote)$/.test(w));
+	words.forEach((w, k) => {
+		const eq = w.indexOf('=');
+		const name = w.startsWith('--') && eq > 0 ? w.slice(0, eq) : w;
+		const runs = (name.length >= 6 && GIT_RUN_OPTIONS.some((o) => o.startsWith(name))) || /^--[\w-]*-cmd$/.test(name);
+		if (runs) { if (name !== w) out.push(w.slice(eq + 1)); else if (k + 1 < words.length) out.push(words[k + 1]); return; }
+		if (short && /^-u./.test(w)) out.push(w.slice(2));
+		else if (short && w === '-u' && k + 1 < words.length) out.push(words[k + 1]);
+	});
+	return out;
+}
 // The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
 // when a claude command already holds a variable word it may carry flags in.
 function claudeScope(text, depth = 0, ps = false) {
@@ -340,7 +357,7 @@ function claudeScope(text, depth = 0, ps = false) {
 			if (/^(extensions?|ext|alias)$/.test(w[0]) && w[0] !== undefined && !/^(list|ls)$/.test(w[1] || '')) return true;
 		}
 		if (name === 'git') {
-			for (const p of gitPayloads(rest.map((x) => x.v))) {
+			for (const p of [...gitPayloads(rest.map((x) => x.v)), ...gitOptionPayloads(rest.map((x) => x.v))]) {
 				const r = claudeScope(p, depth + 1, ps);
 				if (r === true) return true;
 				take(r);
