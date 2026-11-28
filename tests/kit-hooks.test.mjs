@@ -1621,3 +1621,33 @@ test('plugin-launch with a high role hook crashing on Stop exits 0 silently when
   assert.equal(again.status, 0, `a repeated crash lets the stop through: ${again.stderr}`);
   assert.equal(again.stdout, '', 'and prints nothing');
 });
+
+// why: catches call-cap refusing the sweep brief's own scratch heredoc and here-string probe forms, or passing a hidden command through them (sweep I3)
+test('I3: call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms', () => {
+  const dir = makeTemp('i3-');
+  const session = path.join(dir, 'session-1');
+  fs.mkdirSync(path.join(session, 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(session, 'subagents', 'agent-r1.jsonl'), `${JSON.stringify({ message: { role: 'user', content: 'a brief. Call cap: 12. A call is one message.' } })}\n`);
+  const scratch = path.join(os.tmpdir(), 'kit-sweep-0123abcd', 'role-1').split(path.sep).join('/');
+  const run = (command, tool = 'Bash') => {
+    const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: `${session}.jsonl`, agent_id: 'r1', agent_type: 'reviewer', tool_name: tool, tool_input: { command } });
+    return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+  };
+  const ps = (c) => run(c, 'PowerShell');
+  // The brief's form: the redirect follows the marker.
+  assert.equal(run(`cat <<'EOF' > ${scratch}/x.mjs\nconsole.log(1)\nEOF`), 'allow', 'cat <<EOF > scratch');
+  assert.equal(run(`cat <<'EOF' >> ${scratch}/x.mjs\nconsole.log(1)\nEOF`), 'allow', 'cat <<EOF >> scratch');
+  assert.equal(ps(`@'\nconsole.log(1)\n'@ | Set-Content ${scratch}/x.mjs`), 'allow', 'a here-string piped to Set-Content on scratch');
+  // Controls: the same forms stay held when they hide a second command or leave scratch.
+  const q1 = String.fromCharCode(0x2018);
+  const q2 = String.fromCharCode(0x2019);
+  const sep = String.fromCharCode(0x2028);
+  assert.equal(run(`cat <<${q1}EOF${q2} > ${scratch}/x.mjs\nx\nEOF`), 'deny', 'typographic quotes round the marker');
+  assert.equal(run(`cat <<'EOF' > ${scratch}/x.mjs${sep}rm -rf reports\nx\nEOF`), 'deny', 'a Unicode line separator');
+  assert.equal(run(`cat <<'EOF' > ${scratch}/x.mjs, rm -rf reports\nx\nEOF`), 'deny', 'a comma operator after the target');
+  assert.equal(run(`cat <<'EOF' > ${scratch}/x.mjs:ads\nx\nEOF`), 'deny', 'a non-drive colon in the target');
+  assert.equal(run(`cat <<'EOF' > ${scratch}/x.mjs && rm -rf reports\nx\nEOF`), 'deny', 'a second command after the redirect');
+  assert.equal(run(`cat <<'EOF' > reports/x.mjs\nx\nEOF`), 'deny', 'a target outside scratch');
+  assert.equal(ps(`@'\nx\n'@ | Set-Content ${scratch}/x.mjs:ads`), 'deny', 'a here-string with a non-drive colon');
+  assert.equal(ps(`@'\nx\n'@, 'y' | Set-Content ${scratch}/x.mjs`), 'deny', 'a here-string with a comma operator');
+});
