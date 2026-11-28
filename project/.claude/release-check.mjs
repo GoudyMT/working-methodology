@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { commonDirFs, isMain } from './cli.mjs';
 
 const kitTemp = createRequire(import.meta.url)('./kit-temp.cjs');
 
@@ -74,12 +74,16 @@ function notesOf(root, ver, scriptRoot = root) {
 
 /**
  * Adds one line for a complete release check to <project>/.git/kit-release-checks.jsonl, the fixed place the done mark
- * reads (state.mjs), with no git call; a project with no .git folder there (a worktree) gets none.
+ * reads (state.mjs), with no git call; a linked worktree writes into the common folder commonDirFs proves, else none.
  */
 function recordComplete(dir, tag) {
 	try {
-		if (!fs.lstatSync(path.join(dir, '.git')).isDirectory()) return;
-		fs.appendFileSync(path.join(dir, '.git', 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, '') })}\n`);
+		// The project's own .git folder first, as the done mark reads it. Only a linked worktree (its .git a file) takes the
+		// common folder, and only as commonDirFs proves it; a link or junction .git gets none.
+		const own = path.join(dir, '.git');
+		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(dir);
+		if (!home) return;
+		fs.appendFileSync(path.join(home, 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, '') })}\n`);
 	} catch { /* the done mark asks for it, and names it */ }
 }
 
@@ -266,7 +270,7 @@ export function argsOf(argv) {
 	return o;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isMain(import.meta.url, process.argv[1])) {
 	const o = argsOf(process.argv.slice(2));
 	if (o.why) {
 		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>]\n`);

@@ -8,11 +8,14 @@
 // One file, three installed copies, byte for byte (tests/safe-spawn.test.mjs): .claude/ in each project, and
 // kit-tools/audits/ and kit-hooks/ in the Claude config folder, since a hook or an audit loads only its own folder.
 // Guards that must load alone keep the same options inline; scripts/spawn-check.mjs holds every launch to this.
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 
 const SAFE_CWD = path.dirname(process.execPath);
 const TIMEOUT = 60000;
+const MAX_BUFFER = 64 * 1024 * 1024;
 const NO_FSMONITOR = ['-c', 'core.fsmonitor=false'];
 const NO_PROGRAMS = [...NO_FSMONITOR, '-c', 'protocol.allow=never',
 	...['ext', 'file', 'ssh', 'git', 'http', 'https'].flatMap((p) => ['-c', `protocol.${p}.allow=never`])];
@@ -42,22 +45,40 @@ function gitEnv(env = process.env) {
 	return { ...out, GIT_OPTIONAL_LOCKS: '0', GIT_ATTR_SOURCE: EMPTY_TREE };
 }
 
-/** The options every launch gets: the caller's, with the folder, window, time limit and lookup setting fixed. */
-function options(opts = {}) {
+/**
+ * The options every launch gets: the caller's, with the folder, window, shell, buffer, time limit and lookup setting
+ * fixed. A reply over 1 MB (a gh or git listing) must not fail the call, so the buffer is 64 MB; a shell would read the
+ * arguments as a command line, so it is always off. With a private temp folder named, the child's TMP, TEMP and TMPDIR
+ * are that folder, so what it leaves behind is removed with it.
+ */
+function options(opts = {}, tmp = null) {
+	const env = { ...(opts.env || process.env), NoDefaultCurrentDirectoryInExePath: '1' };
+	if (tmp) { env.TMP = tmp; env.TEMP = tmp; env.TMPDIR = tmp; }
 	return {
 		...opts,
 		cwd: SAFE_CWD,
+		shell: false,
 		windowsHide: true,
+		maxBuffer: opts.maxBuffer || MAX_BUFFER,
 		timeout: opts.timeout || TIMEOUT,
-		env: { ...(opts.env || process.env), NoDefaultCurrentDirectoryInExePath: '1' },
+		env,
 	};
 }
 
+/** Runs fn with a new temp folder of its own, and removes the folder after, even when fn throws. */
+function withTmp(fn) {
+	let dir = null;
+	try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-spawn-')); } catch { dir = null; }
+	try { return fn(dir); } finally {
+		if (dir) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a folder in use is left to the system's temp sweep */ } }
+	}
+}
+
 /** spawnSync of a program by name, from node's own folder. Same result shape as spawnSync. */
-const tool = (name, args = [], opts = {}) => spawnSync(name, args, options(opts));
+const tool = (name, args = [], opts = {}) => withTmp((tmp) => spawnSync(name, args, options(opts, tmp)));
 
 /** execFileSync of a program by name, from node's own folder: its output, or a throw on failure, as execFileSync. */
-const toolOut = (name, args = [], opts = {}) => execFileSync(name, args, options(opts));
+const toolOut = (name, args = [], opts = {}) => withTmp((tmp) => execFileSync(name, args, options(opts, tmp)));
 
 /** git on a folder: git -C <dir>, no repo-named program, in gitEnv. For a command that may fetch or push. */
 const git = (dir, args = [], opts = {}) => tool('git', ['-C', path.resolve(String(dir)), ...NO_FSMONITOR, ...gitArgs(args)], { ...opts, env: gitEnv(opts.env) });

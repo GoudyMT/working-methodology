@@ -115,13 +115,22 @@ export function parseLog(text) {
 // The kind: fixable (a fixer exists), escalate (the owner's: a score gate miss, a security finding, an unreported required
 // check, or an item diagnosed in an earlier run that is red again), else diagnose.
 function kindOf(it, key, prior) {
-	if (prior.has(key)) return 'escalate';
+	if (prior.has(key) || it.shape === 'runner') return 'escalate';
 	if (/score gate:/.test(it.message) || /security/i.test(it.message)) return 'escalate';
 	if (/required check/i.test(it.message) && /unreported|not reported/i.test(it.message)) return 'escalate';
 	if (it.shape === 'check' && /scripts\/rule-map\.mjs write/.test(it.message)) return 'fixable';
 	return 'diagnose';
 }
 
+// A failed job that started no step never ran the repo's code: a billing stop, a runner that did not start or a lost
+// runner (K425). It is one runner item, not a test red, and carries only a bounded tail of whatever log there is.
+const RUNNER_TAIL = 400;
+export const ranNoStep = (job) => !!job && Array.isArray(job.steps) && job.steps.length === 0;
+export function runnerItem(job, text) {
+	const lines = cleanLog(text);
+	const note = tail(lines).slice(-RUNNER_TAIL);
+	return { shape: 'runner', name: 'runner', file: '', line: 0, message: `the job ${job.conclusion} before any step ran: a runner or billing failure, not a test red${note ? `: ${note}` : ''}` };
+}
 const failedStep = (job) => (Array.isArray(job.steps) ? job.steps.find((s) => s && s.conclusion === 'failure') : undefined);
 // A job that ended any way but green or skipped is a failed job: a timeout, a cancel and a start failure are never read as none.
 const FAILED = ['failure', 'timed_out', 'cancelled', 'startup_failure'];
@@ -148,7 +157,8 @@ export function digest(doc, readLog, prior = new Set()) {
 		const step = failedStep(job);
 		if (ROLLUP_NAMES.includes(job.name) || (step && ROLLUP_STEP.test(step.name))) continue;
 		covered++;
-		for (const it of parseLog(readLog(job) ?? '')) {
+		const text = readLog(job) ?? '';
+		for (const it of ranNoStep(job) ? [runnerItem(job, text)] : parseLog(text)) {
 			if (it.shape === 'unparsed' && job.conclusion !== 'failure') it.message = `the job ${job.conclusion}${it.message ? `: ${it.message}` : ''}`;
 			const base = `${job.name}::${it.name}`;
 			const k = (seen.get(base) || 0) + 1;

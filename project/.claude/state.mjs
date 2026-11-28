@@ -57,6 +57,11 @@ import { fileURLToPath } from 'node:url';
 import * as list from './list-data.mjs';
 import { retiredHits, retiredList, hitLine } from './retired-check.mjs';
 
+// The second source for the release check's log (doneProof): a copy of this file run beside too few files has none, and
+// then reads its own .git folder only, which refuses more, never less.
+let commonDirFs = () => null;
+try { ({ commonDirFs } = await import('./cli.mjs')); } catch { /* the own .git folder is read alone */ }
+
 const STATE = '_State.json';
 // install project fills this in, so a caller cannot move the transcripts with CLAUDE_CONFIG_DIR (as owner-yes.cjs).
 const INSTALLED_HOME = "{{CLAUDE_HOME}}";
@@ -776,10 +781,15 @@ function doneProof(row, was, named) {
 	if (!line.test(text)) return `${id}: its verify result ${clean(row.verify)} has no "RELEASE COMPLETE: every step of v${m[1]}" line: run the release check and keep its output there`;
 	// The release check also logs each complete run in the git folder, which no tool writes: a typed line is not one.
 	// Read at the project's own .git folder, never where git says (GIT_DIR, a .git file or commondir could point it at a
-	// folder a tool wrote: the commit security reviews of this fix). A worktree checkout has no .git folder: mark the
-	// row done from the main checkout.
+	// folder a tool wrote: the commit security reviews of this fix). A worktree checkout has no .git folder: its common
+	// folder is read second, and only as commonDirFs proves it (a link, a missing back pointer or a stray commondir
+	// reads nothing).
 	let logged = '';
-	try { if (fs.lstatSync(path.join(ROOT, '.git')).isDirectory()) logged = fs.readFileSync(path.join(ROOT, '.git', 'kit-release-checks.jsonl'), 'utf8'); } catch { /* named below */ }
+	try {
+		const own = path.join(ROOT, '.git');
+		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(ROOT);
+		if (home) logged = fs.readFileSync(path.join(home, 'kit-release-checks.jsonl'), 'utf8');
+	} catch { /* named below */ }
 	const ran = logged.split('\n').some((l) => { try { return JSON.parse(l).version === m[1]; } catch { return false; } });
 	return ran ? null : `${id}: no complete release check of ${m[1]} is logged in this project's .git folder: run the release check here, from the main checkout`;
 }

@@ -109,6 +109,10 @@ function cmdList(d, root) {
 	return 0;
 }
 
+// A job's log, kept to its last 256 KB: the failure is at the end, and a runner or billing failure item reads only a tail.
+const LOG_TAIL = 256 * 1024;
+const bounded = (text) => (typeof text === 'string' ? text.slice(-LOG_TAIL) : text);
+
 function cmdDigest(root, argv, d) {
 	const { flags } = parse(argv);
 	let prior;
@@ -128,7 +132,7 @@ function cmdDigest(root, argv, d) {
 			return refuse(root, 'digest', `the jobs file ${flags.jobs} is not readable JSON`);
 		}
 		const logs = flags.logs || path.dirname(flags.jobs);
-		readLog = (job) => (job.log ? readText(path.join(logs, String(job.log))) : '');
+		readLog = (job) => bounded(job.log ? readText(path.join(logs, String(job.log))) : '');
 	} else {
 		// No flags: the run is the state's and the repo is origin's (F12).
 		let stateRun = null;
@@ -147,7 +151,7 @@ function cmdDigest(root, argv, d) {
 		if (!doc) return refuse(root, 'digest', 'the jobs of the run could not be read from gh');
 		readLog = (job) => {
 			const g = ghRun(['run', 'view', String(run), '-R', repo, '--log-failed', '--job', String(job.databaseId ?? job.id)]);
-			return g.status === 0 ? g.stdout : null;
+			return g.status === 0 ? bounded(g.stdout) : null;
 		};
 	}
 	process.stdout.write(`${JSON.stringify(digest(doc, readLog, prior))}\n`);

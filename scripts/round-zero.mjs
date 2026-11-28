@@ -1,0 +1,391 @@
+#!/usr/bin/env node
+// Round zero (U1, Build 1): the kit judges its own code before any work starts. Every gate runs, none stops the others,
+// and one line names each finding, so a bad tree is read whole in one run.
+//   node scripts/round-zero.mjs [--root <dir>]
+//   node scripts/round-zero.mjs --day0 --list <_List.jsonl> --plan <plan.json> [--apply]
+// The gates, each skipped when its input is absent under the root:
+//   JS files        every .mjs, .cjs and .js file is read by a small lexer (regex literals before strings and comments,
+//                   escapes, ${...} inside templates); one it cannot read to the end is a finding, never passed.
+//   clock oracles   a test or gate file that reads the clock (Date.now, new Date, Date.parse, Date.UTC, performance.now,
+//                   process.hrtime, or one of them through a computed key) is a finding unless CLOCK_ALLOWED names it.
+//   hooks           every settings*.json: a hook command with a shell token (||, &&, |, ;, &, $( or a backtick) is a
+//                   finding; on Windows each other command is also read by PowerShell's own parser.
+//   twins           .kit/twin-manifest.json ({ "groups": [ { "name", "files": [...] } ] }), else the kit's own list: the
+//                   files of a group must be byte for byte the same, and a file that cannot be read is a finding.
+// Exit 0 clean, 1 any finding, 2 a usage error. The report holds no time, so a run on one tree twice is the same text.
+// --day0 moves list rows only by running the project's own .claude/state.mjs (it never writes the list file), one command
+// per row of the plan, and prints the open count before and after; with no --apply it prints the commands and runs none.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isMain } from '../project/.claude/cli.mjs';
+
+const SKIP_DIRS = new Set(['.git', 'node_modules']);
+const JS = /\.(mjs|cjs|js)$/;
+const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
+// Gate scripts that must hold no clock read (the tests are found by their folder or their .test. name).
+const GATE_FILES = new Set(['scripts/round-zero.mjs', 'scripts/test-integrity.mjs', 'scripts/spawn-check.mjs', 'scripts/word-check.mjs']);
+// The files that read the clock today, each for a stamp or a time budget in a fixture, never a gate's oracle. A file added
+// to this list needs the same reason; a new test with a clock read is a finding.
+const CLOCK_REASON = 'a fixture stamp or a run time limit, not a gate oracle';
+const CLOCK_ALLOWED = new Map([
+	'approve-cleared.test.mjs', 'ci-budget.test.mjs', 'ci-fix-hook.test.mjs', 'ci-fix.test.mjs', 'closeout.test.mjs', 'flip-plan.test.mjs',
+	'flow-lock.test.mjs', 'guard-dispatch.test.mjs', 'guard-prompts.test.mjs', 'guards-hold.test.mjs', 'guards-outside.test.mjs',
+	'handoff.test.mjs', 'harness.mjs', 'hook-tiers.test.mjs', 'kit-helpers.mjs', 'kit-hooks.test.mjs', 'kit-install.test.mjs',
+	'kit-report.test.mjs', 'kit-rules.test.mjs', 'kit-sweep.test.mjs', 'kit-temp.test.mjs', 'lead-state-gate.test.mjs', 'loop.test.mjs',
+	'model-table-enforcers.test.mjs', 'own-hook-error.test.mjs', 'owner-grant.test.mjs', 'owner-yes-record.test.mjs', 'recall-arms.test.mjs',
+	'resume-packet.test.mjs', 'rule-cues-quiet.test.mjs', 'safe-spawn.test.mjs', 'side-job.test.mjs', 'state.test.mjs', 'sweep-lock.test.mjs',
+	'sweep-proven.test.mjs', 'sweep-resume.test.mjs', 'sweep-trips.test.mjs', 'test-check.test.mjs', 'test-lock.test.mjs', 'unit-check.test.mjs',
+	'use-check.test.mjs', 'warm-agents.test.mjs', 'watch.test.mjs', 'why-at-write.test.mjs',
+].map((f) => [`tests/${f}`, CLOCK_REASON]));
+
+// The kit's own twin groups: one file copied to the places that load it alone (scripts/kit.mjs writes or install copies).
+const TWINS = [
+	['safe-spawn', ['project/.claude/safe-spawn.cjs', 'user/kit-hooks/safe-spawn.cjs', 'user/kit-tools/safe-spawn.cjs', 'user/kit-tools/audits/safe-spawn.cjs']],
+	['ci-digest', ['project/.claude/ci-digest.mjs', 'user/kit-tools/ci-digest.mjs']],
+	['owner-yes', ['project/.claude/owner-yes.cjs', 'user/kit-tools/owner-yes.cjs']],
+	['pr-body-audit', ['project/.claude/pr-body-audit.mjs', 'user/kit-tools/audits/pr-body-audit.mjs']],
+	['pr-body-audit-lean', ['project/.claude/pr-body-audit-lean.mjs', 'user/kit-tools/audits/pr-body-audit-lean.mjs']],
+	['kit-temp', ['project/.claude/kit-temp.cjs', 'user/kit-tools/kit-temp.cjs']],
+	['canary-phrase', ['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs']],
+	['name-check', ['project/.claude/name-check.mjs', 'user/kit-tools/audits/name-check.mjs']],
+	['no-attribution', ['project/.claude/no-attribution.mjs', 'user/kit-tools/audits/no-attribution.mjs']],
+	['plan-graph', ['project/.claude/plan-graph.mjs', 'user/kit-tools/plan-graph.mjs']],
+	['version-bump-check', ['project/.claude/version-bump-check.mjs', 'user/kit-tools/audits/version-bump-check.mjs']],
+	['visuals', ['project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs']],
+].map(([name, files]) => ({ name, files }));
+
+// One printable line: control and non-ASCII characters out, so a file name or a command cannot forge a report line.
+const clean = (s, max = 100) => String(s).replace(/[^\x20-\x7e]+/g, '?').slice(0, max);
+const rel = (root, p) => path.relative(root, p).split(path.sep).join('/');
+
+// The files under dir (a folder tree walk in name order, no link followed) that pass keep.
+function walk(root, keep) {
+	const out = [];
+	const visit = (d) => {
+		let es = [];
+		try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+		for (const e of es.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+			const p = path.join(d, e.name);
+			if (e.isDirectory()) {
+				if (SKIP_DIRS.has(e.name) || (e.name === 'worktrees' && path.basename(d) === '.claude')) continue;
+				visit(p);
+			} else if (e.isFile() && keep(e.name)) out.push(p);
+		}
+	};
+	visit(root);
+	return out;
+}
+
+const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+
+/**
+ * Read a JavaScript source to its end. Comments, strings, template text and regex literals are blanked in `code` (newlines
+ * kept, so a line number still counts); the code inside a template's ${...} stays. A slash opens a regex literal after an
+ * operator, an opening bracket or a keyword such as return, and divides after a value, so a quote inside a regex never
+ * opens a string.
+ *
+ * Returns:
+ *     { code, computed } where computed lists { key, at } for each 'Date'-style string used as a computed property, or
+ *     { error } when the source ends inside a string, comment, template or regex, or closes a brace it never opened
+ */
+export function lexJs(src) {
+	const n = src.length;
+	const out = Array.from({ length: n }, (_, k) => (src[k] === '\n' ? '\n' : ' '));
+	const computed = [];
+	const stack = [];
+	const fail = (error) => ({ error });
+	const put = (a, b) => { for (let k = a; k < b; k++) out[k] = src[k]; };
+	// The end of template text from `from`: where it stops (after the closing backtick, or after a "${"), or null.
+	const template = (from) => {
+		for (let k = from; k < n; k++) {
+			const c = src[k];
+			if (c === '\\') k++;
+			else if (c === '`') return { next: k + 1, open: false };
+			else if (c === '$' && src[k + 1] === '{') return { next: k + 2, open: true };
+		}
+		return null;
+	};
+	let i = 0;
+	let regexOk = true;
+	let last = '';
+	if (src.startsWith('#!')) while (i < n && src[i] !== '\n') i++;
+	while (i < n) {
+		const c = src[i];
+		const d = src[i + 1];
+		if (/\s/.test(c)) { i++; continue; }
+		if (c === '/' && d === '/') { while (i < n && src[i] !== '\n') i++; continue; }
+		if (c === '/' && d === '*') {
+			const e = src.indexOf('*/', i + 2);
+			if (e < 0) return fail('unterminated comment');
+			i = e + 2;
+			continue;
+		}
+		if (c === '"' || c === "'") {
+			let k = i + 1;
+			for (;;) {
+				if (k >= n || src[k] === '\n') return fail('unterminated string');
+				if (src[k] === '\\') { k += src[k + 1] === '\r' && src[k + 2] === '\n' ? 3 : 2; continue; }
+				if (src[k] === c) break;
+				k++;
+			}
+			let j = k + 1;
+			while (j < n && /[ \t]/.test(src[j])) j++;
+			if (last === '[' && src[j] === ']') computed.push({ key: src.slice(i + 1, k), at: i });
+			i = k + 1;
+			regexOk = false;
+			last = c;
+			continue;
+		}
+		if (c === '`') {
+			const t = template(i + 1);
+			if (!t) return fail('unterminated template');
+			if (t.open) stack.push('tpl');
+			i = t.next;
+			regexOk = t.open;
+			last = '`';
+			continue;
+		}
+		if (c === '{') { stack.push('{'); put(i, i + 1); i++; regexOk = true; last = c; continue; }
+		if (c === '}') {
+			const top = stack.pop();
+			if (top === undefined) return fail('a closing brace with no opening one');
+			if (top === 'tpl') {
+				const t = template(i + 1);
+				if (!t) return fail('unterminated template');
+				if (t.open) stack.push('tpl');
+				i = t.next;
+				regexOk = t.open;
+				last = '`';
+				continue;
+			}
+			put(i, i + 1);
+			i++;
+			regexOk = true;
+			last = c;
+			continue;
+		}
+		if (c === '/') {
+			if (!regexOk) { put(i, i + 1); i++; regexOk = true; last = c; continue; }
+			let k = i + 1;
+			let cls = false;
+			for (;;) {
+				if (k >= n || src[k] === '\n') return fail('unterminated regular expression');
+				const ch = src[k];
+				if (ch === '\\') { k += 2; continue; }
+				if (cls) { if (ch === ']') cls = false; } else if (ch === '[') cls = true;
+				else if (ch === '/') break;
+				k++;
+			}
+			k++;
+			while (k < n && /[A-Za-z]/.test(src[k])) k++;
+			i = k;
+			regexOk = false;
+			last = '/';
+			continue;
+		}
+		if (/[\p{L}\p{N}_$]/u.test(c)) {
+			let k = i;
+			while (k < n && /[\p{L}\p{N}_$]/u.test(src[k])) k++;
+			const word = src.slice(i, k);
+			put(i, k);
+			// A keyword after a dot is a property name (obj.in), so it ends a value like any name.
+			regexOk = REGEX_AFTER.has(word) && last !== '.';
+			last = word[word.length - 1];
+			i = k;
+			continue;
+		}
+		put(i, i + 1);
+		i++;
+		regexOk = c !== ')' && c !== ']';
+		last = c;
+	}
+	return stack.length ? fail('a brace that never closes') : { code: out.join(''), computed };
+}
+
+const CLOCKS = [
+	['Date.now', /\bDate\s*\.\s*now\b/g],
+	['Date.parse', /\bDate\s*\.\s*parse\b/g],
+	['Date.UTC', /\bDate\s*\.\s*UTC\b/g],
+	['new Date', /\bnew\s+Date\b/g],
+	['performance.now', /\bperformance\s*\.\s*now\b/g],
+	['process.hrtime', /\bprocess\s*\.\s*hrtime\b/g],
+];
+const COMPUTED_CLOCK = new Set(['Date', 'performance', 'hrtime']);
+const lineAt = (text, at) => text.slice(0, at).split('\n').length;
+
+function isTestOrGate(file) {
+	const parts = file.toLowerCase().split('/');
+	return GATE_FILES.has(file) || parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
+}
+
+// Every JS file read by the lexer, and the clock reads of the test and gate files among them.
+function jsGate(root) {
+	const found = [];
+	for (const p of walk(root, (name) => JS.test(name))) {
+		const file = rel(root, p);
+		let src;
+		try { src = fs.readFileSync(p, 'utf8'); } catch (e) { found.push(`${file}: cannot be read (${clean(e.code || e.message, 20)})`); continue; }
+		const lexed = lexJs(src);
+		if (lexed.error) { found.push(`${file}: cannot be read as JavaScript (${lexed.error})`); continue; }
+		if (!isTestOrGate(file) || CLOCK_ALLOWED.has(file)) continue;
+		for (const [name, re] of CLOCKS) for (const m of lexed.code.matchAll(re)) found.push(`${file}:${lineAt(lexed.code, m.index)} clock read ${name}`);
+		for (const k of lexed.computed) if (COMPUTED_CLOCK.has(k.key)) found.push(`${file}:${lineAt(src, k.at)} clock read through a computed key ['${k.key}']`);
+	}
+	return found;
+}
+
+// The shell tokens of one hook command, quoted text left out (a quoted ; is text); $( and a backtick run even in "...".
+function shellTokens(command) {
+	const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+	const found = [...new Set(bare.match(/\|\||&&|\||;|&/g) || [])];
+	if (/\$\(|`/.test(command.replace(/'[^']*'/g, "''"))) found.push('$( or a backtick');
+	return found;
+}
+
+const PS_SCRIPT = [
+	'$cmds = @(ConvertFrom-Json $env:RZ_CMDS)',
+	'for ($i = 0; $i -lt $cmds.Count; $i++) {',
+	'  $t = $null; $e = $null',
+	'  [void][System.Management.Automation.Language.Parser]::ParseInput([string]$cmds[$i], [ref]$t, [ref]$e)',
+	'  $bad = @($t | Where-Object { @("Pipe","AndAnd","OrOr","Semi","Ampersand","DollarParen") -contains [string]$_.Kind } | ForEach-Object { [string]$_.Kind })',
+	'  if ($e.Count -gt 0) { Write-Output ([string]$i + ":parse error: " + $e[0].Message) }',
+	'  elseif ($bad.Count -gt 0) { Write-Output ([string]$i + ":" + ($bad -join ",")) }',
+	'}',
+].join('\n');
+
+// PowerShell's own parser over the commands (Windows only, and only where powershell.exe is found): its errors and the
+// pipe, chain, semicolon, call and sub-expression tokens. Returns { index: message }.
+function powershellFindings(commands) {
+	if (process.platform !== 'win32' || !commands.length) return new Map();
+	const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+	if (!fs.existsSync(exe)) return new Map();
+	const r = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT], { cwd: path.dirname(process.execPath), shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...process.env, RZ_CMDS: JSON.stringify(commands) } });
+	const out = new Map();
+	if (r.status !== 0 && !r.stdout) return out;
+	for (const line of String(r.stdout).split(/\r?\n/)) {
+		const m = /^(\d+):(.*)$/.exec(line);
+		if (m) out.set(Number(m[1]), clean(m[2], 80));
+	}
+	return out;
+}
+
+// The command strings of a parsed settings file: every "command" string at any depth, in file order.
+function commandsOf(node, out = []) {
+	if (Array.isArray(node)) for (const x of node) commandsOf(x, out);
+	else if (node && typeof node === 'object') {
+		for (const [k, v] of Object.entries(node)) {
+			if (k === 'command' && typeof v === 'string') out.push(v);
+			else commandsOf(v, out);
+		}
+	}
+	return out;
+}
+
+function hookGate(root) {
+	const found = [];
+	for (const p of walk(root, (name) => /^settings.*\.json$/i.test(name))) {
+		const file = rel(root, p);
+		let doc;
+		try { doc = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { found.push(`${file}: cannot be read as JSON`); continue; }
+		const commands = commandsOf(doc);
+		const open = [];
+		commands.forEach((cmd, n) => {
+			const tokens = shellTokens(cmd);
+			if (tokens.length) found.push(`${file}: hook command ${n + 1} holds the shell token ${tokens.map((t) => `"${t}"`).join(', ')}: ${clean(cmd, 60)}`);
+			else open.push(n);
+		});
+		const ps = powershellFindings(open.map((n) => commands[n]));
+		open.forEach((n, k) => { if (ps.has(k)) found.push(`${file}: hook command ${n + 1} fails PowerShell's parser (${ps.get(k)}): ${clean(commands[n], 60)}`); });
+	}
+	return found;
+}
+
+function twinGate(root) {
+	const found = [];
+	let groups = TWINS;
+	let own = true;
+	const manifest = path.join(root, '.kit', 'twin-manifest.json');
+	if (fs.existsSync(manifest)) {
+		own = false;
+		try {
+			groups = JSON.parse(fs.readFileSync(manifest, 'utf8')).groups;
+			if (!Array.isArray(groups) || !groups.every((g) => g && typeof g.name === 'string' && Array.isArray(g.files) && g.files.every((f) => typeof f === 'string'))) throw new Error('shape');
+		} catch { return ['.kit/twin-manifest.json: cannot be read as { "groups": [ { "name", "files": [...] } ] }']; }
+	}
+	for (const g of groups) {
+		// The kit's own list asks only of a tree that holds the group: a root with none of its files is another project.
+		if (own && !g.files.some((f) => fs.existsSync(path.join(root, f)))) continue;
+		const sums = g.files.map((f) => {
+			const abs = path.resolve(root, f);
+			if (path.relative(root, abs).startsWith('..') || path.isAbsolute(path.relative(root, abs))) return { f, bad: 'is outside the root' };
+			try { return { f, sum: crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex') }; } catch (e) { return { f, bad: `cannot be read (${clean(e.code || e.message, 20)})` }; }
+		});
+		for (const s of sums.filter((x) => x.bad)) found.push(`twin group ${clean(g.name, 40)}: ${clean(s.f)} ${s.bad}`);
+		const good = sums.filter((x) => x.sum);
+		for (const s of good.filter((x) => x.sum !== good[0].sum)) found.push(`twin group ${clean(g.name, 40)}: ${clean(s.f)} differs from ${clean(good[0].f)}`);
+	}
+	return found;
+}
+
+/** Every gate over the tree under root, none stopping the others: the finding lines, sorted. */
+export function runAllChecks(root) {
+	const base = path.resolve(root);
+	return [...jsGate(base), ...hookGate(base), ...twinGate(base)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+// The count line of a state.mjs list: its last non-empty line, as the list prints it.
+function openCount(stateFile, dir) {
+	const r = spawnSync(process.execPath, [stateFile, 'list'], { cwd: dir, shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000 });
+	return String(r.stdout || r.stderr || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'no list output';
+}
+
+function day0(args) {
+	const at = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
+	const list = at('--list');
+	const planFile = at('--plan');
+	if (!list || !planFile) { console.error('usage: node scripts/round-zero.mjs --day0 --list <_List.jsonl> --plan <plan.json> [--apply]'); return 2; }
+	const dir = path.dirname(path.resolve(list));
+	const state = path.join(dir, '.claude', 'state.mjs');
+	let plan;
+	try { plan = JSON.parse(fs.readFileSync(planFile, 'utf8')); } catch { console.error(`round-zero: ${clean(planFile)} cannot be read as JSON`); return 2; }
+	const close = Array.isArray(plan.close) ? plan.close : [];
+	const fold = Array.isArray(plan.fold) ? plan.fold : [];
+	const bad = [...close.filter((r) => !r || typeof r.id !== 'string' || typeof r.reason !== 'string'), ...fold.filter((r) => !r || typeof r.id !== 'string' || typeof r.into !== 'string')];
+	if (!fs.existsSync(state) || bad.length) { console.error(`round-zero: ${fs.existsSync(state) ? 'a plan row lacks its id, reason or into' : `${clean(state)} is not there`}`); return 2; }
+	// Each row is two state.mjs commands: its note, then its tag (the tag may refuse a row that needs proof, and says so).
+	const commands = [
+		...close.map((r) => [['item', 'set', r.id, 'note', r.reason], ['item', 'set', r.id, 'tag', 'closed']]),
+		...fold.map((r) => [['item', 'set', r.id, 'note', `folded into ${r.into}`], ['item', 'set', r.id, 'tag', 'closed']]),
+	].flat();
+	const apply = args.includes('--apply');
+	console.log(`open before: ${openCount(state, dir)}`);
+	let refused = 0;
+	for (const c of commands) {
+		if (!apply) { console.log(`would run: node .claude/state.mjs ${c.map((x) => clean(x, 60)).join(' ')}`); continue; }
+		const r = spawnSync(process.execPath, [state, ...c], { cwd: dir, shell: false, windowsHide: true, encoding: 'utf8', timeout: 60000 });
+		if (r.status !== 0) refused++;
+		console.log(`${r.status === 0 ? 'done' : 'refused'}: ${c.map((x) => clean(x, 60)).join(' ')}${r.status === 0 ? '' : ` -> ${clean(String(r.stdout || r.stderr).trim().split('\n')[0], 120)}`}`);
+	}
+	if (apply) console.log(`open after: ${openCount(state, dir)}`);
+	return refused ? 1 : 0;
+}
+
+function main(argv) {
+	const args = argv.slice(2);
+	if (args.includes('--day0')) return day0(args);
+	const known = ['--root'];
+	const bad = args.filter((a, i) => !known.includes(a) && args[i - 1] !== '--root');
+	const at = args.indexOf('--root');
+	if (bad.length || (at >= 0 && !args[at + 1])) { console.error('usage: node scripts/round-zero.mjs [--root <dir>]'); return 2; }
+	const root = path.resolve(at >= 0 ? args[at + 1] : path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
+	if (!fs.existsSync(root)) { console.error(`round-zero: ${clean(root)} is not there`); return 2; }
+	const found = runAllChecks(root);
+	for (const f of found) console.log(f);
+	console.log(found.length ? `round-zero: ${found.length} finding(s)` : 'round-zero: clean');
+	return found.length ? 1 : 0;
+}
+
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv);
