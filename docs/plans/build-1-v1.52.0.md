@@ -35,6 +35,10 @@ Settled at approval too: no copy lines change outside the brief; no size raise; 
 lead ruling: U0b (round-zero --day0 against the workbench list) is a lead step, not a unit row: it edits no kit file - proof: brief 3.2 names the workbench _List.jsonl as its only target.
 lead ruling: U7 and U8a are tester-only retest commits; the Built by cell names builder only because the template allows no tester value; no builder runs for them - proof: brief section 2 item 3.
 lead ruling: E-1 also adds builder to LISTED_ROLE (`/(^|:)(builder|tester|writer)$/i`), failing closed with no kit-unit-files.txt; U1's builder brief carries it - proof: KIT-2.0-T3-HANDOFF.md:122.
+lead ruling: U1 check round 1 (Opus, FIX, 14 findings): C1, C4, C5, C7, C11 fixed test-first; C2, C3, C8 (test-integrity, test-check, word-check head runs), C12, C13, C14 fixed without a new test (U8a's ci-workflows.test.mjs pins the C2 step order); C6 fixed by moving the U1 test helpers inside each test block - proof: checker record on f2c5f324.
+lead ruling: C5's red test lives in tests/handoff.test.mjs, the one U1 test file that can spawn a hook; every edit-fence test file belongs to another unit - proof: plan U1 Files cell.
+lead ruling: the pr-body-audit head run (C8) goes to U4, which owns .github/workflows/pr-body.yml - proof: plan U4 Files cell.
+lead ruling: C9 (gitSpawnCount) and C10 (duplicate-basename ban, BANNED_UNGRADED_KEYS) are deferred with closeout.mjs defer - proof: both lines in docs/builds/1.51.4.next.jsonl, 2026-11-28.
 lead ruling: U1 carries no test for ci.yml; U8a's ci-workflows.test.mjs covers dual base and head, workflow-guard.yml and O2 - proof: brief 4.1 puts ci-workflows.test.mjs in U8a.
 
 ## Lanes

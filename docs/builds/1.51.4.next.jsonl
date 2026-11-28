@@ -59,3 +59,5 @@
 {"text":"1.51.4 build: install user from the kit source took about 20 s, and recall-arms tests hit their 20 s timeout locally; cause not proven, the 233 worktrees under .claude are a guess","at":"2026-11-24T16:35:21.794Z"}
 {"text":"1.51.4 build: the kit pre-push prints fatal Not a valid object name lines for remote shas the clone lacks; read them quietly","at":"2026-11-24T16:35:22.344Z"}
 {"text":"1.51.4 build: ci-fix.mjs list reads the cancelled PR body run of a commit instead of the red CI run, so it shows one unparsed pr-body item and none of the real failures","at":"2026-11-24T18:26:57.825Z"}
+{"text":"U1 C9: safe-spawn gitSpawnCount <= 2 guard (brief 5 U1 item 3) not built; the contract gives no meaning for the count. Owner to define, then a later unit builds it.","at":"2026-11-28T18:03:40.883Z"}
+{"text":"U1 C10: round-zero unlisted duplicate-basename ban and BANNED_UNGRADED_KEYS (brief l.124-125) not built: 2 unlisted code names (5 skill audit.mjs, scripts vs user test-value.mjs) need an allow-list design, and BANNED_UNGRADED_KEYS is undefined in the readable contract. Candidate owner: Build 6 U3 (hardens round-zero).","at":"2026-11-28T18:03:40.980Z"}
