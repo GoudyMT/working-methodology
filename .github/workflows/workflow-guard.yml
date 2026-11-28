@@ -39,7 +39,7 @@ jobs:
           # F lines are the files of the PR, P lines the names a rename left behind. A name with a control character would
           # split into more lines than files, so jq answers BAD for it and the run stops.
           rows="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | if ((.filename + (.previous_filename // "")) | (test("[\u0001-\u001f\u007f]") or contains("\u0000"))) then "BAD" else (("F " + .filename), (if .previous_filename then "P " + .previous_filename else empty end)) end')"
-          if printf '%s\n' "$rows" | grep -qx 'BAD'; then echo "::error::a file name of this PR holds a control character, so it cannot be judged"; exit 1; fi
+          if grep -qx 'BAD' <<< "$rows"; then echo "::error::a file name of this PR holds a control character, so it cannot be judged"; exit 1; fi
           listed="$(printf '%s\n' "$rows" | grep -c '^F ' || true)"
           if [ "$listed" -lt "$CHANGED" ]; then echo "::error::the file list holds $listed of the PR's $CHANGED files, so it cannot be judged"; exit 1; fi
           files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
