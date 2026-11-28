@@ -167,13 +167,14 @@ function strikeKey(holdId, input) {
 
 // The pause card: no reason text of the hold, so it names no rule; the owner's pop-up yes is what lets the call go on.
 // The way to ask is owner-yes's own wording (a subagent is told to hand it back).
-function pauseCard(holdId, why, input) {
-	const what = `the hold ${holdId} stopped this call again and again (${why}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
+// A call with no session id has no pop-up yes to wait for, so it is told to hand the card back like a subagent.
+function pauseCard(holdId, why, input, handBack = false) {
+	const what = `a pause card: the hold ${holdId} stopped this call again and again (${why}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
 	try {
 		const yes = require(path.join(__dirname, 'owner-yes.cjs'));
-		return refuse(`Pause card: ${yes.askText(what, input, yes.actText(input), 'To go on')}`);
+		return refuse(yes.askText(what, handBack ? { ...input, agent_id: input.agent_id || 'no-session' } : input, yes.actText(input), 'To go on'));
 	} catch {
-		return refuse(`Pause card: ${what}.`);
+		return refuse(`Owner's yes needed: ${what}.`);
 	}
 }
 
@@ -187,7 +188,7 @@ function valve(file, answer, input) {
 	if (!hold || hold.tier !== 'process') return answer;
 	if (!input.session_id || input.agent_id) {
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'no session or a subagent call' });
-		return pauseCard(hold.id, 'no session to count in', input);
+		return pauseCard(hold.id, 'no session to count in', input, true);
 	}
 	const common = gitCommonDir(input.cwd);
 	if (!common) return pauseCard(hold.id, 'no strike file to count in', input);
