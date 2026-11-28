@@ -144,8 +144,11 @@ function gitOutward(words, start, written) {
 	// prefix of four or more characters is held. --text is a plain diff option of its own.
 	const runsProgram = (w) => { const name = w.split('=')[0]; return name !== '--text' && name.length >= 4 && ['--output', '--open-files-in-pager', '--ext-diff', '--textconv'].some((o) => o.startsWith(name)); };
 	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w) || runsProgram(w)) || (sub === 'grep' && (written || words).slice(at + 1).some((w) => /^-[A-Za-z]*O/.test(w)))) return 'git that writes a file or runs a program';
+	// A word built at run time ($X, a backtick span, %X%, a PowerShell @splat) can be --ext-diff or --output, which the
+	// reads above only see spelled out; a read that takes one is held (the 1.52.0 sweep, S3F6).
+	if (['diff', 'log', 'show', 'grep', 'blame', 'whatchanged', 'range-diff', 'difftool'].includes(sub) && words.slice(at + 1).some((w) => /[$`]|%[^%\s]+%|^@/.test(w))) return 'git with an option word built at run time';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
-	const after = words.slice(at + 1).filter((w) => !w.startsWith('-'));
+	const after =words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
 	// The local origin/HEAD names the default branch the pre-push hook holds when the remote names none (K29).
 	if ((sub === 'symbolic-ref' || sub === 'update-ref') && after.some((w) => /^refs\/remotes\/[^/]+\/head$/i.test(w))) return 'git with its remote changed';
