@@ -4,7 +4,7 @@
 // {kind: "hook-error", id, tier, ...} row in <git common dir>/kit-guard-open.log of the call's cwd. The project guards keep
 // their "could not run" hold. A missing hook-error.cjs blocks, logged. Each test runs the real guard.cjs in a child
 // process, with fake user hooks in a throwaway Claude folder; the tier of each fake comes from the real holds.json
-// (canary is high, grounding is small), so no test depends on which tool a hook reads beyond Agent and AskUserQuestion.
+// (canary is high; grounding is process on the real list, read as small where a test says so), so no test depends on which tool a hook reads beyond Agent and AskUserQuestion.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -22,10 +22,13 @@ const THROWS = "exports.check = () => { throw new Error('user hook boom\\nsecond
 // An old-shape hook has no exports.check: guard.cjs runs it as its own process, so a crash is an exit code and stderr.
 const CRASHES = "throw new Error('child boom');\n";
 const QUIET = "process.exit(0);\n";
+// Build 1 U6 moved grounding to the process tier, so no real hook is small now. The small tier is still read from the list:
+// these tests give the throwaway Claude folder a holds.json that reads grounding as small.
+const SMALL_GROUNDING = JSON.stringify({ holds: JSON.parse(fs.readFileSync(path.join(USER_SRC, 'holds.json'), 'utf8')).holds.map((h) => (h.id === 'grounding' ? { ...h, tier: 'small' } : h)) });
 
 // A guard folder, a Claude folder whose kit-hooks hold the helpers plus the given fake hooks (stamped as install user
 // stamps them), and a repo for the call's cwd. `drop` takes a helper away; `guards` replaces a project guard's file text.
-function setup({ hooks = {}, drop = [], guards = {} } = {}) {
+function setup({ hooks = {}, drop = [], guards = {}, holds } = {}) {
 	const dir = kitTemp.makeTemp('guard-hook-error-');
 	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
 	for (const [f, text] of Object.entries(guards)) fs.writeFileSync(path.join(dir, f), text);
@@ -33,6 +36,7 @@ function setup({ hooks = {}, drop = [], guards = {} } = {}) {
 	const kit = path.join(cfg, 'kit-hooks');
 	fs.mkdirSync(kit);
 	for (const f of HELPERS) if (!drop.includes(f) && fs.existsSync(path.join(USER_SRC, f))) fs.copyFileSync(path.join(USER_SRC, f), path.join(kit, f));
+	if (holds) fs.writeFileSync(path.join(kit, 'holds.json'), holds);
 	for (const [f, text] of Object.entries(hooks)) fs.writeFileSync(path.join(kit, f), text);
 	const files = {};
 	for (const f of fs.readdirSync(kit)) files[`kit-hooks/${f}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(kit, f))).digest('hex');
@@ -92,7 +96,7 @@ test('a user hook that throws under tier high blocks the call with "hook error: 
 
 // why: catches a user hook that throws under tier small lets the call through and writes one hook-error line (K375 S1)
 test('a user hook that throws under tier small lets the call through and writes one hook-error line', () => {
-	const s = setup({ hooks: { 'grounding.cjs': THROWS } });
+	const s = setup({ hooks: { 'grounding.cjs': THROWS }, holds: SMALL_GROUNDING });
 	const out = ask(s);
 	assert.notEqual(out.permissionDecision, 'deny', JSON.stringify(out));
 	assert.doesNotMatch(out.permissionDecisionReason || '', /hook error/);
@@ -126,7 +130,7 @@ test('bypass: an old-shape hook that crashes in its child process obeys its tier
 	assert.equal(hi.length, 1, JSON.stringify(high.rows()));
 	assert.equal(hi[0].id, 'canary');
 	assert.equal(hi[0].tier, 'high');
-	const small = setup({ hooks: { 'grounding.cjs': CRASHES } });
+	const small = setup({ hooks: { 'grounding.cjs': CRASHES }, holds: SMALL_GROUNDING });
 	assert.notEqual(ask(small).permissionDecision, 'deny', 'a crashed child under tier small lets the call through');
 	const lo = small.rows();
 	assert.equal(lo.length, 1, JSON.stringify(lo));

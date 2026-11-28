@@ -22,6 +22,8 @@ const PHRASE = 'Test Phrase Alpha';
 const THROWS = "exports.run = () => { throw new Error('stub boom\\nsecond line'); };\n";
 const COUNTS_THROW = "exports.recordCounts = () => { throw new Error('counts boom'); };\n";
 // A hand-back message that opens with the phrase and carries a RECORD: block, so the canary itself has nothing to refuse.
+// Build 1 U6 left no real hook at tier small; the small-tier tests read one hook as small from their own holds.json.
+const smallOf = (id) => JSON.stringify({ holds: JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds.map((h) => (h.id === id ? { ...h, tier: 'small' } : h)) });
 const MESSAGE = `${PHRASE}\nprose\nRECORD:\n{"role":"builder","commit":"abc1234"}`;
 
 // A repo whose standards/agent-teams.md holds the phrase line (the canary reads it from the main checkout), and a copy of the
@@ -104,7 +106,7 @@ test("handoff-gate throwing inside the canary obeys handoff-gate's tier", () => 
 
 // why: catches record-counts throwing obeys its own tier (K375 S1)
 test('record-counts throwing obeys its own tier', () => {
-	const s = setup({ hooks: { 'record-counts.cjs': COUNTS_THROW } });
+	const s = setup({ hooks: { 'record-counts.cjs': COUNTS_THROW }, holds: smallOf('record-counts') });
 	// A reviewer's hand-back is shape-checked through record-counts; one that is well formed on its own goes through.
 	const report = `${PHRASE}\nROLE: reviewer\nNo findings\nNot checked: nothing`;
 	const r = canary(s, { hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: report }, agent_type: 'reviewer' });
@@ -131,7 +133,7 @@ test('a plugin role hook that crashes (exit not 0 or 2) obeys its tier', () => {
 	assert.equal(hi.length, 1, JSON.stringify(rowsOf(high.repo)));
 	assert.equal(hi[0].id, 'edit-fence');
 	assert.equal(hi[0].tier, 'high');
-	const small = pluginRoot({ file: 'kit-gate.cjs', stub: 'process.exit(3);\n' });
+	const small = pluginRoot({ file: 'kit-gate.cjs', stub: 'process.exit(3);\n', holds: smallOf('kit-gate') });
 	assert.equal(roleCall(small), null, 'a crash under tier small lets the call through');
 	const lo = errorRows(small.repo);
 	assert.equal(lo.length, 1, JSON.stringify(rowsOf(small.repo)));
@@ -150,7 +152,7 @@ test('a plugin role hook that crashes (exit not 0 or 2) obeys its tier', () => {
 	assert.equal(stopRows.length, 1, JSON.stringify(rowsOf(stopHigh.repo)));
 	assert.equal(stopRows[0].id, 'edit-fence');
 	assert.equal(stopRows[0].tier, 'high');
-	const stopSmall = pluginRoot({ file: 'kit-gate.cjs', stub: 'process.exit(1);\n', event: 'Stop' });
+	const stopSmall = pluginRoot({ file: 'kit-gate.cjs', stub: 'process.exit(1);\n', event: 'Stop', holds: smallOf('kit-gate') });
 	assert.equal(roleCall(stopSmall, 'Stop'), null, 'a Stop crash under tier small lets the stop end');
 	const stopSmallRows = errorRows(stopSmall.repo);
 	assert.equal(stopSmallRows.length, 1, JSON.stringify(rowsOf(stopSmall.repo)));

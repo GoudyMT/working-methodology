@@ -4,7 +4,7 @@
 // answers nothing, so the call goes through. A crash before the input is parsed is caught by the same wrap. A missing
 // hook-error.cjs exits 2, logged. Each test runs the real hook file from a throwaway copy of the kit-hooks folder, with
 // safe-spawn.cjs swapped for a stub that throws (a crash after the input is read) or with unreadable stdin. Tiers come from
-// the real holds.json: edit-fence and clean-tree are high, kit-gate is small. The row is {kind: "hook-error", id, tier, ...}
+// the real holds.json: edit-fence and clean-tree are high; kit-gate is high there too, and a test reads it as small from its own copy. The row is {kind: "hook-error", id, tier, ...}
 // in <git common dir>/kit-guard-open.log of the hook call's cwd.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
@@ -20,13 +20,21 @@ const GIT_THROWS = "exports.gitRead = () => { throw new Error('git boom\\nsecond
 let counter = 0;
 
 // A repo (the hook call's cwd) and a copy of the kit-hooks folder; drop lists helper files left out of the copy.
-function setup({ spawnStub = false, drop = [] } = {}) {
+function setup({ spawnStub = false, drop = [], small } = {}) {
 	const repo = kitTemp.makeTemp('own-hook-error-repo-');
 	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
 	assert.equal(init.status, 0, init.stderr);
+	// E-1: a builder with no file list is refused, so the repo carries the lead's list naming the file editCall edits.
+	fs.writeFileSync(path.join(repo, '.git', 'kit-unit-files.txt'), 'a.txt\n');
 	const kit = kitTemp.makeTemp('own-hook-error-kit-');
 	fs.cpSync(HOOK_SRC, path.join(kit, 'kit-hooks'), { recursive: true });
 	if (spawnStub) fs.writeFileSync(path.join(kit, 'kit-hooks', 'safe-spawn.cjs'), GIT_THROWS);
+	// Build 1 U6 left no real hook at tier small; `small` names a hook this kit copy's holds.json reads as small.
+	if (small) {
+		const file = path.join(kit, 'kit-hooks', 'holds.json');
+		const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+		fs.writeFileSync(file, JSON.stringify({ holds: list.holds.map((h) => (h.id === small ? { ...h, tier: 'small' } : h)) }));
+	}
 	// force: a kit with no such helper (the base commit) runs the hook as it is, and the assertions say what it does.
 	for (const f of drop) fs.rmSync(path.join(kit, 'kit-hooks', f), { force: true });
 	return { repo, kit };
@@ -121,7 +129,7 @@ test('clean-tree crashing under tier high exits 2 the same way', () => {
 
 // why: catches kit-gate crashing under tier small lets the prompt through and logs (K375 S1)
 test('kit-gate crashing under tier small lets the prompt through and logs', () => {
-	const s = setup({ spawnStub: true });
+	const s = setup({ spawnStub: true, small: 'kit-gate' });
 	const r = runHook(s, 'kit-gate.cjs', gateCall(s));
 	assert.equal(r.status, 0, `kit-gate is small, so a crash lets the prompt through: ${r.stderr}`);
 	assert.equal(r.stdout.trim(), '', 'no block is printed');
@@ -144,7 +152,7 @@ test('kit-gate crashing under tier small lets the prompt through and logs', () =
 // why: catches bypass: a crash on unreadable stdin, before the input is parsed, obeys the tier (K375 S2)
 test('bypass: a crash on unreadable stdin, before the input is parsed, obeys the tier', () => {
 	for (const [file, id, tier] of [['edit-fence.cjs', 'edit-fence', 'high'], ['clean-tree.cjs', 'clean-tree', 'high'], ['kit-gate.cjs', 'kit-gate', 'small']]) {
-		const s = setup();
+		const s = setup({ small: tier === 'small' ? id : undefined });
 		const r = runHook(s, file, null, '{ this is not json');
 		if (tier === 'high') {
 			assert.equal(r.status, 2, `${id}: unreadable input blocks under tier high: exit ${r.status}, stderr ${r.stderr}`);
