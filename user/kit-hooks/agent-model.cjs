@@ -790,4 +790,14 @@ function check(input) {
 	return refuse;
 }
 
-module.exports = { check, GUARD_PATHS, idsOf };
+// The guard calls this when the owner's yes lifted a warm-agents hold: the sweep's ticket row is written for the spawn it
+// let through, so the same ticket cannot spawn again. A ticket the sweep would refuse writes no row.
+function lifted(input) {
+	if (!input || (input.tool_name !== 'Agent' && input.tool_name !== 'Task')) return;
+	const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+	const pending = { row: null };
+	sweepGate(String(input.cwd || process.cwd()), input, call.subagent_type == null ? '' : String(call.subagent_type), call.prompt == null ? '' : String(call.prompt), pending);
+	if (pending.row) pending.row();
+}
+
+module.exports = { check, lifted, GUARD_PATHS, idsOf };

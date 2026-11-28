@@ -122,7 +122,10 @@ function holdOf(file, answer) {
 		const holds = JSON.parse(fs.readFileSync(path.join(userHooks(), 'holds.json'), 'utf8')).holds;
 		const named = answer && typeof answer.kitHold === 'string' ? holds.find((h) => h && h.id === answer.kitHold && (h.hook === file || h.id === id)) : null;
 		if (named) return { id: named.id, tier: named.tier };
-		const hit = holds.find((h) => h && (h.id === id || h.hook === file));
+		// With no named hold the strictest row of the hook decides, so a high row listed after a process row is never a strike loop.
+		const order = ['security', 'high', 'process', 'small'];
+		const rows = holds.filter((h) => h && (h.id === id || h.hook === file));
+		const hit = rows.sort((a, b) => (order.indexOf(a.tier) + 1 || 99) - (order.indexOf(b.tier) + 1 || 99))[0];
 		return hit ? { id, tier: hit.tier } : null;
 	} catch {
 		return null;
@@ -165,14 +168,14 @@ function strikeKey(holdId, input) {
 	return require('crypto').createHash('sha256').update(Buffer.concat([len(id), id, len(args), args])).digest('hex');
 }
 
-// The pause card: no reason text of the hold, so it names no rule; the owner's pop-up yes is what lets the call go on.
-// The way to ask is owner-yes's own wording (a subagent is told to hand it back).
-// A call with no session id has no pop-up yes to wait for, so it is told to hand the card back like a subagent.
-function pauseCard(holdId, why, input, handBack = false) {
-	const what = `a pause card: the hold ${holdId} stopped this call again and again (${why}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
+// The pause card carries the hold's own reason, so the owner reads why it stopped; the owner's pop-up yes is what lets
+// the call go on. The way to ask is owner-yes's own wording (a subagent is told to hand it back).
+function pauseCard(holdId, why, input, reason = '') {
+	const said = reason ? `; the hold said: ${String(reason).replace(/\s+/g, ' ').slice(0, 300)}` : '';
+	const what = `a pause card: the hold ${holdId} stopped this call again and again (${why}${said}); the owner reads the hold in the open log, then gives an owner-yes in the pop-up to go on, or changes the call`;
 	try {
 		const yes = require(path.join(__dirname, 'owner-yes.cjs'));
-		return refuse(yes.askText(what, handBack ? { ...input, agent_id: input.agent_id || 'no-session' } : input, yes.actText(input), 'To go on'));
+		return refuse(yes.askText(what, input, yes.actText(input), 'To go on'));
 	} catch {
 		return refuse(`Owner's yes needed: ${what}.`);
 	}
@@ -188,17 +191,23 @@ function writeStrikes(where, strikes) {
 	fs.renameSync(temp, where);
 }
 
-function valve(file, answer, input) {
+function valve(file, answer, input, mod = null) {
 	const h = answer && answer.hookSpecificOutput;
 	if (!h || h.permissionDecision !== 'deny') return answer;
 	const hold = holdOf(file, answer);
 	if (!hold || hold.tier !== 'process') return answer;
-	if (!input.session_id || input.agent_id) {
-		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'no session or a subagent call' });
-		return pauseCard(hold.id, 'no session to count in', input, true);
+	const reason = h.permissionDecisionReason || '';
+	if (input.agent_id) {
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'a subagent call', reason });
+		return pauseCard(hold.id, 'a subagent call is not counted', input, reason);
+	}
+	// A lead with no session id has no count to keep: it gets the hold's own deny, never the subagent's hand back.
+	if (!input.session_id) {
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'no session id', reason });
+		return answer;
 	}
 	const common = gitCommonDir(input.cwd);
-	if (!common) return pauseCard(hold.id, 'no strike file to count in', input);
+	if (!common) return pauseCard(hold.id, 'no strike file to count in', input, reason);
 	const where = path.join(common, 'kit-process-strikes.json');
 	try {
 		let strikes = {};
@@ -213,13 +222,17 @@ function valve(file, answer, input) {
 		if (require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)) {
 			delete strikes[key];
 			writeStrikes(where, strikes);
+			// The hook's own bookkeeping for a call it let through (the sweep ticket row) runs for the lifted call too.
+			try {
+				if (mod && typeof mod.lifted === 'function') mod.lifted(input);
+			} catch { /* the lift stands; a hook that cannot record it logs its own row */ }
 			return null;
 		}
-		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, strikes: count });
-		return pauseCard(hold.id, `strike ${count}`, input);
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, strikes: count, reason });
+		return pauseCard(hold.id, `strike ${count}`, input, reason);
 	} catch (e) {
-		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: `strike file unreadable or unwritable (${String((e && e.code) || (e && e.message) || e).slice(0, 60)})` });
-		return pauseCard(hold.id, 'its strike file cannot be used', input);
+		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: `strike file unreadable or unwritable (${String((e && e.code) || (e && e.message) || e).slice(0, 60)})`, reason });
+		return pauseCard(hold.id, 'its strike file cannot be used', input, reason);
 	}
 }
 
@@ -292,7 +305,10 @@ function answers(input) {
 					const yes = require(path.join(__dirname, 'owner-yes.cjs'));
 					out.push([file, input.agent_id || !yes.ownerYes(input) ? refuse(yes.askText(a.kitWhat, input)) : null]);
 				}
-			} else if (/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(text)) out.push([file, valve(file, file === 'ci-fix.cjs' ? ownerYesHold(require(where).check(input), input) : require(where).check(input), input)]);
+			} else if (/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(text)) {
+				const mod = require(where);
+				out.push([file, valve(file, file === 'ci-fix.cjs' ? ownerYesHold(mod.check(input), input) : mod.check(input), input, mod)]);
+			}
 			else {
 				// The old-shape hooks share one budget well inside the launcher's 10 s, so a slow one is skipped rather than
 				// timing out the whole guard, which blocks the call (the 1.25.0 sweep, R4.2).
