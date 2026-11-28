@@ -209,7 +209,16 @@ function liftOwnerHold(answer, input, root = ROOT) {
 	if (!fs.existsSync(grant)) return answer;
 	try {
 		const out = require(grant).lift(answer, input, root);
-		return out === undefined ? answer : out;
+		if (out === undefined) return answer;
+		const d = (a) => a && a.hookSpecificOutput && a.hookSpecificOutput.permissionDecision;
+		if (out !== answer && d(out) !== 'deny' && d(out) !== 'ask') {
+			// The hook loads through the hash-checked loader runGuard installed (the plugin root is its Claude folder).
+			try {
+				const hook = path.join(root, 'kit-hooks', 'agent-model.cjs');
+				if (fs.existsSync(hook)) { const mod = require(hook); if (typeof mod.lifted === 'function') mod.lifted(input); }
+			} catch { /* the hold stays lifted without its record */ }
+		}
+		return out;
 	} catch { return answer; }
 }
 

@@ -986,7 +986,26 @@ function preToolUse(input) {
 	const best = answers.reduce((best, o) => (rank(o) > rank(best) ? o : best), null);
 	// K176: a grant lifts a refusal only when it is the one refusal (the others are not merged into it).
 	// The build 23b sweep: an ask beside the one refusal is a hold too, so a grant lifts only a lone hold of either kind.
-	return answers.filter((o) => rank(o) >= 2).length === 1 ? grant.lift(best, input, HOME) : best;
+	if (answers.filter((o) => rank(o) >= 2).length !== 1) return best;
+	const out = grant.lift(best, input, HOME);
+	if (out !== best && rank(best) >= 2 && rank(out) < 2) runLifted(input);
+	return out;
+}
+
+// A lifted hold may owe a record (the warm-agents sweep ticket row): the agent-model hook's lifted(input) writes it. The
+// hook loads from bytes hashed against the install record, and only when it exports lifted; a failure leaves the lift.
+function runLifted(input) {
+	try {
+		const file = path.join(HOME, 'kit-hooks', 'agent-model.cjs');
+		const want = (JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files || {})['kit-hooks/agent-model.cjs'];
+		const bytes = fs.readFileSync(file);
+		if (!want || sha(bytes) !== want) return;
+		const m = new Module(file, null);
+		m.filename = file;
+		m.paths = Module._nodeModulePaths(path.dirname(file));
+		m._compile(bytes.toString('utf8'), file);
+		if (typeof m.exports.lifted === 'function') m.exports.lifted(input);
+	} catch { /* the hold stays lifted without its record */ }
 }
 
 function projectCheck(input, only = false) {
