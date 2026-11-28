@@ -373,3 +373,92 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 	const pre = JSON.parse(run({ hook_event_name: 'PreToolUse', session_id: 'abc', tool_name: 'Bash', tool_input: { command: 'ls' } }).stdout);
 	assert.equal(pre.stub, true, 'PreToolUse with the changed hook still runs the launcher');
 });
+
+// why: catches a ConfigChange that lets the NODE_OPTIONS-clearing sh entry be swapped for the node entry (sweep S6F2)
+test('ConfigChange blocks a user settings change that swaps the sh launcher entry for the shell-free node entry', () => {
+	const { home, file, L } = launcher();
+	const node = process.execPath;
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node }));
+	const start = path.join(home, 'kit-tools', 'kit-start.cjs');
+	const cc = { type: 'command', command: L.launchCommand(file, node, 'config-change'), onFailure: 'block' };
+	const settingsWith = (pre) => ({ hooks: { PreToolUse: [{ matcher: '*', hooks: [pre] }], ConfigChange: [{ hooks: [cc] }] } });
+	const answer = (s) => {
+		const f = path.join(kitTemp.makeTemp('lv-cc-'), 'settings.json');
+		fs.writeFileSync(f, JSON.stringify(s));
+		return L.configChangeAnswer({ source: 'user_settings', file_path: f });
+	};
+	assert.equal(answer(settingsWith({ type: 'command', command: L.launchCommand(file, node, ''), onFailure: 'block' })), null, 'control: the sh entry as install wrote it passes');
+	const out = answer(settingsWith({ type: 'command', command: node, args: [start, file], onFailure: 'block' }));
+	assert.ok(out && out.decision === 'block', 'the swap to the node entry is refused');
+	assert.match(out.reason, /removes or changes the kit guard launcher entry/);
+});
+
+// why: catches a grant that lifts a warm-agents hold without running the hook's lifted() so no ticket row is written (sweep SB-C1)
+// Contract test: the hook's own lifted(input) export arrives with SB's efab08d4, so a stub stands in for the hook here;
+// this goes green once kit-launch.cjs and plugin-launch.cjs call lifted(input) after a grant lift, not before.
+test('a grant lift runs the agent-model hook lifted(input) once in kit-launch and in the plugin launcher, and a hold that stands does not', () => {
+	const { home, file } = launcher();
+	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(home, 'kit-tools', f));
+	const stubText = "const fs = require('fs'); const path = require('path');\nexports.lifted = (input) => { fs.appendFileSync(path.join(__dirname, '..', 'lifted.log'), String(input.tool_use_id) + '\\n'); };\nexports.check = () => null;\n";
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), stubText);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from(stubText)) } }));
+	const SID = '11111111-2222-3333-4444-555555555555';
+	const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+	const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+	const reason = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+	const dir = kitTemp.makeTemp('lv-lift-proj-');
+	fs.mkdirSync(path.join(dir, '.claude'));
+	const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
+	const L = require(file);
+	const recDir = path.join(home, 'kit-guard', L.recordName(dir));
+	fs.mkdirSync(recDir, { recursive: true });
+	fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+	require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
+	const env = { ...process.env };
+	for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+	const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
+	const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
+	const log = path.join(home, 'lifted.log');
+	const rows = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+	assert.equal(verdict(go(mk())), 'allow', 'control: the grant lifts the hold');
+	assert.deepEqual(rows(), ['toolu_1'], 'the lift ran the hook lifted() once');
+	assert.equal(verdict(go(mk({ tool_use_id: 'toolu_2' }))), 'deny', 'control: the grant is spent, the hold is back');
+	assert.deepEqual(rows(), ['toolu_1'], 'a hold that stands runs no lifted()');
+	// The plugin launcher lifts through its own function, with the plugin root as the Claude folder.
+	const root = kitTemp.makeTemp('lv-lift-root-');
+	fs.mkdirSync(path.join(root, 'kit-tools'));
+	fs.mkdirSync(path.join(root, 'kit-hooks'));
+	fs.writeFileSync(path.join(root, 'kit-hooks', 'agent-model.cjs'), stubText);
+	fs.writeFileSync(path.join(root, 'kit-tools', 'owner-grant.cjs'), "exports.lift = (answer, input) => (input.tool_use_id === 'ok' ? { hookSpecificOutput: { permissionDecision: 'allow' } } : answer);\n");
+	const lib = require(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const hold = { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: reason } };
+	assert.equal(lib.liftOwnerHold(hold, mk({ tool_use_id: 'no' }), root), hold, 'control: a hold that stands stays');
+	assert.equal(fs.existsSync(path.join(root, 'lifted.log')), false, 'a plugin hold that stands runs no lifted()');
+	assert.equal(lib.liftOwnerHold(hold, mk({ tool_use_id: 'ok' }), root).hookSpecificOutput.permissionDecision, 'allow');
+	assert.equal(fs.readFileSync(path.join(root, 'lifted.log'), 'utf8'), 'ok\n', 'the plugin lift ran the hook lifted() once');
+});
+
+// why: catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
+test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say', () => {
+	const home = kitTemp.makeTemp('ks-path-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] })); });\n");
+	const planted = kitTemp.makeTemp('ks-planted-');
+	fs.mkdirSync(path.join(planted, 'System32'));
+	fs.mkdirSync(path.join(planted, 'Git', 'cmd'), { recursive: true });
+	fs.writeFileSync(path.join(planted, 'Git', 'cmd', 'git.exe'), 'planted');
+	fs.writeFileSync(path.join(planted, 'Git', 'cmd', 'git'), 'planted');
+	const proj = kitTemp.makeTemp('ks-path-proj-');
+	const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8', env: { ...process.env, SystemRoot: planted, SYSTEMROOT: planted, windir: planted, ProgramFiles: planted, PROGRAMFILES: planted } });
+	assert.equal(r.status, 0, r.stderr);
+	const dirs = JSON.parse(r.stdout).path.split(path.delimiter).map((d) => d.toLowerCase());
+	const root = planted.toLowerCase();
+	assert.deepEqual(dirs.filter((d) => d.startsWith(root)), [], 'no folder under the env-named root is on the pinned PATH');
+	if (process.platform === 'win32') {
+		assert.ok(dirs.includes('c:\\windows\\system32'), 'control: the fixed System32 stays');
+		assert.ok(dirs.includes('c:\\windows'), 'control: the fixed Windows folder stays');
+	}
+});
