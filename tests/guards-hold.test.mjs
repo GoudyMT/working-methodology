@@ -1972,3 +1972,16 @@ test('guard-outward alone holds git grep --open and --open-files-in-pa, and allo
 	assert.deepEqual(open, [], 'these pager forms were not held');
 	assert.equal(verdict('git grep --only-matching foo'), 'allow');
 });
+
+// why: catches a git diff option word built from a variable, backtick, %X% or PowerShell splat running an external diff program (sweep S3F6)
+test('guard-outward alone holds a git option word holding $, a backtick, % or a leading @; git diff --stat runs', () => {
+	const verdict = (tool_name, command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const held = [['Bash', 'X=--ext-diff; git diff $X'], ['Bash', 'git diff `echo --ext-diff`'], ['Bash', 'git diff %X%'], ['PowerShell', 'git diff @a'], ['Bash', 'git log -p $X']];
+	const open = held.filter(([tool, command]) => verdict(tool, command) !== 'deny').map(([tool, command]) => `${tool}: ${command}`);
+	assert.deepEqual(open, [], 'these git option words were not held');
+	for (const command of ['git diff --stat', 'git log --oneline']) assert.equal(verdict('Bash', command), 'allow', command);
+});
