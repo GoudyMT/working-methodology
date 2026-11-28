@@ -126,7 +126,7 @@ function gitHooksOff(words, start, at) {
 	return '';
 }
 
-function gitOutward(words, start, written) {
+function gitOutward(words, start, written, read = {}) {
 	// An alias defined on the command line can stand for anything, push included.
 	const at = gitSubAt(words, start);
 	for (let i = start; i < at; i++) if (words[i] === '-c' && (words[i + 1] ?? '').startsWith('alias.')) return 'git with an inline alias';
@@ -144,9 +144,19 @@ function gitOutward(words, start, written) {
 	// prefix of four or more characters is held. --text is a plain diff option of its own.
 	const runsProgram = (w) => { const name = w.split('=')[0]; return name !== '--text' && name.length >= 4 && ['--output', '--open-files-in-pager', '--ext-diff', '--textconv'].some((o) => o.startsWith(name)); };
 	if (words.slice(at + 1).some((w) => /^(--output(=|$)|--open-files-in-pager|--ext-diff$|--textconv$)/.test(w) || runsProgram(w)) || (sub === 'grep' && (written || words).slice(at + 1).some((w) => /^-[A-Za-z]*O/.test(w)))) return 'git that writes a file or runs a program';
-	// A word built at run time ($X, a backtick span, %X%, a PowerShell @splat) can be --ext-diff or --output, which the
-	// reads above only see spelled out; a read that takes one is held (the 1.52.0 sweep, S3F6).
-	if (['diff', 'log', 'show', 'grep', 'blame', 'whatchanged', 'range-diff', 'difftool'].includes(sub) && words.slice(at + 1).some((w) => /[$`]|%[^%\s]+%|^@/.test(w))) return 'git with an option word built at run time';
+	// A word built at run time ($X, a backtick span, cmd's %X%, a PowerShell @splat or a word in parentheses) can be
+	// --ext-diff, --textconv or --output, which the reads above only see spelled out; any git subcommand that takes one is
+	// held (the 1.52.0 sweep, S3F6). The reading subcommands hold a quoted $ word too; the others only an unquoted one
+	// (a quoted commit message may hold a $). %X% counts only outside quotes and outside a --format or --date value, whose
+	// %h%x09 are placeholders; @ starts a PowerShell splat only, bash reads @{u} and @~1 as revisions.
+	const quoted = read.quoted || [];
+	const reads = ['diff', 'log', 'show', 'grep', 'blame', 'whatchanged', 'range-diff', 'difftool'].includes(sub);
+	const built = (w, k) => {
+		const q = quoted[at + 1 + k] === true;
+		if (q && !reads) return false;
+		return /[$`]/.test(w) || (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
+	};
+	if (words.slice(at + 1).some(built) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
 	const after =words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
@@ -365,6 +375,7 @@ function findOutward(text, depth, tool = '') {
 	}
 	// Its input from a file (sh < push.txt); a here-document or here-string is written out in the text, so read.
 	if (/(^|[\s;&|(])(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s[^;|&\n]*?)?(^|[^<\d])<(?![<(&])/im.test(text)) return 'a shell fed a script the guard cannot read';
+	const psShell = tool === 'PowerShell';
 	for (const all of tokenize(joinContinuations(text))) {
 		const segment = all.filter((word) => !word.redirect);
 		const words = segment.map((word) => word.value.toLowerCase());
@@ -377,7 +388,7 @@ function findOutward(text, depth, tool = '') {
 			// git-svn and git-p4 are the bridges' own programs: git-svn dcommit is git svn dcommit.
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
-				hit = gitOutward(words, i + 1, segment.map((word) => word.value));
+				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), ps: psShell, paren: all.end === '(' });
 				// xargs hands git its subcommand from input, so a git with none after xargs could be a push.
 				const x = words.slice(0, i).findIndex((w) => programName(w) === 'xargs' || programName(w) === 'xargs.exe');
 				// With -I (or -i, --replace) the input may stand in any word, the subcommand too: git % is git push.
