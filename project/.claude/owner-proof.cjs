@@ -110,7 +110,7 @@ const globNames = (t) => t.split(/[\s;&|<>()`{}]+/).map((x) => x.replace(/^[^\w.
 // goes into a pipe is never left out: its text may be what a later command runs. A claude command with an
 // unquoted variable word ($FLAGS, $args, %FLAGS%) is held at once: the variable may hold a flag that loads plugins.
 const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'gh', 'echo', 'printf']);
-const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(add|add-json|add-from-claude-desktop|remove|rm|serve|install|uninstall|update|enable|disable|marketplace|reset-project-choices|import)(?![\w-])|--[\w-]*(permission|dangerously)[\w-]*\b/i;
+const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(?!(list|get)(?![\w-]))\S|--[\w-]*(permission|dangerously)[\w-]*\b/i;
 const baseName = (w) => String(w).replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
 // The inner text of each balanced $(...) and each backquote pair in s (nested ones are found when the inner text is cut).
 function substitutions(s) {
