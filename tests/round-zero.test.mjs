@@ -156,3 +156,134 @@ test('round-zero fails a shell wrapper behind env or a variable assignment', () 
 		for (const file of ['b.cjs', 'c.cjs', 'd.cjs']) assert.ok(r.out.includes(file), `${file} is named: ${r.out}`);
 	});
 });
+
+// why: catches a newline joining two commands in one hook command passing the shell-token gate (sweep S1F2)
+test('round-zero fails a hook command that joins two commands with a newline', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		write(root, '.claude/settings.json', hookSettings(['node a.js\nnode b.js']));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /settings\.json: hook command 1 holds the shell token/, 'the shell-token gate names it, not only the parser');
+		write(root, '.claude/settings.json', hookSettings(['node a.js']));
+		assert.equal(roundZero(root).code, 0, 'one command on one line still passes');
+	});
+});
+
+// why: catches a shell word behind a prefix command or a less common shell passing the wrapper gate (sweep S1F3)
+test('round-zero fails a shell behind a nice, timeout, nohup, xargs or busybox prefix and the fish, tcsh, mksh or wsl shells', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		const names = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9'];
+		const commands = [
+			'nice sh -c "node n1.cjs"', 'timeout 5 bash -c "node n2.cjs"', 'nohup zsh -c "node n3.cjs"', 'xargs dash -c "node n4.cjs"',
+			'busybox ash -c "node n5.cjs"', 'fish -c "node n6.cjs"', 'tcsh -c "node n7.cjs"', 'mksh -c "node n8.cjs"', 'wsl node n9.cjs',
+		];
+		write(root, '.claude/settings.json', hookSettings(commands));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const n of names) assert.ok(r.out.includes(`${n}.cjs`), `${n}.cjs is named: ${r.out}`);
+		write(root, '.claude/settings.json', hookSettings(['node .claude/not-a-shell.cjs', 'nice node .claude/plain.cjs']));
+		assert.equal(roundZero(root).code, 0, 'a prefix with no shell behind it passes');
+	});
+});
+
+// why: catches a computed Date key, a bare Date call and a computed performance key passing the clock gate (sweep S1F4)
+test('round-zero flags Date["now"](), a bare Date() call and performance["now"]()', () => {
+	withTree((root) => {
+		write(root, 'tests/computed-now.test.mjs', 'export const a = Date["now"]();\n');
+		write(root, 'tests/bare-date.test.mjs', 'export const b = Date();\n');
+		write(root, 'tests/computed-perf.test.mjs', "export const c = performance['now']();\n");
+		write(root, 'tests/lookalike.test.mjs', 'const myDate = (x) => x;\nexport const d = myDate(1);\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const f of ['computed-now', 'bare-date', 'computed-perf']) assert.match(r.out, new RegExp(`${f}\\.test\\.mjs`), `${f} is named: ${r.out}`);
+		assert.doesNotMatch(r.out, /lookalike\.test\.mjs/, 'a name that only ends in Date is no clock read');
+	});
+});
+
+// why: catches the lexer reading a slash after a closing brace or after ++ as a regex and blanking a clock read (sweep S1F5)
+test('round-zero flags Date.now after a division that follows a closing brace or a ++', () => {
+	withTree((root) => {
+		write(root, 'tests/after-brace.test.mjs', 'let t = {} /1; t = Date.now(); let z = 1/ 1;\nexport { t, z };\n');
+		write(root, 'tests/after-incr.test.mjs', 'let i = 0; i++ /2; const s = Date.now(); let y = 3/ 1;\nexport { i, s, y };\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /after-brace\.test\.mjs:1 clock read Date\.now/);
+		assert.match(r.out, /after-incr\.test\.mjs:1 clock read Date\.now/);
+		assert.doesNotMatch(r.out, /ok\.test\.mjs/);
+	});
+});
+
+// why: catches process substitution <( and >( passing as no shell token (sweep S1F6)
+test('round-zero names <( and >( as shell tokens in a hook command', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		write(root, '.claude/settings.json', hookSettings(['node a.cjs <(node b.cjs)', 'node c.cjs >(cat)']));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /hook command 1 holds the shell token "<\("/);
+		assert.match(r.out, /hook command 2 holds the shell token ">\("/);
+	});
+});
+
+// why: catches a gitignored .claude/settings.json never being judged by the hook gate (sweep S1F7)
+test('round-zero judges a gitignored .claude/settings.json while still skipping other ignored files', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: root, encoding: 'utf8' });
+		assert.equal(init.status, 0, init.stderr);
+		write(root, '.gitignore', '.claude/settings*.json\nignored/\n');
+		write(root, '.claude/settings.local.json', hookSettings(['node a.cjs && node b.cjs']));
+		write(root, 'ignored/x.test.mjs', 'export const stamp = Date.now();\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /settings\.local\.json: hook command 1 holds the shell token "&&"/);
+		assert.doesNotMatch(r.out, /x\.test\.mjs/, 'an ignored code file is still not judged');
+	});
+});
+
+// why: catches new Date() and performance.now() in a test file going unflagged (sweep S10F2)
+test('round-zero names new Date() and performance.now() planted in a test file', () => {
+	withTree((root) => {
+		write(root, 'tests/plant-date.test.mjs', 'export const a = new Date();\n');
+		write(root, 'tests/plant-perf.test.mjs', 'export const b = performance.now();\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /plant-date\.test\.mjs:1 clock read new Date/);
+		assert.match(r.out, /plant-perf\.test\.mjs:1 clock read performance\.now/);
+	});
+});
+
+// why: catches a semicolon or a pipe in a hook command, and a tree with no manifest and no settings, judged wrongly (sweep S10F3)
+test('round-zero names a ; and a | hook command, and passes a tree with no twin manifest and no settings', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	withTree((root) => {
+		write(root, '.claude/settings.json', hookSettings(['node a.cjs ; node b.cjs', 'node c.cjs | node d.cjs']));
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /hook command 1 holds the shell token ";"/);
+		assert.match(r.out, /hook command 2 holds the shell token "\|"/);
+	});
+	const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'round-zero-bare-'));
+	try {
+		write(bare, 'tests/ok.test.mjs', 'export const two = 1 + 1;\n');
+		const r = roundZero(bare);
+		assert.equal(r.code, 0, `no manifest and no settings is clean: ${r.out}`);
+		assert.match(r.out, /round-zero: clean/);
+	} finally { fs.rmSync(bare, { recursive: true, force: true }); }
+});
+
+// why: catches an unlisted file basename copied across user/, project/ and scripts/ passing the twin gate (U1 brief line 124)
+test('round-zero bans an unlisted basename that appears twice across user, project and scripts', () => {
+	withTree((root) => {
+		write(root, 'user/kit-tools/helper.cjs', 'module.exports = 1;\n');
+		write(root, 'project/.claude/helper.cjs', 'module.exports = 2;\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		assert.match(r.out, /helper\.cjs/, 'the duplicated basename is named');
+		assert.doesNotMatch(r.out, /twin\.cjs/, 'a basename the manifest lists as a twin group is no finding');
+		fs.rmSync(path.join(root, 'project/.claude/helper.cjs'));
+		assert.equal(roundZero(root).code, 0, 'one copy of the name passes');
+	});
+});
