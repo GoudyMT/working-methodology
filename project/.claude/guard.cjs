@@ -181,6 +181,13 @@ function pauseCard(holdId, why, input, handBack = false) {
 // The process-tier pause valve. A deny from a hold whose tier is process counts one strike for this hold and call; the
 // third and every later one is the pause card. A call with no session id, or from a subagent, gets the card at once and
 // no count. A strike file that cannot be read or written holds the call with the card too: never a silent allow.
+// Written whole under another name, then renamed onto the file, so a reader never meets a half-written count.
+function writeStrikes(where, strikes) {
+	const temp = `${where}.${process.pid}.tmp`;
+	fs.writeFileSync(temp, JSON.stringify(strikes));
+	fs.renameSync(temp, where);
+}
+
 function valve(file, answer, input) {
 	const h = answer && answer.hookSpecificOutput;
 	if (!h || h.permissionDecision !== 'deny') return answer;
@@ -200,12 +207,12 @@ function valve(file, answer, input) {
 		const key = strikeKey(hold.id, input);
 		const count = (Number.isInteger(strikes[key]) && strikes[key] > 0 ? strikes[key] : 0) + 1;
 		strikes[key] = count;
-		fs.writeFileSync(where, JSON.stringify(strikes));
+		writeStrikes(where, strikes);
 		if (count < 3) return answer;
 		// The owner's own pop-up yes for this call goes on and starts the count over; a subagent never reaches here.
 		if (require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)) {
 			delete strikes[key];
-			fs.writeFileSync(where, JSON.stringify(strikes));
+			writeStrikes(where, strikes);
 			return null;
 		}
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, strikes: count });
