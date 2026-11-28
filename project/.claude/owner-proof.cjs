@@ -282,13 +282,16 @@ function ghReadOnly(w) {
 // foreach header ($i in ...) are no program, nor is a lone $var or $var.Property with no arguments (a value; text it runs
 // would have to be spelled out by an earlier command, which is read on its own).
 const KNOWN_PROGRAMS = new Set([...OTHER_PROGRAMS, 'git', 'node']);
-function builtFromExpansion(word, next) {
+function builtFromExpansion(word, next, ps) {
 	let w = String(word);
 	const inner = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`|%[^%\s]+%/g;
 	if (!new RegExp(inner.source).test(w)) return false;
-	if (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && /^\$\w+(\.\w+)*$/.test(w))) return false;
-	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, ''); }
-	return !KNOWN_PROGRAMS.has(baseName(w));
+	// Those shapes are PowerShell's; in a shell a word of only expansions is a program.
+	if (ps && (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && /^\$\w+(\.\w+)*$/.test(w)))) return false;
+	// An expansion in the last name segment (${x}git) makes it no known program: it is marked before the path is cut.
+	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, '\u0001'); }
+	const last = baseName(w);
+	return last.includes('\u0001') || !KNOWN_PROGRAMS.has(last);
 }
 // The command lines a git command hands to a shell: rebase --exec, difftool --extcmd, the filter-branch filters, and what
 // follows submodule foreach and bisect run. They sit in quotes, which the light read of a git command never opens.
@@ -311,24 +314,24 @@ function gitPayloads(words) {
 }
 // The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
 // when a claude command already holds a variable word it may carry flags in.
-function claudeScope(text, depth = 0) {
+function claudeScope(text, depth = 0, ps = false) {
 	const scope = { full: [], light: [] };
 	if (depth > 6) { scope.full.push(text); return scope; }
 	const take = (r) => { scope.full.push(...r.full); scope.light.push(...r.light); };
 	for (const { raw, toks, piped, paren } of commandsOf(text)) {
 		for (const inner of substitutions(raw)) {
-			const r = claudeScope(inner, depth + 1);
+			const r = claudeScope(inner, depth + 1, ps);
 			if (r === true) return true;
 			take(r);
 		}
 		const { cmd, rest, payloads } = unwrapped(toks);
 		for (const p of payloads) {
-			const r = claudeScope(p, depth + 1);
+			const r = claudeScope(p, depth + 1, ps);
 			if (r === true) return true;
 			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
-		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v)) return true;
+		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v, ps)) return true;
 		// gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and gh extension installs or
 		// runs a program: both are held, listing them is not.
 		if (name === 'gh') {
@@ -337,7 +340,7 @@ function claudeScope(text, depth = 0) {
 		}
 		if (name === 'git') {
 			for (const p of gitPayloads(rest.map((x) => x.v))) {
-				const r = claudeScope(p, depth + 1);
+				const r = claudeScope(p, depth + 1, ps);
 				if (r === true) return true;
 				take(r);
 			}
@@ -360,8 +363,8 @@ function claudeScope(text, depth = 0) {
 	}
 	return scope;
 }
-const mcpCommand = (c) => {
-	const scope = claudeScope(String(c || ''));
+const mcpCommand = (c, ps = false) => {
+	const scope = claudeScope(String(c || ''), 0, ps);
 	if (scope === true) return true;
 	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
 };
@@ -1753,7 +1756,7 @@ function answer(input) {
 		if (run(guard)) return deny(heldBeside(guardBeside) ? BESIDE_REASON : GUARD_REASON);
 		if (run(list)) return deny(heldBeside(listBeside) ? BESIDE_REASON : LIST_REASON);
 		if (run(settingsRead)) return hooksOff(t.command) ? deny(HOOKS_OFF) : settings();
-		if (mcpCommand(t.command)) return settings();
+		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
 	}
 	return null;
 }
