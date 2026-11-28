@@ -264,41 +264,48 @@ function skippable(name, cmd, rest, raw) {
 	if (!cmd || !/^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, ''))) return false;
 	const bare = raw.replace(/["'`\\^]/g, '');
 	if (CLAUDE_BARE.test(bare) || LOADING_FLAG.test(bare)) return false;
-	if (name === 'git') return !gitRuns(rest) && !/alias|GIT_|PAGER/i.test(bare);
+	if (name === 'git') return !gitRuns(rest) && !/alias|GIT_|PAGER/i.test(bare) && !(gitExecAt(rest.map((x) => x.v)) >= 0 && rest.some((x) => x.q || /[$`]/.test(x.v)));
 	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
+	if (name === 'gh') return ghReadOnly(rest.map((x) => x.v));
 	return OTHER_PROGRAMS.has(name);
 }
-// A program word that holds an expansion (${c}aude, "$(printf cla)ude", $c) can come out as claude: held when the letters
-// it spells out are in order the letters of claude (a path like $HOME/bin/tool spells others).
-function builtFromExpansion(word) {
+// gh runs what its aliases and extensions name, so only these read-only verbs are left out of the full scan; any other
+// gh command is read in full.
+const GH_READS = { pr: ['view', 'list', 'diff', 'checks', 'status'], issue: ['view', 'list'], repo: ['view'], run: ['view', 'list', 'watch'], auth: ['status'] };
+function ghReadOnly(w) {
+	if (w[0] === 'api') return !w.some((x, i) => /^(-f|-F|--field|--raw-field|--input)/.test(x) || (/^(-X|--method)$/i.test(x) && !/^get$/i.test(w[i + 1] || '')) || (/^-X./.test(x) && !/^-Xget$/i.test(x)) || (/^--method=/i.test(x) && !/^--method=get$/i.test(x)));
+	return Object.hasOwn(GH_READS, w[0]) && GH_READS[w[0]].includes(w[1]);
+}
+// A program word that holds an expansion (${c}aude, "$(printf cla)ude", $c, /usr/bin/${c}aude.exe) can come out as
+// claude, or hand claude on as a word of its own: held unless what is left of its name once the expansions, the path and
+// the Windows suffix are off is a program known to run nothing of the kind. A PowerShell assignment ($r = ..., $x=5) and a
+// foreach header ($i in ...) are no program, nor is a lone $var or $var.Property with no arguments (a value; text it runs
+// would have to be spelled out by an earlier command, which is read on its own).
+const KNOWN_PROGRAMS = new Set([...OTHER_PROGRAMS, 'git', 'node']);
+function builtFromExpansion(word, next) {
 	let w = String(word);
 	const inner = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`|%[^%\s]+%/g;
-	if (!inner.test(w)) return false;
+	if (!new RegExp(inner.source).test(w)) return false;
+	if (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && /^\$\w+(\.\w+)*$/.test(w))) return false;
 	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, ''); }
-	let at = 0;
-	for (const ch of w.toLowerCase()) { at = 'claude'.indexOf(ch, at) + 1; if (!at) return false; }
-	return true;
+	return !KNOWN_PROGRAMS.has(baseName(w));
 }
 // The command lines a git command hands to a shell: rebase --exec, difftool --extcmd, the filter-branch filters, and what
 // follows submodule foreach and bisect run. They sit in quotes, which the light read of a git command never opens.
+// The subcommand is not found by skipping the global options (each takes its value in a form of its own): a git command
+// naming one of these words anywhere is read as that command, and every argument of it that holds a space or an
+// expansion, or a value after =, is read as a command line.
+const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);
+const gitExecAt = (words) => words.findIndex((w) => GIT_EXEC_SUBS.has(w));
 function gitPayloads(words) {
+	const at = gitExecAt(words);
+	if (at < 0) return [];
 	const out = [];
-	let at = 0;
-	while (at < words.length && /^-/.test(words[at])) at += words[at] === '-c' || words[at] === '-C' ? 2 : 1;
-	const sub = words[at];
-	const rest = words.slice(at + 1);
-	if (sub === 'submodule' || sub === 'bisect') {
-		const verb = rest.findIndex((w) => w === (sub === 'submodule' ? 'foreach' : 'run'));
-		if (verb >= 0) out.push(rest.slice(verb + 1).filter((w) => !/^--recursive$/.test(w)).join(' '));
-	}
-	const flag = sub === 'rebase' ? /^(-x|--exec)$/ : sub === 'difftool' ? /^(-x|--extcmd)$/ : sub === 'filter-branch' ? /^--[\w-]+-filter$/ : null;
-	if (flag) {
-		rest.forEach((w, i) => {
-			const eq = /^(--[\w-]+)=(.*)$/s.exec(w);
-			if (eq && flag.test(eq[1])) out.push(eq[2]);
-			else if (flag.test(w)) out.push(rest[i + 1] ?? '');
-			else if (sub === 'rebase' && /^-x./.test(w)) out.push(w.slice(2));
-		});
+	for (const w of words.slice(at + 1)) {
+		const eq = /^--?[\w-]+=(.*)$/s.exec(w);
+		if (eq) out.push(eq[1]);
+		if (/[\s$`]/.test(w)) out.push(w);
+		else if (/^-[a-z]*x./i.test(w)) out.push(w.replace(/^-[a-z]*x/i, ''));
 	}
 	return out;
 }
@@ -321,13 +328,12 @@ function claudeScope(text, depth = 0) {
 			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
-		if (cmd && builtFromExpansion(cmd.v)) return true;
-		// gh is in the skip list, yet gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and
-		// gh extension installs or runs a program: both are held.
+		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v)) return true;
+		// gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and gh extension installs or
+		// runs a program: both are held, listing them is not.
 		if (name === 'gh') {
 			const w = rest.map((x) => x.v);
-			if (w[0] === 'extension' || w[0] === 'ext') return true;
-			if (w[0] === 'alias' && (w[1] === 'set' || w[1] === 'import') && w.some((x) => x === '--shell' || x === '-s' || x.startsWith('!'))) return true;
+			if (/^(extensions?|ext|alias)$/.test(w[0]) && w[0] !== undefined && !/^(list|ls)$/.test(w[1] || '')) return true;
 		}
 		if (name === 'git') {
 			for (const p of gitPayloads(rest.map((x) => x.v))) {
