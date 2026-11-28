@@ -52,7 +52,7 @@ function hookProblem() {
 	let files = null;
 	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { /* below */ }
 	const keys = files && typeof files === 'object' ? Object.keys(files).filter((k) => k.startsWith('kit-hooks/')) : [];
-	if (!keys.length) return 'the install record missing or unreadable, or listing no protected file in the Claude folder';
+	if (!keys.length) return 'install record missing or unreadable';
 	const bad = [];
 	for (const key of keys) {
 		let now = null;
