@@ -908,6 +908,7 @@ function writeBriefs(c, hash, ceilings, facts, unit = 'tokens') {
 // canary checks it): [{ severity, verdict, claim, where, evidence }], or null when no report in that shape is there.
 // The build 11 sweep: only the hand-back that was delivered counts (a refused one never reached the lead), a run the
 // canary voided counts none, and rows stop where the out-of-role notes begin.
+const VERDICTS = ['confirmed', 'plausible'];
 function reportRows(parsed, want = {}) {
 	const refused = new Set();
 	let voided = false;
@@ -936,6 +937,8 @@ function reportRows(parsed, want = {}) {
 		const last = lines.findLastIndex((l) => l.trim() === 'RECORD:');
 		if (findingAbove(lines.slice(0, last).join('\n'))) return null;
 		const rec = checkRecord(message);
+		// A record line that is not JSON at all hides what the reviewer found: refused, never tallied as no findings.
+		if (!rec.ok && rec.errors.some((e) => /: not valid JSON$/.test(e))) return { unparsable: true };
 		// Another role's or commit's record is not this round's.
 		if (!rec.ok || (want.role !== undefined && !namedBy(rec.roleLine, want))) return null;
 		const rows = [];
@@ -951,7 +954,9 @@ function reportRows(parsed, want = {}) {
 		if (/^\W*out[- ]of[- ]role/i.test(l)) break;
 		if (!/^\s*(critical|high|medium|low)\s*\|/i.test(l)) continue;
 		const f = l.split('|').map((x) => x.trim());
-		if (f.length < 5 || !/^(CONFIRMED|PLAUSIBLE)$/i.test(f[1])) return null;
+		if (f.length < 5) return null;
+		// The verdict set is closed: a word outside it is refused by name, not read as a report out of shape.
+		if (!VERDICTS.includes(f[1].toLowerCase())) return { badVerdict: f[1] };
 		rows.push({ severity: f[0].toLowerCase(), verdict: f[1].toUpperCase(), claim: f[2], where: f[3], evidence: f.slice(4).join(' | ') });
 	}
 	return rows;
@@ -1487,6 +1492,17 @@ function outcome() {
 	// T6 (build 11): when every role handed back a report in its shape, the findings are counted from the reports, and a
 	// typed count that differs is refused; the ledger is written either way, so the count can be read back.
 	const ledgers = read.roles.filter((x) => !isLost(x.agent)).map((x) => x.ledger);
+	const refusedAt = ledgers.findIndex((l) => l && (l.badVerdict !== undefined || l.unparsable));
+	if (refusedAt >= 0) {
+		const l = ledgers[refusedAt];
+		if (l.unparsable) {
+			guardRow(`role ${refusedAt + 1}'s RECORD block cannot be parsed as JSON`, { agent: read.roles.filter((x) => !isLost(x.agent))[refusedAt].agent });
+			console.log(`Refused: role ${refusedAt + 1}'s RECORD block holds a line that is not JSON, so no verdict can be read from it. Ask the reviewer for the report again in the shape its brief gives. Nothing logged.`);
+		} else {
+			console.log(`Refused: role ${refusedAt + 1} gave the verdict "${l.badVerdict}", which is neither confirmed nor plausible. Ask the reviewer to rule on it, or drop the finding. Nothing logged.`);
+		}
+		return 1;
+	}
 	if (ledgers.length && ledgers.every(Array.isArray)) {
 		const rows = ledgers.flatMap((l, i) => l.map((x) => ({ role: i + 1, ...x })));
 		const where = writeLedger(rows);

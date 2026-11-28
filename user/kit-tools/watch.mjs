@@ -36,6 +36,15 @@ export const readArgs = (repo, pr) => ['pr', 'view', String(pr), '--repo', repo,
 const validRepo = (r) => typeof r === 'string' && REPO.test(r) && !r.split('/').some((p) => p === '.' || p === '..');
 const validPr = (n) => Number.isInteger(n) && n > 0;
 
+// What each alert says: a plain sentence that names its state, never a bare status.
+const SAYS = {
+	green: 'every check passed and it waits for your merge decision',
+	failed: 'a check failed and it needs a fix before it can merge',
+	conflict: 'it has a merge conflict with its base branch and needs a rebase',
+	merged: 'it was merged and is no longer watched',
+	closed: 'it was closed without a merge and is no longer watched',
+};
+
 /** pending, green, failed, conflict, merged or closed: what the owner would want to know. */
 export function verdict(p) {
 	if (p.state === 'MERGED') return 'merged';
@@ -168,7 +177,7 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 			const v = verdict(p || {});
 			if (v !== e.last) {
 				log({ event: 'change', repo: e.repo, pr: e.pr, was: e.last, now: v, head: String((p && p.headRefOid) || '').slice(0, 7) });
-				if (v !== 'pending') alert(`PR ${e.pr} in ${e.repo}: ${v}`);
+				if (v !== 'pending') alert(`PR ${e.pr} in ${e.repo}: ${v}, ${SAYS[v] || 'its state changed'}`);
 				e.last = v;
 			} else log({ event: 'same', repo: e.repo, pr: e.pr, now: v });
 			if (v !== 'merged' && v !== 'closed') keep.push(e);

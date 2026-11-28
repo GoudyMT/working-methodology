@@ -31,6 +31,9 @@ function overview(file) {
 function problemsOf(input) {
 	const out = [];
 	for (const q of (input.tool_input && input.tool_input.questions) || []) {
+		// A header is the pop-up's first words to the owner: a bare item code there says nothing.
+		const head = codesIn(q.header);
+		if (head.length && head.length * 2 >= words(q.header).length) out.push({ kind: 'code', text: `the header "${String(q.header).slice(0, 40)}" is the item code ${head[0]}; name it in plain words` });
 		for (const o of q.options || []) {
 			const codes = codesIn(o.label);
 			if (codes.length && codes.length * 2 >= words(o.label).length) out.push({ kind: 'code', text: `the option "${String(o.label).slice(0, 40)}" is item codes; name it in plain words` });
