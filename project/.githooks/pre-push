@@ -101,7 +101,7 @@ fi
           echo "Push blocked: KIT_OWNER_PUSH with no Claude session asks the owner to type the ref's name at their own terminal, and this shell has none. Run the push in your own terminal." >&2
           exit 1
         fi
-        exec 3<>/dev/tty
+        exec 3<>/dev/tty || { echo "Push blocked: the owner's terminal could not be opened. Run the push in your own terminal." >&2; exit 1; }
         printf 'KIT_OWNER_PUSH: type %s%s to push it past the bound: ' "${kind:+$kind }" "$short" >&3
         IFS= read -r typed <&3 || typed=""
         exec 3<&-
