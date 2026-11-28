@@ -44,7 +44,20 @@ function actText(input) {
 	if (name === 'MultiEdit' && str(t.file_path) && Array.isArray(t.edits) && t.edits.every((e) => e && str(e.old_string) && str(e.new_string))) {
 		return squash(`MultiEdit ${t.file_path}: ${t.edits.map((e) => `${e.old_string} => ${e.new_string}${e.replace_all ? ' (every match)' : ''}`).join(' ; ')}`);
 	}
+	// A process hold (a spawn, a message, a question) stops a call with no file or command to quote: its act is the tool, its
+	// target and a hash of the whole input, so the quote names the call and no other (a backtick in a named part ends the quote).
+	const digest = (v) => require('crypto').createHash('sha256').update(stable(v)).digest('hex').slice(0, 16);
+	const plain = (v) => str(v) && !v.includes('`');
+	if (['Agent', 'Task'].includes(name) && plain(t.subagent_type || '') && plain(t.description || '') && str(t.prompt)) return squash(`${name} ${t.subagent_type || ''}: ${t.description || ''} #${digest(t)}`);
+	if (name === 'SendMessage' && plain(t.to) && t.message !== undefined) return squash(`SendMessage to ${t.to}: #${digest(t)}`);
+	if (name === 'AskUserQuestion' && Array.isArray(t.questions)) return `AskUserQuestion #${digest(t.questions)}`;
 	return '';
+}
+// The input as text that does not depend on key order.
+function stable(v) {
+	if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+	if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+	return JSON.stringify(v === undefined ? null : v);
 }
 
 // A transcript's lines, read from its end: a yes counts only while fresh, so only the recent part can hold one, and a
