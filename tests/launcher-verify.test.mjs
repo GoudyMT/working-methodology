@@ -440,6 +440,107 @@ test('a grant lift runs the agent-model hook lifted(input) once in kit-launch an
 	assert.equal(fs.readFileSync(path.join(root, 'lifted.log'), 'utf8'), 'ok\n', 'the plugin lift ran the hook lifted() once');
 });
 
+// why: catches a hook file edited after install still being loaded and run by a grant lift (sweep SC-C1)
+test('a grant lift with agent-model.cjs differing from its install hash still lifts but never calls lifted()', () => {
+	// The SB-C1 stub world: a launcher home with a grant for one held push, a project whose guard holds it, and a hook
+	// text the install record hashes; hookText is on disk, hashed is what the record says.
+	const liftWorld = (hookText, hashed = hookText) => {
+		const { home, file } = launcher();
+		for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(home, 'kit-tools', f));
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), hookText);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from(hashed)) } }));
+		const SID = '11111111-2222-3333-4444-555555555555';
+		const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+		const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+		const reason = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+		const dir = kitTemp.makeTemp('lv-sc-proj-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+		const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+		fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
+		const L = require(file);
+		const recDir = path.join(home, 'kit-guard', L.recordName(dir));
+		fs.mkdirSync(recDir, { recursive: true });
+		fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+		require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
+		const env = { ...process.env };
+		for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+		const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
+		const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
+		return { home, dir, mk, go, verdict, reason };
+	};
+	const stub = "const fs = require('fs'); const path = require('path');\nexports.lifted = (input) => { fs.appendFileSync(path.join(__dirname, '..', 'lifted.log'), 'ran\\n'); };\nexports.check = () => null;\n";
+	const { home, go, mk, verdict } = liftWorld(stub, 'as installed\n');
+	assert.equal(verdict(go(mk())), 'allow', 'the grant still lifts the hold');
+	assert.equal(fs.existsSync(path.join(home, 'lifted.log')), false, 'a changed hook file is never loaded: lifted() is not called');
+});
+
+// why: catches a lift that loses its ticket row with no trace in kit-guard-open.log, hash mismatch or throw (sweep SC-C2)
+test('a lift whose hook hash differs or whose lifted() throws appends one kit-guard-open.log row naming the cause, in kit-launch and the plugin launcher', () => {
+	// The same stub world as the SC-C1 test, with a reader for the git folder's open log.
+	const liftWorld = (hookText, hashed = hookText) => {
+		const { home, file } = launcher();
+		for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(home, 'kit-tools', f));
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), hookText);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from(hashed)) } }));
+		const SID = '11111111-2222-3333-4444-555555555555';
+		const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+		const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+		const reason = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+		const dir = kitTemp.makeTemp('lv-sc-proj-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+		const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+		fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
+		const L = require(file);
+		const recDir = path.join(home, 'kit-guard', L.recordName(dir));
+		fs.mkdirSync(recDir, { recursive: true });
+		fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+		require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
+		const env = { ...process.env };
+		for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+		const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
+		const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
+		const openRows = () => {
+			const f = path.join(dir, '.git', 'kit-guard-open.log');
+			return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+		};
+		return { home, dir, mk, go, verdict, reason, openRows };
+	};
+	const stub = "exports.lifted = () => { throw new Error('boom-lifted'); };\nexports.check = () => null;\n";
+	// kit-launch, hash mismatch: the lift stands and one row names the hash.
+	const a = liftWorld("exports.lifted = () => {};\nexports.check = () => null;\n", 'as installed\n');
+	assert.equal(a.verdict(a.go(a.mk())), 'allow', 'the lift stands on a hash mismatch');
+	const ar = a.openRows();
+	assert.equal(ar.length, 1, 'one row for the hash mismatch');
+	assert.match(String(ar[0].cause), /hash|sha|differ|match/i, 'the row names the hash mismatch');
+	assert.match(String(ar[0].cause), /agent-model/, 'the row names the hook file');
+	// kit-launch, lifted() throws.
+	const b = liftWorld(stub);
+	assert.equal(b.verdict(b.go(b.mk())), 'allow', 'the lift stands when lifted() throws');
+	const br = b.openRows();
+	assert.equal(br.length, 1, 'one row for the throw');
+	assert.match(String(br[0].cause), /boom-lifted/, 'the row names the throw');
+	// plugin launcher, lifted() throws.
+	const dir = kitTemp.makeTemp('lv-sc-plug-proj-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	const root = kitTemp.makeTemp('lv-sc-plug-root-');
+	fs.mkdirSync(path.join(root, 'kit-tools'));
+	fs.mkdirSync(path.join(root, 'kit-hooks'));
+	fs.writeFileSync(path.join(root, 'kit-hooks', 'agent-model.cjs'), stub);
+	fs.writeFileSync(path.join(root, 'kit-tools', 'owner-grant.cjs'), "exports.lift = () => ({ hookSpecificOutput: { permissionDecision: 'allow' } });\n");
+	const lib = require(path.resolve('user/kit-tools/plugin-launch.cjs'));
+	const hold = { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: b.reason } };
+	const out = lib.liftOwnerHold(hold, b.mk({ cwd: dir }), root);
+	assert.equal(out.hookSpecificOutput.permissionDecision, 'allow', 'the plugin lift stands when lifted() throws');
+	const log = path.join(dir, '.git', 'kit-guard-open.log');
+	const pr = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	assert.equal(pr.length, 1, 'one plugin row for the throw');
+	assert.match(String(pr[0].cause), /boom-lifted/, 'the plugin row names the throw');
+});
+
 // why: catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
 test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say', () => {
 	const home = kitTemp.makeTemp('ks-path-home-');
