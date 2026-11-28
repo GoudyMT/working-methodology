@@ -7,7 +7,7 @@
 // family than its role file is refused; under log it runs as it would. Each logged row records the mode it read. The git
 // launch stays inline: the guard loads this file from the Claude folder, beside hold-mode.cjs.
 // Four more gates read the call, each with its own hold in holds.json, and each fails on its own terms:
-//  - the list gate (spawn-list, small tier): a tester or writer spawn waits for kit-unit-files.txt in its worktree. Any error,
+//  - the list gate (spawn-list, high tier): a tester or writer spawn waits for kit-unit-files.txt in its worktree. Any error,
 //    an unreadable worktree or a share path lets the call through and logs it (fail-open).
 //  - the round cap (round-cap, high tier): a third check round on a unit under one plan is refused. Any error on a checker
 //    spawn refuses with "hook error: lead review" and logs one row to kit-guard-open.log (fail-closed).

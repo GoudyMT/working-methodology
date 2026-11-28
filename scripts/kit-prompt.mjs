@@ -1,5 +1,6 @@
-// The prompt hook's version banner, small enough to load on every prompt without loading kit.mjs (U6). The hook in
+// The prompt hook's version banner, kept small so the banner needs nothing from kit.mjs (U6). The hook in
 // project/.claude/kit-hook.cjs imports this file from the kit folder, and runs its own inline copy when a kit has none.
+// The hook still loads kit.mjs on a prompt for the closeout cue and the rule cues.
 import fs from 'node:fs';
 import path from 'node:path';
 
