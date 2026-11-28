@@ -50,8 +50,10 @@ function shownLines(all) {
 	});
 	return { out, unclosed: fence ? fence.line : 0 };
 }
-const shownBody = shownLines(lines);
-const proseLines = shownBody.out;
+// Fences, indents and definitions are read on the raw text, as GitHub reads them; an entity such as &#96; is no fence
+// mark. Each line that stays is then decoded, as the page shows it.
+const shownBody = shownLines(written.split('\n'));
+const proseLines = shownBody.out.map((l) => entities(l));
 row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 const attribution = attributionFaults(written);
 row('no attribution block', attribution.length === 0, attribution.join(', ') || 'none');
