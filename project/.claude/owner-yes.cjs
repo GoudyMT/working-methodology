@@ -48,9 +48,12 @@ function actText(input) {
 	// target and a hash of the whole input, so the quote names the call and no other (a backtick in a named part ends the quote).
 	const digest = (v) => require('crypto').createHash('sha256').update(stable(v)).digest('hex').slice(0, 16);
 	const plain = (v) => str(v) && !v.includes('`');
-	if (['Agent', 'Task'].includes(name) && plain(t.subagent_type || '') && plain(t.description || '') && str(t.prompt)) return squash(`${name} ${t.subagent_type || ''}: ${t.description || ''} #${digest(t)}`);
-	if (name === 'SendMessage' && plain(t.to) && t.message !== undefined) return squash(`SendMessage to ${t.to}: #${digest(t)}`);
-	if (name === 'AskUserQuestion' && Array.isArray(t.questions)) return `AskUserQuestion #${digest(t.questions)}`;
+	// A readable start of the text the call sends, so the owner sees what the yes lifts; the hash binds the rest.
+	const gist = (v) => squash((str(v) ? v : stable(v)).replace(/\s+/g, ' ').slice(0, 120));
+	if (['Agent', 'Task'].includes(name) && plain(t.subagent_type || '') && plain(t.description || '') && str(t.prompt) && !gist(t.prompt).includes('`')) return squash(`${name} ${t.subagent_type || ''}: ${t.description || ''} | ${gist(t.prompt)} #${digest(t)}`);
+	if (name === 'SendMessage' && plain(t.to) && t.message !== undefined && !gist(t.message).includes('`')) return squash(`SendMessage to ${t.to}: ${gist(t.message)} #${digest(t)}`);
+	// A pop-up with its answers filled in is no question to a person, so it has no act and no yes.
+	if (name === 'AskUserQuestion' && Array.isArray(t.questions) && t.answers === undefined) return `AskUserQuestion #${digest(t)}`;
 	return '';
 }
 // The input as text that does not depend on key order.
