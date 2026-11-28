@@ -282,12 +282,13 @@ function ghReadOnly(w) {
 // foreach header ($i in ...) are no program, nor is a lone $var or $var.Property with no arguments (a value; text it runs
 // would have to be spelled out by an earlier command, which is read on its own).
 const KNOWN_PROGRAMS = new Set([...OTHER_PROGRAMS, 'git', 'node']);
-function builtFromExpansion(word, next, ps) {
+function builtFromExpansion(word, next, ps, paren) {
 	let w = String(word);
 	const inner = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`|%[^%\s]+%/g;
 	if (!new RegExp(inner.source).test(w)) return false;
-	// Those shapes are PowerShell's; in a shell a word of only expansions is a program.
-	if (ps && (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && /^\$\w+(\.\w+)*$/.test(w)))) return false;
+	// Those shapes are PowerShell's; in a shell a word of only expansions is a program. A paren right after the word is
+	// an argument it runs with, so a lone variable there is a program too.
+	if (ps && (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && !paren && /^\$\w+(\.\w+)*$/.test(w)))) return false;
 	// An expansion in the last name segment (${x}git) makes it no known program: it is marked before the path is cut.
 	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, '\u0001'); }
 	const last = baseName(w);
@@ -331,7 +332,7 @@ function claudeScope(text, depth = 0, ps = false) {
 			take(r);
 		}
 		const name = cmd ? baseName(cmd.v) : '';
-		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v, ps)) return true;
+		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v, ps, paren)) return true;
 		// gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and gh extension installs or
 		// runs a program: both are held, listing them is not.
 		if (name === 'gh') {
@@ -349,7 +350,7 @@ function claudeScope(text, depth = 0, ps = false) {
 		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
 		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
 		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && toks.some((x) => baseName(x.v) === 'claude') && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
-		if (name === 'claude' && rest.some((x) => !x.q && /\$|%[^%\s]+%/.test(x.v))) return true;
+		if (name === 'claude' && rest.some((x) => !x.q && (/\$|%[^%\s]+%/.test(x.v) || (ps && /^@\w/.test(x.v))))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
 		// Its options and wrappers are not parsed: any claude word in the command holds it.
 		if ((name === 'xargs' || name === 'parallel') && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || rest.some((x) => baseName(x.v) === 'claude'))) return true;
@@ -363,7 +364,13 @@ function claudeScope(text, depth = 0, ps = false) {
 	}
 	return scope;
 }
+// PowerShell runs a program word it builds through & or . (or iex) followed by a paren or a variable: the word is not
+// readable, so any such call is held. Quoted text is blanked first (a commit message may hold "& (x)") unless a nested
+// powershell carries it as its own command text.
+const PS_CALL = /(^|[;|\n({]|&&)[ \t]*(&|\.|iex|invoke-expression)[ \t]*[($]/i;
+const psCallBuilt = (t) => PS_CALL.test(t.replace(/"[^"]*"|'[^']*'/g, '""')) || (/(^|[^\w.-])(pwsh|powershell)(\.exe)?(?![\w.-])/i.test(t) && PS_CALL.test(t));
 const mcpCommand = (c, ps = false) => {
+	if (ps && psCallBuilt(String(c || ''))) return true;
 	const scope = claudeScope(String(c || ''), 0, ps);
 	if (scope === true) return true;
 	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
