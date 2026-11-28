@@ -318,3 +318,85 @@ test('a fence marker inside an HTML comment opens nothing, so prose after the co
 		assert.match(r.stdout, /^PASS {2}no unclosed code fence/m, `${script}: the real fence pair closes: ${r.stdout}`);
 	}
 });
+
+// why: catches an inline unclosed <!-- carrying comment state over a blank line and switching fence checks off (sweep SF-C1)
+test('an inline <!-- that never closes in its paragraph is text, a line-start <!-- block still hides its content', () => {
+	const cases = [
+		[['Para <!-- open', '', '```', '-->', '```', 'Claude wrote this', '```', ''], /^FAIL {2}no mechanism or AI words/m, /^FAIL {2}no unclosed code fence/m, 'inline opener'],
+		[['<!--', '```', '-->', ''], /^PASS {2}no mechanism or AI words/m, /^PASS {2}no unclosed code fence/m, 'control: a line-start block hides its fence marker'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, wantWords, wantFence, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: comment case', '', ...lines].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: comment case'], { cwd: dir, encoding: 'utf8' });
+			assert.match(r.stdout, wantWords, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+			assert.match(r.stdout, wantFence, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a code span running over a soft break or an inline <!-- text hiding the no-risk claim (sweep SF-C2)
+test('a code span across lines and an unclosed inline <!-- hide nothing from the open-finding check', () => {
+	const open = '{"text":"high: a real flaw in guard"}\n';
+	const cases = [
+		[['Text `start', '<!-- end` and more.', '', '**Accepted risks:** none', ''], true, 'span over a soft break'],
+		[['Use the <!-- marker here.', '', '**Accepted risks:** none', ''], true, 'inline opener'],
+		[['<!-- **Accepted risks:** none -->', ''], false, 'control: a real comment hides the claim'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, flagged, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
+			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: span case', '', 'Plain framing line.', '', ...lines].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: span case'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(/^FAIL .*no open above-low finding/m.test(r.stdout), flagged, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a no-risk claim split by a soft break or wrapped in an inline tag slipping past the open-finding check (sweep SF-C3)
+test('a no-risk claim over a soft break or inside an inline tag is held, the one-line claim keeps its row', () => {
+	const open = '{"text":"high: a real flaw in guard"}\n';
+	const cases = [
+		[['**Accepted**', '**risks:** none'], true, 'bold words across a soft break'],
+		[['Every finding above', 'low is fixed.'], true, 'plain wording across a soft break'],
+		[['**Accepted risks:** <b>none</b>'], true, 'inline tag around none'],
+		[['**Accepted risks:** none'], true, 'control: one-line claim'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, flagged, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
+			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: risk case', '', 'Plain framing line.', '', ...lines, ''].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: risk case'], { cwd: dir, encoding: 'utf8' });
+			assert.equal(/^FAIL .*no open above-low finding/m.test(r.stdout), flagged, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
+
+// why: catches a ref destination starting with < or holding unbalanced parens being blanked as a valid definition (sweep SF-C4)
+test('a [ref]: line whose bare destination starts with < or has unbalanced parens is prose, a valid definition stays hidden', () => {
+	const cases = [
+		[['[Claude wrote this]: <x', ''], /^FAIL {2}no mechanism or AI words/m, 'destination starts with <'],
+		[['[Claude wrote this]: x(', ''], /^FAIL {2}no mechanism or AI words/m, 'unbalanced paren'],
+		[['[Claude wrote this]: https://x', ''], /^PASS {2}no mechanism or AI words/m, 'control: valid definition with an AI label'],
+		[['[a]: https://x', ''], /^PASS {2}no mechanism or AI words/m, 'control: plain valid definition'],
+	];
+	for (const script of AUDITS) {
+		for (const [lines, want, kind] of cases) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const file = path.join(dir, 'body.md');
+			fs.writeFileSync(file, ['## Docs: ref case', '', 'Plain framing line.', '', ...lines].join('\n'));
+			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
+			assert.match(r.stdout, want, `${script} ${kind}: ${r.stdout}${r.stderr}`);
+		}
+	}
+});
