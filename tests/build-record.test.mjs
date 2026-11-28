@@ -497,3 +497,22 @@ test('the repo check fails a record that says no accepted risks while its next.j
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.cjs'), true);
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.cjs.bak'), false, 'the name ends the match');
 });
+
+// why: catches build-record missing open rows whose severity is the word form, as in 1.51.4 sweep high S16F5 (U6)
+test('the repo check names an open word-form high or medium row under "Accepted risks: none", and not a low one', () => {
+	const dir = kitTemp.makeTemp('record-word-');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(record()));
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(record())}`);
+	assert.match(prBody(record()), /Accepted risks:\*\* none/);
+	const next = path.join(dir, 'docs', 'builds', '1.2.0.next.jsonl');
+	const row = (text) => JSON.stringify({ text, at: '2026-11-23T12:32:15.353Z' });
+	// Control: a word-form low row is no open above-low finding.
+	fs.writeFileSync(next, `${row('1.2.0 sweep low S1F3: a low note in a parser edge')}\n`);
+	assert.deepEqual(checkRepo(dir).problems, []);
+	fs.writeFileSync(next, `${row('1.2.0 sweep high S1F1: a high finding the guard misses')}\n`);
+	assert.match(checkRepo(dir).problems.join('\n'), /1\.2\.0\.next\.jsonl/, 'an open word-form high row');
+	fs.writeFileSync(next, `${row('1.2.0 sweep medium S1F2: a medium finding left open')}\n`);
+	assert.match(checkRepo(dir).problems.join('\n'), /1\.2\.0\.next\.jsonl/, 'an open word-form medium row');
+});

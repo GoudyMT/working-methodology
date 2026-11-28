@@ -1613,3 +1613,28 @@ test('holds.json carries 5 security, 16 high and 2 process holds, with grounding
   assert.equal(holds.find((h) => h.id === 'ci-fix').mode, 'enforce');
   assert.equal(holds.length, 23, 'no hold added or dropped by the flip');
 });
+
+// why: catches scripts/kit-prompt.mjs promptCheckReport drifting from scripts/kit.mjs promptCheckReport (U6)
+test('kit-prompt.mjs promptCheckReport gives the same banner and the same notice file as kit.mjs promptCheckReport', async () => {
+  const a = await import(pathToFileURL(path.resolve('scripts/kit-prompt.mjs')).href);
+  const b = await import(pathToFileURL(path.resolve('scripts/kit.mjs')).href);
+  assert.equal(typeof a.promptCheckReport, 'function');
+  const { kit, proj } = caseKit();
+  bump({ kit, level: 'minor', note: 'from the other project', date: '2026-03-01' });
+  // Two projects with the same stamp, so each function meets the same state and writes its own notice.
+  const proj2 = `${proj}-copy`;
+  fs.cpSync(proj, proj2, { recursive: true });
+  const notice = (p) => path.join(p, '.kit', 'last-kit-notice.json');
+  const outA = a.promptCheckReport({ kit, projectDir: proj, env: {} });
+  const outB = b.promptCheckReport({ kit, projectDir: proj2, env: {} });
+  assert.match(outA, /Kit 1\.1\.0 was released while this session ran/);
+  assert.equal(outA, outB, 'the same banner');
+  assert.equal(read(notice(proj)), read(notice(proj2)), 'the same notice file');
+  // Once per kit version in both; a plugin root changes the command in both.
+  assert.equal(a.promptCheckReport({ kit, projectDir: proj, env: {} }), '');
+  assert.equal(b.promptCheckReport({ kit, projectDir: proj2, env: {} }), '');
+  fs.rmSync(notice(proj));
+  fs.rmSync(notice(proj2));
+  const env = { CLAUDE_PLUGIN_ROOT: '/x' };
+  assert.equal(a.promptCheckReport({ kit, projectDir: proj, env }), b.promptCheckReport({ kit, projectDir: proj2, env }));
+});

@@ -662,3 +662,27 @@ test('kit-run.mjs from a linked worktree names the main checkout in KIT_HOOK_PRO
 	g(clone, 'init', '-q', '-b', 'main');
 	assert.equal(go(clone, 'size-band').status, 0);
 });
+
+// why: catches kit-run.mjs sending a tracking script to the main root from a worktree with its own _Active Plan.md (U6)
+test('kit-run.mjs runs a tracking script with cwd = the worktree when the worktree has an _Active Plan.md', () => {
+	const RUN = path.resolve('scripts/kit-run.mjs');
+	const id = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
+	const g = (cwd, ...a) => { const x = spawnSync('git', [...id, ...a], { cwd, encoding: 'utf8' }); assert.equal(x.status, 0, x.stderr); };
+	const real = (p) => fs.realpathSync.native(p).toLowerCase();
+	const main = kitTemp.makeTemp('kr-plan-main-');
+	g(main, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(main, '.claude'));
+	fs.writeFileSync(path.join(main, '.claude', 'state.mjs'), 'process.stdout.write(JSON.stringify({ cwd: process.cwd() }));\n');
+	fs.writeFileSync(path.join(main, 'f.txt'), 'x');
+	g(main, 'add', 'f.txt');
+	g(main, 'commit', '-q', '-m', 'one');
+	const wt = path.join(kitTemp.makeTemp('kr-plan-wt-'), 'linked');
+	g(main, 'worktree', 'add', '-q', wt, '-b', 'side');
+	const go = () => spawnSync(process.execPath, [RUN, 'state'], { cwd: wt, encoding: 'utf8', env: { ...process.env, KIT_HOOK_PROJECT: '' } });
+	// Control: with no _Active Plan.md the main root is the folder.
+	assert.equal(real(JSON.parse(go().stdout).cwd), real(main));
+	fs.writeFileSync(path.join(wt, '_Active Plan.md'), '# plan\n');
+	const r = go();
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(real(JSON.parse(r.stdout).cwd), real(wt));
+});
