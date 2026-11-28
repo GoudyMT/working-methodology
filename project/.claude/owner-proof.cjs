@@ -254,8 +254,8 @@ const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\
 const CLAUDE_BARE = /(^|[^\w./\\-])claude(?![\w.-])|claude-code|@anthropic-ai/i;
 // git runs a program through -c (a pager, an alias), an alias or an environment setting; node runs text through -e and
 // its kin, a variable word or a script that is not one literal path.
-// A -c setting that is one plain key=value word (user.name=x) runs nothing; any other value may be a command line.
-const PLAIN_SETTING = /^[\w.-]+=[\w.@+/:-]*$/;
+// Only a name, an email or a color setting is known to run nothing; any other -c key may name a program to run.
+const PLAIN_SETTING = /^(user\.(name|email)|color\.[\w.-]+)=[\w.@+/:-]*$/i;
 const gitRuns = (rest) => rest.some((x, k) => /^--config-env/.test(x.v) || (x.v === '-c' ? !PLAIN_SETTING.test((rest[k + 1] || {}).v || '') : /^-c./.test(x.v) && !PLAIN_SETTING.test(x.v.slice(2))));
 const NODE_RUNS = /^(-e|-p|--eval|--print|-r|--require|--import)\b|^(-[a-z]*[ep])$|[$%]/i;
 function skippable(name, cmd, rest, raw) {
