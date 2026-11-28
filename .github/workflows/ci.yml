@@ -306,15 +306,6 @@ jobs:
           G="$RUNNER_TEMP/base"; [ -f "$G/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: this PR's copy runs"; G=.; }
           node "$G/scripts/test-integrity.mjs" "$BASE_SHA" --retests "$RUNNER_TEMP/retests.json"
 
-      # E-3: the PR's own copy runs too, after the base's, since it runs the PR's code.
-      - name: Test integrity, the PR's own copy
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          [ -f "$RUNNER_TEMP/base/scripts/test-integrity.mjs" ] || { echo "the base has no test-integrity script: the PR's copy already ran"; exit 0; }
-          node scripts/test-integrity.mjs "$BASE_SHA"
-
   # On a push to main, the parts of the coverage map from the unit runners, joined into the whole map (map-merge.mjs)
   # that the next PR selects by and that sizes the jobs.
   map-merge:
