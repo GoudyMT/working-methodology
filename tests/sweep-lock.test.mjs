@@ -402,3 +402,101 @@ test('a detached HEAD or a new branch at the swept commit keeps the sweep lock',
 	git(none, ['checkout', '-q', '--detach']);
 	assert.equal(one(none, reviewer()), null, 'control: with no sweep recorded a detached HEAD changes nothing');
 });
+
+// why: catches a SendMessage to a standing checker or reviewer going through after the sweep, past the lock on new spawns (sweep S13F1 K434)
+test('K434: after the sweep a SendMessage to an open checker or reviewer is refused; a tester, or no sweep, still goes through', () => {
+	const root = kitTemp.makeTemp('sweep-lock-session-');
+	const transcript = path.join(root, 'session.jsonl');
+	fs.writeFileSync(transcript, '');
+	const subagents = path.join(root, 'session', 'subagents');
+	fs.mkdirSync(subagents, { recursive: true });
+	for (const [id, role] of [['c1', 'checker'], ['r1', 'reviewer'], ['t1', 'tester']]) {
+		const brief = JSON.stringify({ message: { role: 'user', content: `Role: ${role}\nDo the unit.` } });
+		const call = JSON.stringify({ message: { role: 'assistant', id: `m-${id}`, usage: { input_tokens: 50000 }, content: [{ type: 'text', text: 'x' }] } });
+		fs.writeFileSync(path.join(subagents, `agent-${id}.jsonl`), `${brief}\n${call}\n`);
+	}
+	const send = (dir, to) => {
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(m.check({ tool_name: 'SendMessage', tool_input: { to: a.to, message: 'next unit' }, cwd: a.cwd, session_id: 's1', transcript_path: a.transcript }) || null));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: CONFIG, CLAUDE_CONFIG_DIR: CONFIG, KIT_TEST_ARGS: JSON.stringify({ hookDir: HOOK_DIR, to, cwd: dir, transcript }) }), encoding: 'utf8' });
+		assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+		return JSON.parse(r.stdout);
+	};
+	const swept = repo();
+	for (const to of ['c1', 'r1']) {
+		const d = send(swept, to);
+		assert.ok(denied(d), `a message to the open ${to} after the sweep is refused, got ${JSON.stringify(d)}`);
+	}
+	assert.equal(send(swept, 't1'), null, 'control: a message to an open tester goes through');
+	assert.equal(send(repo({ sweep: 'none' }), 'c1'), null, 'control: with no sweep recorded a message to the checker goes through');
+});
+
+// why: catches the sweep lock reading a closeout finding that is only in the working tree, so an uncommitted edit adds a ticket (sweep S13F1 K469)
+test('K469: a Ticket: naming a finding only in the working tree copy of the closeout file is refused; the committed findings still count', () => {
+	const dir = repo({ closeout: false });
+	const file = path.join(dir, 'docs', 'builds', `${VERSION}.closeout.json`);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, closeoutJson([finding('F1', 'high'), finding('F2', 'medium')]));
+	git(dir, ['add', '-A']);
+	git(dir, ['commit', '-q', '-m', 'closeout']);
+	// An edit after the commit: F9 added, F1 dropped. HEAD still lists F1 and F2 only.
+	fs.writeFileSync(file, closeoutJson([finding('F2', 'medium'), finding('F9', 'high')]));
+	// A builder is the role the closeout gate (which reads HEAD) leaves to the sweep lock, so only the lock can refuse F9 here.
+	const [added, kept] = run(dir, [{ input: ticketed('F9', 'builder') }, { input: ticketed('F1') }]);
+	assert.ok(denied(added), `F9 is in no committed closeout file, so its ticket is refused, got ${JSON.stringify(added)}`);
+	assert.equal(kept, null, `control: F1 is in HEAD's closeout file, so its ticket goes through, got ${JSON.stringify(kept)}`);
+});
+
+// why: catches idsOf cutting S1F10 and S1F1 to the same id, so one ticket uses up the other in the sweep lock (sweep S13F1 K475)
+test('K475: tickets S1F1 and S1F10 are two findings in the lock, and S1F100 names none', () => {
+	const dir = repo({ findings: [finding('S1F1', 'high'), finding('S1F10', 'high')] });
+	const [ten, one1, again, hundred] = run(dir, [{ input: ticketed('S1F10') }, { input: ticketed('S1F1') }, { input: ticketed('S1F1') }, { input: ticketed('S1F100') }]);
+	assert.equal(ten, null, `the tester for S1F10 goes through, got ${JSON.stringify(ten)}`);
+	assert.equal(one1, null, `S1F1 is unused after S1F10 was used, got ${JSON.stringify(one1)}`);
+	assert.ok(denied(again), 'a second tester for S1F1 is refused');
+	assert.ok(denied(hundred), `S1F100 is no listed finding, got ${JSON.stringify(hundred)}`);
+});
+
+// why: catches a swept head git no longer knows lifting the lock, because every merge-base failure reads as not an ancestor (sweep S13F1 K478)
+test('K478: a decision whose head git does not know keeps the lock; only a known commit that is no ancestor lifts it', () => {
+	const unknown = repo({ sweep: 'other-branch' });
+	const rows = readRows(APPROVALS(unknown)).map((r) => (r.kind === 'decision' ? { ...r, head: 'deadbeef'.repeat(5) } : r));
+	fs.writeFileSync(APPROVALS(unknown), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const held = one(unknown, reviewer());
+	assert.ok(denied(held), `a decision at a commit git does not know keeps the lock, got ${JSON.stringify(held)}`);
+	assert.equal(one(repo({ sweep: 'other-branch' }), reviewer()), null, 'control: a known commit that is no ancestor of HEAD lifts the lock for another branch');
+});
+
+// why: catches a detached HEAD lifting the lock of a sweep recorded on another branch (sweep S13F1 K436 edge 1)
+test('K436 detached: with a sweep recorded on another branch, a detached HEAD keeps the lock', () => {
+	const dir = repo({ sweep: 'other-branch' });
+	assert.equal(one(dir, reviewer()), null, 'control: on a branch of its own the other branch\'s sweep does not lock');
+	git(dir, ['checkout', '-q', '--detach']);
+	const d = one(dir, reviewer());
+	assert.ok(denied(d), `on a detached HEAD any recorded sweep locks, got ${JSON.stringify(d)}`);
+	assert.match(reason(d), DEFER);
+});
+
+// why: catches a brief that names a checker only in plain text starting past the lock, or a build brief that mentions one being refused as a checker (sweep S13F1 K436 edge 2)
+test('K436 plain text: a brief with no Role: line that says checker is refused with the defer line; a tester that mentions one is not', () => {
+	const dir = repo();
+	const [plain, noType] = run(dir, [{ input: { subagent_type: 'general-purpose', prompt: 'You are the checker for U20. Check the unit and report.' } }, { input: { prompt: 'Act as checker on the sweep fixes.' } }]);
+	for (const [name, d] of [['general-purpose', plain], ['untyped', noType]]) {
+		assert.ok(denied(d), `a plain-text checker brief (${name}) is refused, got ${JSON.stringify(d)}`);
+		assert.match(reason(d), DEFER, `${name} gets the defer line`);
+	}
+	const mention = one(dir, { subagent_type: 'tester', prompt: 'Role: tester\nTicket: F1\nWrite the tests for the checker hook finding.' });
+	assert.equal(mention, null, `control: a tester whose brief mentions the checker goes through, got ${JSON.stringify(mention)}`);
+});
+
+// why: catches an unreadable sweep record letting a spawn through on another branch instead of blocking it (sweep S13F1 K436 edge 3)
+test('K436 unreadable: a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch, logged', () => {
+	const dir = repo({ sweep: 'broken' });
+	git(dir, ['checkout', '-q', '-b', 'feature/unrelated']);
+	const [tester, explore] = run(dir, [{ input: ticketed('F1') }, { input: { subagent_type: 'Explore', prompt: 'Look around.' } }]);
+	for (const [name, d] of [['ticketed tester', tester], ['Explore', explore]]) {
+		assert.ok(denied(d), `the ${name} spawn is blocked while the record is unreadable, got ${JSON.stringify(d)}`);
+		assert.match(reason(d), /hook error: lead review/);
+	}
+	assert.ok(readRows(openLog(dir)).length >= 2, 'each block is logged to kit-guard-open.log');
+	assert.equal(one(repo({ sweep: 'none' }), { subagent_type: 'Explore', prompt: 'Look around.' }), null, 'control: with no record the Explore spawn goes through');
+});

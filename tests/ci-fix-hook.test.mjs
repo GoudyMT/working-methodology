@@ -420,6 +420,20 @@ test('after the sweep the lead\'s source or test edit is refused unless a diagno
 	assert.ok(deny(check(quiet, ...editOf(quiet, 'src/a.mjs'))), 'the lead\'s source edit is refused after a sweep with no red run');
 });
 
+// why: catches the after-sweep fence lifting on a detached HEAD or a new branch at the swept commit, where the sweep lock still holds (sweep S13F1 K479)
+test('K479: after the sweep the lead\'s source edit stays refused on a detached HEAD and on a new branch at the swept commit', () => {
+	const detached = mkRepo({ state: 'none', sweep: true });
+	assert.ok(deny(check(detached, ...editOf(detached, 'src/a.mjs'))), 'control: on the swept branch the edit is refused');
+	git(detached, ['checkout', '-q', '--detach']);
+	assert.ok(deny(check(detached, ...editOf(detached, 'src/a.mjs'))), 'a detached HEAD keeps the fence');
+	const moved = mkRepo({ state: 'none', sweep: true });
+	git(moved, ['checkout', '-q', '-b', 'other-name']);
+	assert.ok(deny(check(moved, ...editOf(moved, 'src/a.mjs'))), 'a new branch at the swept commit keeps the fence');
+	const clear = mkRepo({ state: 'none' });
+	git(clear, ['checkout', '-q', '--detach']);
+	assert.ok(!deny(check(clear, ...editOf(clear, 'src/a.mjs'))), 'control: with no sweep recorded a detached HEAD changes nothing');
+});
+
 // why: catches gh unreachable reading as CI unknown and letting the edit through with one log line, not a crash (K399 S7)
 test('gh unreachable reads as CI unknown: the edit goes through, one log line, and every gh call names -R o/r', () => {
 	const root = mkRepo({ state: 'none' });
