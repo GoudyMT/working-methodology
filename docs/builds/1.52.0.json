@@ -181,7 +181,7 @@
       "high: S2F2 the workflow guard becomes a required check by the owner's ruleset hand step; the shipped template keeps one check (accepted by the owner 2026-11-29)",
       "high: S6F1 the node launcher entry runs under the session env, so launcherWired counts it unwired in Build 1 and Build 5 retires kit-start.sh (accepted by the owner 2026-11-29)",
       "high: S7F6 a pty wrapper can answer the pre-push owner terminal prompt when no session is set; a known limit (accepted by the owner)",
-      "high: S11F2 an isolated build spawn can never have a list; ruled not real by the lead, who writes the list right after the spawn",
+      "high: S11F2 an isolated build spawn can never have a list; ruled not real by the lead and accepted as not real by the owner 2026-11-29: the lead writes kit-unit-files.txt at the worktree git path right after the spawn, and edit-fence holds the first edit until it is there",
       "low: S7F7 a list continuation read as code is an accepted gap"
     ],
     "deferred": [
