@@ -280,3 +280,31 @@ test('R15 spec 1: an unreadable --records folder exits 2', () => {
 	const res = runWithRecords(planText([unit('U1')]), {}, path.join(dir, 'no-such-folder'));
 	assert.equal(res.status, 2, out(res));
 });
+
+// why: guards the owner's pick of CI as the one source of any whole-branch measure, so no plan reruns it all (K356).
+test('K356: a unit that measures the whole branch must name CI as its source, and is not locked without it', () => {
+	const local = [
+		['a local map run', { Done: 'whole-branch timings measured with node scripts/test-run.mjs --map' }],
+		['a measure with no source', { Done: 'a whole-branch measure of every test is recorded' }],
+		['a local map run in the test lines', { Tests: 'node scripts/test-run.mjs --map gives the whole-branch timings -> spec-1' }],
+	];
+	for (const [name, cells] of local) {
+		const res = run(planText([unit('U1'), unit('U2', { ...cells, Files: '`src/b.mjs`', Runs: 'after U1' })]));
+		assert.equal(res.status, 1, `${name}: ${out(res)}`);
+		assert.match(out(res), /^fault: .*\bU2\b.*(\bCI\b|ci-measure)/m, name);
+		assert.doesNotMatch(out(res), /^fault: .*\bU1\b/m, `${name}: the unit with no measure is faulted`);
+	}
+	// A CI source passes, and so do a run of named tests and a whole-branch step that measures nothing.
+	for (const done of ['whole-branch timings measured in CI and merged by ci-measure.mjs', 'node --test tests/a.test.mjs passes', 'the whole-branch sweep report is filed']) {
+		const res = run(planText([unit('U1', { Done: done })]));
+		assert.equal(res.status, 0, `${done}: ${out(res)}`);
+	}
+	const dir = kitTemp.makeTemp('plan-check-measure-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, planText([unit('U1', local[0][1])]));
+	const locked = spawnSync(process.execPath, [CHECK, file, '--lock', 'U1'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(locked.status, 1, out(locked));
+	assert.match(out(locked), /not locked: U1/);
+	assert.equal(fs.existsSync(`${file}.locks.json`), false, 'a faulted plan wrote a lock');
+});

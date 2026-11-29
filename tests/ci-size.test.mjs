@@ -204,3 +204,38 @@ test('the changed-test count comes from the test parse of base against head, loo
 	assert.equal(grown.status, 0, `grown: exit ${grown.status}, stderr: ${grown.stderr}`);
 	assert.ok(grown.lines.includes('check={"slice":[0]}'), `grown: output ${JSON.stringify(grown.lines)}`);
 });
+
+// why: guards the owner's pick of CI as the place a whole branch is measured: the merged file sizes the jobs (K356).
+test('K356: map-merge --out writes the merged CI parts to the named file, which ci-size then sizes', () => {
+	const merger = path.resolve('scripts/map-merge.mjs');
+	const dir = kitTemp.makeTemp('ci-size-merge-');
+	fs.mkdirSync(path.join(dir, 'tests'));
+	const whole = path.join(dir, 'tests', '.map.json');
+	const put = (name, sha, tests) => fs.writeFileSync(path.join(dir, name), JSON.stringify({ sha, tests }));
+	const merge = (...args) => spawnSync(process.execPath, [merger, ...args], { cwd: dir, encoding: 'utf8' });
+	const slow = { ms: 200000, pass: 1 };
+	const red = { ms: 130000, pass: 0 };
+	put('part-0.json', 'a'.repeat(40), { 'tests/a.test.mjs::t1': slow });
+	put('part-1.json', 'a'.repeat(40), { 'tests/b.test.mjs::t2': red });
+	put('other.json', 'b'.repeat(40), { 'tests/c.test.mjs::t3': { ms: 1, pass: 1 } });
+	const named = path.join(dir, 'branch.json');
+	const r = merge('part-0.json', 'part-1.json', '--out', named);
+	assert.equal(r.status, 0, `--out: exit ${r.status}, ${r.stdout}${r.stderr}`);
+	assert.equal(fs.existsSync(whole), false, '--out also wrote tests/.map.json');
+	assert.deepEqual(JSON.parse(fs.readFileSync(named, 'utf8')).tests, { 'tests/a.test.mjs::t1': slow, 'tests/b.test.mjs::t2': red });
+	const sized = run(dir, named);
+	assert.ok(sized.lines.includes('predicted=330'), `sized: exit ${sized.status}, output ${JSON.stringify(sized.lines)}`);
+	assert.ok(sized.lines.includes('unit={"shard":[0,1,2]}'), `sized: output ${JSON.stringify(sized.lines)}`);
+	// Parts of two commits, or --out with no file, write nothing.
+	const mixed = merge('part-0.json', 'other.json', '--out', path.join(dir, 'mixed.json'));
+	assert.equal(mixed.status, 1, `mixed: exit ${mixed.status}, ${mixed.stderr}`);
+	assert.equal(fs.existsSync(path.join(dir, 'mixed.json')), false, 'mixed commits were written');
+	const bare = merge('part-0.json', '--out');
+	assert.equal(bare.status, 2, `--out with no file: exit ${bare.status}, ${bare.stderr}`);
+	assert.match(bare.stderr, /usage/i);
+	assert.equal(fs.existsSync(whole), false, 'a refused merge wrote tests/.map.json');
+	// With no --out the parts still make tests/.map.json, as CI's map-merge job needs.
+	const plainRun = merge('part-0.json', 'part-1.json');
+	assert.equal(plainRun.status, 0, `no --out: exit ${plainRun.status}, ${plainRun.stderr}`);
+	assert.equal(Object.keys(JSON.parse(fs.readFileSync(whole, 'utf8')).tests).length, 2);
+});

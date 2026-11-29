@@ -1,0 +1,341 @@
+// The test-scope hook and the load guard: a local test run reaches only the test files of the current fix, a run in a
+// folder outside the repo needs no yes only when nothing it runs is inside the repo, and a busy machine starts no run.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
+const require = createRequire(import.meta.url);
+const HOOK = path.resolve('user/kit-hooks/test-scope.cjs');
+const LOAD_GUARD = path.resolve('project/.claude/load-guard.cjs');
+const SAFE_SPAWN = path.resolve('project/.claude/safe-spawn.cjs');
+const TEST_RUN = path.resolve('scripts/test-run.mjs');
+const hook = require(HOOK);
+
+// A temp folder by its real name, so no short name or link sits in a path a command spells.
+const tempDir = (prefix) => fs.realpathSync.native(kitTemp.makeTemp(prefix));
+const slash = (p) => p.split(path.sep).join('/');
+const write = (dir, rel, text) => {
+	fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+	fs.writeFileSync(path.join(dir, rel), text);
+};
+const gitIn = (dir) => (...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+const commit = (g, message) => { g('add', '.'); g('commit', '-qm', message); };
+
+// A feature branch with each kind of test file: unchanged (old), changed by an earlier commit and clean (first, second),
+// changed earlier and edited again without a commit (third), changed by the last commit (last), and new (dirty1 to 3).
+function fixRepo(baseFiles = {}) {
+	const repo = tempDir('fix-scope-');
+	const g = gitIn(repo);
+	g('init', '-q', '-b', 'main');
+	write(repo, 'tests/old.test.mjs', 'old\n');
+	for (const [rel, text] of Object.entries(baseFiles)) write(repo, rel, text);
+	commit(g, 'base');
+	g('switch', '-qc', 'feat/x');
+	for (const name of ['first', 'second', 'third']) write(repo, `tests/${name}.test.mjs`, `${name}\n`);
+	commit(g, 'earlier');
+	write(repo, 'tests/last.test.mjs', 'last\n');
+	commit(g, 'last');
+	write(repo, 'tests/third.test.mjs', 'third, edited\n');
+	for (const name of ['dirty1', 'dirty2', 'dirty3']) write(repo, `tests/${name}.test.mjs`, `${name}\n`);
+	return repo;
+}
+
+// The hook's answer as on the owner's machine (no CI), with the load guard off so a busy test machine changes nothing.
+function ask(cwd, command, tool = 'Bash') {
+	const saved = { CI: process.env.CI, KIT_LOAD_GUARD_OFF: process.env.KIT_LOAD_GUARD_OFF };
+	process.env.CI = '';
+	process.env.KIT_LOAD_GUARD_OFF = '1';
+	try {
+		return hook.check({ tool_name: tool, tool_input: { command }, cwd });
+	} finally {
+		for (const [k, v] of Object.entries(saved)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+}
+// "deny" only for the shape guard.cjs acts on: a deny that names what it holds (kitWhat).
+function verdict(answer) {
+	if (answer === null) return 'allow';
+	return answer.kitWhat && answer.hookSpecificOutput?.permissionDecision === 'deny' ? 'deny' : `unread answer ${JSON.stringify(answer)}`;
+}
+// The verdict of every command, as one object, so a failure shows each wrong command at once.
+const verdicts = (cwd, commands) => Object.fromEntries(commands.map((c) => [c, verdict(ask(cwd, c, /^(pwsh|powershell|cmd|\$node|Set-Location)\b/.test(c) ? 'PowerShell' : 'Bash'))]));
+const all = (commands, value) => Object.fromEntries(commands.map((c) => [c, value]));
+
+// A stand-in for the machine's load, preloaded into a child: os.cpus() counts the given busy percent whatever the wait,
+// nvidia-smi answers the given readings (one line per GPU) and logs the folder it was started from, and the 3 s sample
+// wait is cut short. Every other program starts as usual.
+const FAKE_LOAD = `
+const os = require('os');
+const fs = require('fs');
+const cp = require('child_process');
+const cpus = os.cpus();
+let samples = 0;
+os.cpus = () => {
+	samples++;
+	const busy = Number(process.env.FAKE_CPU);
+	return cpus.map(() => ({ model: 'x', speed: 1, times: { user: samples * busy * 10, nice: 0, sys: 0, idle: samples * (100 - busy) * 10, irq: 0 } }));
+};
+os.loadavg = () => [0, 0, 0];
+const wait = global.setTimeout;
+global.setTimeout = (fn, ms, ...rest) => wait(fn, ms === 3000 ? 10 : ms, ...rest);
+function faked(file, args, opts) {
+	const name = String(file).split(/[\\\\/]/).pop().toLowerCase().replace(/\\.exe$/, '');
+	if (name === 'powershell' || name === 'ps') return { status: 0, text: 'busyproc\\n' };
+	if (name !== 'nvidia-smi') return null;
+	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cwd: (opts && opts.cwd) || '' }) + '\\n');
+	const gpu = process.env.FAKE_GPU;
+	if (gpu === 'absent') return { status: null, text: '', error: Object.assign(new Error('spawn nvidia-smi ENOENT'), { code: 'ENOENT' }) };
+	if (gpu === 'broken') return { status: 9, text: 'NVIDIA-SMI has failed because it could not communicate with the driver 99\\n' };
+	const line = (Array.isArray(args) ? args : []).join(' ');
+	const rows = gpu.split(',').map((n) => (line.includes('nounits') ? n : n + ' %'));
+	if (!line.includes('noheader')) rows.unshift('utilization.gpu [%]');
+	return { status: 0, text: rows.join('\\n') + '\\n' };
+}
+const shaped = (text, opts) => (opts && opts.encoding ? text : Buffer.from(text));
+const spawnSync = cp.spawnSync;
+cp.spawnSync = (file, args, opts) => {
+	const f = faked(file, args, opts);
+	return f ? { status: f.status, signal: null, error: f.error, stdout: shaped(f.text, opts), stderr: shaped('', opts) } : spawnSync(file, args, opts);
+};
+const execFileSync = cp.execFileSync;
+cp.execFileSync = (file, args, opts) => {
+	const f = faked(file, args, opts);
+	if (!f) return execFileSync(file, args, opts);
+	if (f.error) throw f.error;
+	if (f.status !== 0) throw Object.assign(new Error('nvidia-smi failed'), { status: f.status });
+	return shaped(f.text, opts);
+};
+require('module').syncBuiltinESMExports();
+`;
+
+// A machine with the given load: run(args, extra) starts node with the stand-in, off CI and with the load guard on.
+function machine() {
+	const dir = tempDir('fake-load-');
+	const fake = path.join(dir, 'fake-load.cjs');
+	const log = path.join(dir, 'nvidia.log');
+	fs.writeFileSync(fake, FAKE_LOAD);
+	const run = (args, { cpu = 0, gpu = '0', env = {}, cwd = dir } = {}) => {
+		fs.rmSync(log, { force: true });
+		const full = { ...process.env, CI: '', FAKE_CPU: String(cpu), FAKE_GPU: gpu, FAKE_LOG: log, NODE_OPTIONS: `--require "${slash(fake)}"` };
+		delete full.KIT_LOAD_GUARD_OFF;
+		delete full.LOAD_GUARD_MAX;
+		delete full.NODE_TEST_CONTEXT;
+		const r = spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: { ...full, ...env }, timeout: 60000 });
+		const asked = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+		return { status: r.status, stdout: r.stdout, text: `${r.stdout}${r.stderr}`, asked };
+	};
+	return { dir, run };
+}
+
+// why: guards the owner's rule that CI runs the whole suite: ten spellings ran a wide set locally with no yes (K355).
+test('K355 bypass: ten spellings of a whole-suite or over-cap run wait for the owner', () => {
+	const repo = fixRepo();
+	const bypasses = [
+		'eval "node --test"',
+		'echo "$(node --test)"',
+		'echo `node --test`',
+		'timeout 600 node --test',
+		'cmd /c "node --test"',
+		'pwsh -c "npm test"',
+		'if true; then node --test; fi',
+		'find tests -name "*.test.mjs" -exec node --test {} +',
+		'pnpm dlx vitest run',
+		'node --test tests/dirty1.test.mjs && node --test tests/dirty2.test.mjs && node --test tests/dirty3.test.mjs',
+	];
+	assert.deepEqual(verdicts(repo, bypasses), all(bypasses, 'deny'));
+	// Text that names a run, and a wrapped run of one file of the fix, are no wide run.
+	const harmless = ['git status', 'echo "run node --test after the push"', "echo '$(node --test)'", 'git commit -m "node --test spelling"',
+		'grep -n "npm test" README.md', 'find tests -name "*.test.mjs"', 'cmd /c dir', 'pwsh -c "Get-ChildItem tests"', 'pnpm dlx prettier --check .',
+		'if true; then git status; fi', 'timeout 600 node --test tests/dirty1.test.mjs'];
+	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
+});
+
+// why: guards the owner's rule to run only the changed test per fix: a long branch let 22 files through (K355).
+test('K355 repeat: per-fix scope holds at most 2 test files of the current fix, the same on every call', () => {
+	const repo = fixRepo();
+	const allowed = [
+		'node --test tests/dirty1.test.mjs',
+		'node --test tests/dirty1.test.mjs tests/dirty2.test.mjs',
+		'node --test tests/last.test.mjs',
+		'node --test tests/third.test.mjs',
+		'node --test --test-name-pattern="one row" tests/first.test.mjs',
+		// A file outside the fix runs as one named test, so a red in CI is reproduced with no ask.
+		'node --test --test-name-pattern=one tests/old.test.mjs',
+	];
+	const held = [
+		'node --test tests/dirty1.test.mjs tests/dirty2.test.mjs tests/dirty3.test.mjs',
+		'node --test tests/first.test.mjs',
+		'node --test tests/dirty1.test.mjs tests/first.test.mjs',
+		'node --test --test-name-pattern=one tests/first.test.mjs tests/second.test.mjs',
+		'node --test tests/old.test.mjs',
+		'node --test tests/dirty*.test.mjs',
+		'node --test --test-name-pattern=one',
+	];
+	const expected = { ...all(allowed, 'allow'), ...all(held, 'deny') };
+	assert.deepEqual(verdicts(repo, [...allowed, ...held]), expected, 'first call');
+	assert.deepEqual(verdicts(repo, [...allowed, ...held]), expected, 'second call');
+	const three = held[0];
+	assert.deepEqual(ask(repo, three), ask(repo, three), 'the same held call gets the same answer');
+});
+
+// why: guards the owner's cost guard: a run the hook cannot resolve gets no pass as harmless or outside (K355).
+test('K355 fail-closed: a run through a variable program or a path that cannot be resolved is held', () => {
+	const repo = fixRepo();
+	const outside = tempDir('fix-outside-');
+	write(outside, 'probe.test.mjs', 'p\n');
+	const gone = tempDir('fix-gone-');
+	fs.symlinkSync(gone, path.join(outside, 'dangling'), 'junction');
+	fs.rmSync(gone, { recursive: true, force: true });
+	const held = [
+		'N=node; $N --test',
+		'${NODE:-node} --test',
+		'$node = "node"; & $node --test',
+		`cd "${slash(outside)}" && node --test missing.test.mjs`,
+		`cd "${slash(outside)}" && node --test dangling/x.test.mjs`,
+		'cd "$SCRATCH" && node --test probe.test.mjs',
+	];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+	const harmless = ['N=git; $N status', '$HOME/bin/tool --help', '$EDITOR notes.txt'];
+	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
+});
+
+// why: guards the owner's pick to fold the scratch-folder hold into this build, with no door into the repo (K414).
+test('K414: a run is outside scratch only when its folder and every target resolve outside the repo', () => {
+	const repo = fixRepo();
+	const outside = tempDir('scratch-');
+	write(outside, 'probe.test.mjs', 'p\n');
+	write(outside, 'more.test.mjs', 'm\n');
+	// A link outside that points into the repo (a junction on Windows).
+	fs.symlinkSync(path.join(repo, 'tests'), path.join(outside, 'into'), 'junction');
+	const o = slash(outside);
+	const r = slash(repo);
+	const scratch = [
+		`cd "${o}" && node --test probe.test.mjs`,
+		`cd "${o}" && node --test probe.test.mjs more.test.mjs`,
+		`Set-Location "${o}"; node --test probe.test.mjs`,
+	];
+	assert.deepEqual(verdicts(repo, scratch), all(scratch, 'allow'));
+	const held = [
+		`cd "${o}" && node --test "${r}/tests/old.test.mjs"`,
+		`cd "${o}" && node --test into/old.test.mjs`,
+		`cd "${o}/into" && node --test old.test.mjs`,
+		`cd "${o}" && node --test probe.test.mjs into/old.test.mjs`,
+		`cd "${o}" && node --test into/`,
+		`node --test "${o}/probe.test.mjs"`,
+		`cd "${o}" && node --test`,
+		`cd "${o}" && node --test probe.test.mjs && cd "${r}" && node --test tests/old.test.mjs`,
+	];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+});
+
+// why: guards the owner's approved list add: a verify run in a release-tag clone asked three times (K264).
+test('K264: a verify run in a clone at a release tag needs no yes, from the project or from the clone', () => {
+	const release = tempDir('release-src-');
+	const s = gitIn(release);
+	s('init', '-q', '-b', 'main');
+	for (const name of ['a', 'b', 'c']) write(release, `tests/${name}.test.mjs`, `${name}\n`);
+	commit(s, 'release');
+	s('tag', 'v1.0.0');
+	const clone = path.join(tempDir('release-copy-'), 'clone');
+	spawnSync('git', ['clone', '-q', release, clone], { encoding: 'utf8' });
+	gitIn(clone)('checkout', '-q', '--detach', 'v1.0.0');
+	const project = fixRepo();
+	const run = 'node --test --test-concurrency=4 --test-reporter=spec --test-reporter-destination=../named-tests.txt tests/a.test.mjs tests/b.test.mjs tests/c.test.mjs';
+	const fromProject = [`cd "${slash(clone)}" && ${run}`, `Set-Location "${slash(clone)}"; ${run}`];
+	assert.deepEqual(verdicts(project, fromProject), all(fromProject, 'allow'), 'the folder change is in the same command');
+	// The 2-file cap is for a fix on a branch, not for a verify run on the tag.
+	assert.deepEqual(verdicts(clone, [run]), all([run], 'allow'), 'from inside the clone');
+	const reachingBack = `cd "${slash(clone)}" && node --test "${slash(project)}/tests/old.test.mjs"`;
+	assert.deepEqual(verdicts(project, [reachingBack]), all([reachingBack], 'deny'), 'a target back in the project');
+});
+
+// why: guards the owner's machine load rule: hold above 40% CPU or at 50% GPU or more (K291).
+test('K291: the load guard holds above 40% CPU or at 50% GPU or more, and passes a machine with no GPU', () => {
+	const m = machine();
+	const cases = {
+		'cpu 10, gpu 49': { cpu: 10, gpu: '49', held: null },
+		'cpu 40, gpu 0': { cpu: 40, gpu: '0', held: null },
+		'cpu 41, gpu 0': { cpu: 41, gpu: '0', held: /CPU/ },
+		'cpu 10, gpu 50': { cpu: 10, gpu: '50', held: /GPU/ },
+		'the second of two GPUs busy': { cpu: 10, gpu: '10,80', held: /GPU/ },
+		'no nvidia-smi': { cpu: 10, gpu: 'absent', held: null },
+		'nvidia-smi fails': { cpu: 10, gpu: 'broken', held: null },
+		'no GPU does not hide a busy CPU': { cpu: 90, gpu: 'absent', held: /CPU/ },
+		'KIT_LOAD_GUARD_OFF=1': { cpu: 90, gpu: '90', env: { KIT_LOAD_GUARD_OFF: '1' }, held: null },
+	};
+	for (const [name, c] of Object.entries(cases)) {
+		const r = m.run([LOAD_GUARD], c);
+		assert.equal(r.status, c.held ? 1 : 0, `${name}: exit ${r.status}, ${r.text}`);
+		if (c.held) assert.match(r.text, c.held, name);
+	}
+	const forced = m.run([LOAD_GUARD, '--force'], { cpu: 90, gpu: '90' });
+	assert.equal(forced.status, 0, `--force: ${forced.text}`);
+	const asked = m.run([LOAD_GUARD], { cpu: 10, gpu: '0' }).asked;
+	assert.ok(asked.length > 0, 'the guard never asked nvidia-smi');
+	// The safe launch: from the folder node is in, so no program left in a project runs in its place.
+	assert.deepEqual([...new Set(asked.map((a) => a.cwd))], [path.dirname(process.execPath)]);
+});
+
+// why: guards the owner's machine load rule on the guarded test runner, which a hook cannot see inside (K291).
+test('K291: test-run starts no test on a busy machine, unless the guard is off, in CI or only picking', () => {
+	const m = machine();
+	const dir = tempDir('run-load-');
+	gitIn(dir)('init', '-q', '-b', 'main');
+	const mark = path.join(dir, 'ran.txt');
+	write(dir, 'tests/mark.test.mjs', `import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('mark', () => fs.writeFileSync(${JSON.stringify(mark)}, 'x'));\n`);
+	const go = (load, args = ['tests/mark.test.mjs']) => {
+		fs.rmSync(mark, { force: true });
+		const r = m.run([TEST_RUN, '--shards', '1', ...args], { cwd: dir, ...load });
+		return { ...r, ran: fs.existsSync(mark) };
+	};
+	for (const [name, load, shown] of [['GPU busy', { cpu: 5, gpu: '90' }, /GPU/], ['CPU busy', { cpu: 90, gpu: '0' }, /CPU/]]) {
+		const r = go(load);
+		assert.notEqual(r.status, 0, `${name}: ${r.text}`);
+		assert.equal(r.ran, false, `${name}: the test ran`);
+		assert.match(r.text, shown, name);
+	}
+	for (const [name, load] of [['quiet', { cpu: 5, gpu: '0' }], ['guard off', { cpu: 90, gpu: '90', env: { KIT_LOAD_GUARD_OFF: '1' } }], ['CI', { cpu: 90, gpu: '90', env: { CI: 'true' } }]]) {
+		const r = go(load);
+		assert.equal(r.status, 0, `${name}: ${r.text}`);
+		assert.equal(r.ran, true, `${name}: the test did not run`);
+	}
+	const pick = go({ cpu: 90, gpu: '90' }, ['--changed', '--pick']);
+	assert.equal(pick.status, 0, `--pick runs no test, so it is never held: ${pick.text}`);
+	assert.deepEqual(pick.asked, [], '--pick samples no load');
+});
+
+// why: guards the owner's machine load rule on every local test run the hook reads (K291).
+test('K291: the test-scope hook holds an allowed local run while the machine is busy', () => {
+	const m = machine();
+	// The load guard sits where an installed project has it.
+	const repo = fixRepo({ '.claude/load-guard.cjs': fs.readFileSync(LOAD_GUARD, 'utf8'), '.claude/safe-spawn.cjs': fs.readFileSync(SAFE_SPAWN, 'utf8') });
+	const caller = path.join(m.dir, 'call-hook.cjs');
+	fs.writeFileSync(caller, 'process.stdout.write(JSON.stringify(require(process.argv[2]).check(JSON.parse(process.argv[3]))));\n');
+	const go = (command, load) => {
+		const input = { tool_name: 'Bash', tool_input: { command }, cwd: repo };
+		const r = m.run([caller, HOOK, JSON.stringify(input)], { cwd: repo, ...load, env: { CLAUDE_PROJECT_DIR: repo, ...load.env } });
+		assert.equal(r.status, 0, `the hook call failed: ${r.text}`);
+		return { answer: JSON.parse(r.stdout), asked: r.asked };
+	};
+	const one = 'node --test tests/dirty1.test.mjs';
+	for (const [name, load, shown] of [['GPU busy', { cpu: 5, gpu: '90' }, /GPU/], ['CPU busy', { cpu: 90, gpu: '0' }, /CPU/]]) {
+		const { answer } = go(one, load);
+		assert.equal(verdict(answer), 'deny', name);
+		assert.match(answer.hookSpecificOutput.permissionDecisionReason, shown, name);
+	}
+	for (const [name, load] of [['quiet', { cpu: 5, gpu: '0' }], ['guard off', { cpu: 90, gpu: '90', env: { KIT_LOAD_GUARD_OFF: '1' } }], ['CI', { cpu: 90, gpu: '90', env: { CI: 'true' } }]]) {
+		assert.equal(go(one, load).answer, null, name);
+	}
+	for (const command of ['git status', 'node scripts/test-run.mjs --changed --pick']) {
+		const r = go(command, { cpu: 90, gpu: '90' });
+		assert.equal(r.answer, null, command);
+		assert.deepEqual(r.asked, [], `${command}: no load is sampled for a call that runs no test`);
+	}
+});
