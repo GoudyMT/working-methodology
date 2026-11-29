@@ -7,11 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 // why: catches a watcher alert for an owner choice that is a bare status with too few plain words (U5)
 test('a watcher alert for a green, failed or conflicting PR is a plain sentence of six or more words with no item code', async () => {
 	const { main } = await import(pathToFileURL(path.resolve('user/kit-tools/watch.mjs')).href);
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-watch-'));
+	const dir = kitTemp.makeTemp('notify-watch-');
 	const NOW = 1800000000000;
 	const done = (conclusion) => ({ status: 'COMPLETED', conclusion });
 	const states = {
@@ -43,6 +46,6 @@ test('grounding.cjs holds a pop-up whose header is a bare item code and lets the
 		const held = check(ask(header));
 		assert.ok(held, `the header "${header}" is a bare code and must be held`);
 		assert.equal(held.hookSpecificOutput.permissionDecision, 'deny');
-		assert.match(held.hookSpecificOutput.permissionDecisionReason, new RegExp(header.split(' ')[0].replace(/[-]/g, '\\-')));
+		assert.match(held.hookSpecificOutput.permissionDecisionReason, new RegExp(header.split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 	}
 });
