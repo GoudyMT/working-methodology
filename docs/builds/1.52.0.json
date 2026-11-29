@@ -5,7 +5,7 @@
   "area": "Kit tooling",
   "title": "feat: build 1 judge-before-work checks and a shell-free launcher",
   "headline": "Round zero and a workflow guard judge a tree before work, the guards and hooks close the holes the second security pass found, crashed hooks answer by tier, and a shell-free launcher ships beside the sh entry.",
-  "alignment": "v1.52.0 is Build 1 of the Kit 2.0 plan: units U1 to U8a are built; U8b and the 6.1 verification run after the owner's host step.",
+  "alignment": "v1.52.0 is Build 1 of the Kit 2.0 plan: units U1 to U8a.",
   "items": [
     {
       "id": "U1",
@@ -100,12 +100,11 @@
       "kind": "security",
       "reach": "kit",
       "text": "After the sweep the lock refuses a message to an open review role, reads findings from the committed closeout, and stays on when git does not know the swept head.",
-      "evidence": "user/kit-hooks/sweep-guard.cjs, user/kit-hooks/ci-fix.cjs"
+      "evidence": "user/kit-hooks/agent-model.cjs, user/kit-hooks/ci-fix.cjs"
     }
   ],
   "verification": [
     "Each unit's new tests failed on the code before them and pass now.",
-    "U8b (release records and closeout) and the 6.1 verification are not done yet; they run after the owner's host step.",
     "CI runs the full suite on the PR; the counts below are declared tests, not a full-suite run."
   ],
   "decisions": [
@@ -132,10 +131,14 @@
     {
       "decision": "The ruleset hand step is the owner's",
       "why": "Requiring the workflow guard check in the repo ruleset is done by the owner on the host, not by the build."
+    },
+    {
+      "decision": "A builder spawn needs a unit list",
+      "why": "A builder spawned into a worktree with no kit-unit-files.txt is refused at spawn, as a tester or writer already was; the lead writes the list from the worktree first."
     }
   ],
   "upgrading": "Run install user, then install project: the new tools `round-zero.mjs`, `kit-start.cjs`, `kit-run.mjs` and `kit-prompt.mjs`, the workflow guard and the changed hooks, guards and audits come with them. The owner makes the workflow guard a required check in the ruleset.",
-  "limits": "U8b (the release records, version file and rule map) and the 6.1 verification are not done yet. S1F1, S2F2, S6F1 and S7F6 are accepted limits; the node launcher entry counts as unwired until Build 5. Deferred rows are on the next list.",
+  "limits": "S1F1, S2F2, S6F1 and S7F6 are accepted limits; the node launcher entry counts as unwired until Build 5. Deferred rows are on the next list.",
   "tests": {
     "before": 2269,
     "after": 2440,
