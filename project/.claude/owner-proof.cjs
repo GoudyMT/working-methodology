@@ -701,10 +701,11 @@ function kitFile(abs, bare = false) {
 }
 function kitNames(word, cwd) {
 	const p = parts(word);
-	// Cheap first: most words can name none of these, and no disk is read for them.
-	if (!p.some((x, i) => /[*?[]/.test(x) || x === 'types' || KIT_FOLDERS.includes(x) || (i === p.length - 1 && KIT_LEAF.test(x)))) return false;
-	const abs = placed(word, cwd);
-	if (abs !== null && kitFile(abs, !/[\\/]/.test(String(word)))) return true;
+	// Cheap first for plain placed words, then always follow any link or junction (F1).
+	if (p.some((x, i) => /[*?[]/.test(x) || x === 'types' || KIT_FOLDERS.includes(x) || (i === p.length - 1 && KIT_LEAF.test(x)))) {
+		const abs = placed(word, cwd);
+		if (abs !== null && kitFile(abs, !/[\\/]/.test(String(word)))) return true;
+	}
 	const led = throughLink(word, cwd);
 	return led !== null && kitFile(led);
 }
@@ -714,12 +715,19 @@ function kitNames(word, cwd) {
 function underCommonKit(abs, common) {
 	if (!common) return false;
 	const p = parts(abs);
-	return [common, real(common)].map((c) => parts(c)).some((c) => p.length > c.length && c.every((x, k) => p[k] === x) && p[c.length].startsWith('kit-'));
+	return [common, real(common)].map((c) => parts(c)).some((c) => {
+		if (p.length < c.length || !c.every((x, k) => fits(p[k], x))) return false;
+		if (p.length === c.length) return true;
+		const child = p[c.length].replace(/^\x01/, '');
+		return /^kit-/i.test(child) || /[*?[]/.test(child);
+	});
 }
 const commonKitNames = (common) => (word, cwd) => {
-	if (!common || !parts(word).some((x) => x.startsWith('kit-'))) return false;
+	if (!common) return false;
 	const abs = placed(word, cwd);
-	return abs !== null && underCommonKit(abs, common);
+	if (abs !== null && underCommonKit(abs, common)) return true;
+	const led = throughLink(word, cwd);
+	return led !== null && underCommonKit(led, common);
 };
 
 // A shell word named by its shape, read from the folder a cd moved to. After a cd the guard cannot follow, a relative
