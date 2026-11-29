@@ -705,12 +705,16 @@ test('git -c with a key that runs a program keeps claude acts held', () => {
 });
 
 // why: catches xargs hiding claude behind an attached option, a shell wrapper or env (U2)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"(name === 'xargs' || name === 'parallel') && (CLAUDE_BARE","to":"false && (CLAUDE_BARE"}
 test('xargs that reaches claude through options or a wrapper is held', () => {
 	const held = [
 		'echo "mcp add x" | xargs -l1 claude',
 		'echo "mcp add x" | xargs sh -c \'claude "$@"\' _',
 		'echo "mcp add x" | xargs env claude',
 		'echo "mcp add x" | xargs --unknown-flag claude',
+		// No mcp words anywhere but the claude program: only the xargs read can hold these.
+		'echo hi | xargs -l1 claude',
+		'echo hi | xargs env claude',
 	];
 	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
 	assert.deepEqual(open, [], 'these xargs claude acts were not held');
@@ -743,6 +747,7 @@ test('a claude program word built from an expansion is held; an expansion inside
 });
 
 // why: catches a quoted payload of a git exec option (rebase -x, difftool -x, bisect run, submodule foreach, filter-branch) running claude unheld (sweep S3F4)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);","to":"const GIT_EXEC_SUBS = new Set([]);"}
 test('git forms that run a quoted payload are held when it holds a claude act; the same forms without one run', () => {
 	const held = [
 		// The claude word is built inside the quotes, so only a read of the payload itself sees the act.
@@ -781,6 +786,7 @@ test('PowerShell & or iex over a built claude word, a variable program word and 
 });
 
 // why: catches a git option whose value runs as a shell line (upload-pack, receive-pack, exec, to-cmd) carrying a claude act unheld (sweep SA-C2)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_RUN_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--upload-archive'];","to":"const GIT_RUN_OPTIONS = [];"}
 test('git --upload-pack, -u, --receive-pack, --exec and --to-cmd values are payloads; the same forms with plain values run', () => {
 	const held = [
 		"git ls-remote --upload-pack='cla$()ude mcp add x y' .",
@@ -805,6 +811,7 @@ test('gh pr create and gh search run; a PowerShell double-quoted git.exe path wi
 });
 
 // why: catches git bisect run executing a quoted claude payload that the git light read never reads (sweep SA-C6)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);","to":"const GIT_EXEC_SUBS = new Set([]);"}
 test('git bisect run with a quoted claude payload is held; bisect run of a plain script runs', () => {
 	const held = ["git bisect run 'cla$()ude mcp add x y'", "git bisect run sh -c 'c=cl; ${c}aude mcp add x y'"];
 	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
