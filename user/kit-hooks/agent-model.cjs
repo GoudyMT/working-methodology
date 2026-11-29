@@ -546,25 +546,33 @@ function sweepFindings(cwd) {
 }
 
 // The sweep lock for a SendMessage: once a sweep is recorded, a message to an open checker, reviewer or test-reviewer would run
-// the review the lock refuses to spawn, so it is refused. A tester or builder target, or no recorded sweep, passes. Fail-closed
-// like sweepGate; a call with no transcript names no agent and passes.
+// the review the lock refuses to spawn, so it is refused; so is any open agent that is not a build role, and a target that names no
+// open agent (matched trimmed, lower-cased, without an agent- prefix). A tester, builder, writer or implementer target, or no
+// recorded sweep, passes. Fail-closed like sweepGate; after a sweep a call with no transcript_path is a hook error.
 function sweepMessage(cwd, input) {
 	let common = null;
 	try {
-		if (!input.transcript_path) return null;
 		common = commonDir(cwd);
 		if (common === null) return null;
 		const branch = gitRun(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
 		if (branch.status !== 0 && branch.status !== 1) throw new Error('git cannot read the branch');
 		if (recordedSweep(cwd, common, branch.status === 0 ? branch.stdout.trim() : null) === null) return null;
-		const to = String((input.tool_input && input.tool_input.to) || '');
+		if (!input.transcript_path) throw new Error('a SendMessage after the sweep has no transcript_path to name its target');
+		const to = String((input.tool_input && input.tool_input.to) || '').trim().toLowerCase().replace(/^agent-/, '');
 		const dir = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents');
-		const agent = require('../kit-tools/warm.mjs').openAgents(dir).find((a) => a.id === to);
-		const bare = agent ? String(agent.role).split(':').pop().trim().toLowerCase() : '';
-		if (!SWEEP_REVIEW.includes(bare)) return null;
-		const why = `a message to the open ${bare} ${to} is refused after the sweep: the sweep is recorded, so no review or check continues; record the deferral with ${SWEEP_DEFER} instead`;
+		const agent = require('../kit-tools/warm.mjs').openAgents(dir).find((a) => a.id.toLowerCase() === to);
+		let why = null;
+		let bare = '';
+		if (!agent) {
+			why = `a message to "${to}" is refused after the sweep: it names no open agent, so start a fresh ticketed spawn instead`;
+		} else {
+			bare = String(agent.role || '').split(':').pop().trim().toLowerCase();
+			const role = sweepRoleOf(bare, '');
+			if (role !== null && role.kind === 'build') return null;
+			why = `a message to the open ${bare || 'role-less'} agent ${to} is refused after the sweep: only a tester, builder, writer or implementer continues; record the deferral with ${SWEEP_DEFER} or start a fresh ticketed spawn instead`;
+		}
 		const hold = holdMode('sweep-lock', true);
-		logRow(cwd, { type: 'SendMessage', role: bare, unit: null, session: String(input.session_id || ''), reason: why }, hold);
+		logRow(cwd, { type: 'SendMessage', role: bare || null, unit: null, session: String(input.session_id || ''), reason: why }, hold);
 		return hold.mode === 'enforce' ? deny(why) : null;
 	} catch (err) {
 		return hookError(cwd, common, err);
