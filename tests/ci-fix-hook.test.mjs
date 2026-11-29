@@ -265,6 +265,26 @@ test('with a sweep recorded, an edit adding a test( or // planted: tag is refuse
 	assert.ok(!deny(check(root, ...editOf(root, 'src/a.mjs'), {}, builder)), 'an edit adding no tag is allowed');
 });
 
+// why: catches a ticket row written between two recorded sweeps still ticketing a tester after the newer sweep, because sweepOf reads the oldest matching decision (sweep SH-R4)
+test('SH-R4: with two sweeps recorded for the branch, only a ticket row after the newest decision ticket a tester', () => {
+	const root = mkRepo({ state: 'none', ticket: true });
+	const dir = common(root);
+	const head = git(root, ['rev-parse', 'HEAD']);
+	const at = (msAgo) => new Date(Date.now() - msAgo).toISOString();
+	const decision = (contract, msAgo) => ({ kind: 'decision', contract, branch: 'main', head, time: at(msAgo) });
+	const outcome = (contract) => ({ kind: 'outcome', contract, findings: 2, real: 2, duplicates: 0, tokens: 100, budget: 1000 });
+	const records = [decision('sweep-old.json', 7200000), outcome('sweep-old.json'), decision('sweep-new.json', 60000), outcome('sweep-new.json')];
+	fs.writeFileSync(path.join(dir, 'kit-sweep-approvals.jsonl'), `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const rowFor = (session, msAgo) => fs.appendFileSync(path.join(dir, 'kit-agent-model.log'), `${JSON.stringify({ at: at(msAgo), hook: 'agent-model', mode: 'enforce', session, type: 'tester', role: 'tester', unit: null, ticket: 'F1' })}\n`);
+	rowFor('sess-between', 3600000);
+	rowFor('sess-after', 1000);
+	const addTest = editOf(root, 'tests/foo.test.mjs', FOO_OLD, `${FOO_OLD}test('new one', () => {});\n`);
+	const tester = (session) => ({ agent_id: 'tester-1', agent_type: 'tester', session_id: session });
+	const between = check(root, ...addTest, {}, tester('sess-between'));
+	assert.ok(deny(between), `a ticket row older than the newest sweep's decision does not ticket the tester, got ${JSON.stringify(between)}`);
+	assert.ok(!deny(check(root, ...addTest, {}, tester('sess-after'))), 'control: a ticket row after the newest decision ticket the tester');
+});
+
 // why: catches a gate-file number raised on a cap line or lowered on a floor line held for the owner, with the other numbers free (K399 S3)
 // renamed from: a cap raised, a floor lowered or a timeout raised in a gate file is held for Max; the loosening-free edits go through
 test('a cap raised, a floor lowered or a timeout raised in a gate file is held for the owner; the loosening-free edits go through', () => {

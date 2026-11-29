@@ -500,3 +500,68 @@ test('K436 unreadable: a record that cannot be read blocks a ticketed tester and
 	assert.ok(readRows(openLog(dir)).length >= 2, 'each block is logged to kit-guard-open.log');
 	assert.equal(one(repo({ sweep: 'none' }), { subagent_type: 'Explore', prompt: 'Look around.' }), null, 'control: with no record the Explore spawn goes through');
 });
+
+// why: catches a SendMessage to an open scanner, Explore or role-less general agent going through after the sweep because only review roles are refused (sweep SH-R1)
+test('SH-R1: after the sweep a SendMessage to an open agent in a non-build role is refused; a tester or builder, or no sweep, still goes through', () => {
+	const root = kitTemp.makeTemp('sweep-lock-session-');
+	const transcript = path.join(root, 'session.jsonl');
+	fs.writeFileSync(transcript, '');
+	const subagents = path.join(root, 'session', 'subagents');
+	fs.mkdirSync(subagents, { recursive: true });
+	const agents = [['s1', 'Role: scanner\nScan the tree.', null], ['e1', 'Look around.', 'Explore'], ['g1', 'Do some work.', null], ['t1', 'Role: tester\nDo the unit.', null], ['b1', 'Role: builder\nDo the unit.', null]];
+	for (const [id, text, agentType] of agents) {
+		const brief = JSON.stringify({ message: { role: 'user', content: text } });
+		const call = JSON.stringify({ message: { role: 'assistant', id: `m-${id}`, usage: { input_tokens: 50000 }, content: [{ type: 'text', text: 'x' }] } });
+		fs.writeFileSync(path.join(subagents, `agent-${id}.jsonl`), `${brief}\n${call}\n`);
+		if (agentType) fs.writeFileSync(path.join(subagents, `agent-${id}.meta.json`), JSON.stringify({ agentType }));
+	}
+	const send = (dir, to) => {
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(m.check({ tool_name: 'SendMessage', tool_input: { to: a.to, message: 'next unit' }, cwd: a.cwd, session_id: 's1', transcript_path: a.transcript }) || null));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: CONFIG, CLAUDE_CONFIG_DIR: CONFIG, KIT_TEST_ARGS: JSON.stringify({ hookDir: HOOK_DIR, to, cwd: dir, transcript }) }), encoding: 'utf8' });
+		assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+		return JSON.parse(r.stdout);
+	};
+	const swept = repo();
+	for (const [to, name] of [['s1', 'scanner'], ['e1', 'Explore agent'], ['g1', 'general agent with no Role: line']]) {
+		const d = send(swept, to);
+		assert.ok(denied(d), `a message to the open ${name} after the sweep is refused, got ${JSON.stringify(d)}`);
+	}
+	for (const to of ['t1', 'b1']) assert.equal(send(swept, to), null, `control: a message to the open ${to} goes through`);
+	const none = repo({ sweep: 'none' });
+	for (const to of ['s1', 'e1', 'g1', 't1']) assert.equal(send(none, to), null, `control: with no sweep recorded a message to ${to} goes through`);
+});
+
+// why: catches a SendMessage target spelled with an agent- prefix, other case or spaces, or naming no open agent, slipping past the sweep lock (sweep SH-R2)
+test('SH-R2: after the sweep a reviewer named with an agent- prefix, other case or spaces, an unresolved target and a call with no transcript_path are all refused', () => {
+	const root = kitTemp.makeTemp('sweep-lock-session-');
+	const transcript = path.join(root, 'session.jsonl');
+	fs.writeFileSync(transcript, '');
+	const subagents = path.join(root, 'session', 'subagents');
+	fs.mkdirSync(subagents, { recursive: true });
+	for (const [id, role] of [['r1', 'reviewer'], ['t1', 'tester']]) {
+		const brief = JSON.stringify({ message: { role: 'user', content: `Role: ${role}\nDo the unit.` } });
+		const call = JSON.stringify({ message: { role: 'assistant', id: `m-${id}`, usage: { input_tokens: 50000 }, content: [{ type: 'text', text: 'x' }] } });
+		fs.writeFileSync(path.join(subagents, `agent-${id}.jsonl`), `${brief}\n${call}\n`);
+	}
+	const send = (dir, to, withTranscript = true) => {
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(m.check({ tool_name: 'SendMessage', tool_input: { to: a.to, message: 'next unit' }, cwd: a.cwd, session_id: 's1', ...(a.transcript ? { transcript_path: a.transcript } : {}) }) || null));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: CONFIG, CLAUDE_CONFIG_DIR: CONFIG, KIT_TEST_ARGS: JSON.stringify({ hookDir: HOOK_DIR, to, cwd: dir, transcript: withTranscript ? transcript : null }) }), encoding: 'utf8' });
+		assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+		return JSON.parse(r.stdout);
+	};
+	const swept = repo();
+	for (const to of ['agent-r1', 'R1', ' r1 ', 'AGENT-R1']) {
+		const d = send(swept, to);
+		assert.ok(denied(d), `a message to the open reviewer spelled "${to}" is refused, got ${JSON.stringify(d)}`);
+	}
+	const ghost = send(swept, 'ghost');
+	assert.ok(denied(ghost), `a target that resolves to no open agent is refused, got ${JSON.stringify(ghost)}`);
+	assert.match(reason(ghost), /fresh/, 'the refusal says to start a fresh ticketed spawn');
+	const bare = send(swept, 'r1', false);
+	assert.ok(denied(bare), `a call with no transcript_path is a hook error, not a pass, got ${JSON.stringify(bare)}`);
+	assert.match(reason(bare), /hook error: lead review/);
+	assert.equal(send(swept, 'Agent-T1'), null, 'control: a tester spelled with prefix and case still goes through');
+	const none = repo({ sweep: 'none' });
+	for (const to of ['agent-r1', 'ghost']) assert.equal(send(none, to), null, `control: with no sweep recorded "${to}" goes through`);
+	assert.equal(send(none, 'r1', false), null, 'control: with no sweep recorded a call with no transcript_path goes through');
+});
