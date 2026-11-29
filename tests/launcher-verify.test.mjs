@@ -390,8 +390,7 @@ test('ConfigChange blocks a user settings change that swaps the sh launcher entr
 	assert.equal(answer(settingsWith({ type: 'command', command: L.launchCommand(file, node, ''), onFailure: 'block' })), null, 'control: the sh entry as install wrote it passes');
 	const out = answer(settingsWith({ type: 'command', command: node, args: [start, file], onFailure: 'block' }));
 	assert.ok(out && out.decision === 'block', 'the swap to the node entry is refused');
-	assert.match(out.reason, /removes or changes the kit guard launcher entry/);
-});
+	assert.match(out.reason, /removes or changes the kit guard launcher entry/);});
 
 // why: catches a grant that lifts a warm-agents hold without running the hook's lifted() so no ticket row is written (sweep SB-C1)
 // Contract test: the hook's own lifted(input) export arrives with SB's efab08d4, so a stub stands in for the hook here;
@@ -409,14 +408,15 @@ test('a grant lift runs the agent-model hook lifted(input) once in kit-launch an
 	const reason = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
 	const dir = kitTemp.makeTemp('lv-lift-proj-');
 	fs.mkdirSync(path.join(dir, '.claude'));
-	const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+	// The reason reaches the guard through the environment, never through the guard's source text.
+	const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
 	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
 	const L = require(file);
 	const recDir = path.join(home, 'kit-guard', L.recordName(dir));
 	fs.mkdirSync(recDir, { recursive: true });
 	fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
 	require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
-	const env = { ...process.env };
+	const env = { ...process.env, KIT_TEST_REASON: reason };
 	for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
 	const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
 	const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
@@ -457,14 +457,15 @@ test('a grant lift with agent-model.cjs differing from its install hash still li
 		const dir = kitTemp.makeTemp('lv-sc-proj-');
 		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
 		fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
-		const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+		// The reason reaches the guard through the environment, never through the guard's source text.
+		const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
 		fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
 		const L = require(file);
 		const recDir = path.join(home, 'kit-guard', L.recordName(dir));
 		fs.mkdirSync(recDir, { recursive: true });
 		fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
 		require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
-		const env = { ...process.env };
+		const env = { ...process.env, KIT_TEST_REASON: reason };
 		for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
 		const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
 		const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
@@ -492,14 +493,15 @@ test('a lift whose hook hash differs or whose lifted() throws appends one kit-gu
 		const dir = kitTemp.makeTemp('lv-sc-proj-');
 		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
 		fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
-		const guard = `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ${JSON.stringify(reason)} } });\n`;
+		// The reason reaches the guard through the environment, never through the guard's source text.
+		const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
 		fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
 		const L = require(file);
 		const recDir = path.join(home, 'kit-guard', L.recordName(dir));
 		fs.mkdirSync(recDir, { recursive: true });
 		fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
 		require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
-		const env = { ...process.env };
+		const env = { ...process.env, KIT_TEST_REASON: reason };
 		for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
 		const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
 		const verdict = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : null);
