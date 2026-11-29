@@ -513,7 +513,9 @@ function twinOf(abs) {
 }
 function throughLink(word, cwd) {
 	const w = String(word);
-	if (!w || w.charCodeAt(0) === 1 || /[*?[\]$`~%\x01]/.test(w)) return null;
+	if (!w || w.charCodeAt(0) === 1 || /[$`~%]/.test(w)) return null;
+	const hasWild = /[*?[\]\x01]/.test(w);
+	if (hasWild && !/[\\/]/.test(w)) return null;
 	// After a cd the guard could not follow, the word is placed from the project folder: the likeliest place, and the
 	// only one known.
 	const from = Array.isArray(cwd) ? diskBase(cwd) : process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -527,8 +529,10 @@ function throughLink(word, cwd) {
 	try { const r = walked(written); if (slash(r) !== slash(abs)) out = r; } catch { /* not placed */ }
 	// A second name counts whatever the path's own spelling: under a short name the real path always differs (CI on
 	// Windows), and the twin was then never asked for.
-	const twin = twinOf(abs);
-	if (twin !== null) out = twin;
+	if (!hasWild) {
+		const twin = twinOf(abs);
+		if (twin !== null) out = twin;
+	}
 	linkSeen.set(abs, out);
 	linkSeen.set(`\0${written}`, out);
 	return out;
@@ -701,10 +705,15 @@ function kitFile(abs, bare = false) {
 }
 function kitNames(word, cwd) {
 	const p = parts(word);
-	// Cheap first for plain placed words, then always follow any link or junction (F1).
-	if (p.some((x, i) => /[*?[]/.test(x) || x === 'types' || KIT_FOLDERS.includes(x) || (i === p.length - 1 && KIT_LEAF.test(x)))) {
+	const scope = Array.isArray(cwd) ? [...cwd, ...p] : p;
+	const bare = !/[\\/]/.test(String(word)) && !Array.isArray(cwd);
+	if (scope.some((x) => /[*?[]/.test(x) || x === 'types' || KIT_FOLDERS.includes(x)) || (p.length > 0 && KIT_LEAF.test(p[p.length - 1].replace(/^\x01/, '')))) {
 		const abs = placed(word, cwd);
-		if (abs !== null && kitFile(abs, !/[\\/]/.test(String(word)))) return true;
+		if (abs !== null && (kitFile(abs, bare) || kitFile(real(abs), bare))) return true;
+	}
+	if (cwd === 'unknown' && !rooted(word) && startNow && startNow.kitRoot && p.length > 0) {
+		const clean = p.filter((x) => x !== '..');
+		if (kitFile(path.join(startNow.kitRoot, ...clean)) || (startNow.linkedDir && kitFile(path.join(startNow.linkedDir, ...clean)))) return true;
 	}
 	const led = throughLink(word, cwd);
 	return led !== null && kitFile(led);
@@ -1278,7 +1287,7 @@ function shellWrites(command, tool, start, reading) {
 	if (bodies) return bodies.some((b) => shellWrites(b, tool, start, reading));
 	// Each reading has its own real folder: a reading nested in this one must not leave its own behind.
 	const outer = startNow;
-	startNow = start ? { dir: String(start), origin: String(start) } : null;
+	startNow = start ? { dir: String(start), origin: String(start), kitRoot: kitRootAbove(real(String(start))), linkedDir: null } : null;
 	try { return shellWritesFrom(command, tool, start, reading); } finally { startNow = outer; }
 }
 function shellWritesFrom(command, tool, start, reading) {
@@ -1445,7 +1454,7 @@ function buildPlan(command, tool, start, source, rs) {
 		return m;
 	};
 	// The folder as a key, worked out when a cd moves it.
-	const whereIs = () => (Array.isArray(cwd) ? `A${cwdKey(cwd)}` : cwd === null ? 'N' : 'U');
+	const whereIs = () => (Array.isArray(cwd) ? `A${cwdKey(cwd)}` : cwd === null ? 'N' : `U${(startNow && startNow.linkedDir) || ''}`);
 	let where = whereIs();
 	const hit = (x) => {
 		const key = `${x.quoted ? 1 : 0}${where}\0${x.value}`;
@@ -1666,7 +1675,12 @@ function buildPlan(command, tool, start, source, rs) {
 			// A cd that may fail leaves the shell where it was: only one followed by && is sure to have moved it.
 			const sure = segment.end === '&&' || s === segments.length - 1;
 			cwd = apartAt(s) || !sure || linkMade ? 'unknown' : moved(segment, cwd);
-			if (startNow) startNow.dir = Array.isArray(cwd) ? movedDir(segment, startNow.dir) : null;
+			if (startNow) {
+				startNow.dir = Array.isArray(cwd) ? movedDir(segment, startNow.dir) : null;
+				const realDir = startNow.dir ? real(startNow.dir) : null;
+				const kr = realDir ? kitRootAbove(realDir) : null;
+				if (kr) { startNow.kitRoot = kr; startNow.linkedDir = realDir; }
+			}
 			// Through a link, the shell's ".." is the parent of the link's target, not of the folder the words show: the
 			// folder is then not known, and every later relative word is read the strict way.
 			if (startNow && startNow.dir && linkOnTheWay(startNow.dir, startNow.origin)) { cwd = 'unknown'; startNow.dir = null; }

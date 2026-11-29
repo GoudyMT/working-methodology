@@ -65,7 +65,11 @@ function asRead(input) {
 	const needsText = !OPTIONAL_TEXT.has(bare) && !(bare === 'swarm' && given.action && given.action !== 'add');
 	const role = DELEGATE_ROLES.get(given.role || target.role);
 	if (bare === 'delegate_task' && role) read.subagent_type = role;
-	if (bare === 'invoke_subagent' && !read.subagent_type && (given.TypeName || given.Role)) read.subagent_type = String(given.TypeName || given.Role);
+	if (bare === 'invoke_subagent' && !read.subagent_type) {
+		const namedType = given.TypeName && !/^(self|general|general-purpose)$/i.test(String(given.TypeName)) ? String(given.TypeName) : '';
+		const sub = namedType || (given.Role ? String(given.Role) : '');
+		if (sub) read.subagent_type = DELEGATE_ROLES.get(sub.toLowerCase()) || sub;
+	}
 	const model = given.model || given.Model || target.model || (given.modelSelection && given.modelSelection.model);
 	if (model) read.model = model;
 	return { input: { ...input, tool_name: kind, tool_input: read }, empty: needsText && !text };
