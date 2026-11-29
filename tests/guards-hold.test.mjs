@@ -2029,3 +2029,34 @@ test('guard-outward alone holds a double-quoted $ or backtick word on any git su
 	const shut = allowed.filter((command) => verdict(command) !== 'allow');
 	assert.deepEqual(shut, [], 'these exempt forms were held');
 });
+
+// why: catches a word with any single quote counting as fully single-quoted, so an empty or partial quote next to $X, an escaped quote or a planted U+E000 runs a built option unheld (sweep SA-R5)
+test('guard-outward alone holds a $ word that is not one whole single-quoted span, incl. a planted U+E000; whole single-quoted words run', () => {
+	const verdict = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const marker = String.fromCharCode(0xE000);
+	const held = ["git diff ''$X", "git diff 'a'$X", "git diff \\'$X\\'", "git stash show ''$X", `git log '$x'"$Y"`, `git stash show "${marker}$X"`, `git diff '${marker}'$X`];
+	const open = held.filter((command) => verdict(command) !== 'deny');
+	assert.deepEqual(open, [], 'these partly quoted built words were not held');
+	const allowed = ["git log '$x'", "git stash show '$x'", "git log --format='%h'"];
+	const shut = allowed.filter((command) => verdict(command) !== 'allow');
+	assert.deepEqual(shut, [], 'these whole single-quoted words were held');
+});
+
+// why: catches the message exemption reading only the previous word, so a word after -m -m, a word after -- or a double-quoted message holding $( or a backtick runs unheld on commit and tag (sweep SA-R4)
+test('guard-outward alone holds a commit or tag word no -m/-F actually consumes; real message and file values run', () => {
+	const verdict = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const held = ['A=--no-; B=verify; NV=$A$B; git commit -m -m "$NV"', 'git commit -m x -- "$X"', 'git commit -m "$(echo x)"', 'git commit -m "a`echo x`b"', 'git tag -m -m "$X" v1'];
+	const open = held.filter((command) => verdict(command) !== 'deny');
+	assert.deepEqual(open, [], 'these unconsumed built words were not held');
+	const allowed = ['git commit -m "$msg"', 'git commit --message="$msg"', 'git commit -F "$f"', "git commit -m 'fix `x`'", 'git tag -m "$msg" v1', 'git commit -am "$msg"'];
+	const shut = allowed.filter((command) => verdict(command) !== 'allow');
+	assert.deepEqual(shut, [], 'these message and file values were held');
+});
