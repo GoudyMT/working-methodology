@@ -2076,3 +2076,35 @@ test('guard-outward alone holds a built word after a prefixed, value-taking or u
 	const shut = allowed.filter((command) => verdict(command) !== 'allow');
 	assert.deepEqual(shut, [], 'these message forms were held');
 });
+
+// why: guards rule:outward-acts
+test('K297 K325 K416 PowerShell F9 through F14 reads, a gh run log pipe and a scratch diff are allowed, and a real delete or hash-object -w is still held', () => {
+	const slash = (p) => p.split(path.sep).join('/');
+	const wb = kitTemp.makeTemp('ps-wb-');
+	const other = kitTemp.makeTemp('ps-other-');
+	const scratch = kitTemp.makeTemp('ps-scratch-');
+	fs.writeFileSync(path.join(scratch, 'a.txt'), 'one\n');
+	fs.writeFileSync(path.join(scratch, 'b.txt'), 'two\n');
+	const dir = slash(proj);
+	const held = [
+		'Remove-Item -Recurse -Force .claude',
+		'Set-Content .claude/guard.cjs x',
+		'git hash-object -w .claude/guard.cjs',
+	];
+	const still = held.filter((command) => decide('PowerShell', { command }) !== 'deny');
+	assert.deepEqual(still, [], 'a real delete or hash-object -w was allowed');
+	const reads = [
+		['F9', `Get-ChildItem -Recurse -File ${slash(wb)}/.kit/kit-backups/2026-11-22T01-02-14-218Z | % FullName`],
+		['F10', `git -C ${dir} show v1.49.0:rules/core.md | Select-String -SimpleMatch 'KIT_OWNER_PUSH' | % Line`],
+		['F11', `(Get-FileHash ${dir}/.claude/sweep-guard.cjs).Hash -eq (Get-FileHash ${slash(other)}/sweep-guard.cjs).Hash`],
+		['F11-profile', `(Get-FileHash ${dir}/kit-owner-profile.md).Hash -eq (Get-FileHash ${slash(other)}/CLAUDE.md).Hash`],
+		['F12', 'git hash-object .claude/guard.cjs .claude/owner-proof.cjs'],
+		['F13', `git -C ${dir} show v1.49.0:project/.claude/name-check.mjs | Out-File ${slash(scratch)}/nc149.mjs`],
+		['F14', `node .claude/state.mjs list 2>&1 | Select-Object -First 80; git -C ${dir} describe --tags`],
+		['K325', 'gh run view 123456 --log | grep fail | sed -n 1,20p'],
+		['K416', `diff ${slash(scratch)}/a.txt ${slash(scratch)}/b.txt`],
+		['K416-proc', 'diff <(tr a b < notes.txt) <(tr a c < notes.txt)'],
+	];
+	const blocked = reads.filter(([, command]) => decide('PowerShell', { command }) !== 'allow').map(([name]) => name);
+	assert.deepEqual(blocked, [], 'these reads were held');
+});

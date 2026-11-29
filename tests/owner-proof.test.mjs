@@ -818,3 +818,43 @@ test('git bisect run with a quoted claude payload is held; bisect run of a plain
 	assert.deepEqual(open, [], 'these bisect payloads were not held');
 	assert.equal(run('Bash', { command: 'git bisect run ./test.sh' }), 'allow');
 });
+
+// why: guards rule:outward-acts
+test('K284 K432 a kit repo write to package.json, tsconfig, jsconfig, types, agents or grok config is refused, a consumer package.json is not, and kit-lead-state-ok is refused', () => {
+	const markerOf = (repo) => {
+		const listed = spawnSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+		assert.equal(listed.status, 0, listed.stderr);
+		return path.resolve(repo, listed.stdout.trim(), 'kit-lead-state-ok');
+	};
+	const kit = process.cwd();
+	const kitMarker = markerOf(kit);
+	assert.equal(run('Write', { file_path: kitMarker, content: 'ok' }, kit), 'deny', 'kit-lead-state-ok in the kit repo');
+	const kitSlash = kitMarker.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `echo x > "${kitSlash}"` }, kit), 'deny', 'a shell redirect onto kit-lead-state-ok');
+	const repo = kitTemp.makeTemp('proof-consumer-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const consumerMarker = markerOf(repo);
+	assert.equal(run('Write', { file_path: consumerMarker, content: 'ok' }, repo), 'deny', 'kit-lead-state-ok in a consumer repo');
+	const consumerSlash = consumerMarker.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `echo x > "${consumerSlash}"` }, repo), 'deny', 'a shell redirect onto a consumer kit-lead-state-ok');
+	assert.equal(run('Write', { file_path: path.join(repo, 'package.json'), content: '{}' }, repo), 'allow', 'a consumer package.json');
+	assert.equal(run('Write', { file_path: path.join(repo, 'tsconfig.json'), content: '{}' }, repo), 'allow', 'a consumer tsconfig.json');
+	assert.equal(run('Write', { file_path: path.join(repo, 'types', 'index.d.ts'), content: 'export type N = number' }, repo), 'allow', 'a consumer types file');
+	assert.equal(run('Write', { file_path: path.join(kit, 'not-tsconfig.json'), content: '{}' }, kit), 'allow', 'a kit json file that is not a tsconfig');
+	const denied = [
+		['Write', { file_path: path.join(kit, 'package.json'), content: '{}' }, 'package.json'],
+		['Edit', { file_path: path.join(kit, 'package.json'), old_string: 'a', new_string: 'b' }, 'edit package.json'],
+		['Write', { file_path: path.join(kit, 'tsconfig.json'), content: '{}' }, 'tsconfig.json'],
+		['Write', { file_path: path.join(kit, 'tsconfig.build.json'), content: '{}' }, 'tsconfig.build.json'],
+		['Write', { file_path: path.join(kit, 'TSConfig.json'), content: '{}' }, 'TSConfig.json'],
+		['Write', { file_path: path.join(kit, 'jsconfig.json'), content: '{}' }, 'jsconfig.json'],
+		['Write', { file_path: path.join(kit, 'types', 'index.d.ts'), content: 'export type N = number' }, 'types'],
+		['Write', { file_path: path.join(kit, '.agents', 'hooks.json'), content: '{}' }, '.agents'],
+		['Write', { file_path: path.join(kit, '.grok', 'config.toml'), content: 'hooks = false' }, '.grok'],
+		['Bash', { command: "echo '{}' > package.json" }, 'shell package.json'],
+		['Bash', { command: 'cd scripts && echo x > ../package.json' }, 'cd scripts then package.json'],
+	];
+	const open = denied.filter(([tool, input]) => run(tool, input, kit) !== 'deny').map(([, , name]) => name);
+	assert.deepEqual(open, [], 'kit-repo writes were allowed');
+});
