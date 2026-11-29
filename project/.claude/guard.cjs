@@ -23,6 +23,52 @@ const SHELLS = ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal
 const WRITES = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const AGENTS = ['Agent', 'Task'];
 
+// K284: other hosts start and message agents through tools of their own. A host names a T3 Code tool bare or with the
+// server's prefix; each of these is read as Claude Code's Agent, and send_message as its SendMessage.
+const MCP_PREFIX = /^(?:mcp__t3-code__|mcp_t3-code_)/;
+const AGENT_CALLS = new Set(['invoke_subagent', 'swarm', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now', 'delegate_task']);
+const OPTIONAL_TEXT = new Set(['run_scheduled_task_now', 't3_thread_transfer']);
+// delegate_task names a role where Agent names its agent type.
+const DELEGATE_ROLES = new Map([['review', 'reviewer'], ['implementation', 'builder'], ['test', 'tester'], ['research', 'researcher']]);
+const kindOf = (name) => {
+	const bare = name.replace(MCP_PREFIX, '');
+	if (AGENT_CALLS.has(bare)) return 'Agent';
+	return bare === 'send_message' ? 'SendMessage' : name;
+};
+// The fields that carry words to an agent, at any depth (a list of threads or tasks holds one in each).
+const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief)$/i;
+function sentText(value, field = '', depth = 0) {
+	if (typeof value === 'string') return TEXT_FIELD.test(field) && value.trim() ? [value] : [];
+	if (!value || typeof value !== 'object' || depth > 8) return [];
+	return Object.entries(value).flatMap(([key, v]) => sentText(v, Array.isArray(value) ? field : key, depth + 1));
+}
+
+/**
+ * The call as the guards read it: another host's agent or message tool written as Agent or SendMessage, its text on
+ * the field the hooks read.
+ *
+ * Args:
+ *     input: the hook input
+ *
+ * Returns:
+ *     { input, empty }: input unchanged for any other tool; empty when such a call sends no text
+ */
+function asRead(input) {
+	const name = String(input.tool_name || '');
+	const kind = kindOf(name);
+	if (kind === name) return { input, empty: false };
+	const given = input.tool_input || {};
+	const target = given.target || {};
+	const text = sentText(given).join('\n');
+	const read = { ...given, [kind === 'Agent' ? 'prompt' : 'message']: text };
+	const bare = name.replace(MCP_PREFIX, '');
+	const needsText = !OPTIONAL_TEXT.has(bare) && !(bare === 'swarm' && given.action && given.action !== 'add');
+	const role = DELEGATE_ROLES.get(given.role || target.role);
+	if (bare === 'delegate_task' && role) read.subagent_type = role;
+	if (given.model || target.model) read.model = given.model || target.model;
+	return { input: { ...input, tool_name: kind, tool_input: read }, empty: needsText && !text };
+}
+
 // Which guard reads which tool, as the separate hook entries did before.
 const PROJECT = [
 	['owner-proof.cjs', (t) => WRITES.includes(t) || SHELLS.includes(t)],
@@ -243,10 +289,28 @@ function valve(file, answer, input, mod = null) {
 }
 
 // Every answer for this call, in order: [name, output or null].
-function answers(input) {
+function answers(called) {
+	const { input, empty } = asRead(called);
 	const tool = String(input.tool_name || '');
 	const out = [];
 	const timed = [];
+	if (empty) out.push(['guard.cjs', refuse('Held: this agent call or message sends no text, so the kit cannot check what it hands on. Put the words in its prompt or message.')]);
+	// K284: a tool that acts outside this machine waits for the owner's yes, as an outward shell command does. Each such
+	// name holds an underscore, so no other call loads the reader for it.
+	if (tool.includes('_')) {
+		try {
+			const yes = require(path.join(__dirname, 'owner-yes.cjs'));
+			const bare = tool.replace(MCP_PREFIX, '');
+			if (yes.OUTWARD_TOOLS.includes(bare)) {
+				const what = `${bare} is an outward act (rule:outward-acts)`;
+				out.push(['guard.cjs', !input.agent_id && yes.ownerYes(input)
+					? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: yes.yesText(what) } }
+					: refuse(yes.askText(what, input, yes.actText(input)))]);
+			}
+		} catch (e) {
+			out.push(['owner-yes.cjs', refuse(`Held: the kit guard owner-yes.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
+		}
+	}
 	// The shared reader's second reading (T16b, design B2): the command with each spelling written one way. Every guard
 	// reads it beside the text as written (the push guard does so itself); it only adds a hold, and one that is not a
 	// bypass gives way to the owner's yes for the command as written, which is what the owner was shown.
@@ -264,7 +328,13 @@ function answers(input) {
 		const began = process.hrtime.bigint();
 		try {
 			const guard = require(path.join(__dirname, file));
-			const first = guard.check(input);
+			let first = guard.check(input);
+			// F10: a hold that goes away when the marker's name is taken out of a search term came from that term alone, so
+			// the push guard's answer for the rest of the command stands.
+			if (file === 'guard-outward.cjs' && first && SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') {
+				const rest = require(path.join(__dirname, 'guard-read.cjs')).searchBlanked(input.tool_input.command, tool);
+				if (rest !== null) first = guard.check({ ...input, tool_input: { ...input.tool_input, command: rest } });
+			}
 			out.push([file, first]);
 			if (second && file !== 'guard-outward.cjs') {
 				const h = (guard.check(second) || {}).hookSpecificOutput;
@@ -364,6 +434,6 @@ if (require.main === module) {
 }
 
 // The guard files that read a tool call, by name, for the wiring tests.
-const routes = (tool, input = {}) => [...PROJECT, ...USER].filter(([, reads]) => reads(tool, input)).map(([file]) => file);
+const routes = (tool, input = {}) => [...PROJECT, ...USER].filter(([, reads]) => reads(kindOf(String(tool)), input)).map(([file]) => file);
 
 module.exports = { check, merge, routes };

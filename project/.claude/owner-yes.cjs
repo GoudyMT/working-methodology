@@ -10,6 +10,9 @@
 // gets a yes: its transcript is not the owner's.
 // CLI, for the pre-push hook: node owner-yes.cjs --push <ref> [force|delete] [<git common dir>]  exits 0 when the owner said yes, in this session's
 // pop-up, to a push command naming that ref's branch or tag in the last hour.
+// A worker has no pop-up: its yes is a grant (owner-grant.cjs). node owner-yes.cjs --push-check [--remote=<name>]
+// <[force:|delete:]ref>...  prints the ids of the grants that cover every ref, spending nothing; node owner-yes.cjs
+// --push-spend <id>...  spends them, once.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -26,6 +29,11 @@ const squash = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').
 // The answer that is a yes: the label "Yes" itself (with the pop-up's "(Recommended)" mark). A label that limits it
 // ("Yes, but only a dry run") is not the act quoted, so it is no yes (the 1.25.0 sweep).
 const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
+
+// The tools of the T3 Code server whose call leaves the machine, or changes what the owner sees there: each waits for
+// the owner's yes (guard.cjs). A host names them bare or with the server's prefix.
+const OUTWARD_TOOLS = ['pull_request_create', 'pull_request_update', 'pull_request_review', 'pull_request_merge', 'pull_request_respond', 'ci_rerun', 'create_issue', 'comment_on_issue', 'set_issue_state', 't3_project_create', 't3_project_update', 't3_project_delete', 't3_project_clone', 't3_environment_preferences_update', 't3_theme_set', 'request_secret'];
+const MCP_PREFIX = /^(?:mcp__t3-code__|mcp_t3-code_)/;
 
 // The act as the pop-up must quote it. A write is bound to everything that decides what it writes: the place it
 // replaces and the text it puts there. A tool whose input is not one of these shapes gets no act, so no yes.
@@ -52,6 +60,7 @@ function actText(input) {
 	const gist = (v) => squash((str(v) ? v : stable(v)).replace(/\s+/g, ' ').slice(0, 120));
 	if (['Agent', 'Task'].includes(name) && plain(t.subagent_type || '') && plain(t.description || '') && str(t.prompt) && !gist(t.prompt).includes('`')) return squash(`${name} ${t.subagent_type || ''}: ${t.description || ''} | ${gist(t.prompt)} #${digest(t)}`);
 	if (name === 'SendMessage' && plain(t.to) && t.message !== undefined && !gist(t.message).includes('`')) return squash(`SendMessage to ${t.to}: ${gist(t.message)} #${digest(t)}`);
+	if (OUTWARD_TOOLS.includes(name.replace(MCP_PREFIX, '')) && !gist(t).includes('`')) return squash(`${name}: ${gist(t)} #${digest(t)}`);
 	// A pop-up with its answers filled in is no question to a person, so it has no act and no yes.
 	if (name === 'AskUserQuestion' && Array.isArray(t.questions) && t.answers === undefined) return `AskUserQuestion #${digest(t)}`;
 	return '';
@@ -267,13 +276,33 @@ function above(dir) {
 		if (path.dirname(d) === d) return out;
 	}
 }
+// The git push options whose next word is their value, never the remote or a ref.
+const PUSH_VALUED = new Set(['--push-option', '--repo', '--receive-pack', '--exec']);
 function pushAct(act) {
 	const w = act.split(/\s+/);
 	const at = w.indexOf('push');
 	if (at < 0 || !w.slice(0, at).includes('git')) return null;
-	const rest = w.slice(at + 1);
-	const flags = rest.filter((x) => x.startsWith('-'));
-	const words = rest.filter((x) => !x.startsWith('-'));
+	const flags = [];
+	const words = [];
+	let options = true;
+	for (let i = at + 1; i < w.length; i++) {
+		// A word quoted whole reads as git gets it.
+		const x = w[i].replace(/^(["'])(.*)\1$/, '$2');
+		if (!options || !x.startsWith('-')) { words.push(x); continue; }
+		if (x === '--') { options = false; continue; }
+		flags.push(x);
+		if (x.startsWith('--')) {
+			// A dry run sends nothing, so a yes to one is no yes to a push (git takes any prefix from --dr on).
+			if (x.length >= 4 && '--dry-run'.startsWith(x)) return null;
+			if (PUSH_VALUED.has(x)) i++;
+			continue;
+		}
+		// A cluster of short options: n is a dry run, and o takes the rest of the word, or the next word, as its value.
+		for (let c = 1; c < x.length; c++) {
+			if (x[c] === 'n') return null;
+			if (x[c] === 'o') { if (c === x.length - 1) i++; break; }
+		}
+	}
 	const specs = words.slice(1);
 	return {
 		// The build 23a sweep: the remote the yes names, so a yes to push one remote is no yes for another.
@@ -564,6 +593,133 @@ function recordYes(p, call, now = Date.now(), cwd = '') {
 	return null;
 }
 
+// K176: a worker's grant (owner-grant.cjs, which the lead writes after the owner's tap). The launcher spends it for the
+// tool call; the push that call runs is checked again by the pre-push hook, which reads it first and spends it last.
+const GRANT_FILE = /^(?:[0-9a-f]{32}|[0-9a-f]{64})\.json$/;
+// A provider's conversation id starts with a letter or digit (never read as an option) and holds no colon (a Windows
+// file stream).
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
+// How far ahead of this clock a grant may be dated: the writer's clock and the reader's are not always one.
+const SKEW_MS = 30 * 1000;
+
+// macOS keeps /var, /tmp and /etc as the system's own links into /private.
+const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p) && fs.realpathSync.native(p) === `/private${p}`;
+
+/**
+ * Whether any folder on the way to a path is a link or a junction. A missing folder throws.
+ *
+ * Args:
+ *     target: the folder to walk to, from the root
+ *
+ * Returns:
+ *     true when a part of the path leads elsewhere
+ */
+function throughLink(target) {
+	const full = path.resolve(target);
+	let at = path.parse(full).root;
+	for (const part of full.slice(at.length).split(path.sep).filter(Boolean)) {
+		const up = at;
+		at = path.join(at, part);
+		if (fs.lstatSync(at).isSymbolicLink()) {
+			if (systemLink(at)) continue;
+			return true;
+		}
+		// A reparse point that lstat does not name still resolves elsewhere. An 8.3 short name (RUNNER~1) resolves to
+		// its long name in the same parent folder.
+		const realAt = fs.realpathSync.native(at);
+		const realUp = fs.realpathSync.native(up);
+		if (path.dirname(realAt).toLowerCase() !== realUp.toLowerCase() || realAt.toLowerCase() === realUp.toLowerCase()) return true;
+		if (!/^[^~]{1,6}~\d+(?:\.[^~]{1,3})?$/.test(part) && path.basename(realAt).toLowerCase() !== part.toLowerCase()) return true;
+	}
+	return false;
+}
+
+// The grant's content hash, as owner-grant.cjs writes it (the project's copy of this file ships without that one).
+const grantHash = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
+// The pre-push hook reads grants from the account's own Claude folder: no variable the pushing shell sets moves it.
+const pushHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? path.join(os.userInfo().homedir, '.claude') : INSTALLED_HOME);
+
+// Every grant a push by this session may still use: whole, unedited, this session's, a shell act, fresh, and spent by
+// no push. A tool call's own spend does not count here, since that call is the one pushing.
+function pushable(claude, sessionId, now) {
+	if (!CONVERSATION_ID.test(String(sessionId || ''))) return [];
+	const dir = path.join(claude, 'kit-grants');
+	const out = [];
+	try {
+		if (throughLink(dir)) return [];
+		for (const name of fs.readdirSync(dir).filter((n) => GRANT_FILE.test(n)).sort()) {
+			try {
+				const st = fs.lstatSync(path.join(dir, name));
+				if (!st.isFile() || st.size > 64 * 1024) continue;
+				const g = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+				if (!g || g.id !== name.slice(0, -5) || g.hash !== grantHash(g) || typeof g.act !== 'string') continue;
+				if ((g.session !== sessionId && g.conversationId !== sessionId) || !['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(g.tool)) continue;
+				const at = Date.parse(g.at);
+				if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS || fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
+				out.push(g);
+			} catch { /* one unreadable file is no grant */ }
+		}
+	} catch { return []; }
+	return out;
+}
+
+/**
+ * The grants that cover a push, read and left unspent.
+ *
+ * Args:
+ *     home: the Claude folder that holds kit-grants/
+ *     refs: each pushed ref, a full name, or { ref, kind } with kind '', 'force' or 'delete'
+ *     now: the clock (tests)
+ *     sessionId: the pushing session's or conversation's id
+ *     remote: the remote pushed to, which the act must name when given
+ *
+ * Returns:
+ *     { ok, ids }: ok only when every ref is covered; ids are those grants' ids, sorted
+ */
+function pushCheck({ home: claude = pushHome(), refs, now = Date.now(), sessionId, remote = '' } = {}) {
+	const none = { ok: false, ids: [] };
+	const want = (Array.isArray(refs) ? refs : []).map((r) => (typeof r === 'string' ? { ref: r, kind: '' } : r));
+	if (!want.length || !want.every((r) => r && typeof r.ref === 'string' && r.ref)) return none;
+	const live = pushable(claude, sessionId, now);
+	const ids = new Set();
+	for (const { ref, kind = '' } of want) {
+		const g = live.find((x) => grantsRef(x.act, ref, kind, remote));
+		if (!g) return none;
+		ids.add(g.id);
+	}
+	return { ok: true, ids: [...ids].sort() };
+}
+
+/**
+ * Spends the grants a push used, so no second push runs on them.
+ *
+ * Args:
+ *     home: the Claude folder that holds kit-grants/
+ *     ids: the ids pushCheck gave
+ *     now: the clock (tests)
+ *     sessionId: the pushing session's or conversation's id
+ *
+ * Returns:
+ *     { ok }: false when any id is no live grant of this session, or another push spent it first
+ */
+function pushSpend({ home: claude = pushHome(), ids, now = Date.now(), sessionId } = {}) {
+	const live = pushable(claude, sessionId, now);
+	// Every id is checked before any is spent.
+	const found = [...new Set(Array.isArray(ids) ? ids : [])].map((id) => live.find((g) => g.id === id));
+	if (!found.length || !found.every(Boolean)) return { ok: false };
+	const dir = path.join(claude, 'kit-grants');
+	for (const g of found) {
+		try {
+			if (throughLink(dir)) return { ok: false };
+			fs.writeFileSync(path.join(dir, `${g.hash}.push-spent`), String(sessionId), { flag: 'wx' });
+		} catch { return { ok: false }; }
+	}
+	return { ok: true };
+}
+
+// Each id the tool shell names itself by: the grant is bound to one of them.
+const shellSessions = () => ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'].map((k) => process.env[k]).filter(Boolean);
+
 // The typed name, read from the terminal device and never from stdin: an agent's shell has piped stdin and no terminal.
 function typedAtTerminal(prompt) {
 	if (!require('tty').isatty(0)) throw new Error('no terminal: the owner types the name at their own terminal, and stdin here is not one');
@@ -598,5 +754,21 @@ if (require.main === module && process.argv[2] === '--push') {
 	if (!ok) { const c = pushCanary(ref, process.env.CLAUDE_CODE_SESSION_ID); if (c) process.stderr.write(c + '\n'); }
 	process.exitCode = ok ? 0 : 1;
 }
+if (require.main === module && process.argv[2] === '--push-check') {
+	let remote = '';
+	const refs = [];
+	for (const a of process.argv.slice(3)) {
+		if (a.startsWith('--remote=')) { remote = a.slice('--remote='.length); continue; }
+		const m = /^(force|delete):(.*)$/.exec(a);
+		refs.push(m ? { ref: m[2], kind: m[1] } : { ref: a, kind: '' });
+	}
+	const found = shellSessions().map((sessionId) => pushCheck({ refs, sessionId, remote })).find((r) => r.ok);
+	if (found) process.stdout.write(`${found.ids.join('\n')}\n`);
+	process.exitCode = found ? 0 : 1;
+}
+if (require.main === module && process.argv[2] === '--push-spend') {
+	const ids = process.argv.slice(3);
+	process.exitCode = shellSessions().some((sessionId) => pushSpend({ ids, sessionId }).ok) ? 0 : 1;
+}
 
-module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen };
+module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };

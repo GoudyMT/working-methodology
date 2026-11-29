@@ -233,4 +233,38 @@ function canonical(text) {
 	return s;
 }
 
-module.exports = { BACKSLASH, BACKTICK, LF, CR, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical };
+// F10 (K297): a search for the push marker's name (git show x | Select-String 'KIT_OWNER_PUSH' | % Line) reads text; it
+// sets and runs nothing, since a searcher never runs its pattern.
+const SEARCHERS = new Set(['select-string', 'sls', 'grep', 'findstr']);
+
+/**
+ * One plain pipe of reads with the marker's name taken out of what its searchers look for, for the push guard to rule
+ * on the rest of the command alone.
+ *
+ * Args:
+ *     command: the shell command
+ *     tool: the shell's tool name
+ *
+ * Returns:
+ *     the command with each single-quoted search term naming the marker written as 'x', or null when the command is
+ *     anything but git show, log, diff or grep, searchers and (in PowerShell) % Line joined by single pipes
+ */
+function searchBlanked(command, tool) {
+	const s = String(command);
+	// No second command, redirect, variable, substitution, group or comment, and no sign past plain ASCII.
+	if (/[^\x20-\x7e]|[;&<>$`(){}#]/.test(s)) return null;
+	let blanked = false;
+	const stages = s.split('|').map((stage) => {
+		// A pipe inside quotes cuts a quote in two: not read.
+		if (["'", '"'].some((q) => (stage.split(q).length - 1) % 2)) return null;
+		const words = stage.trim().split(/\s+/);
+		const head = words[0].toLowerCase();
+		if (head === 'git') return /^(show|log|diff|grep)$/.test(words[words[1] === '-C' ? 3 : 1] || '') ? stage : null;
+		if (/powershell/i.test(String(tool)) && (head === '%' || head === 'foreach-object')) return words.length === 2 && words[1] === 'Line' ? stage : null;
+		if (!SEARCHERS.has(head)) return null;
+		return stage.replace(/(?<=\s)'[A-Za-z0-9_ .-]*KIT_OWNER_PUSH[A-Za-z0-9_ .-]*'(?=\s|$)/gi, () => { blanked = true; return "'x'"; });
+	});
+	return blanked && stages.every((x) => x !== null) ? stages.join('|') : null;
+}
+
+module.exports = { BACKSLASH, BACKTICK, LF, CR, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical, searchBlanked };

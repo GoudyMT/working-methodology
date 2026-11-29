@@ -1,8 +1,9 @@
 'use strict';
 // K176 (build 23b): the owner's yes from a card, for a cloud worker. A cloud worker has no pop-up, so the owner taps
 // Yes on the lead thread's card, and the lead turns that tap into a one-time grant (grant.mjs): bound to one worker
-// session, one tool and the exact act the guard quoted, good for one hour (the pop-up yes's own limit), spent on first
-// use. The launcher (kit-launch.cjs, and the plugin launcher) lifts one "Owner's yes needed" hold with it, never a
+// session (and, when given, a provider and its conversation id), one tool and the exact act the guard quoted, good for
+// one hour (the pop-up yes's own limit), spent on first use. A tool call spends <hash>.tool-spent; the pre-push hook
+// spends <hash>.push-spent through owner-yes.cjs, so one tool lift still covers the push that call runs. The launcher (kit-launch.cjs, and the plugin launcher) lifts one "Owner's yes needed" hold with it, never a
 // subagent's call and never any other refusal.
 // Limits: the grants folder is on the same machine and user as the worker. The guards refuse a tool write there and
 // any runtime call that names the grant code, and the content hash catches a hand edit, but a program that writes a
@@ -12,30 +13,42 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { actText, FRESH_MS } = require('./owner-yes.cjs');
+const { actText, FRESH_MS, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink } = require('./owner-yes.cjs');
 
 const DIR = 'kit-grants';
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CARD = /^[A-Za-z0-9_.:-]{1,200}$/;
-const TOOL = /^[A-Za-z0-9_]{1,100}$/;
-const ID = /^[0-9a-f]{32}$/;
+// A hyphen too: an MCP server's tools carry its name (mcp__t3-code__...).
+const TOOL = /^[A-Za-z0-9_-]{1,100}$/;
+// A grant names its provider and that provider's conversation id together, or neither.
+const PROVIDERS = new Set(['claude', 'antigravity', 'grok']);
+// The call a grant is spent on is named: four safe signs at least, so no empty, dotted or stream-like value binds one.
+const TOOL_USE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/;
 const ASK = "Owner's yes needed: ";
 // The same squash the guards match an act by (owner-yes.cjs): runs of spaces and tabs read as one, ends trimmed.
 const squash = (s) => String(s).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
 const homeOf = (env = process.env) => env.KIT_CLAUDE_HOME || env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-const hashOf = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/1', g.id, g.session, g.tool, g.act, g.card, g.at])).digest('hex');
+// owner-yes.cjs carries the same hash for the pre-push check (its own standalone reader).
+const hashOf = (g) => crypto.createHash('sha256').update(JSON.stringify(['kit-grant/2', g.id, g.session, g.provider || '', g.conversationId || '', g.tool, g.act, g.card, g.at])).digest('hex');
 
 // The lead's side: one grant, written whole or not at all (a temp file renamed into place).
-function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now() }) {
+function writeGrant({ home = homeOf(), session, tool, act, card, now = Date.now(), provider, conversationId }) {
 	const a = squash(act || '');
-	if (!SESSION.test(String(session || ''))) throw new Error('the session id is not a session id');
+	const bound = provider !== undefined || conversationId !== undefined;
+	// Another provider names its sessions by its own conversation ids, which are not UUIDs.
+	const other = bound && provider !== 'claude' && CONVERSATION_ID.test(String(session || ''));
+	if (!SESSION.test(String(session || '')) && !other) throw new Error('the session id is not a session id');
+	if (bound && !PROVIDERS.has(provider)) throw new Error(`the provider is not one of ${[...PROVIDERS].join(', ')}`);
+	if (bound && !CONVERSATION_ID.test(String(conversationId || ''))) throw new Error('the conversation id is not a conversation id');
 	if (!TOOL.test(String(tool || ''))) throw new Error('the tool is not a tool name');
 	if (!CARD.test(String(card || ''))) throw new Error('the card id holds a sign a card id never has');
 	if (!a || a.includes('`')) throw new Error('the act is empty or holds a backtick, which no guard can quote');
 	const dir = path.join(home, DIR);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	if (fs.lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a link`);
-	const g = { id: crypto.randomBytes(16).toString('hex'), session: String(session), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString() };
+	if (throughLink(dir)) throw new Error(`${dir} is reached through a link`);
+	// A bound grant is named by a SHA-256 of its own random bytes; an unbound one keeps the shorter name.
+	const id = bound ? crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex') : crypto.randomBytes(16).toString('hex');
+	const g = { id, session: String(session), ...(bound ? { provider, conversationId: String(conversationId) } : {}), tool: String(tool), act: a, card: String(card), at: new Date(now).toISOString() };
 	g.hash = hashOf(g);
 	const tmp = path.join(dir, `.${g.id}.tmp`);
 	fs.writeFileSync(tmp, JSON.stringify(g), { flag: 'wx', mode: 0o600 });
@@ -78,19 +91,23 @@ function lift(answer, input, home, now = Date.now()) {
 		const act = actText(input);
 		const session = String(input.session_id || '');
 		const tool = String(input.tool_name || '');
-		if (!act || act.includes('`') || !SESSION.test(session) || !onlyAsks(h.permissionDecisionReason || '', act)) return answer;
+		const call = String(input.tool_use_id || '');
+		if (!act || act.includes('`') || !(SESSION.test(session) || CONVERSATION_ID.test(session)) || !TOOL_USE_ID.test(call) || !onlyAsks(h.permissionDecisionReason || '', act)) return answer;
 		const dir = path.join(home, DIR);
-		const st = fs.lstatSync(dir);
-		if (!st.isDirectory()) return answer;
-		for (const name of fs.readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n)).sort()) {
+		if (throughLink(dir) || !fs.lstatSync(dir).isDirectory()) return answer;
+		for (const name of fs.readdirSync(dir).filter((n) => GRANT_FILE.test(n)).sort()) {
 			let g = null;
 			try { g = readGrant(dir, name); } catch { continue; }
-			if (!g || g.session !== session || g.tool !== tool || g.act !== act || !CARD.test(String(g.card))) continue;
+			if (!g || (g.session !== session && g.conversationId !== session) || g.tool !== tool || g.act !== act || !CARD.test(String(g.card))) continue;
 			const at = Date.parse(g.at);
-			// Fresh for an hour from the tap; a grant dated ahead of this clock is no grant.
-			if (!Number.isFinite(at) || now < at || now - at > FRESH_MS) continue;
-			// Spent before it is used, made whole or not at all: of two calls racing for it, one creates the mark.
-			try { fs.writeFileSync(path.join(dir, `${g.id}.spent`), String(input.tool_use_id || ''), { flag: 'wx' }); } catch { continue; }
+			// Fresh for an hour from the tap; a grant dated further ahead of this clock than the skew is no grant.
+			if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS) continue;
+			// A push already spent this grant.
+			if (fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
+			// Spent before it is used, made whole or not at all: of two calls racing for it, one creates the mark. The
+			// folders are walked again right before the write.
+			if (throughLink(dir)) return answer;
+			try { fs.writeFileSync(path.join(dir, `${g.hash}.tool-spent`), call, { flag: 'wx' }); } catch { continue; }
 			const note = `Kit: the owner's yes from card ${g.card} was used for this act, once.`;
 			return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: note, additionalContext: [note, h.additionalContext].filter(Boolean).join(' ') } };
 		}
@@ -111,4 +128,4 @@ function runsGrantTool(input) {
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Never by a tool: grant.mjs records the owner\'s tap on a card, so only the lead thread runs it, never a session the kit guards. Hand the act back to the lead, quoted exactly.' } };
 }
 
-module.exports = { lift, writeGrant, runsGrantTool, homeOf, onlyAsks, FRESH_MS, DIR };
+module.exports = { lift, writeGrant, hashOf, runsGrantTool, homeOf, onlyAsks, FRESH_MS, DIR };
