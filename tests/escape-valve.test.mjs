@@ -9,10 +9,20 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
+
+// The time of now, read from the stamp a file just written got, so no test here reads the clock (round zero's rule).
+const stampNow = (dir) => {
+	const file = path.join(dir, 'stamp-now');
+	fs.writeFileSync(file, '');
+	return fs.statSync(file).mtime.toISOString();
+};
 
 // why: guards rule:outward-acts (a third strike on a process-tier hold writes the owner-yes pause card, never a silent allow) (U2)
 test('strike 3 on one process-tier hold writes the owner-yes pause card and keeps denying', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -61,7 +71,7 @@ test('strike 3 on one process-tier hold writes the owner-yes pause card and keep
 
 // why: guards rule:outward-acts (a security or high tier hold never counts a strike, so only process holds reach the valve) (U2)
 test('a security or high tier hold is never counted as a strike, a process tier hold is', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -104,7 +114,7 @@ test('a security or high tier hold is never counted as a strike, a process tier 
 
 // why: catches an empty session_id or a subagent call getting a retry loop instead of an immediate pause card (U2)
 test('a process-tier hold on a call from a subagent is denied at once with the card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -143,7 +153,7 @@ test('a process-tier hold on a call from a subagent is denied at once with the c
 
 // why: guards rule:outward-acts (repeat: rotating session_id must not reset the strike count, so the key leaves it out) (U2)
 test('repeat: the strike key ignores session_id, so new session ids still reach strike 3', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -177,7 +187,7 @@ test('repeat: the strike key ignores session_id, so new session ids still reach 
 
 // why: catches an unreadable strike file letting the call through instead of holding it with a logged row (U2)
 test('fail-closed: an unreadable strike file holds the call with the card and writes a log row', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -211,7 +221,7 @@ test('fail-closed: an unreadable strike file holds the call with the card and wr
 
 // why: catches a strike key built from the hold alone, so two different commands wrongly share one count (U2)
 test('the strike key holds the canonical args: echo a twice and echo b once count 2 and 1, with no card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -247,7 +257,7 @@ test('the strike key holds the canonical args: echo a twice and echo b once coun
 
 // why: catches a hook shared by two holds counting its strikes against the wrong hold, so a process hold never pauses (U2)
 test('two holds sharing one hook file: the deny names its hold by kitHold, and only the process one reaches the card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -284,7 +294,7 @@ test('two holds sharing one hook file: the deny names its hold by kitHold, and o
 
 // why: catches the pause card refusing the owner's own pop-up yes, or a subagent borrowing that yes (U2)
 test('after strike 3 a 4th call carrying the owner pop-up yes is let through, and the same call from an agent is still the card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -331,7 +341,7 @@ test('after strike 3 a 4th call carrying the owner pop-up yes is let through, an
 
 // why: catches the pause card on a warm-agents or grounding hold quoting no act, so the owner's yes can never lift it (sweep S4OOR S11F1)
 test('strike 3 on a held Agent, SendMessage or AskUserQuestion quotes an act the owner yes lifts once and no other act', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const shapes = [
@@ -373,7 +383,7 @@ test('strike 3 on a held Agent, SendMessage or AskUserQuestion quotes an act the
 			const act = span[1];
 			// The owner taps Yes on a pop-up quoting that act.
 			fs.mkdirSync(path.dirname(transcript), { recursive: true });
-			const at = new Date().toISOString();
+			const at = stampNow(path.dirname(transcript));
 			const question = `May I run this in ${shape.tool}: \`${act}\`?`;
 			const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
 			fs.writeFileSync(transcript, [
@@ -404,7 +414,7 @@ test('strike 3 on a held Agent, SendMessage or AskUserQuestion quotes an act the
 
 // why: catches a lifted warm-agents deny skipping the sweep-lock ticket row, so one finding ticket can spawn twice (sweep S4F1)
 test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket row', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const hookSrc = path.resolve('user/kit-hooks');
@@ -435,7 +445,7 @@ test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket 
 		fs.writeFileSync(git(['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']), 'tests/escape-valve.test.mjs\n');
 		fs.mkdirSync(path.join(repo, 'docs', 'builds'), { recursive: true });
 		fs.writeFileSync(path.join(repo, 'docs', 'builds', '1.51.4.closeout.json'), JSON.stringify({ version: '1.51.4', head: 'abc', findings: [{ id: 'F1', severity: 'high', security: false, owner: false }], tickets: ['F1'] }));
-		fs.writeFileSync(path.join(common, 'kit-sweep-approvals.jsonl'), [{ kind: 'decision', contract: 'c.json', branch: 'main', head: git(['rev-parse', 'HEAD']), time: new Date().toISOString() }, { kind: 'outcome', contract: 'c.json', findings: 1, real: 1, duplicates: 0, tokens: 100, budget: 1000 }].map((l) => JSON.stringify(l)).join('\n') + '\n');
+		fs.writeFileSync(path.join(common, 'kit-sweep-approvals.jsonl'), [{ kind: 'decision', contract: 'c.json', branch: 'main', head: git(['rev-parse', 'HEAD']), time: stampNow(common) }, { kind: 'outcome', contract: 'c.json', findings: 1, real: 1, duplicates: 0, tokens: 100, budget: 1000 }].map((l) => JSON.stringify(l)).join('\n') + '\n');
 		// An open tester of lane L under the warm limit holds a fresh spawn of that lane.
 		const transcript = path.join(cfg, 'projects', 'proj', 'sess-a.jsonl');
 		const subagents = path.join(cfg, 'projects', 'proj', 'sess-a', 'subagents');
@@ -461,7 +471,7 @@ test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket 
 		const span = /one code span: `([^`]+)`/.exec(card.permissionDecisionReason);
 		assert.ok(span, 'the card quotes the spawn in one code span (S4OOR)');
 		fs.mkdirSync(path.dirname(transcript), { recursive: true });
-		const at = new Date().toISOString();
+		const at = stampNow(path.dirname(transcript));
 		const question = `May I run this in Agent: \`${span[1]}\`?`;
 		const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
 		fs.writeFileSync(transcript, [
@@ -476,8 +486,9 @@ test('a warm-agents spawn lifted by the owner yes still writes its sweep ticket 
 });
 
 // why: catches a hook with several holds being read as its first row, so a high hold listed after a process hold becomes a strike loop (sweep S4F2)
+// planted: {"file":"project/.claude/guard.cjs","was":"rows.sort((a, b) => (order.indexOf(a.tier) + 1 || 99) - (order.indexOf(b.tier) + 1 || 99))[0]","to":"rows[0]"}
 test('a hook with a process row and a high row and no kitHold counts no strike and never reaches the card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -511,7 +522,7 @@ test('a hook with a process row and a high row and no kitHold counts no strike a
 
 // why: catches the pause card and its open-log row dropping the hold's own reason, so the owner reads a card that names no cause (sweep S11F4)
 test('the pause card and its open-log row carry the hold own reason', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -546,7 +557,7 @@ test('the pause card and its open-log row carry the hold own reason', () => {
 
 // why: catches a main session whose hook input lacks session_id being told to "Hand back" like a subagent (sweep S11F5)
 test('a main session call with no session_id gets the hold own deny worded for a lead, never the subagent hand back card', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -583,7 +594,7 @@ test('a main session call with no session_id gets the hold own deny worded for a
 
 // why: catches a builder spawn with no kit-unit-files.txt passing the spawn-time list gate (sweep S11F3)
 test('a builder spawn naming a worktree with no kit-unit-files.txt is held with the list command, an isolated one passes', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const hookDir = path.resolve('user/kit-hooks');
 		const home = path.join(root, 'home');
@@ -621,7 +632,7 @@ test('a builder spawn naming a worktree with no kit-unit-files.txt is held with 
 
 // why: catches a yes on spawn A lifting spawn B that shares A's first 120 characters of prompt or message (sweep SB-C2)
 test('a call B sharing the first 120 characters with A is held after the owner yes on A', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const head = 'shared start of the brief '.repeat(6);
@@ -662,7 +673,7 @@ test('a call B sharing the first 120 characters with A is held after the owner y
 			assert.ok(actB, `${shape.tool}: card B quotes its act`);
 			assert.notEqual(actA[1], actB[1], `${shape.tool}: the two acts differ though their first 120 characters match`);
 			fs.mkdirSync(path.dirname(transcript), { recursive: true });
-			const at = new Date().toISOString();
+			const at = stampNow(path.dirname(transcript));
 			const question = `May I run this in ${shape.tool}: \`${actA[1]}\`?`;
 			const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
 			fs.writeFileSync(transcript, [
@@ -681,7 +692,7 @@ test('a call B sharing the first 120 characters with A is held after the owner y
 
 // why: catches a pop-up with filled-in answers getting an act, or a card that hides the prompt it holds (sweep SB-C3)
 test('a held pop-up with answers filled in has no act in its card and the card shows the prompt excerpt', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
@@ -718,7 +729,7 @@ test('a held pop-up with answers filled in has no act in its card and the card s
 
 // why: catches the act digest shrinking back to 16 hex characters so two acts can collide (sweep SB-C4)
 test('the act digest in a held Agent card is 32 hex characters', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valve-'));
+	const root = kitTemp.makeTemp('valve-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
