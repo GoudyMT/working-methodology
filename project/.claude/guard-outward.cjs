@@ -47,28 +47,35 @@ const { home, ownerYes, askText, yesText, neverText, heldText, parseAct, recordY
 // character first (read with the tokenizer's own quote rule: the next same quote ends a span) and the mark is turned
 // into word.double afterwards.
 const DOUBLE_MARK = String.fromCharCode(0xE000);
+const BARE_MARK = String.fromCharCode(0xE001);
+// Every $ or backtick outside single quotes gets DOUBLE_MARK (and BARE_MARK when no quote holds it) in front of it, read
+// with bash's rule: a backslash outside single quotes escapes the next character, so \' is no quote. A marker already in
+// the text is dropped first, so typed text cannot fake a quote state.
 function tokenizeKinds(text) {
 	let marked = '';
 	let quote = '';
-	const chars = [...text];
+	const chars = [...text].filter((ch) => ch !== DOUBLE_MARK && ch !== BARE_MARK);
+	const mark = (ch) => (/[$`]/.test(ch) ? DOUBLE_MARK + (quote ? '' : BARE_MARK) : '') + ch;
 	for (let c = 0; c < chars.length; c++) {
 		const ch = chars[c];
-		marked += ch;
-		if (quote) {
-			if (ch === quote) quote = '';
-		} else if (ch === "'" || ch === '"') {
-			quote = ch;
-			if (ch === '"') {
-				const end = chars.indexOf('"', c + 1);
-				if (/[$`]/.test(chars.slice(c + 1, end < 0 ? chars.length : end).join(''))) marked += DOUBLE_MARK;
-			}
+		if (quote === "'") {
+			marked += ch;
+			if (ch === "'") quote = '';
+		} else if (ch === BACKSLASH && c + 1 < chars.length) {
+			marked += ch + mark(chars[++c]);
+		} else {
+			marked += mark(ch);
+			if (quote) {
+				if (ch === quote) quote = '';
+			} else if (ch === "'" || ch === '"') quote = ch;
 		}
 	}
 	const segments = tokenize(marked);
 	for (const segment of segments) {
 		for (const word of segment) {
 			word.double = word.value.includes(DOUBLE_MARK);
-			if (word.double) word.value = word.value.split(DOUBLE_MARK).join('');
+			word.bare = word.value.includes(BARE_MARK);
+			if (word.double) word.value = word.value.split(DOUBLE_MARK).join('').split(BARE_MARK).join('');
 		}
 	}
 	return segments;
@@ -427,7 +434,7 @@ function findOutward(text, depth, tool = '') {
 			// git-svn and git-p4 are the bridges' own programs: git-svn dcommit is git svn dcommit.
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
-				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), ps: psShell, paren: all.end === '(' });
+				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), bare: segment.map((word) => word.bare), ps: psShell, paren: all.end === '(' });
 				// xargs hands git its subcommand from input, so a git with none after xargs could be a push.
 				const x = words.slice(0, i).findIndex((w) => programName(w) === 'xargs' || programName(w) === 'xargs.exe');
 				// With -I (or -i, --replace) the input may stand in any word, the subcommand too: git % is git push.
