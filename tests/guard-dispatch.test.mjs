@@ -601,3 +601,26 @@ test('K284 invoke_subagent Model and Role, thread launch modelSelection and swar
 	assert.equal(addLeak.permissionDecision, 'deny', 'swarm add brief is scanned by canary');
 	assert.match(addLeak.permissionDecisionReason || '', /canary leak/);
 });
+
+// why: guards rule:outward-acts
+test('K284 generic invoke_subagent TypeName does not shadow Role and bare self leaves subagent_type empty', () => {
+	const seen = path.join(kitTemp.makeTemp('agent-seen-r2f3-'), 'in.json');
+	const hook = `const fs = require("fs"); const i = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); const t = i.tool_input || {}; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tool_name: i.tool_name, subagent_type: t.subagent_type || "", model: t.model || "", prompt: t.prompt || "" }));\n`;
+	const cfg = kitTemp.makeTemp('agent-cfg-r2f3-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	fs.writeFileSync(path.join(cfg, 'kit-hooks', 'canary.cjs'), hook);
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': require('node:crypto').createHash('sha256').update(hook).digest('hex') } }));
+	const dir = kitTemp.makeTemp('agent-dir-r2f3-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const probe = (tool_name, tool_input) => {
+		fs.rmSync(seen, { force: true });
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: dir } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		assert.equal(fs.existsSync(seen), true, `${tool_name} reached the canary hook`);
+		return JSON.parse(fs.readFileSync(seen, 'utf8'));
+	};
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Role: 'reviewer', Prompt: 'review code', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'reviewer', model: 'flash', prompt: 'review code' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Role: 'checker', Prompt: 'Role: checker\nPlan: P.md', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'checker', model: 'flash', prompt: 'Role: checker\nPlan: P.md' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Prompt: 'Role: checker\nPlan: P.md', Model: 'flash' }), { tool_name: 'Agent', subagent_type: '', model: 'flash', prompt: 'Role: checker\nPlan: P.md' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'research', Role: 'Codebase Researcher', Prompt: 'find x', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'researcher', model: 'flash', prompt: 'find x' });
+});

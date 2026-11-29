@@ -889,3 +889,50 @@ test('K284 K432 shell writes through links to kit files and wildcards or links t
 	assert.equal(run('PowerShell', { command: 'Set-Content glink\\kit-lead-state-ok x' }, sepRepo), 'deny', 'powershell write through separate git link');
 	assert.equal(run('Write', { file_path: path.join(sepRepo, 'notes.txt'), content: 'ok' }, sepRepo), 'allow', 'plain file in separate-git repo');
 });
+
+// why: guards rule:outward-acts
+test('K284 K432 shell cd into kit subfolders or linked kit roots and globs through links are held while reads run', () => {
+	const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+	const fakeKit = kitTemp.makeTemp('proof-r2-kit-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'types'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, '.grok'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'kit.config.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'package.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'tsconfig.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'types', 'index.d.ts'), 'export type X = 1\n');
+	fs.writeFileSync(path.join(fakeKit, '.grok', 'other.toml'), 'ok = true\n');
+	const work = kitTemp.makeTemp('proof-r2-work-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', work], { encoding: 'utf8' }).status, 0);
+	fs.symlinkSync(path.join(fakeKit, 'types'), path.join(work, 'tlink'), linkType);
+	fs.symlinkSync(fakeKit, path.join(work, 'klink'), linkType);
+	const sepGit = kitTemp.makeTemp('proof-r2-sepgit-');
+	const sepRepo = kitTemp.makeTemp('proof-r2-seprepo-');
+	const sepInit = spawnSync('git', ['init', '--separate-git-dir', sepGit, '-q', '-b', 'main', sepRepo], { encoding: 'utf8' });
+	assert.equal(sepInit.status, 0, sepInit.stderr);
+	fs.writeFileSync(path.join(sepGit, 'kit-lead-state-ok'), 'ok');
+	fs.symlinkSync(sepGit, path.join(sepRepo, 'glink'), linkType);
+	assert.equal(run('Bash', { command: 'cd types && echo x > index.d.ts' }, fakeKit), 'deny', 'cd types write');
+	assert.equal(run('Bash', { command: 'echo x > index.d.ts' }, path.join(fakeKit, 'types')), 'deny', 'cwd types write');
+	assert.equal(run('Bash', { command: 'rm index.d.ts' }, path.join(fakeKit, 'types')), 'deny', 'cwd types rm');
+	assert.equal(run('Bash', { command: 'echo x > other.toml' }, path.join(fakeKit, '.grok')), 'deny', 'cwd .grok write');
+	assert.equal(run('Bash', { command: 'cd tlink && echo x > index.d.ts' }, work), 'deny', 'cd tlink write');
+	assert.equal(run('Bash', { command: 'cd klink && echo x > package.json' }, work), 'deny', 'cd klink write');
+	const projOut = spawnSync(process.execPath, [HOOK], {
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cd klink && echo x > package.json' }, cwd: work }),
+		encoding: 'utf8',
+		env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: work },
+	});
+	assert.equal(projOut.status, 0, projOut.stderr);
+	assert.equal(projOut.stdout ? JSON.parse(projOut.stdout).hookSpecificOutput.permissionDecision : 'allow', 'deny', 'cd klink write under CLAUDE_PROJECT_DIR');
+	assert.equal(run('Bash', { command: 'rm glink/kit*' }, sepRepo), 'deny', 'rm glink/kit*');
+	assert.equal(run('Bash', { command: 'rm glink/*lead-state-ok' }, sepRepo), 'deny', 'rm glink/*lead-state-ok');
+	assert.equal(run('Bash', { command: 'rm glink/*' }, sepRepo), 'deny', 'rm glink/*');
+	assert.equal(run('PowerShell', { command: 'Remove-Item glink\\kit*' }, sepRepo), 'deny', 'Remove-Item glink\\kit*');
+	assert.equal(run('Bash', { command: 'rm tlink/*.d.ts' }, work), 'deny', 'rm tlink/*.d.ts');
+	assert.equal(run('Bash', { command: 'rm tlink/*' }, work), 'deny', 'rm tlink/*');
+	assert.equal(run('Bash', { command: 'cat glink/kit*' }, sepRepo), 'allow', 'read glink/kit*');
+	assert.equal(run('Bash', { command: 'cat tlink/*.d.ts' }, work), 'allow', 'read tlink/*.d.ts');
+	assert.equal(run('Bash', { command: 'cd klink && cat kit.config.json' }, work), 'allow', 'read inside klink');
+});
