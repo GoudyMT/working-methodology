@@ -1422,3 +1422,172 @@ test('approve.mjs refuses to tally a hand-back whose record cannot be read, and 
   assert.equal(logged(), logs + 1, 'the RECORD hand-back is tallied');
   assert.equal(rowsFor().length, before, 'a readable RECORD adds no guard-log row');
 });
+
+// why: guards rule:where-work-runs (K283: a cloud worker whose remote marker was dropped must still refuse a sweep)
+test('K283: with no CLAUDE_CODE_REMOTE, each cloud worker signal still refuses a sweep, and a plain CI env does not', () => {
+  const ask = (env) => {
+    const dir = sweepRepo();
+    const f = path.join(dir, 'sweeps', 'contract.json');
+    fs.writeFileSync(f, JSON.stringify(featureContract()));
+    return { dir, r: approveIn(dir, [f], env) };
+  };
+  // Control: generic CI variables are no cloud worker.
+  for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) {
+    const { r } = ask(env);
+    assert.equal(r.status, 0, `${Object.keys(env)[0]}: ${r.stdout}`);
+    assert.match(r.stdout, /^APPROVED - /m);
+  }
+  for (const [name, env] of [
+    ['an ingress token file', { CLAUDE_SESSION_INGRESS_TOKEN_FILE: '/run/tok' }],
+    ['a worker job, the marker empty', { KIT_WORKER_JOB: 'read-only review', CLAUDE_CODE_REMOTE: '' }],
+    ['a worker tree', { KIT_WORKER_TREE: '/w/tree' }],
+  ]) {
+    const { dir, r } = ask(env);
+    assert.equal(r.status, 1, `${name}: ${r.stdout}`);
+    assert.equal(fs.existsSync(path.join(dir, '.git', 'kit-sweep-approvals.jsonl')), false, `${name}: nothing logged`);
+  }
+});
+
+// why: guards rule:sweep-auto-approval (K178: in the cloud only a verified plugin call that its hook attested, once)
+test('K178: in the cloud a verified plugin approve.mjs runs once per PreToolUse attestation, and nothing else does', async () => {
+  const { buildPlugin } = await import('../scripts/kit.mjs');
+  const plugin = path.join(makeTemp('k178-plugin-'), 'kit');
+  buildPlugin({ kit: path.resolve('.'), out: plugin, release: { tag: 'v1.53.0', commit: 'a'.repeat(40) } });
+  const scriptIn = (root) => path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs');
+  const posix = (p) => p.split(path.sep).join('/');
+  const fresh = (contract = featureContract(), dir = sweepRepo()) => {
+    const f = path.join(dir, 'sweeps', 'contract.json');
+    fs.writeFileSync(f, JSON.stringify(contract));
+    return { dir, f };
+  };
+  // The real launcher, as the plugin's PreToolUse hook runs it: it writes the attestation for this one call.
+  const attest = (root, r, id) => {
+    const command = `node "${posix(scriptIn(root))}" "${posix(r.f)}"`;
+    const out = spawnSync(process.execPath, [path.join(root, 'launch.cjs')], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: id, tool_name: 'Bash', tool_input: { command }, cwd: r.dir }),
+      encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: root, CLAUDE_CONFIG_DIR: makeTemp('cfg-') } });
+    assert.equal(out.status, 0, out.stderr);
+    assert.ok(fs.existsSync(path.join(r.dir, '.git', 'kit-plugin-attest', `${id}.json`)), `control: the launcher attested ${id}: ${out.stdout}`);
+  };
+  const run = (script, r, args = [r.f], { root = plugin, env = {} } = {}) => spawnSync(process.execPath, [script, ...args],
+    { encoding: 'utf8', cwd: r.dir, env: { PATH: process.env.PATH, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: root, ...env } });
+  const logText = (r) => { const f = path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'); return fs.existsSync(f) ? read(f) : ''; };
+  // Control: the built copy of approve.mjs runs outside the cloud, so a cloud refusal below is not a broken build.
+  const local = fresh();
+  const off = run(scriptIn(plugin), local, [local.f], { env: { CLAUDE_CODE_REMOTE: '' } });
+  assert.equal(off.status, 0, off.stdout + off.stderr);
+
+  const a = fresh();
+  attest(plugin, a, 'toolu_k178a');
+  const first = run(scriptIn(plugin), a);
+  assert.equal(first.status, 0, `an attested call from the verified plugin was refused: ${first.stdout}${first.stderr}`);
+  assert.match(first.stdout, /^APPROVED - /m);
+  assert.equal(approvalLog(a.dir).pop().decision, 'approved');
+  const logged = logText(a);
+  const replay = run(scriptIn(plugin), a);
+  assert.equal(replay.status, 1, `one attestation ran two calls: ${replay.stdout}`);
+  assert.equal(logText(a), logged, 'the replay logs nothing');
+
+  const refused = (name, r, out, before = '') => {
+    assert.equal(out.status, 1, `${name}: ${out.stdout}${out.stderr}`);
+    assert.equal(logText(r), before, `${name}: nothing logged`);
+  };
+  // (i) The repo's own copy, which is not under the plugin root, with a good attestation waiting.
+  const outside = fresh();
+  attest(plugin, outside, 'toolu_k178out');
+  refused('the repo copy', outside, run(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), outside));
+  // (ii) A plugin changed after its hook attested the call.
+  for (const [n, [name, tamper]] of [
+    ['kit-build.json missing', (root) => fs.rmSync(path.join(root, 'kit-build.json'))],
+    ['kit-build.json not readable', (root) => fs.writeFileSync(path.join(root, 'kit-build.json'), '{broken')],
+    ['a file that differs from the guard manifest', (root) => fs.appendFileSync(path.join(root, 'kit-tools', 'owner-yes.cjs'), '\n// changed\n')],
+  ].entries()) {
+    const copy = path.join(makeTemp('k178-copy-'), 'kit');
+    fs.cpSync(plugin, copy, { recursive: true });
+    const r = fresh();
+    attest(copy, r, `toolu_k178t${n}`);
+    tamper(copy);
+    refused(name, r, run(scriptIn(copy), r, [r.f], { root: copy }));
+  }
+  // (iii) The owner's own acts stay on the owner's PC: --owner-yes after a real ask and its Yes.
+  const y = fresh(askContract());
+  const asked = approveIn(y.dir, [y.f]);
+  const yesCode = (asked.stdout.match(/`sweep yes ([0-9a-f]{6})`/) || [])[1];
+  assert.ok(yesCode, asked.stdout);
+  const yesCfg = makeTemp('cfg-');
+  ownerTaps(yesCfg, y.dir, `sweep yes ${yesCode}`);
+  attest(plugin, y, 'toolu_k178yes');
+  const beforeYes = logText(y);
+  refused('--owner-yes in the cloud', y, run(scriptIn(plugin), y, [y.f, '--owner-yes'], { env: tapEnv(yesCfg) }), beforeYes);
+  // And --resume after a real pause and its Yes.
+  const p = fresh();
+  assert.equal(approveIn(p.dir, [p.f]).status, 0);
+  outcome(p, String(Math.ceil(537500 * 1.3)));
+  const held = approveIn(p.dir, [p.f]);
+  const resumeCode = (held.stdout.match(/`sweep resume ([0-9a-f]{6})`/) || [])[1];
+  assert.ok(resumeCode, held.stdout);
+  const resumeCfg = makeTemp('cfg-');
+  ownerTaps(resumeCfg, p.dir, `sweep resume ${resumeCode}`);
+  attest(plugin, p, 'toolu_k178res');
+  const beforeResume = logText(p);
+  refused('--resume in the cloud', p, run(scriptIn(plugin), p, ['--resume'], { env: tapEnv(resumeCfg) }), beforeResume);
+});
+
+// why: catches a second break of the same log line reusing the first break's row, so an old Yes resumes it (K448)
+test('K448: each new break of the same log line gets its own row with the line hash, and only a Yes after it resumes', () => {
+  const r = approveRun(featureContract());
+  outcome(r, String(Math.ceil(537500 * 1.3)));
+  const asked = approveIn(r.dir, [r.f]);
+  const code = (asked.stdout.match(/`sweep resume ([0-9a-f]{6})`/) || [])[1];
+  assert.ok(code, asked.stdout);
+  const act = `sweep resume ${code}`;
+  const logFile = path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl');
+  const guardFile = path.join(r.dir, '.git', 'kit-guard-open.log');
+  const guard = () => (fs.existsSync(guardFile) ? read(guardFile).split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  // The log as it stands before any break; "fixing" the log puts exactly these lines back.
+  const base = read(logFile);
+  const env = (cfg) => ({ CLAUDE_CONFIG_DIR: cfg, CLAUDECODE: '1' });
+  const tapped = (at) => { const cfg = makeTemp('cfg-'); ownerTaps(cfg, r.dir, act, { at: new Date(at).toISOString() }); return cfg; };
+  const breakLog = (junk) => {
+    fs.writeFileSync(logFile, `${base}${junk}\n`);
+    const before = guard().length;
+    const ask = approveIn(r.dir, [r.f]);
+    assert.equal(ask.status, 1, ask.stdout);
+    assert.match(ask.stdout, /changed by hand/);
+    return guard().slice(before);
+  };
+  const resumeAt = (at) => {
+    const cfg = tapped(at);
+    const ok = approveIn(r.dir, ['--resume'], env(cfg));
+    assert.equal(ok.status, 0, `a Yes after the break's row did not resume: ${ok.stdout}`);
+    // The last line only: the broken line above it is still in the log.
+    const line = JSON.parse(read(logFile).trim().split('\n').pop());
+    assert.equal(line.kind, 'resume');
+    return { cfg, time: Date.parse(line.time) };
+  };
+
+  const firstRows = breakLog('not json at all');
+  assert.ok(firstRows.length >= 1, 'the first break writes a row');
+  let last = resumeAt(Date.parse(firstRows[0].at) + 5);
+  for (const [name, junk] of [
+    ['the same line broken with new text', '{"kind": broken again'],
+    ['the same line broken with the same text again', '{"kind": broken again'],
+    ['the first broken text back on the same line', 'not json at all'],
+  ]) {
+    // A Yes given after the last resume and before this break.
+    const staleAt = last.time + 1;
+    const stale = tapped(staleAt);
+    const rows = breakLog(junk);
+    const full = crypto.createHash('sha256').update(junk).digest('hex');
+    const row = rows.find((e) => typeof e.lineHash === 'string' && e.lineHash.length >= 16 && full.startsWith(e.lineHash));
+    assert.ok(row, `${name}: no new row with the broken line's SHA-256: ${JSON.stringify(rows)}`);
+    const rowAt = Date.parse(row.at);
+    assert.ok(rowAt >= last.time, `${name}: the row is older than the resume before it`);
+    assert.ok(staleAt < rowAt, `${name}: the early Yes sits before the new row`);
+    for (const [which, cfg] of [['a Yes stamped before the new row', stale], ['the Yes already used', last.cfg]]) {
+      const old = approveIn(r.dir, ['--resume'], env(cfg));
+      assert.equal(old.status, 1, `${name}: ${which} resumed the new break: ${old.stdout}`);
+    }
+    last = resumeAt(rowAt + 5);
+  }
+});

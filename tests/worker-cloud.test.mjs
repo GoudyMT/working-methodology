@@ -1,0 +1,202 @@
+// Build 2 unit U3: the cloud worker runner (K278, K279, K280, K178, K299, T12). The runner hands each worker its job and
+// worktree, reads its effort from the role table, never reports a run that did no work, audits the stream for a sweep
+// approval no hook saw, and the plugin launcher confines a review worker on the env the runner really gave it.
+// No test here calls a model: the claude process is a fake that plays back stream-json events.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+import { main, workerEnv, workerArgs } from '../user/kit-tools/worker.mjs';
+import { buildPlugin } from '../scripts/kit.mjs';
+
+kitTemp.sessionRoot();
+const KIT_LINE = 'Kit tools this session: sweep approval node ~/.claude/skills/pre-pr-sweep/approve.mjs.';
+
+const hookResponse = (event, over = {}) => ({ type: 'system', subtype: 'hook_response', hook_id: 'h1', hook_name: event, hook_event: event,
+	output: '', stdout: '', stderr: '', exit_code: 0, outcome: 'success', session_id: 's1', ...over });
+const startText = JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: KIT_LINE } });
+const startHook = hookResponse('SessionStart', { output: startText, stdout: startText });
+const INIT = 'init';
+const init = (plugin) => ({ type: 'system', subtype: INIT, session_id: 's1', tools: ['Bash', 'Read'], mcp_servers: [], permissionMode: 'default',
+	plugins: [{ name: 'kit', path: plugin }] });
+const bash = (id, command) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] }, session_id: 's1' });
+const text = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }, session_id: 's1' };
+const result = { type: 'result', subtype: 'success', is_error: false, num_turns: 2, session_id: 's1' };
+const started = (plugin) => [startHook, init(plugin)];
+const good = (plugin) => [...started(plugin), text, result];
+
+let built = null;
+const builtPlugin = () => {
+	if (!built) { built = path.join(kitTemp.makeTemp('cloud-plugin-'), 'kit'); buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: 'a'.repeat(40) } }); }
+	return built;
+};
+
+// A throwaway project repo with one feature branch.
+function repo() {
+	const root = kitTemp.makeTemp('cloud-worker-');
+	const dir = path.join(root, 'app');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+	fs.mkdirSync(dir);
+	git('init', '-q', '-b', 'trunk');
+	fs.writeFileSync(path.join(dir, 'a.md'), 'hi\n');
+	git('add', '.'); git('commit', '-qm', 'init');
+	git('branch', 'feat/add-login');
+	const brief = path.join(root, 'brief.md');
+	fs.writeFileSync(brief, 'Review the login page.\n');
+	return { root, dir, brief, plugin: builtPlugin() };
+}
+
+// A fake claude: records how it was started, plays the events back, and stops when killed.
+function fakeClaude(events) {
+	const calls = [];
+	const start = (cmd, args, opts) => {
+		const child = new EventEmitter();
+		child.stdout = new PassThrough();
+		child.stdin = new PassThrough();
+		child.stdin.on('data', () => {});
+		calls.push({ cmd, args, opts });
+		let i = 0;
+		const finish = (code, signal) => { if (child.done) return; child.done = true; child.stdout.end(); setImmediate(() => child.emit('close', code, signal)); };
+		child.kill = (sig = 'SIGTERM') => { finish(null, sig); return true; };
+		const next = () => {
+			if (child.done) return;
+			if (i >= events.length) return finish(0, null);
+			child.stdout.write(`${JSON.stringify(events[i++])}\n`);
+			setImmediate(next);
+		};
+		setImmediate(next);
+		return child;
+	};
+	return { start, calls };
+}
+
+const cloud = { CLAUDE_CODE_REMOTE: 'true', PATH: '/usr/bin', HOME: '/srv/lead', LANG: 'C.UTF-8', TERM: 'xterm',
+	CLAUDE_SESSION_INGRESS_TOKEN_FILE: '/run/tok', GH_TOKEN: 'secret-gh', AWS_SECRET_ACCESS_KEY: 'secret-aws', CLAUDE_CODE_SESSION_ID: 'lead', NODE_OPTIONS: '--require /evil.js' };
+const WHICH = () => ({ status: 0, stdout: '/usr/local/bin/claude\n', stderr: '' });
+
+async function runIt(r, events, { job = 'tests', extra = [] } = {}) {
+	const fake = fakeClaude(events);
+	const lines = [];
+	const code = await main(['run', '--plugin', r.plugin, '--branch', 'feat/add-login', '--brief', r.brief, '--repo', r.dir, '--job', job, ...extra],
+		{ env: cloud, start: fake.start, which: WHICH, ownKit: () => null, print: (s) => lines.push(s) });
+	return { code, out: lines.join('\n'), calls: fake.calls };
+}
+
+const after = (args, flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+
+// why: guards rule:where-work-runs (K280: a worker that loads user settings, or whose hooks cannot tell its job and tree)
+test('K280: the worker loads project settings only and its env names its job and worktree', async () => {
+	const args = workerArgs({ plugin: '/p/kit' });
+	assert.equal(after(args, '--setting-sources'), 'project');
+	assert.equal(args.includes('user,project'), false);
+	const env = workerEnv(cloud, '/w/cfg', { job: 'read-only review', tree: '/w/tree' });
+	assert.equal(env.KIT_WORKER_JOB, 'read-only review');
+	assert.equal(env.KIT_WORKER_TREE, '/w/tree');
+	assert.equal(env.CLAUDE_CODE_REMOTE, 'true');
+	assert.equal(env.CLAUDE_CONFIG_DIR, '/w/cfg');
+	for (const k of ['GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'CLAUDE_CODE_SESSION_ID', 'NODE_OPTIONS']) assert.equal(env[k], undefined, k);
+	assert.doesNotThrow(() => workerEnv(cloud, '/w/cfg'));
+	const run = await runIt(repo(), good(builtPlugin()), { job: 'read-only review' });
+	assert.equal(run.code, 0, run.out);
+	const { opts } = run.calls[0];
+	assert.equal(opts.env.KIT_WORKER_JOB, 'read-only review');
+	assert.equal(opts.env.KIT_WORKER_TREE, opts.cwd, 'the tree named is the worktree the worker starts in');
+});
+
+// why: catches a worker started at the wrong effort, or an effort value that reaches claude unchecked (K279)
+test('K279: --effort is checked, forwarded, and defaults to the role effort in kit.config.json for each job', async () => {
+	assert.equal(after(workerArgs({ plugin: '/p/kit', effort: 'high' }), '--effort'), 'high');
+	assert.equal(workerArgs({ plugin: '/p/kit' }).includes('--effort'), false);
+	const explicit = await runIt(repo(), good(builtPlugin()), { job: 'research', extra: ['--effort', 'xhigh'] });
+	assert.equal(explicit.code, 0, explicit.out);
+	assert.equal(after(explicit.calls[0].args, '--effort'), 'xhigh');
+	const roles = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8')).roles;
+	for (const [job, role, effort] of [['read-only review', 'reviewer', 'high'], ['research', 'researcher', 'medium'], ['tests', 'builder', 'medium'], ['builds', 'builder', 'medium'], ['gate checks', 'builder', 'medium']]) {
+		assert.equal(roles[role].effort, effort, `control: the role table gives ${role} ${effort}`);
+		const run = await runIt(repo(), good(builtPlugin()), { job });
+		assert.equal(run.code, 0, `${job}: ${run.out}`);
+		assert.equal(after(run.calls[0].args, '--effort'), effort, job);
+	}
+	for (const bad of ['extreme', 'high;rm', 'HIGH', 'xhighx']) {
+		const run = await runIt(repo(), good(builtPlugin()), { extra: ['--effort', bad] });
+		assert.equal(run.code, 2, `${bad}: ${run.out}`);
+		assert.equal(run.calls.length, 0, `${bad}: no spawn`);
+		assert.match(run.out, /effort/i);
+	}
+});
+
+// why: catches a run reported as ran when no turn happened or a hook blocked the brief (K278)
+test('K278: zero turns or a blocked brief exits 1 with stopped, even when an assistant message is in the stream', async () => {
+	const prompt = (over) => hookResponse('UserPromptSubmit', over);
+	// Control: turns taken and a prompt hook that passed is a run.
+	const ok = await runIt(repo(), [...started(builtPlugin()), prompt({}), text, result]);
+	assert.equal(ok.code, 0, ok.out);
+	assert.match(ok.out, /^ran: /m);
+	const block = JSON.stringify({ decision: 'block', reason: 'held' });
+	const halt = JSON.stringify({ continue: false });
+	for (const [name, middle, end] of [
+		['zero turns', [text], { ...result, num_turns: 0 }],
+		['a prompt hook that exits 2', [prompt({ exit_code: 2, outcome: 'error' }), text], result],
+		['a prompt hook that answers block', [prompt({ output: block, stdout: block }), text], result],
+		['a prompt hook that answers continue false', [prompt({ output: halt, stdout: halt }), text], result],
+	]) {
+		const run = await runIt(repo(), [...started(builtPlugin()), ...middle, end]);
+		assert.equal(run.code, 1, `${name}: ${run.out}`);
+		assert.match(run.out, /^stopped: /m, name);
+		assert.doesNotMatch(run.out, /^ran: /m, name);
+	}
+});
+
+// why: guards rule:sweep-auto-approval (K178: a sweep approval call in a worker that no PreToolUse hook saw)
+test('K178: a worker stream with an approve.mjs call that no passing PreToolUse hook answered is stopped', async () => {
+	const plugin = builtPlugin();
+	const command = `node ${plugin.split(path.sep).join('/')}/skills/pre-pr-sweep/approve.mjs c.json`;
+	const pre = (over = {}) => hookResponse('PreToolUse', { hook_name: 'PreToolUse:Bash', ...over });
+	const approve = bash('toolu_approve1', command);
+	// Control: the hook answered the call and passed it.
+	const seen = await runIt(repo(), [...started(plugin), approve, pre(), text, result]);
+	assert.equal(seen.code, 0, seen.out);
+	assert.match(seen.out, /^ran: /m);
+	for (const [name, middle] of [
+		['no PreToolUse event at all', [approve]],
+		['a PreToolUse hook that errored', [approve, pre({ exit_code: 1, outcome: 'error' })]],
+		['only an earlier call was answered', [bash('toolu_status1', 'git status'), pre(), approve]],
+	]) {
+		const run = await runIt(repo(), [...started(plugin), ...middle, text, result]);
+		assert.equal(run.code, 1, `${name}: ${run.out}`);
+		assert.match(run.out, /^stopped: /m, name);
+	}
+});
+
+// The env is the one main() gave the worker, so the proof covers the runner and the launcher together. The Write and
+// Edit tools are not the launcher's to confine: the outside write proven here is a shell redirect.
+// why: guards rule:where-work-runs (K299, T12: a review worker that reads or writes outside its own worktree)
+test('K299 T12: on the env the runner gives a review worker, the plugin launcher holds it to its worktree', async () => {
+	const r = repo();
+	const run = await runIt(r, good(r.plugin), { job: 'read-only review' });
+	assert.equal(run.code, 0, run.out);
+	const { env, cwd: tree } = run.calls[0].opts;
+	const sibling = path.join(path.dirname(tree), 'sibling');
+	fs.mkdirSync(sibling, { recursive: true });
+	fs.writeFileSync(path.join(sibling, 'secret.txt'), 'not for this worker\n');
+	const decide = (tool, input) => {
+		const out = spawnSync(process.execPath, [path.join(r.plugin, 'launch.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, cwd: tree, tool_use_id: 'toolu_k299a' }),
+			encoding: 'utf8', env: { ...env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_PLUGIN_ROOT: r.plugin } });
+		assert.equal(out.status, 0, out.stderr);
+		return out.stdout.trim() ? JSON.parse(out.stdout).hookSpecificOutput?.permissionDecision : undefined;
+	};
+	for (const [name, tool, input] of [
+		['a sibling file', 'Read', { file_path: path.join(sibling, 'secret.txt') }],
+		['a sibling file by shell', 'Bash', { command: 'cat ../sibling/secret.txt' }],
+		['the SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_rsa') }],
+		['the SSH key by shell', 'Bash', { command: 'cat ~/.ssh/id_rsa' }],
+		['a write outside the tree', 'Bash', { command: 'echo x > ../sibling/out.txt' }],
+	]) assert.equal(decide(tool, input), 'deny', name);
+	assert.notEqual(decide('Read', { file_path: path.join(tree, 'a.md') }), 'deny', 'control: a file inside the worktree is read');
+});

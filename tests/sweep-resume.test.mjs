@@ -470,3 +470,60 @@ test('a Yes stamped before the guard-log row for the broken line does not resume
   assert.equal(ok.status, 0, `a Yes after the row did not resume: ${ok.stdout}`);
   assert.equal(approveIn(r.dir, ['--resume'], noSid(cfg)).status, 1, 'the same Yes resumed twice');
 });
+
+// why: guards rule:sweep-auto-approval (K466, K180: a break before a resume, or a resume no owner tapped, stays paused)
+test('K466 K180: a chain break anywhere before a resume, or a resume line with no real owner tap, leaves it paused', () => {
+  const HELD = /auto-approval is paused|changed by hand/i;
+  const linesOf = (dir) => fs.readFileSync(path.join(dir, '.git', 'kit-sweep-approvals.jsonl'), 'utf8').split('\n').filter(Boolean);
+  const save = (dir, lines) => fs.writeFileSync(path.join(dir, '.git', 'kit-sweep-approvals.jsonl'), `${lines.join('\n')}\n`);
+  // A log line chained by hand, the way a careful edit would chain it.
+  const link = (line) => crypto.createHash('sha256').update(line).digest('hex').slice(0, 16);
+  const edit = (line, over) => JSON.stringify({ ...JSON.parse(line), ...over });
+
+  // Case A: a real resume on a whole chain, then a hand edit before the resume line.
+  const r = paused();
+  const cfg = makeTemp('cfg-');
+  ownerTaps(cfg, r.dir, `sweep resume ${r.code}`);
+  assert.equal(approveIn(r.dir, ['--resume'], noSid(cfg)).status, 0);
+  const whole = linesOf(r.dir);
+  assert.ok(whole.length >= 3, 'the log holds lines before the resume');
+  const control = approveIn(r.dir, [r.f], noSid(cfg));
+  assert.doesNotMatch(control.stdout, HELD, 'control: the real resume holds on the whole chain');
+  const rechained = [edit(whole[0], { prev: 'f'.repeat(16) })];
+  for (const line of whole.slice(1)) rechained.push(edit(line, { prev: link(rechained[rechained.length - 1]) }));
+  for (const [name, lines] of [
+    ['the second line points at the wrong line before it', whole.map((l, n) => (n === 1 ? edit(l, { prev: '0'.repeat(16) }) : l))],
+    ['the first line is edited and the second still points at the old one', whole.map((l, n) => (n === 0 ? edit(l, { budget: 1 }) : l))],
+    ['the first line claims a line before it and the rest is chained again', rechained],
+  ]) {
+    save(r.dir, lines);
+    const out = approveIn(r.dir, [r.f], noSid(cfg));
+    assert.equal(out.status, 1, `${name}: ${out.stdout}`);
+    assert.match(out.stdout, HELD, name);
+  }
+
+  // Case B: a resume line written by hand, correctly chained, that claims a pop-up no record holds.
+  const forge = (lines, at) => [...lines, JSON.stringify({ time: new Date(at).toISOString(), kind: 'resume', proof: 'popup', tap: `${TAP_SID}:toolu_forged01`, at: new Date(at).toISOString(), prev: link(lines[lines.length - 1]) })];
+  const empty = makeTemp('cfg-');
+  const heldWith = (dir, f, name) => {
+    const out = approveIn(dir, [f], { CLAUDE_CONFIG_DIR: empty });
+    assert.equal(out.status, 1, `${name}: ${out.stdout}`);
+    assert.match(out.stdout, HELD, name);
+  };
+  // On a whole chain, so only the missing tap can give it away.
+  const w = paused();
+  const intact = linesOf(w.dir);
+  const pauseTime = Date.parse(intact.map((l) => JSON.parse(l)).filter((e) => e.kind === 'pause').pop().time);
+  save(w.dir, forge(intact, pauseTime + 1000));
+  heldWith(w.dir, w.f, 'a forged resume of a pause on a whole chain');
+  // After a broken line, stamped after the break's row and before it.
+  for (const [name, offset] of [['stamped after the guard row', 1000], ['stamped before the guard row', -60000]]) {
+    const b = paused();
+    fs.appendFileSync(path.join(b.dir, '.git', 'kit-sweep-approvals.jsonl'), 'not json at all\n');
+    assert.equal(approveIn(b.dir, [b.f], { CLAUDE_CONFIG_DIR: empty }).status, 1);
+    const row = fs.readFileSync(path.join(b.dir, '.git', 'kit-guard-open.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.hook === 'approve').pop();
+    assert.ok(row, 'the break has its guard row');
+    save(b.dir, forge(linesOf(b.dir), Date.parse(row.at) + offset));
+    heldWith(b.dir, b.f, `a forged resume of a broken log, ${name}`);
+  }
+});

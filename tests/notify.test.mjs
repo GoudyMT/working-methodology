@@ -49,3 +49,64 @@ test('grounding.cjs holds a pop-up whose header is a bare item code and lets the
 		assert.match(held.hookSpecificOutput.permissionDecisionReason, new RegExp(header.split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 	}
 });
+
+// why: catches a watched PR that needs the owner while no phone push is ever sent (K421)
+test('K421: a PR that turns green, failed or conflicting sends a plain phone push beside the desktop alert', async () => {
+	const { main } = await import(pathToFileURL(path.resolve('user/kit-tools/watch.mjs')).href);
+	const dir = kitTemp.makeTemp('notify-push-');
+	const NOW = 1800000000000;
+	const done = (conclusion) => ({ status: 'COMPLETED', conclusion });
+	const states = {
+		1: { state: 'OPEN', mergeStateStatus: 'CLEAN', headRefOid: 'abcdef1234', statusCheckRollup: [done('SUCCESS')] },
+		2: { state: 'OPEN', mergeStateStatus: 'CLEAN', headRefOid: 'abcdef1234', statusCheckRollup: [done('FAILURE')] },
+		3: { state: 'OPEN', mergeStateStatus: 'DIRTY', headRefOid: 'abcdef1234', statusCheckRollup: [done('SUCCESS')] },
+	};
+	const alerts = [];
+	const pushes = [];
+	const run = (argv) => main(argv, { dir, read: (repo, pr) => states[pr], alert: (t) => alerts.push(t), push: (t) => pushes.push(t), now: () => NOW, print: () => {} });
+	for (const n of ['1', '2', '3']) assert.equal(run(['add', 'someone/app', n]), 0);
+	assert.equal(run(['once']), 0);
+	assert.equal(alerts.length, 3, 'control: the desktop alerts still fire');
+	assert.equal(pushes.length, 3, 'one phone push for each PR that needs the owner');
+	for (const [i, state] of ['green', 'fail', 'conflict'].entries()) {
+		assert.match(pushes[i], new RegExp(state, 'i'));
+		assert.doesNotMatch(pushes[i], /\b[A-Z]{1,4}\d{1,3}[a-z]?(?:-\d+)?\b/, `no item code in: ${pushes[i]}`);
+		assert.ok(pushes[i].split(/\s+/).filter(Boolean).length >= 6, `fewer than six plain words in: ${pushes[i]}`);
+	}
+});
+
+// why: catches a waiting choice the owner never hears of, or a one-way choice reported as going ahead (K421)
+test('K421: a choice reaches the thread, desktop and phone, says if work goes on or waits, and is logged', async () => {
+	const { main } = await import(pathToFileURL(path.resolve('user/kit-tools/watch.mjs')).href);
+	const NOW = 1800000000000;
+	const choose = (extra) => {
+		const dir = kitTemp.makeTemp('notify-choice-');
+		const sent = { print: [], alert: [], push: [] };
+		const code = main(['choice', 'sweep yes a1b2c3', '--question', 'Approve the extra reviewer role on this feature branch?', '--recommended', 'Keep floor roles only', ...extra],
+			{ dir, alert: (t) => sent.alert.push(t), push: (t) => sent.push.push(t), now: () => NOW, print: (t) => sent.print.push(t) });
+		return { dir, code, sent };
+	};
+	const check = (c, name) => {
+		assert.equal(c.code, 0, `${name}: ${c.sent.print.join('\n')}`);
+		for (const where of ['print', 'alert', 'push']) {
+			const said = c.sent[where].join('\n');
+			assert.ok(said.includes('`sweep yes a1b2c3`'), `${name}: ${where} names the act: ${said}`);
+			assert.doesNotMatch(said, /\b[A-Z]{1,4}\d{1,3}[a-z]?(?:-\d+)?\b/, `${name}: no item code on ${where}: ${said}`);
+			assert.ok(said.split(/\s+/).filter(Boolean).length >= 6, `${name}: fewer than six plain words on ${where}: ${said}`);
+		}
+		const log = fs.readFileSync(path.join(c.dir, 'watch.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+		assert.ok(log.some((e) => e.event === 'choice'), `${name}: a choice entry is logged: ${JSON.stringify(log)}`);
+	};
+	const open = choose([]);
+	check(open, 'a choice with a safe default');
+	const going = open.sent.print.join('\n');
+	assert.match(going, /continu/i);
+	assert.ok(going.includes('Keep floor roles only'), going);
+	const held = choose(['--non-undoable']);
+	check(held, 'a choice that cannot be undone');
+	for (const where of ['print', 'push']) {
+		const said = held.sent[where].join('\n');
+		assert.match(said, /\b(wait|waits|waiting|held|holds|on hold)\b/i, `${where}: ${said}`);
+		assert.doesNotMatch(said, /\bwork (continues|is continuing|goes on)\b/i, `${where}: ${said}`);
+	}
+});
