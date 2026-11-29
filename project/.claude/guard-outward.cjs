@@ -197,14 +197,22 @@ function gitOutward(words, start, written, read = {}) {
 	const consumers = new Set();
 	if (sub === 'commit' || sub === 'tag') {
 		const argv = (written || words).slice(at + 1);
-		const LONG_TAKES = /^--(message|file|author|date|cleanup|template|reuse-message|reedit-message|fixup|squash|trailer|pathspec-from-file|local-user|sign)$/;
+		// git takes a unique prefix of a long option; one that is unknown or ambiguous ends every exemption after it,
+		// since the walk cannot tell whether it takes the next word.
+		const LONG_TAKES = new Set(['message', 'file', 'author', 'date', 'cleanup', 'template', 'reuse-message', 'reedit-message', 'fixup', 'squash', 'trailer', 'pathspec-from-file', 'local-user', 'sort', 'format', 'contains', 'no-contains', 'points-at', 'merged', 'no-merged', 'color', 'column']);
+		const LONG_FLAGS = ['all', 'interactive', 'patch', 'edit', 'no-edit', 'amend', 'no-verify', 'verify', 'no-post-rewrite', 'include', 'only', 'signoff', 'no-signoff', 'verbose', 'no-verbose', 'quiet', 'dry-run', 'short', 'branch', 'porcelain', 'long', 'null', 'reset-author', 'allow-empty', 'allow-empty-message', 'status', 'no-status', 'gpg-sign', 'no-gpg-sign', 'untracked-files', 'sign', 'no-sign', 'annotate', 'force', 'delete', 'list', 'create-reflog', 'no-create-reflog', 'ignore-case', 'omit-empty', 'no-column', 'no-color', 'mailmap', 'no-mailmap'];
+		const LONG_ALL = [...LONG_TAKES, ...LONG_FLAGS];
 		for (let k = 0; k < argv.length; k++) {
 			const w = argv[k];
 			if (w === '--') break;
-			if (/^--(message|file)=/.test(w)) consumers.add(k);
-			else if (/^--/.test(w)) {
-				if (LONG_TAKES.test(w)) {
-					if (/^--(message|file)$/.test(w)) consumers.add(k + 1);
+			if (/^--/.test(w)) {
+				const eq = w.indexOf('=');
+				const name = (eq < 0 ? w : w.slice(0, eq)).slice(2);
+				const hits = LONG_ALL.includes(name) ? [name] : LONG_ALL.filter((n) => name !== '' && n.startsWith(name));
+				if (hits.length !== 1) break;
+				const exact = hits[0] === name && /^(message|file)$/.test(name);
+				if (eq >= 0) { if (exact) consumers.add(k); } else if (LONG_TAKES.has(hits[0])) {
+					if (exact) consumers.add(k + 1);
 					k++;
 				}
 			} else if (/^-[A-Za-z]/.test(w)) {
