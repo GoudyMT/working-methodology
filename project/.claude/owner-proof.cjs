@@ -248,7 +248,7 @@ function unwrapped(toks) {
 		}
 		break;
 	}
-	return { cmd: toks[i] || null, rest: toks.slice(i + 1), payloads };
+	return { cmd: toks[i] || null, at: i, rest: toks.slice(i + 1), payloads };
 }
 // The flags that load plugins, settings or agents name no claude word, so a plain program's command holds them still.
 const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\b/i;
@@ -343,13 +343,15 @@ function claudeScope(text, depth = 0, ps = false) {
 			if (r === true) return true;
 			take(r);
 		}
-		const { cmd, rest, payloads } = unwrapped(toks);
+		const { cmd, at, rest, payloads } = unwrapped(toks);
 		for (const p of payloads) {
 			const r = claudeScope(p, depth + 1, ps);
 			if (r === true) return true;
 			take(r);
 		}
-		const name = cmd ? baseName(cmd.v) : '';
+		// The base names are read once per command: a long command with many words is otherwise re-read by each check below.
+		const bases = toks.map((x) => baseName(x.v));
+		const name = cmd ? bases[at] : '';
 		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v, ps, paren)) return true;
 		// gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and gh extension installs or
 		// runs a program: both are held, listing them is not.
@@ -364,14 +366,16 @@ function claudeScope(text, depth = 0, ps = false) {
 				take(r);
 			}
 		}
-		if (paren && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || toks.some((x) => baseName(x.v) === 'claude'))) return true;
+		const anyClaude = bases.includes('claude');
+		const restClaude = rest.length > 0 && bases.slice(toks.length - rest.length).includes('claude');
+		if (paren && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || anyClaude)) return true;
 		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
 		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
-		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && toks.some((x) => baseName(x.v) === 'claude') && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
+		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && anyClaude && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
 		if (name === 'claude' && rest.some((x) => !x.q && (/\$|%[^%\s]+%/.test(x.v) || (ps && /^@\w/.test(x.v))))) return true;
 		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
 		// Its options and wrappers are not parsed: any claude word in the command holds it.
-		if ((name === 'xargs' || name === 'parallel') && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || rest.some((x) => baseName(x.v) === 'claude'))) return true;
+		if ((name === 'xargs' || name === 'parallel') && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || restClaude)) return true;
 		// Only node and git can run another program by a name the command does not show (a wrapper script, an alias), so only
 		// theirs are read for the verbs and flags; ls, grep and the like name a folder or a word, not a program.
 		if (!piped && skippable(name, cmd, rest, raw)) {
