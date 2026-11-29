@@ -135,7 +135,7 @@ test('ci.yml runs the base commit\'s copy and the PR\'s own copy of each judging
 // C2 (build 1 U1 check round 1): the PR's own copies run PR code, which could swap the unpacked base copy or the tools, so in
 // the static job every PR-copy step comes after every base-copy step, the recall gate and the workflow lint, and the
 // base-copy fault report comes last.
-// why: catches a PR-copy step moved before a base-copy step so PR code swaps the base scripts
+// why: pin: the static job runs every base-copy step before every PR-copy step and the lint (C2)
 test('in the static job every PR-copy step runs after every base-copy step and the lint, and the fault report is last (C2)', () => {
 	const st = job(read('.github/workflows/ci.yml'), 'static');
 	const at = (name) => { const i = st.indexOf(`- name: ${name}\n`); assert.ok(i >= 0, `${name}: no such step`); return i; };
@@ -186,7 +186,7 @@ test('ci.yml checks the model table from the base copy, blocks on the hold check
 	assert.match(kt, /\(needs\.test-check\.result != 'success' && needs\.test-check\.result != 'skipped'\) \|\| \(needs\.test-check-all\.result != 'success' && needs\.test-check-all\.result != 'skipped'\)/); // pin: 1 (GitHub evaluates it)
 });
 
-// why: catches a PR that rewrites scripts/test-run.mjs, the runner CI runs from the PR tree, passing the guard unlabeled (sweep S2F1)
+// why: guard proof: it catches a PR that rewrites scripts/test-run.mjs, the runner CI runs from the PR tree, passing the guard unlabeled (sweep S2F1)
 test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner label event', async () => {
 	const { spawnSync } = await import('node:child_process');
 	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
@@ -205,7 +205,7 @@ test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner 
 	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
 });
 
-// why: catches a PR that rewrites project/.claude/kit-temp.cjs, which the runner imports from the PR tree, passing the guard unlabeled (sweep SE-C1)
+// why: guard proof: it catches a PR that rewrites project/.claude/kit-temp.cjs, which the runner imports from the PR tree, passing the guard unlabeled (sweep SE-C1)
 test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with no owner label event', async () => {
 	const { spawnSync } = await import('node:child_process');
 	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
@@ -223,14 +223,14 @@ test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with n
 	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
 });
 
-// why: catches the shipped branch rule requiring a guard check that install never ships a workflow for, so every project's merges block (sweep SE-C2)
+// why: pin: the shipped branch rule requires exactly the one gate check, not the workflow guard (sweep SE-C2)
 // planted: {"file":"project/.claude/kit/branch-protection.json","was":"\"contexts\": [\"<the CI gate check name, adapter A26>\"]","to":"\"contexts\": [\"<the CI gate check name, adapter A26>\", \"guard\"]"}
 test('the shipped branch-protection.json requires exactly the one gate check, not the workflow guard', () => {
 	const rule = JSON.parse(read('project/.claude/kit/branch-protection.json'));
 	assert.deepEqual(rule.required_status_checks.contexts, ['<the CI gate check name, adapter A26>']);
 });
 
-// why: catches another job named like the guard, whose green check satisfies the required guard context (sweep S2F3, SE-C3)
+// why: pin: the guard job name is unique among all jobs, so no other check can satisfy it (sweep S2F3, SE-C3)
 test('the guard job has a unique name that no other job in .github/workflows carries', () => {
 	// Comments are dropped first, so a commented job or `jobs: # c` cannot hide a name; a name that is an expression
 	// cannot be compared, so it throws.
@@ -261,7 +261,7 @@ test('the guard job has a unique name that no other job in .github/workflows car
 	assert.equal(same.length, 1, `only the guard carries ${guard.name}: ${JSON.stringify(same)}`);
 });
 
-// why: catches a PR that changes an unrelated script skipping the base build freshness check (sweep S2F4)
+// why: pin: Build is fresh skips only when scripts/kit.mjs or a module it imports changed (sweep S2F4)
 test('Build is fresh skips only when scripts/kit.mjs or a module it imports changed', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const t = step(job(read('.github/workflows/ci.yml'), 'static'), 'Build is fresh');
@@ -294,7 +294,7 @@ test('Build is fresh skips only when scripts/kit.mjs or a module it imports chan
 	assert.doesNotMatch(imported.stdout, /BUILD RAN/);
 });
 
-// why: catches a guard-path test that only greps substrings, so a guard that exits 0 early or has a job-level permission passes (sweep S8F1)
+// why: guard proof: it catches a guard-path test that only greps substrings, so a guard that exits 0 early or has a job-level permission passes (sweep S8F1)
 test('workflow-guard run block exits as the owner label rules say, under bash with a stub gh', async () => {
 	const { spawnSync } = await import('node:child_process');
 	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
@@ -314,7 +314,7 @@ test('workflow-guard run block exits as the owner label rules say, under bash wi
 	assert.equal(code({ ACTION: 'synchronize' }), 1, 'a protected path on a non-label event fails');
 });
 
-// why: catches a Hold check that a trailing || true, || exit 0 or set +e turns into a pass (sweep S8F2)
+// why: pin: the Hold check step ends no node line with || true, || exit 0, || : or set +e (sweep S8F2)
 test('the Hold check step has no || true, || exit 0, || : or set +e after its node lines', () => {
 	const unit = job(read('.github/workflows/ci.yml'), 'unit-tests');
 	assert.ok(unit.includes('- name: Hold check\n'), 'unit-tests has the Hold check step');

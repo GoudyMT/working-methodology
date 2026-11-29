@@ -130,7 +130,7 @@ test('the guard start script is a guarded file, so a fix to it owes a test', () 
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.sh.bak'), false, 'the name ends the match');
 });
 
-// why: catches repeat: the launcher run twice on one project (U6 same)
+// why: guard proof: it catches repeat: the launcher run twice on one project (U6 same)
 test('repeat: kit-start.cjs run twice on one project hands the launcher the same hook set both times', () => {
 	const { spawnSync } = require('node:child_process');
 	const start = path.resolve('user/kit-tools/kit-start.cjs');

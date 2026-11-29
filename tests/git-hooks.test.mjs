@@ -18,7 +18,7 @@ const AUDITS = [
 	'user/kit-tools/audits/pr-body-audit-lean.mjs',
 ];
 
-// why: catches a banned word inside a fenced block on a CRLF body being flagged as prose (U4)
+// why: guard proof: it catches a banned word inside a fenced block on a CRLF body being flagged as prose (U4)
 test('a banned word inside a fenced block of a CRLF body is not flagged by any of the four audits', () => {
 	const run = (script, body) => {
 		const dir = kitTemp.makeTemp('u4-audit-');
@@ -34,7 +34,7 @@ test('a banned word inside a fenced block of a CRLF body is not flagged by any o
 	}
 });
 
-// why: catches an unclosed code fence passing the audit instead of failing closed (U4)
+// why: guard proof: it catches an unclosed code fence passing the audit instead of failing closed (U4)
 test('an unclosed fence makes every audit exit 1 with a failing row that names the fence', () => {
 	const run = (script, body) => {
 		const dir = kitTemp.makeTemp('u4-audit-');
@@ -50,7 +50,7 @@ test('an unclosed fence makes every audit exit 1 with a failing row that names t
 	}
 });
 
-// why: catches a banned word in a [ref]: link definition being flagged as prose the reader sees (U4)
+// why: guard proof: it catches a banned word in a [ref]: link definition being flagged as prose the reader sees (U4)
 test('a [ref]: definition holding a banned word is not flagged by any of the four audits', () => {
 	const run = (script, body) => {
 		const dir = kitTemp.makeTemp('u4-audit-');
@@ -65,7 +65,7 @@ test('a [ref]: definition holding a banned word is not flagged by any of the fou
 	}
 });
 
-// why: catches the fence stripper hiding an indented line that follows text, which is still prose (U4)
+// why: guard proof: it catches the fence stripper hiding an indented line that follows text, which is still prose (U4)
 test('bypass: a banned word in an indented line after a non-blank line is still flagged, one after a blank line is not', () => {
 	const run = (script, body) => {
 		const dir = kitTemp.makeTemp('u4-audit-');
@@ -84,7 +84,7 @@ test('bypass: a banned word in an indented line after a non-blank line is still 
 	}
 });
 
-// why: catches the audit giving a different verdict when the same body is run a second time (U4)
+// why: guard proof: it catches the audit giving a different verdict when the same body is run a second time (U4)
 test('repeat: two fenced blocks and a prose line run twice on one file give the same verdict, naming only the prose line', () => {
 	// Lines 6 and 10 are inside fences; line 13 is prose.
 	const body = ['## Docs: repeat case', '', 'Plain framing line.', '', '```', 'the agent runs here', '```', '', '```', 'the builder runs here', '```', '', 'The swarm is plain prose here.', ''].join('\r\n');
@@ -104,7 +104,7 @@ test('repeat: two fenced blocks and a prose line run twice on one file give the 
 	}
 });
 
-// why: catches an unreadable next.jsonl letting "Accepted risks: none" pass instead of failing closed and logged (U4)
+// why: guard proof: it catches an unreadable next.jsonl letting "Accepted risks: none" pass instead of failing closed and logged (U4)
 test('fail-closed: an unreadable docs/builds next.jsonl makes every audit exit 1 and name the file', () => {
 	const run = (script, readable) => {
 		const dir = kitTemp.makeTemp('u4-audit-');
@@ -130,7 +130,7 @@ test('fail-closed: an unreadable docs/builds next.jsonl makes every audit exit 1
 	}
 });
 
-// why: catches the kit's own pre-push passing KIT_OWNER_PUSH with no session and no terminal to confirm on (U4)
+// why: guard proof: it catches the kit's own pre-push passing KIT_OWNER_PUSH with no session and no terminal to confirm on (U4)
 test('.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses and asks for the owner terminal', () => {
 	const bash = () => {
 		if (process.platform !== 'win32') return 'bash';
@@ -185,7 +185,7 @@ test('all six hooks are mode 100755 and the kit pre-push carries the shared owne
 	}
 });
 
-// why: catches an entity-encoded fence, indent or ref hiding a banned word GitHub shows as prose (U4)
+// why: guard proof: it catches an entity-encoded fence, indent or ref hiding a banned word GitHub shows as prose (U4)
 // planted: {"file":"project/.claude/pr-body-audit.mjs","was":"shownLines(written.split('\\n'))","to":"shownLines(body.split('\\n'))"}
 test('an entity-encoded fence, indent or ref does not hide a banned word', () => {
 	const bodies = {
@@ -204,7 +204,7 @@ test('an entity-encoded fence, indent or ref does not hide a banned word', () =>
 	}
 });
 
-// why: catches a footnote or an interrupting [a]: line being hidden as a link definition, while a real one stays hidden (U4)
+// why: guard proof: it catches a footnote or an interrupting [a]: line being hidden as a link definition, while a real one stays hidden (U4)
 test('a footnote and a [a]: line right after text are shown as prose, a [a]: after a blank line is not', () => {
 	const bodies = [
 		[['## Docs: ref case', '', 'A line.[^1]', '', '[^1]: the agent did this', ''], /^FAIL {2}no mechanism or AI words/m, 'footnote'],
@@ -222,7 +222,7 @@ test('a footnote and a [a]: line right after text are shown as prose, a [a]: aft
 	}
 });
 
-// why: catches a closing row that is itself open, or a junk closer such as "fixed a", settling a real high finding (U4)
+// why: guard proof: it catches a closing row that is itself open, or a junk closer such as "fixed a", settling a real high finding (U4)
 test('next.jsonl: a real closing row closes the finding, a junk closer closes nothing', () => {
 	const cases = [
 		[['{"text":"high: a real flaw in guard","at":"x"}', '{"text":"fixed: high: a real flaw in guard","at":"y"}'], false, 'closed by its own text'],
@@ -244,7 +244,7 @@ test('next.jsonl: a real closing row closes the finding, a junk closer closes no
 	}
 });
 
-// why: catches an entity-encoded or code-span comment opener dropping the rest of the page before the O1 check (sweep S7F1)
+// why: guard proof: it catches an entity-encoded or code-span comment opener dropping the rest of the page before the O1 check (sweep S7F1)
 test('an &lt;!-- or a code span holding <!-- in prose hides nothing, a real comment still hides its text', () => {
 	const open = '{"text":"high: a real flaw in guard"}\n';
 	const cases = [
@@ -267,7 +267,7 @@ test('an &lt;!-- or a code span holding <!-- in prose hides nothing, a real comm
 	}
 });
 
-// why: catches emphasis or a plain wording of a no-risk claim slipping past the open-finding check (sweep S7F2)
+// why: guard proof: it catches emphasis or a plain wording of a no-risk claim slipping past the open-finding check (sweep S7F2)
 test('a no-risk claim in emphasis, italics or other words is held to the open finding list', () => {
 	const open = '{"text":"high: a real flaw in guard"}\n';
 	const cases = [
@@ -291,7 +291,7 @@ test('a no-risk claim in emphasis, italics or other words is held to the open fi
 	}
 });
 
-// why: catches a [note]: line with trailing words being blanked as a definition though the page shows it as prose (sweep S7F3)
+// why: guard proof: it catches a [note]: line with trailing words being blanked as a definition though the page shows it as prose (sweep S7F3)
 test('a [note]: line with words after its destination is prose, a whole-line definition stays hidden', () => {
 	const cases = [
 		[['[note]: x Claude wrote this', ''], /^FAIL {2}no mechanism or AI words/m, 'trailing words'],
@@ -308,7 +308,7 @@ test('a [note]: line with words after its destination is prose, a whole-line def
 	}
 });
 
-// why: catches a fence opener inside an HTML comment pairing with a real fence and hiding the prose between (sweep S7F5)
+// why: guard proof: it catches a fence opener inside an HTML comment pairing with a real fence and hiding the prose between (sweep S7F5)
 test('a fence marker inside an HTML comment opens nothing, so prose after the comment is still checked', () => {
 	// Lines 3-5 are the comment; line 6 is prose; lines 7-9 are a real fenced block.
 	const body = ['## Docs: comment fence', '', '<!--', '```', '-->', 'the agent is prose here', '```', 'code line', '```', ''].join('\n');
@@ -324,7 +324,7 @@ test('a fence marker inside an HTML comment opens nothing, so prose after the co
 	}
 });
 
-// why: catches an inline unclosed <!-- carrying comment state over a blank line and switching fence checks off (sweep SF-C1)
+// why: guard proof: it catches an inline unclosed <!-- carrying comment state over a blank line and switching fence checks off (sweep SF-C1)
 test('an inline <!-- that never closes in its paragraph is text, a line-start <!-- block still hides its content', () => {
 	const cases = [
 		[['Para <!-- open', '', '```', '-->', '```', 'Claude wrote this', '```', ''], /^FAIL {2}no mechanism or AI words/m, /^FAIL {2}no unclosed code fence/m, 'inline opener'],
@@ -342,7 +342,7 @@ test('an inline <!-- that never closes in its paragraph is text, a line-start <!
 	}
 });
 
-// why: catches a code span running over a soft break or an inline <!-- text hiding the no-risk claim (sweep SF-C2)
+// why: guard proof: it catches a code span running over a soft break or an inline <!-- text hiding the no-risk claim (sweep SF-C2)
 test('a code span across lines and an unclosed inline <!-- hide nothing from the open-finding check', () => {
 	const open = '{"text":"high: a real flaw in guard"}\n';
 	const cases = [
@@ -364,7 +364,7 @@ test('a code span across lines and an unclosed inline <!-- hide nothing from the
 	}
 });
 
-// why: catches a no-risk claim split by a soft break or wrapped in an inline tag slipping past the open-finding check (sweep SF-C3)
+// why: guard proof: it catches a no-risk claim split by a soft break or wrapped in an inline tag slipping past the open-finding check (sweep SF-C3)
 test('a no-risk claim over a soft break or inside an inline tag is held, the one-line claim keeps its row', () => {
 	const open = '{"text":"high: a real flaw in guard"}\n';
 	const cases = [
@@ -387,7 +387,7 @@ test('a no-risk claim over a soft break or inside an inline tag is held, the one
 	}
 });
 
-// why: catches a ref destination starting with < or holding unbalanced parens being blanked as a valid definition (sweep SF-C4)
+// why: guard proof: it catches a ref destination starting with < or holding unbalanced parens being blanked as a valid definition (sweep SF-C4)
 test('a [ref]: line whose bare destination starts with < or has unbalanced parens is prose, a valid definition stays hidden', () => {
 	const cases = [
 		[['[Claude wrote this]: <x', ''], /^FAIL {2}no mechanism or AI words/m, 'destination starts with <'],

@@ -312,7 +312,7 @@ test('M2 a plan spelled with a comma, dash, dot or fragment is the same plan', (
 	}
 });
 
-// why: catches M3 a Role line naming the checker as a phrase escaping the round cap
+// why: guard proof: it catches M3 a Role line naming the checker as a phrase escaping the round cap
 test('M3 a Role line that names the checker as a word counts as a checker', () => {
 	const phrased = (role) => ({ subagent_type: 'general-purpose', prompt: `Plan: PLAN.md\nUnit: U17\nRole: ${role}\nCheck.` });
 	for (const role of ['the checker for U17', 'second checker']) {

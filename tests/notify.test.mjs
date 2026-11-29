@@ -36,7 +36,7 @@ test('a watcher alert for a green, failed or conflicting PR is a plain sentence 
 	}
 });
 
-// why: catches a pop-up header that is a bare item code slipping past the grounding hook (U5)
+// why: guard proof: it catches a pop-up header that is a bare item code slipping past the grounding hook (U5)
 test('grounding.cjs holds a pop-up whose header is a bare item code and lets the same pop-up through with a plain header', () => {
 	const { check } = createRequire(import.meta.url)('../user/kit-hooks/grounding.cjs');
 	const ask = (header) => ({ tool_name: 'AskUserQuestion', cwd: os.tmpdir(), tool_input: { questions: [{ header, question: 'Should the sweep refuse a verdict that is neither confirmed nor plausible?', multiSelect: false, options: [{ label: 'Refuse it', description: 'The sweep stops and tells the owner which verdict it could not read.' }, { label: 'Count it', description: 'The sweep tallies it as plausible and says so in the report.' }] }] } });

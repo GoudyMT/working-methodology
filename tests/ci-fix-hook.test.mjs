@@ -265,7 +265,7 @@ test('with a sweep recorded, an edit adding a test( or // planted: tag is refuse
 	assert.ok(!deny(check(root, ...editOf(root, 'src/a.mjs'), {}, builder)), 'an edit adding no tag is allowed');
 });
 
-// why: catches a ticket row written between two recorded sweeps still ticketing a tester after the newer sweep, because sweepOf reads the oldest matching decision (sweep SH-R4)
+// why: guard proof: it catches a ticket row written between two recorded sweeps still ticketing a tester after the newer sweep, because sweepOf reads the oldest matching decision (sweep SH-R4)
 test('SH-R4: with two sweeps recorded for the branch, only a ticket row after the newest decision ticket a tester', () => {
 	const root = mkRepo({ state: 'none', ticket: true });
 	const dir = common(root);
@@ -440,7 +440,7 @@ test('after the sweep the lead\'s source or test edit is refused unless a diagno
 	assert.ok(deny(check(quiet, ...editOf(quiet, 'src/a.mjs'))), 'the lead\'s source edit is refused after a sweep with no red run');
 });
 
-// why: catches the after-sweep fence lifting on a detached HEAD or a new branch at the swept commit, where the sweep lock still holds (sweep S13F1 K479)
+// why: guard proof: it catches the after-sweep fence lifting on a detached HEAD or a new branch at the swept commit, where the sweep lock still holds (sweep S13F1 K479)
 test('K479: after the sweep the lead\'s source edit stays refused on a detached HEAD and on a new branch at the swept commit', () => {
 	const detached = mkRepo({ state: 'none', sweep: true });
 	assert.ok(deny(check(detached, ...editOf(detached, 'src/a.mjs'))), 'control: on the swept branch the edit is refused');

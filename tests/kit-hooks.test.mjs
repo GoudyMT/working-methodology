@@ -1427,7 +1427,7 @@ test('a small PR body is refused when the diff is more than a small change (K184
 	assert.match(fit(() => put('tests/a.test.mjs', 'x\n'.repeat(90))), /^PASS/, 'tests are not the change the format follows');
 });
 
-// why: catches a repeated Stop crash printing a PreToolUse deny on stdout instead of exiting 0 silently (U3)
+// why: guard proof: it catches a repeated Stop crash printing a PreToolUse deny on stdout instead of exiting 0 silently (U3)
 test('hook-error given a Stop payload with stop_hook_active true exits 0 with empty stdout, and still denies on PreToolUse', () => {
   const root = kitTemp.makeTemp('u3-he-');
   const hooks = path.join(root, 'kit-hooks');
@@ -1453,7 +1453,7 @@ test('hook-error given a Stop payload with stop_hook_active true exits 0 with em
   assert.equal(first.stdout, '', 'an active stop retry answers nothing, whatever the event');
 });
 
-// why: catches a repeated hook-error run giving a different answer the second time on one payload (U3)
+// why: guard proof: it catches a repeated hook-error run giving a different answer the second time on one payload (U3)
 test('repeat: hook-error run twice on one payload gives the same output', () => {
   const root = kitTemp.makeTemp('u3-rep-');
   const hooks = path.join(root, 'kit-hooks');
@@ -1480,7 +1480,7 @@ test('repeat: hook-error run twice on one payload gives the same output', () => 
   assert.notEqual(drive({ hook_event_name: 'PreToolUse' }).stdout, '', 'the repeated answer for PreToolUse is the block');
 });
 
-// why: catches hold-mode reading the process tier as unknown, so it fails closed to high instead of staying process (U3)
+// why: guard proof: it catches hold-mode reading the process tier as unknown, so it fails closed to high instead of staying process (U3)
 test('hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high', () => {
   const root = kitTemp.makeTemp('u3-hm-');
   fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(root, 'hold-mode.cjs'));
@@ -1495,7 +1495,7 @@ test('hold-mode keeps the tiers security, high, small and process and reads an u
   assert.deepEqual([out.a, out.b, out.d], ['security', 'high', 'process'], 'process is a known tier');
 });
 
-// why: catches a canary crash in a gitdir: file worktree throwing instead of answering with its deny and its row (U3)
+// why: guard proof: it catches a canary crash in a gitdir: file worktree throwing instead of answering with its deny and its row (U3)
 test('canary with .git as a gitdir: file and no hook-error helper answers with its deny and logs its row, without throwing', () => {
   const root = kitTemp.makeTemp('u3-cn-');
   const kit = path.join(root, 'kit-hooks');
@@ -1539,7 +1539,7 @@ test('agent-model idsOf reads S1F1, S1F10 and K431a as three distinct upper-case
   assert.deepEqual(all[3], [], 'a word that is no id gives none');
 });
 
-// why: catches a broken holds file letting a hook error through on PreToolUse or blocking a non-blocking SessionStart (U3)
+// why: guard proof: it catches a broken holds file letting a hook error through on PreToolUse or blocking a non-blocking SessionStart (U3)
 test('fail-closed: hold-mode given a broken holds file blocks PreToolUse and logs the row, and prints nothing on SessionStart', () => {
   const root = kitTemp.makeTemp('u3-fc-');
   const hooks = path.join(root, 'kit-hooks');
@@ -1565,7 +1565,7 @@ test('fail-closed: hold-mode given a broken holds file blocks PreToolUse and log
   assert.equal(start.stdout, '', 'a non-blocking event prints nothing even with a broken holds file');
 });
 
-// why: catches hook-error answering nothing on a first Stop crash, so a high hook fails open on its first stop (U3)
+// why: guard proof: it catches hook-error answering nothing on a first Stop crash, so a high hook fails open on its first stop (U3)
 test('hook-error on a first Stop payload still denies for a high hook, and answers nothing on SessionStart and PostToolUse', () => {
   const root = kitTemp.makeTemp('u3-f2-');
   const hooks = path.join(root, 'kit-hooks');
@@ -1592,7 +1592,7 @@ test('hook-error on a first Stop payload still denies for a high hook, and answe
   assert.equal(drive({ hook_event_name: 'Stop', stop_hook_active: true }), null, 'an active Stop retry answers nothing');
 });
 
-// why: catches the plugin launcher blocking a repeated Stop whose role hook crashed again, trapping the agent (U3)
+// why: guard proof: it catches the plugin launcher blocking a repeated Stop whose role hook crashed again, trapping the agent (U3)
 test('plugin-launch with a high role hook crashing on Stop exits 0 silently when stop_hook_active is true, and exits 2 on a first Stop', () => {
   const crypto = createRequire(import.meta.url)('node:crypto');
   const repo = kitTemp.makeTemp('u3-f3r-');
@@ -1622,7 +1622,7 @@ test('plugin-launch with a high role hook crashing on Stop exits 0 silently when
   assert.equal(again.stdout, '', 'and prints nothing');
 });
 
-// why: catches call-cap refusing the sweep brief's own scratch heredoc and here-string probe forms, or passing a hidden command through them (sweep I3)
+// why: guard proof: it catches call-cap refusing the sweep brief's own scratch heredoc and here-string probe forms, or passing a hidden command through them (sweep I3)
 test('I3: call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms', () => {
   const dir = makeTemp('i3-');
   const session = path.join(dir, 'session-1');

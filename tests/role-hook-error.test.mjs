@@ -104,7 +104,7 @@ test("handoff-gate throwing inside the canary obeys handoff-gate's tier", () => 
 	assert.deepEqual(errorRows(clean.repo), []);
 });
 
-// why: catches record-counts throwing obeys its own tier (K375 S1)
+// why: guard proof: it catches record-counts throwing obeys its own tier (K375 S1)
 test('record-counts throwing obeys its own tier', () => {
 	const s = setup({ hooks: { 'record-counts.cjs': COUNTS_THROW }, holds: smallOf('record-counts') });
 	// A reviewer's hand-back is shape-checked through record-counts; one that is well formed on its own goes through.
@@ -123,7 +123,7 @@ test('record-counts throwing obeys its own tier', () => {
 	assert.deepEqual(errorRows(real.repo), []);
 });
 
-// why: catches a plugin role hook that crashes (exit not 0 or 2) obeys its tier (K375 S2)
+// why: guard proof: it catches a plugin role hook that crashes (exit not 0 or 2) obeys its tier (K375 S2)
 test('a plugin role hook that crashes (exit not 0 or 2) obeys its tier', () => {
 	const high = pluginRoot({ file: 'edit-fence.cjs', stub: 'process.exit(1);\n' });
 	const out = roleCall(high);
@@ -272,7 +272,7 @@ test('a plugin stop with hook-error.cjs missing is denied with its own row', () 
 	assert.equal(rows.length, 1, JSON.stringify(rowsOf(repo)));
 });
 
-// why: catches a crashed process-tier grounding role hook or high record-counts hook passing the call on the real holds.json (sweep S9F4)
+// why: guard proof: it catches a crashed process-tier grounding role hook or high record-counts hook passing the call on the real holds.json (sweep S9F4)
 test('a crashed role hook named grounding (process tier) and a throwing record-counts (high) deny with a row on the real holds.json', () => {
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
 	assert.equal(holds.find((h) => h.id === 'grounding').tier, 'process');
@@ -300,7 +300,7 @@ test('a crashed role hook named grounding (process tier) and a throwing record-c
 	assert.deepEqual(errorRows(fine.repo), []);
 });
 
-// why: catches a canary Stop retry (stop_hook_active) that crashes printing output or exiting nonzero, which traps the agent (sweep S13F3)
+// why: guard proof: it catches a canary Stop retry (stop_hook_active) that crashes printing output or exiting nonzero, which traps the agent (sweep S13F3)
 // planted: {"file":"user/kit-hooks/canary.cjs","was":"const stopRetry = !pre && input.stop_hook_active === true;","to":"const stopRetry = false;"}
 test('a canary Stop crash with stop_hook_active true exits 0 with empty stdout', () => {
 	const s = setup();
@@ -314,7 +314,7 @@ test('a canary Stop crash with stop_hook_active true exits 0 with empty stdout',
 	assert.equal(first.status, 2, first.stderr);
 });
 
-// why: catches a role hook crash on a stop retry (stop_hook_active) that writes no log row because onError returns first (sweep S5F1)
+// why: guard proof: it catches a role hook crash on a stop retry (stop_hook_active) that writes no log row because onError returns first (sweep S5F1)
 test('a role hook crash on a Stop with stop_hook_active true lets the stop end and still writes its row', () => {
 	const s = pluginRoot({ file: 'edit-fence.cjs', stub: 'process.exit(1);\n', event: 'Stop' });
 	const lib = createRequire(import.meta.url)(LAUNCH);

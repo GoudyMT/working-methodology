@@ -81,7 +81,7 @@ const strayLogs = (dir) => {
 const decision = (out) => out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
 const reason = (out) => String((out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '');
 
-// why: catches tier(id) reads security, high or small from holds.json (K375 S1)
+// why: guard proof: it catches tier(id) reads security, high or small from holds.json (K375 S1)
 test('tier(id) reads security, high or small from holds.json', () => {
 	const m = load(hookDir(holdsOf([['alpha', 'security'], ['beta', 'high'], ['gamma', 'small']])));
 	needTier(m);
@@ -188,7 +188,7 @@ test('bypass: a tier in another case or with spaces reads as high', () => {
 	assert.equal(m.tier('exact'), 'small', 'control: the exact spelling is read');
 });
 
-// why: catches repeat: the same id gives the same tier (K375 S1)
+// why: guard proof: it catches repeat: the same id gives the same tier (K375 S1)
 test('repeat: the same id gives the same tier', () => {
 	const real = load(HOOK_DIR);
 	needTier(real);

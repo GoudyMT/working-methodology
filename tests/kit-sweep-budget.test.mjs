@@ -1874,7 +1874,7 @@ test('a reviewer writes only inside its sweep scratch folder; reads and other ag
   assert.equal(run('echo x > notes.txt', { agent_type: 'builder' }), 'allow', 'only reviewers');
 });
 
-// why: catches call-cap refusing a reviewer's scratch heredoc probe, or passing one with typographic quotes (U3)
+// why: guard proof: it catches call-cap refusing a reviewer's scratch heredoc probe, or passing one with typographic quotes (U3)
 test('call-cap allows a single-quoted scratch heredoc and here-string and blocks typographic quotes', () => {
   const dir = makeTemp('cap-');
   const scratch = path.join(os.tmpdir(), 'kit-sweep-0123abcd', 'role-1').split(path.sep).join('/');
@@ -1888,7 +1888,7 @@ test('call-cap allows a single-quoted scratch heredoc and here-string and blocks
   assert.equal(run(`cat > /elsewhere/probe.txt <<'EOF'\nhello\nEOF`), 'deny', 'a heredoc written outside scratch');
 });
 
-// why: catches a heredoc probe carrying a Unicode newline or a comma operator slipping a second command past the fence (U3)
+// why: guard proof: it catches a heredoc probe carrying a Unicode newline or a comma operator slipping a second command past the fence (U3)
 test('bypass: a scratch heredoc with a Unicode newline or a comma operator is blocked', () => {
   const dir = makeTemp('cap-');
   const scratch = path.join(os.tmpdir(), 'kit-sweep-0123abcd', 'role-1').split(path.sep).join('/');

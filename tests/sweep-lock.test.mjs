@@ -403,7 +403,7 @@ test('a detached HEAD or a new branch at the swept commit keeps the sweep lock',
 	assert.equal(one(none, reviewer()), null, 'control: with no sweep recorded a detached HEAD changes nothing');
 });
 
-// why: catches a SendMessage to a standing checker or reviewer going through after the sweep, past the lock on new spawns (sweep S13F1 K434)
+// why: guard proof: it catches a SendMessage to a standing checker or reviewer going through after the sweep, past the lock on new spawns (sweep S13F1 K434)
 test('K434: after the sweep a SendMessage to an open checker or reviewer is refused; a tester, or no sweep, still goes through', () => {
 	const root = kitTemp.makeTemp('sweep-lock-session-');
 	const transcript = path.join(root, 'session.jsonl');
@@ -430,7 +430,7 @@ test('K434: after the sweep a SendMessage to an open checker or reviewer is refu
 	assert.equal(send(repo({ sweep: 'none' }), 'c1'), null, 'control: with no sweep recorded a message to the checker goes through');
 });
 
-// why: catches the sweep lock reading a closeout finding that is only in the working tree, so an uncommitted edit adds a ticket (sweep S13F1 K469)
+// why: guard proof: it catches the sweep lock reading a closeout finding that is only in the working tree, so an uncommitted edit adds a ticket (sweep S13F1 K469)
 test('K469: a Ticket: naming a finding only in the working tree copy of the closeout file is refused; the committed findings still count', () => {
 	const dir = repo({ closeout: false });
 	const file = path.join(dir, 'docs', 'builds', `${VERSION}.closeout.json`);
@@ -446,7 +446,7 @@ test('K469: a Ticket: naming a finding only in the working tree copy of the clos
 	assert.equal(kept, null, `control: F1 is in HEAD's closeout file, so its ticket goes through, got ${JSON.stringify(kept)}`);
 });
 
-// why: catches idsOf cutting S1F10 and S1F1 to the same id, so one ticket uses up the other in the sweep lock (sweep S13F1 K475)
+// why: guard proof: it catches idsOf cutting S1F10 and S1F1 to the same id, so one ticket uses up the other in the sweep lock (sweep S13F1 K475)
 test('K475: tickets S1F1 and S1F10 are two findings in the lock, and S1F100 names none', () => {
 	const dir = repo({ findings: [finding('S1F1', 'high'), finding('S1F10', 'high')] });
 	const [ten, one1, again, hundred] = run(dir, [{ input: ticketed('S1F10') }, { input: ticketed('S1F1') }, { input: ticketed('S1F1') }, { input: ticketed('S1F100') }]);
@@ -456,7 +456,7 @@ test('K475: tickets S1F1 and S1F10 are two findings in the lock, and S1F100 name
 	assert.ok(denied(hundred), `S1F100 is no listed finding, got ${JSON.stringify(hundred)}`);
 });
 
-// why: catches a swept head git no longer knows lifting the lock, because every merge-base failure reads as not an ancestor (sweep S13F1 K478)
+// why: guard proof: it catches a swept head git no longer knows lifting the lock, because every merge-base failure reads as not an ancestor (sweep S13F1 K478)
 test('K478: a decision whose head git does not know keeps the lock; only a known commit that is no ancestor lifts it', () => {
 	const unknown = repo({ sweep: 'other-branch' });
 	const rows = readRows(APPROVALS(unknown)).map((r) => (r.kind === 'decision' ? { ...r, head: 'deadbeef'.repeat(5) } : r));
@@ -466,7 +466,7 @@ test('K478: a decision whose head git does not know keeps the lock; only a known
 	assert.equal(one(repo({ sweep: 'other-branch' }), reviewer()), null, 'control: a known commit that is no ancestor of HEAD lifts the lock for another branch');
 });
 
-// why: catches a detached HEAD lifting the lock of a sweep recorded on another branch (sweep S13F1 K436 edge 1)
+// why: guard proof: it catches a detached HEAD lifting the lock of a sweep recorded on another branch (sweep S13F1 K436 edge 1)
 // planted: {"file":"user/kit-hooks/agent-model.cjs","was":"if (branch === null || d.branch === branch ||","to":"if (d.branch === branch ||"}
 test('K436 detached: with a sweep recorded on another branch, a detached HEAD keeps the lock', () => {
 	const dir = repo({ sweep: 'other-branch' });
@@ -477,7 +477,7 @@ test('K436 detached: with a sweep recorded on another branch, a detached HEAD ke
 	assert.match(reason(d), DEFER);
 });
 
-// why: catches a brief that names a checker only in plain text starting past the lock, or a build brief that mentions one being refused as a checker (sweep S13F1 K436 edge 2)
+// why: guard proof: it catches a brief that names a checker only in plain text starting past the lock, or a build brief that mentions one being refused as a checker (sweep S13F1 K436 edge 2)
 // planted: {"file":"user/kit-hooks/agent-model.cjs","was":"const m = SWEEP_PHRASE.exec(String(prompt));","to":"const m = null;"}
 test('K436 plain text: a brief with no Role: line that says checker is refused with the defer line; a tester that mentions one is not', () => {
 	const dir = repo();
@@ -490,7 +490,7 @@ test('K436 plain text: a brief with no Role: line that says checker is refused w
 	assert.equal(mention, null, `control: a tester whose brief mentions the checker goes through, got ${JSON.stringify(mention)}`);
 });
 
-// why: catches an unreadable sweep record letting a spawn through on another branch instead of blocking it (sweep S13F1 K436 edge 3)
+// why: guard proof: it catches an unreadable sweep record letting a spawn through on another branch instead of blocking it (sweep S13F1 K436 edge 3)
 // planted: {"file":"user/kit-hooks/agent-model.cjs","was":"const o = JSON.parse(l);","to":"let o; try { o = JSON.parse(l); } catch { o = {}; }"}
 test('K436 unreadable: a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch, logged', () => {
 	const dir = repo({ sweep: 'broken' });
@@ -504,7 +504,7 @@ test('K436 unreadable: a record that cannot be read blocks a ticketed tester and
 	assert.equal(one(repo({ sweep: 'none' }), { subagent_type: 'Explore', prompt: 'Look around.' }), null, 'control: with no record the Explore spawn goes through');
 });
 
-// why: catches a SendMessage to an open scanner, Explore or role-less general agent going through after the sweep because only review roles are refused (sweep SH-R1)
+// why: guard proof: it catches a SendMessage to an open scanner, Explore or role-less general agent going through after the sweep because only review roles are refused (sweep SH-R1)
 test('SH-R1: after the sweep a SendMessage to an open agent in a non-build role is refused; a tester or builder, or no sweep, still goes through', () => {
 	const root = kitTemp.makeTemp('sweep-lock-session-');
 	const transcript = path.join(root, 'session.jsonl');
@@ -534,7 +534,7 @@ test('SH-R1: after the sweep a SendMessage to an open agent in a non-build role 
 	for (const to of ['s1', 'e1', 'g1', 't1']) assert.equal(send(none, to), null, `control: with no sweep recorded a message to ${to} goes through`);
 });
 
-// why: catches a SendMessage target spelled with an agent- prefix, other case or spaces, or naming no open agent, slipping past the sweep lock (sweep SH-R2)
+// why: guard proof: it catches a SendMessage target spelled with an agent- prefix, other case or spaces, or naming no open agent, slipping past the sweep lock (sweep SH-R2)
 test('SH-R2: after the sweep a reviewer named with an agent- prefix, other case or spaces, an unresolved target and a call with no transcript_path are all refused', () => {
 	const root = kitTemp.makeTemp('sweep-lock-session-');
 	const transcript = path.join(root, 'session.jsonl');

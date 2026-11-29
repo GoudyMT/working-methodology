@@ -1601,7 +1601,7 @@ test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its i
   assert.equal(outside.ran, false);
 });
 
-// why: catches holds.json read after the tier flip lands (U6 B1-5)
+// why: pin: holds.json carries 5 security, 16 high and 2 process holds with fixed tiers (U6 B1-5)
 test('holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce', () => {
   const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
   const count = (t) => holds.filter((h) => h.tier === t).length;

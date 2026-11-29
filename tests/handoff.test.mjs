@@ -698,7 +698,7 @@ test('commonDirFs returns null for a worktree whose gitdir file does not point b
 	assert.equal(commonDirFs(L.wt), null);
 });
 
-// why: catches edit-fence letting a builder with no file list run shell calls (C5)
+// why: guard proof: it catches edit-fence letting a builder with no file list run shell calls (C5)
 test('edit-fence holds a builder with no unit list on a Bash or PowerShell call', () => {
 	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
 	const repo = kitTemp.makeTemp('fence-shell-');
@@ -712,7 +712,7 @@ test('edit-fence holds a builder with no unit list on a Bash or PowerShell call'
 	}
 });
 
-// why: catches edit-fence holding every builder shell call, even with a unit list (R2-3)
+// why: guard proof: it catches edit-fence holding every builder shell call, even with a unit list (R2-3)
 // planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"if (gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;","to":"if (false) return 0;"}
 test('edit-fence lets a builder with a unit list run Bash and PowerShell calls', () => {
 	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');

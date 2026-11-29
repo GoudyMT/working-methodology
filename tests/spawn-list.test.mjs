@@ -114,7 +114,7 @@ test('a tester spawn with the list passes', () => {
 	assert.equal(writer, null);
 });
 
-// why: catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
+// why: guard proof: it catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
 // renamed from: a builder spawn is not affected
 test('a builder spawn with no list is refused and one with a list goes through', () => {
 	const wt = worktree(false);
@@ -129,7 +129,7 @@ test('a builder spawn with no list is refused and one with a list goes through',
 	rest.forEach((d, i) => assert.equal(d, null, `a ${types[i]} spawn is not affected`));
 });
 
-// why: catches a general-purpose agent briefed as tester (Role: tester line) is checked too (K360 S3)
+// why: guard proof: it catches a general-purpose agent briefed as tester (Role: tester line) is checked too (K360 S3)
 test('a general-purpose agent briefed as tester (Role: tester line) is checked too', () => {
 	const bare = worktree(false);
 	const listed = worktree(true);
@@ -171,7 +171,7 @@ test('a worktree whose git folder cannot be read lets the spawn through and is l
 	for (const r of mine) assert.match(String(r.mode), /^(log|enforce)$/, 'the row records the mode it read');
 });
 
-// why: catches a briefed tester whose Role line has bold markup or a unit tag slipping past the list gate (K360 S3 F3)
+// why: guard proof: it catches a briefed tester whose Role line has bold markup or a unit tag slipping past the list gate (K360 S3 F3)
 test('a Role line of "tester (U13)" or "**tester**" is read as tester', () => {
 	const bare = worktree(false);
 	const listed = worktree(true);

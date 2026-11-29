@@ -94,7 +94,7 @@ test('a user hook that throws under tier high blocks the call with "hook error: 
 	assert.deepEqual(fine.rows(), []);
 });
 
-// why: catches a user hook that throws under tier small lets the call through and writes one hook-error line (K375 S1)
+// why: guard proof: it catches a user hook that throws under tier small lets the call through and writes one hook-error line (K375 S1)
 test('a user hook that throws under tier small lets the call through and writes one hook-error line', () => {
 	const s = setup({ hooks: { 'grounding.cjs': THROWS }, holds: SMALL_GROUNDING });
 	const out = ask(s);
@@ -120,7 +120,7 @@ test('a project guard that throws still holds with "could not run" (security tie
 	for (const id of ['owner-proof', 'task-gate', 'guard-outward', 'guard-delete']) assert.equal((holds.find((h) => h.id === id) || {}).tier, 'security', `${id} stays security`);
 });
 
-// why: catches bypass: an old-shape hook that crashes in its child process obeys its tier the same (K375 S1)
+// why: guard proof: it catches bypass: an old-shape hook that crashes in its child process obeys its tier the same (K375 S1)
 test('bypass: an old-shape hook that crashes in its child process obeys its tier the same', () => {
 	const high = setup({ hooks: { 'canary.cjs': CRASHES } });
 	const out = agent(high);
@@ -200,7 +200,7 @@ test('call-cap crashing for an agent answers by its tier high, with one hook-err
 	assert.equal(cap.check({ cwd: repo, agent_id: 'a1', agent_type: 'builder', tool_name: 'Read', tool_input: {} }), null);
 });
 
-// why: catches a crash in the real grounding or ci-fix hook on the real tier list letting the call through unlogged (sweep S10F1)
+// why: guard proof: it catches a crash in the real grounding or ci-fix hook on the real tier list letting the call through unlogged (sweep S10F1)
 test('a crash in the real grounding (process tier) and ci-fix (high) hooks denies with one row each, on the real holds.json', () => {
 	// The real hook text with one throw put at the top of its check(): the id, the tier and the guard path stay the real ones.
 	const crashed = (file, anchor) => {
@@ -233,7 +233,7 @@ test('a crash in the real grounding (process tier) and ci-fix (high) hooks denie
 	assert.deepEqual(fine.rows(), []);
 });
 
-// why: catches the guard answering a Stop retry (stop_hook_active) with output or a nonzero exit when a user hook is broken (sweep S13F3)
+// why: guard proof: it catches the guard answering a Stop retry (stop_hook_active) with output or a nonzero exit when a user hook is broken (sweep S13F3)
 // planted: {"file":"project/.claude/guard.cjs","was":"['canary.cjs', (t) => AGENTS.includes(t) || t === 'SendMessage']","to":"['canary.cjs', () => true]"}
 test('a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present', () => {
 	const dir = kitTemp.makeTemp('guard-hook-error-stop-');

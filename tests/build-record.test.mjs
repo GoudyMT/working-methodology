@@ -460,7 +460,7 @@ test('a record with Visuals writes them into the PR body and after the notes kno
 	assert.equal(run(body.replace('follows from the tokens it loads.', 'follows from nothing.')).status, 1, 'a why line edited by hand');
 });
 
-// why: catches build-record on an open above-low next.jsonl row with "Accepted risks: none" (U6 fails)
+// why: guard proof: it catches build-record on an open above-low next.jsonl row with "Accepted risks: none" (U6 fails)
 test('the repo check fails a record that says no accepted risks while its next.jsonl holds an open above-low row, and kit-start.cjs is a guarded file', async () => {
 	const dir = kitTemp.makeTemp('record-next-');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
@@ -498,7 +498,7 @@ test('the repo check fails a record that says no accepted risks while its next.j
 	assert.equal(GUARDED.test('user/kit-tools/kit-start.cjs.bak'), false, 'the name ends the match');
 });
 
-// why: catches build-record missing open rows whose severity is the word form, as in 1.51.4 sweep high S16F5 (U6)
+// why: guard proof: it catches build-record missing open rows whose severity is the word form, as in 1.51.4 sweep high S16F5 (U6)
 test('the repo check names an open word-form high or medium row under "Accepted risks: none", and not a low one', () => {
 	const dir = kitTemp.makeTemp('record-word-');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });

@@ -127,7 +127,7 @@ test('clean-tree crashing under tier high exits 2 the same way', () => {
 	}
 });
 
-// why: catches kit-gate crashing under tier small lets the prompt through and logs (K375 S1)
+// why: guard proof: it catches kit-gate crashing under tier small lets the prompt through and logs (K375 S1)
 test('kit-gate crashing under tier small lets the prompt through and logs', () => {
 	const s = setup({ spawnStub: true, small: 'kit-gate' });
 	const r = runHook(s, 'kit-gate.cjs', gateCall(s));
@@ -149,7 +149,7 @@ test('kit-gate crashing under tier small lets the prompt through and logs', () =
 	assert.deepEqual(strayLogs(s.repo), [], 'no log in .git/worktrees/<name>/');
 });
 
-// why: catches bypass: a crash on unreadable stdin, before the input is parsed, obeys the tier (K375 S2)
+// why: guard proof: it catches bypass: a crash on unreadable stdin, before the input is parsed, obeys the tier (K375 S2)
 test('bypass: a crash on unreadable stdin, before the input is parsed, obeys the tier', () => {
 	for (const [file, id, tier] of [['edit-fence.cjs', 'edit-fence', 'high'], ['clean-tree.cjs', 'clean-tree', 'high'], ['kit-gate.cjs', 'kit-gate', 'small']]) {
 		const s = setup({ small: tier === 'small' ? id : undefined });
@@ -220,7 +220,7 @@ test('a crash at module load in edit-fence, clean-tree and canary blocks like an
 	assert.equal(runHook(fine, 'edit-fence.cjs', editCall(fine)).status, 0);
 });
 
-// why: catches a crash in the real kit-gate (high) or the real grounding (process) answering nothing on the real holds.json (sweep S8F3)
+// why: guard proof: it catches a crash in the real kit-gate (high) or the real grounding (process) answering nothing on the real holds.json (sweep S8F3)
 test('a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json', async () => {
 	const { createRequire } = await import('node:module');
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
@@ -250,7 +250,7 @@ test('a crash in the real kit-gate (high) and the real grounding id (process tie
 	assert.deepEqual(errorRows(fine.repo), []);
 });
 
-// why: catches a crashed clean-tree stop retry (stop_hook_active) printing output or exiting nonzero, which traps the agent (sweep S13F3)
+// why: guard proof: it catches a crashed clean-tree stop retry (stop_hook_active) printing output or exiting nonzero, which traps the agent (sweep S13F3)
 // planted: {"file":"user/kit-hooks/clean-tree.cjs","was":"stopRetry = input.hook_event_name !== 'PreToolUse' && input.stop_hook_active === true;","to":"stopRetry = false;"}
 test('a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row', () => {
 	const s = setup();
@@ -269,7 +269,7 @@ test('a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout 
 	}
 });
 
-// why: catches a listed-role shell call outside any git top level told "has no file list" instead of the no-worktree message (sweep S11F6)
+// why: guard proof: it catches a listed-role shell call outside any git top level told "has no file list" instead of the no-worktree message (sweep S11F6)
 test('edit-fence: a builder shell call outside any git top level gets the no-worktree message', () => {
 	const s = setup();
 	const bare = kitTemp.makeTemp('own-hook-error-nogit-');

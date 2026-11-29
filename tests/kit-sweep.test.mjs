@@ -1286,7 +1286,7 @@ test('K218: an untracked rule index or a rewritten copy cannot change the rules 
   assert.equal(stop('k2', 'Charlie Delta\nROLE: x\nNo findings\nNot checked: nothing'), 2);
 });
 
-// why: catches an outcome that tallies a finding whose verdict is outside confirmed or plausible (U5)
+// why: guard proof: it catches an outcome that tallies a finding whose verdict is outside confirmed or plausible (U5)
 test('approve.mjs refuses an outcome whose hand-back carries a verdict outside confirmed and plausible, and logs nothing', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -1323,7 +1323,7 @@ test('guard-rows reports a fault for a malformed verdict row, and none for the t
   }
 });
 
-// why: catches a bad verdict getting through by changing its letter case or adding spaces (U5)
+// why: guard proof: it catches a bad verdict getting through by changing its letter case or adding spaces (U5)
 test('approve.mjs still refuses a bad verdict in another letter case or with leading or trailing space', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -1349,7 +1349,7 @@ test('approve.mjs still refuses a bad verdict in another letter case or with lea
   assert.equal(logged(), 1);
 });
 
-// why: catches two runs on one hand-back giving a different tally or a different refusal (U5)
+// why: guard proof: it catches two runs on one hand-back giving a different tally or a different refusal (U5)
 test('approve.mjs gives the same tally on one hand-back twice, and refuses the same bad verdict both times', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -1383,7 +1383,7 @@ test('approve.mjs gives the same tally on one hand-back twice, and refuses the s
   assert.equal(b.findingsChecked, a.findingsChecked);
 });
 
-// why: catches an unreadable hand-back being tallied with no refusal and no guard-log row (U5)
+// why: guard proof: it catches an unreadable hand-back being tallied with no refusal and no guard-log row (U5)
 test('approve.mjs refuses to tally a hand-back whose record cannot be read, and writes a guard-log row', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
