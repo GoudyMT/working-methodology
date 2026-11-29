@@ -81,6 +81,26 @@ const START = WINDOWS_SLICE ? [...FILE].reduce((h, c) => (h * 31 + c.charCodeAt(
 // E32: a fast-lane test runs on one machine, so it has the medium size's time limit (300 s, the reference Bazel
 // sets); one over it fails with node:test's own message naming the limit, and is fixed or moved to the slow lane.
 const LIMIT_MS = Number(process.env.KIT_TEST_LIMIT_MS) || 300000;
+// K274: a cloud container cannot run every test. skipped(needs) is node:test's { skip: 'skipped: needs <X>' }
+// for the first need this process lacks, and {} when it lacks none, so the run reports the skip instead of a
+// failure. test() applies a { needs } option the same way and leaves a skip the caller already set alone. With
+// no needs, the options test() passes on are the same as before. KIT_TEST_UID and KIT_TEST_REMOTE stand in for
+// the process here, as KIT_TEST_PLATFORM does for the platform.
+export function skipped(needs, ctx) {
+	const uidEnv = process.env.KIT_TEST_UID;
+	const live = ctx || {
+		uid: uidEnv !== undefined && uidEnv !== '' ? Number(uidEnv) : (typeof process.getuid === 'function' ? process.getuid() : -1),
+		remote: process.env.KIT_TEST_REMOTE !== undefined ? process.env.KIT_TEST_REMOTE : (process.env.CLAUDE_CODE_REMOTE || ''),
+		platform: PLATFORM,
+	};
+	const list = Array.isArray(needs) ? needs : [needs];
+	for (const name of list) {
+		if (name === 'non-root' && live.uid === 0) return { skip: 'skipped: needs non-root' };
+		if (name === 'local-host' && live.remote === 'true') return { skip: 'skipped: needs local-host' };
+		if (name === 'posix' && live.platform === 'win32') return { skip: 'skipped: needs posix' };
+	}
+	return {}; // no unmet need
+}
 export function test(name, ...rest) {
 	if (!(rest.length > 1 && rest[0] && typeof rest[0] === 'object')) rest.unshift({});
 	if (rest[0].timeout === undefined) rest[0] = { ...rest[0], timeout: LIMIT_MS };
@@ -88,8 +108,13 @@ export function test(name, ...rest) {
 	const windows = opts ? opts.windows : undefined;
 	if (WINDOWS_SLICE && !windows) return undefined;
 	if (opts) {
-		const { windows: _w, ...own } = opts;
-		rest[0] = windows === true && PLATFORM !== 'win32' ? { ...own, skip: 'Windows only: the Windows slice runs it' } : own;
+		const { windows: _w, needs, ...own } = opts;
+		let next = own;
+		if (needs !== undefined && own.skip === undefined) {
+			const extra = skipped(needs);
+			if (extra.skip !== undefined) next = { ...own, skip: extra.skip };
+		}
+		rest[0] = windows === true && PLATFORM !== 'win32' ? { ...next, skip: 'Windows only: the Windows slice runs it' } : next;
 	}
 	const idx = count++;
 	// K123: a packed test runs in the shard the runner gave it; one it has no time for, round robin.

@@ -21,7 +21,9 @@ const sh = (cwd, ...a) => {
 // The fixture's run is its own: the Windows slice this suite may run in is not passed on (a test sets it itself).
 const run = (cwd, args, env = {}) => {
 	const { KIT_WINDOWS_SLICE: _w, ...base } = process.env;
-	return spawnSync(process.execPath, [RUNNER, ...args], { cwd, encoding: 'utf8', env: { ...base, ...env } });
+	// A harness run is CI's, with the load guard off, unless the caller set either itself (an empty string counts as set).
+	const merged = { CI: 'true', KIT_LOAD_GUARD_OFF: '1', ...base, ...env };
+	return spawnSync(process.execPath, [RUNNER, ...args], { cwd, encoding: 'utf8', env: merged });
 };
 // Each test the fixture runs writes its name to the log, so a run shows exactly which tests ran and how often.
 const ran = (log) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).sort() : []);
