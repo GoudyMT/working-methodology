@@ -251,6 +251,7 @@ test('a crash in the real kit-gate (high) and the real grounding id (process tie
 });
 
 // why: catches a crashed clean-tree stop retry (stop_hook_active) printing output or exiting nonzero, which traps the agent (sweep S13F3)
+// planted: {"file":"user/kit-hooks/clean-tree.cjs","was":"stopRetry = input.hook_event_name !== 'PreToolUse' && input.stop_hook_active === true;","to":"stopRetry = false;"}
 test('a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row', () => {
 	const s = setup();
 	const call = { hook_event_name: 'SubagentStop', session_id: `own-hook-error-${process.pid}-retry${counter++}`, agent_id: 'a1', cwd: s.repo };

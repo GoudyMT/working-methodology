@@ -467,6 +467,7 @@ test('K478: a decision whose head git does not know keeps the lock; only a known
 });
 
 // why: catches a detached HEAD lifting the lock of a sweep recorded on another branch (sweep S13F1 K436 edge 1)
+// planted: {"file":"user/kit-hooks/agent-model.cjs","was":"if (branch === null || d.branch === branch ||","to":"if (d.branch === branch ||"}
 test('K436 detached: with a sweep recorded on another branch, a detached HEAD keeps the lock', () => {
 	const dir = repo({ sweep: 'other-branch' });
 	assert.equal(one(dir, reviewer()), null, 'control: on a branch of its own the other branch\'s sweep does not lock');
@@ -477,6 +478,7 @@ test('K436 detached: with a sweep recorded on another branch, a detached HEAD ke
 });
 
 // why: catches a brief that names a checker only in plain text starting past the lock, or a build brief that mentions one being refused as a checker (sweep S13F1 K436 edge 2)
+// planted: {"file":"user/kit-hooks/agent-model.cjs","was":"const m = SWEEP_PHRASE.exec(String(prompt));","to":"const m = null;"}
 test('K436 plain text: a brief with no Role: line that says checker is refused with the defer line; a tester that mentions one is not', () => {
 	const dir = repo();
 	const [plain, noType] = run(dir, [{ input: { subagent_type: 'general-purpose', prompt: 'You are the checker for U20. Check the unit and report.' } }, { input: { prompt: 'Act as checker on the sweep fixes.' } }]);
@@ -489,6 +491,7 @@ test('K436 plain text: a brief with no Role: line that says checker is refused w
 });
 
 // why: catches an unreadable sweep record letting a spawn through on another branch instead of blocking it (sweep S13F1 K436 edge 3)
+// planted: {"file":"user/kit-hooks/agent-model.cjs","was":"const o = JSON.parse(l);","to":"let o; try { o = JSON.parse(l); } catch { o = {}; }"}
 test('K436 unreadable: a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch, logged', () => {
 	const dir = repo({ sweep: 'broken' });
 	git(dir, ['checkout', '-q', '-b', 'feature/unrelated']);

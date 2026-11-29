@@ -301,6 +301,7 @@ test('a crashed role hook named grounding (process tier) and a throwing record-c
 });
 
 // why: catches a canary Stop retry (stop_hook_active) that crashes printing output or exiting nonzero, which traps the agent (sweep S13F3)
+// planted: {"file":"user/kit-hooks/canary.cjs","was":"const stopRetry = !pre && input.stop_hook_active === true;","to":"const stopRetry = false;"}
 test('a canary Stop crash with stop_hook_active true exits 0 with empty stdout', () => {
 	const s = setup();
 	fs.writeFileSync(path.join(s.repo, '.git', 'kit-canary-blocked'), 'in the way');

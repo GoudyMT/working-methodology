@@ -300,6 +300,7 @@ test('kit-start.cjs hands the launcher tool_name and tool_input when the host se
 });
 
 // why: catches launcherWired counting the node entry as wired though it cannot clear NODE_OPTIONS (U6 B1-5, sweep S6F2)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"!h.args\n\t\t\t&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))","to":"(h.args ? true : eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))"}
 test('launcherWired accepts the legacy sh entry only in build 1: the shell-free node entry and every node lookalike are refused', () => {
 	const { home, file, L } = launcher();
 	const node = process.execPath;
@@ -375,6 +376,7 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 });
 
 // why: catches a ConfigChange that lets the NODE_OPTIONS-clearing sh entry be swapped for the node entry (sweep S6F2)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"!h.args\n\t\t\t&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))","to":"(h.args ? true : eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))"}
 test('ConfigChange blocks a user settings change that swaps the sh launcher entry for the shell-free node entry', () => {
 	const { home, file, L } = launcher();
 	const node = process.execPath;
@@ -442,6 +444,7 @@ test('a grant lift runs the agent-model hook lifted(input) once in kit-launch an
 });
 
 // why: catches a hook file edited after install still being loaded and run by a grant lift (sweep SC-C1)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (!want || sha(bytes) !== want) cause","to":"if (false) cause"}
 test('a grant lift with agent-model.cjs differing from its install hash still lifts but never calls lifted()', () => {
 	// The SB-C1 stub world: a launcher home with a grant for one held push, a project whose guard holds it, and a hook
 	// text the install record hashes; hookText is on disk, hashed is what the record says.
