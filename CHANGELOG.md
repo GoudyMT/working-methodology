@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.52.0 - 2026-11-28
+
+Round zero and a workflow guard judge a tree before work, the guards and hooks close the holes the second security pass found, crashed hooks answer by tier, and a shell-free launcher ships beside the sh entry.
+
+### Added
+- Round zero judges a tree before any work, CI runs the base copy of each judging script before the PR's own copy, and a workflow guard holds workflow changes for the owner label.
+- A shell-free `kit-start.cjs` launcher ships in `user/kit-tools`; `launcherWired` stays strict for the host settings file, and holds.json carries 5 security, 16 high and 2 process holds.
+
+### Changed
+- A user hook that crashes answers by its tier, a Stop retry exits 0, hold-mode reads an unknown tier as high, and the plugin launcher passes the hook input on.
+- The sweep approver refuses a verdict outside the closed set, and watcher alerts and pop-up headers use plain words with no item codes.
+- The pinned tests are retested against the new hold counts, the hook tiers and the Stop retry answers.
+
+### Fixed
+- The worker test passes its marker by argv, so test-check strict is clean on that file.
+
+### Security
+- A third strike on a process-tier hold writes an owner-yes pause card, and the guards hold plugin or mcp acts hidden behind wrappers, expansions, git exec options and gh aliases.
+- The PR audits skip fenced code and reference lines, read open findings by their text, and the kit pre-push refuses an owner push with no terminal.
+- After the sweep the lock refuses a message to an open review role, reads findings from the committed closeout, and stays on when git does not know the swept head.
+
 ## 1.51.4 - 2026-11-24
 
 A hook that crashes answers by its tier, the lead works from a checked state record, a red CI run is cleared only through ci-fix, feature pushes no longer ask while CI guards each test, and only a broken safety net pauses a sweep.
