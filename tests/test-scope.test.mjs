@@ -339,3 +339,136 @@ test('K291: the test-scope hook holds an allowed local run while the machine is 
 		assert.deepEqual(r.asked, [], `${command}: no load is sampled for a call that runs no test`);
 	}
 });
+
+// why: catches a whole-suite run hidden in an encoded PowerShell command passing with no yes.
+test('F1: an encoded PowerShell command that runs the whole suite is held', () => {
+	const repo = fixRepo();
+	const encoded = Buffer.from('node --test', 'utf16le').toString('base64');
+	const held = [
+		`powershell -NoProfile -EncodedCommand ${encoded}`,
+		`pwsh -enc ${encoded}`,
+		`powershell -ec ${encoded}`,
+		`powershell -NoProfile -en ${encoded}`,
+		`powershell -NoProfile -enco ${encoded}`,
+		`pwsh /enc ${encoded}`,
+	];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+});
+
+// why: catches a whole-suite run passing because the cmd switch is glued to its quoted command.
+test('F2: a cmd switch glued to its quoted command is still read', () => {
+	const repo = fixRepo();
+	const held = ['cmd /c"node --test"', 'cmd /k"node --test"'];
+	const harmless = ['cmd /c"echo ok"'];
+	assert.deepEqual(verdicts(repo, [...held, ...harmless]), { ...all(held, 'deny'), ...all(harmless, 'allow') });
+});
+
+// why: catches a whole-suite run passing because a package manager's exec verb starts node.
+test('F3: node --test started through a package manager exec verb is held', () => {
+	const repo = fixRepo();
+	const held = [
+		'pnpm dlx node --test',
+		'pnpm exec node --test',
+		'npm exec node --test',
+		'yarn exec node --test',
+		'npm exec node -- --test',
+		'bun x node --test',
+	];
+	const harmless = ['npm exec node -- -e "console.log(1)"'];
+	assert.deepEqual(verdicts(repo, [...held, ...harmless]), { ...all(held, 'deny'), ...all(harmless, 'allow') });
+});
+
+// why: catches a whole-suite run passing because an exported variable holds it for eval.
+test('F4: eval of an exported variable that holds a test run is held', () => {
+	const repo = fixRepo();
+	const held = ['export CMD="node --test"; eval "$CMD"'];
+	const harmless = ['$EDITOR notes.txt', 'N=git; $N status'];
+	assert.deepEqual(verdicts(repo, [...held, ...harmless]), { ...all(held, 'deny'), ...all(harmless, 'allow') });
+});
+
+// why: catches a shell running text a substitution prints, which the hook cannot read.
+test('F5: eval or a shell -c of an unresolved substitution is held', () => {
+	const repo = fixRepo();
+	const held = ['eval "$(echo node --test)"', 'bash -c "$(echo node --test)"', 'eval "`echo node --test`"'];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+});
+
+// why: catches a whole-suite run passing because a Windows cmd variable spells the program.
+test('F6: a run through a cmd variable, expanded or unresolved, is held', () => {
+	const repo = fixRepo();
+	const held = [
+		'set CMD=node --test&& cmd /c %CMD%',
+		'cmd /v:on /c "set CMD=node --test&& !CMD!"',
+		'cmd /c "set CMD=node --test&& call %CMD%"',
+		'cmd /c %UNSET_RUNNER%',
+	];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+});
+
+// why: catches a whole-suite run passing because inline node code starts the test runner.
+test('F7: inline node code that starts a test runner is held', () => {
+	const repo = fixRepo();
+	const held = [
+		'node -e "require(\'node:child_process\').spawnSync(process.execPath,[\'--test\'],{stdio:\'inherit\'})"',
+		'node --eval "require(\'child_process\').execSync(\'node --test\')"',
+		'node -e "require(\'child_process\').execSync(\'npm test\')"',
+		'node -e "require(\'child_process\').execSync(\'pnpm test\')"',
+	];
+	const harmless = ['node -e "console.log(1)"'];
+	assert.deepEqual(verdicts(repo, [...held, ...harmless]), { ...all(held, 'deny'), ...all(harmless, 'allow') });
+});
+
+// why: catches test files run as plain node scripts slipping past the per-fix scope and cap.
+test('F8: a test file run by node without --test counts against the fix scope and cap', () => {
+	const repo = fixRepo();
+	const held = [
+		'node tests/old.test.mjs',
+		'node tests/dirty1.test.mjs; node tests/dirty2.test.mjs; node tests/dirty3.test.mjs',
+		'node --test-reporter spec tests/old.test.mjs',
+		'node --redirect-warnings nul tests/old.test.mjs',
+		'node -r tests/old.test.mjs',
+	];
+	const harmless = ['node tests/dirty1.test.mjs', 'node scripts/helper.js', 'node -r tests/dirty1.test.mjs'];
+	assert.deepEqual(verdicts(repo, [...held, ...harmless]), { ...all(held, 'deny'), ...all(harmless, 'allow') });
+});
+
+// why: catches any tag made locally opening the whole suite as if it were a release.
+test('F9: a detached HEAD on a tag no remote holds is no verify run', () => {
+	const detached = (dir, tag) => {
+		const g = gitIn(dir);
+		g('tag', tag);
+		g('checkout', '-q', '--detach', tag);
+		assert.notEqual(g('symbolic-ref', '-q', 'HEAD').status, 0, `${tag}: HEAD is not detached`);
+		assert.equal(g('describe', '--exact-match', '--tags', 'HEAD').stdout.trim(), tag, `${tag}: HEAD is not on the tag`);
+		return dir;
+	};
+	const source = () => {
+		const dir = tempDir('local-tag-');
+		const g = gitIn(dir);
+		g('init', '-q', '-b', 'main');
+		write(dir, 'tests/a.test.mjs', 'a\n');
+		commit(g, 'base');
+		return dir;
+	};
+	// A clone whose origin never had the tag: it is made only after the clone.
+	const clone = path.join(tempDir('local-tag-copy-'), 'clone');
+	spawnSync('git', ['clone', '-q', source(), clone], { encoding: 'utf8' });
+	const cases = {
+		'no remote, a version tag': detached(source(), 'v1.0.0'),
+		'no remote, another tag': detached(source(), 'not-a-release'),
+		'a tag origin does not hold': detached(clone, 'v9.9.9'),
+	};
+	const got = Object.fromEntries(Object.entries(cases).map(([name, dir]) => [name, verdict(ask(dir, 'node --test'))]));
+	assert.deepEqual(got, {
+		'no remote, a version tag': 'allow',
+		'no remote, another tag': 'deny',
+		'a tag origin does not hold': 'deny',
+	});
+});
+
+// why: catches an output file after a redirection being counted as a second test file.
+test('F13: a redirection target is not read as a test file', () => {
+	const repo = fixRepo();
+	const harmless = ['node --test tests/dirty1.test.mjs > out.txt'];
+	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
+});
