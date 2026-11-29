@@ -17,7 +17,31 @@
         "tests/round-zero.test.mjs::round-zero fails closed on a JS file it cannot read, and names the file",
         "tests/round-zero.test.mjs::round-zero fails a hook command run through a shell wrapper",
         "tests/ci-workflows.test.mjs::in the static job every PR-copy step runs after every base-copy step and the lint, and the fault report is last (C2)",
-        "tests/ci-workflows.test.mjs::workflow-guard.yml judges workflow and holds changes from the base branch with the owner label only (E-2)"
+        "tests/ci-workflows.test.mjs::workflow-guard.yml judges workflow and holds changes from the base branch with the owner label only (E-2)",
+        "tests/ci-fix.test.mjs::ci-digest classes a failed job that ran no step as a runner or billing failure, in both copies, and keeps a real test red a test",
+        "tests/ci-fix.test.mjs::ci-wait fails on the failed run when a cancelled run sits beside it, and still fails when every run was cancelled",
+        "tests/ci-workflows.test.mjs::ci.yml runs the base commit's copy and the PR's own copy of each judging script (E-3)",
+        "tests/ci-workflows.test.mjs::ci.yml checks the model table from the base copy, blocks on the hold check, and gates kit-tests on test-check (O2)",
+        "tests/handoff.test.mjs::commonDirFs returns null for a worktree whose gitdir file does not point back at its .git file",
+        "tests/handoff.test.mjs::edit-fence holds a builder with no unit list on a Bash or PowerShell call",
+        "tests/handoff.test.mjs::edit-fence lets a builder with a unit list run Bash and PowerShell calls",
+        "tests/release-check.test.mjs::commonDirFs returns null, and never throws, for a .git file with no commondir, no gitdir line or a missing target",
+        "tests/round-zero.test.mjs::round-zero flags Date.now after a regex literal that holds a quote, and ignores one in a comment or string",
+        "tests/round-zero.test.mjs::round-zero fails a hook command that holds the PowerShell 5.1 || token",
+        "tests/round-zero.test.mjs::round-zero names a twin group whose copy differs by one byte, and lists every failing gate in the same run",
+        "tests/round-zero.test.mjs::repeat: round-zero run twice on one tree prints the same report and exits the same",
+        "tests/round-zero.test.mjs::fail-closed: round-zero given a twin file it cannot read exits 1 and logs the file",
+        "tests/round-zero.test.mjs::round-zero skips a gitignored file in a git root",
+        "tests/round-zero.test.mjs::round-zero fails a shell wrapper behind env or a variable assignment",
+        "tests/safe-spawn.test.mjs::every safe-spawn twin returns a child's whole output past 1 MB, and runs it with a private temp folder removed after",
+        "tests/spawn-check.test.mjs::the check names a launch with a shell option it cannot read, a .. path and a .bat with a trailing dot, and passes shell: false",
+        "tests/state.test.mjs::commonDirFs returns null for a folder whose .git is a symlink or junction, and the folder it points at stays readable",
+        "tests/state.test.mjs::bypass: commonDirFs given the junction .git through a mixed-case backslash path is still null",
+        "tests/state.test.mjs::commonDirFs returns null for a worktree whose common folder is not named .git",
+        "tests/test-integrity.test.mjs::test-integrity flags a new test that asserts true, asserts nothing or checks only a mock, and not a real one",
+        "tests/test-integrity.test.mjs::test-check fails a mustCoverIds sub-ID that no test names, and passes one a test names",
+        "tests/test-integrity.test.mjs::test-check does not count K48 as covered by a test named K480",
+        "tests/value-gate.test.mjs::user/kit-tools/test-value.mjs starts the mutation command with no shell, so a chained second program never runs"
       ]
     },
     {
@@ -29,7 +53,23 @@
       "tests": [
         "tests/escape-valve.test.mjs::strike 3 on one process-tier hold writes the owner-yes pause card and keeps denying",
         "tests/owner-proof.test.mjs::claude acts through xargs, sh, the cli.js path, a built-up name, $C and a git pager are held; plain look-alikes run",
-        "tests/guards-hold.test.mjs::git grep -O is held and git grep -o is allowed"
+        "tests/guards-hold.test.mjs::git grep -O is held and git grep -o is allowed",
+        "tests/escape-valve.test.mjs::a security or high tier hold is never counted as a strike, a process tier hold is",
+        "tests/escape-valve.test.mjs::repeat: the strike key ignores session_id, so new session ids still reach strike 3",
+        "tests/escape-valve.test.mjs::fail-closed: an unreadable strike file holds the call with the card and writes a log row",
+        "tests/escape-valve.test.mjs::the strike key holds the canonical args: echo a twice and echo b once count 2 and 1, with no card",
+        "tests/escape-valve.test.mjs::two holds sharing one hook file: the deny names its hold by kitHold, and only the process one reaches the card",
+        "tests/guard-latency.test.mjs::each guard call appends one latency row per project guard with a numeric ms",
+        "tests/guards-hold.test.mjs::a parenthesised irm (\"...\") -Method Post is held",
+        "tests/guards-hold.test.mjs::irm $u -Method Post and $(irm $u) | iex are held; $r = irm with a fixed URL is allowed",
+        "tests/guards-hold.test.mjs::a variable set to curl in front of $r = irm is held in Bash and Monitor; the plain PowerShell fixed fetch runs",
+        "tests/guards-hold.test.mjs::guard-outward alone holds git grep --open and --open-files-in-pa, and allows --only-matching",
+        "tests/owner-proof.test.mjs::ls c*, ls p*, a commit message naming a plugin loader and --devtools run with no false hold, and a real claude plugin act is still held",
+        "tests/owner-proof.test.mjs::bypass: claude with flags a variable holds is still held through env -S, sudo, cmd /c and $(...)",
+        "tests/owner-proof.test.mjs::xargs claude is held whatever feeds it: a pipe, a 2>&1 pipe, a stderr redirect, a process substitution, a node producer",
+        "tests/owner-proof.test.mjs::commands that only name plugins, mcp or src folders, or pass git -c, run with no hold",
+        "tests/owner-proof.test.mjs::git -c with a key that runs a program keeps claude acts held",
+        "tests/owner-proof.test.mjs::xargs that reaches claude through options or a wrapper is held"
       ]
     },
     {
@@ -40,7 +80,15 @@
       "evidence": "user/kit-hooks/hook-error.cjs, user/kit-hooks/hold-mode.cjs, user/kit-tools/plugin-launch.cjs",
       "tests": [
         "tests/kit-hooks.test.mjs::hook-error given a Stop payload with stop_hook_active true exits 0 with empty stdout, and still denies on PreToolUse",
-        "tests/kit-hooks.test.mjs::hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high"
+        "tests/kit-hooks.test.mjs::hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high",
+        "tests/kit-hooks.test.mjs::repeat: hook-error run twice on one payload gives the same output",
+        "tests/kit-hooks.test.mjs::canary with .git as a gitdir: file and no hook-error helper answers with its deny and logs its row, without throwing",
+        "tests/kit-hooks.test.mjs::agent-model idsOf reads S1F1, S1F10 and K431a as three distinct upper-case ids",
+        "tests/kit-hooks.test.mjs::fail-closed: hold-mode given a broken holds file blocks PreToolUse and logs the row, and prints nothing on SessionStart",
+        "tests/kit-hooks.test.mjs::hook-error on a first Stop payload still denies for a high hook, and answers nothing on SessionStart and PostToolUse",
+        "tests/kit-hooks.test.mjs::plugin-launch with a high role hook crashing on Stop exits 0 silently when stop_hook_active is true, and exits 2 on a first Stop",
+        "tests/kit-sweep-budget.test.mjs::call-cap allows a single-quoted scratch heredoc and here-string and blocks typographic quotes",
+        "tests/kit-sweep-budget.test.mjs::bypass: a scratch heredoc with a Unicode newline or a comma operator is blocked"
       ]
     },
     {
@@ -51,7 +99,17 @@
       "evidence": "project/.claude/pr-body-audit.mjs, .githooks/pre-push, project/.githooks/pre-push",
       "tests": [
         "tests/git-hooks.test.mjs::a banned word inside a fenced block of a CRLF body is not flagged by any of the four audits",
-        "tests/git-hooks.test.mjs::.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses and asks for the owner terminal"
+        "tests/git-hooks.test.mjs::.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses and asks for the owner terminal",
+        "tests/build-record.test.mjs::the repo check names an open word-form high or medium row under \"Accepted risks: none\", and not a low one",
+        "tests/ci-shape.test.mjs::a workflow whose only cancel-in-progress is a comment still reports the stale-run gap",
+        "tests/git-hooks.test.mjs::a [ref]: definition holding a banned word is not flagged by any of the four audits",
+        "tests/git-hooks.test.mjs::bypass: a banned word in an indented line after a non-blank line is still flagged, one after a blank line is not",
+        "tests/git-hooks.test.mjs::repeat: two fenced blocks and a prose line run twice on one file give the same verdict, naming only the prose line",
+        "tests/git-hooks.test.mjs::fail-closed: an unreadable docs/builds next.jsonl makes every audit exit 1 and name the file",
+        "tests/git-hooks.test.mjs::all six hooks are mode 100755 and the kit pre-push carries the shared owner-terminal block in a fresh clone",
+        "tests/git-hooks.test.mjs::an entity-encoded fence, indent or ref does not hide a banned word",
+        "tests/git-hooks.test.mjs::a footnote and a [a]: line right after text are shown as prose, a [a]: after a blank line is not",
+        "tests/git-hooks.test.mjs::next.jsonl: a real closing row closes the finding, a junk closer closes nothing"
       ]
     },
     {
@@ -62,7 +120,12 @@
       "evidence": "user/skills/pre-pr-sweep/approve.mjs, user/kit-tools/guard-rows.mjs, user/kit-tools/watch.mjs",
       "tests": [
         "tests/kit-sweep.test.mjs::approve.mjs refuses an outcome whose hand-back carries a verdict outside confirmed and plausible, and logs nothing",
-        "tests/notify.test.mjs::grounding.cjs holds a pop-up whose header is a bare item code and lets the same pop-up through with a plain header"
+        "tests/notify.test.mjs::grounding.cjs holds a pop-up whose header is a bare item code and lets the same pop-up through with a plain header",
+        "tests/kit-sweep.test.mjs::guard-rows reports a fault for a malformed verdict row, and none for the three good rows",
+        "tests/kit-sweep.test.mjs::approve.mjs still refuses a bad verdict in another letter case or with leading or trailing space",
+        "tests/kit-sweep.test.mjs::approve.mjs gives the same tally on one hand-back twice, and refuses the same bad verdict both times",
+        "tests/kit-sweep.test.mjs::approve.mjs refuses to tally a hand-back whose record cannot be read, and writes a guard-log row",
+        "tests/notify.test.mjs::a watcher alert for a green, failed or conflicting PR is a plain sentence of six or more words with no item code"
       ]
     },
     {
@@ -75,7 +138,17 @@
       "before": "Only the sh entry counted as wired",
       "after": "The node entry is not counted as wired in this build",
       "tests": [
-        "tests/launcher-verify.test.mjs::kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE before the launcher child runs"
+        "tests/launcher-verify.test.mjs::kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE before the launcher child runs",
+        "tests/build-record.test.mjs::the repo check fails a record that says no accepted risks while its next.jsonl holds an open above-low row, and kit-start.cjs is a guarded file",
+        "tests/kit-install.test.mjs::kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its inline report when the kit has none",
+        "tests/kit-install.test.mjs::holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce",
+        "tests/kit-install.test.mjs::kit-prompt.mjs promptCheckReport gives the same banner and the same notice file as kit.mjs promptCheckReport",
+        "tests/launcher-other-home.test.mjs::repeat: kit-start.cjs run twice on one project hands the launcher the same hook set both times",
+        "tests/launcher-verify.test.mjs::kit-start.cjs hands the launcher tool_name and tool_input when the host sent toolName and toolInput",
+        "tests/launcher-verify.test.mjs::bypass: node_options, node_path and node_repl_external_module in lower case are still scrubbed (Windows env is case-folded)",
+        "tests/launcher-verify.test.mjs::fail-closed: kit-start.cjs at SessionStart blocks when a user hook no longer matches its install SHA, and the block is logged",
+        "tests/loop.test.mjs::kit-run.mjs from a linked worktree names the main checkout in KIT_HOOK_PROJECT, and exits 0 in a clone with no .claude",
+        "tests/loop.test.mjs::kit-run.mjs runs a tracking script with cwd = the worktree when the worktree has an _Active Plan.md"
       ]
     },
     {
@@ -93,7 +166,10 @@
       "kind": "changed",
       "reach": "kit",
       "text": "The pinned tests are retested against the new hold counts, the hook tiers and the Stop retry answers.",
-      "evidence": "tests/hook-tiers.test.mjs, tests/guard-hook-error.test.mjs, tests/ci-workflows.test.mjs"
+      "evidence": "tests/hook-tiers.test.mjs, tests/guard-hook-error.test.mjs, tests/ci-workflows.test.mjs",
+      "tests": [
+        "tests/closeout-spawn.test.mjs::holds.json sets the K360, K364, K366 and K369 refusals to enforce with a tier field (K366 and K369 high, K360 high, K364 process), and a test fails if any of them reads log or has no tier"
+      ]
     },
     {
       "id": "K434",
@@ -205,7 +281,8 @@
         "severity": "low",
         "text": "the unclosed fence audit test names its row and passes on a closed fence",
         "commit": "ee4e29de",
-        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence"
+        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence",
+        "reason": "the unclosed fence audit is a case no existing git hooks test reaches"
       },
       {
         "id": "fix-S9F2",
@@ -221,7 +298,8 @@
         "severity": "low",
         "text": "the crash tests for the process and high hooks run on the real holds file",
         "commit": "decf283e",
-        "test": "tests/role-hook-error.test.mjs::a crashed role hook named grounding (process tier) and a throwing record-counts (high) deny with a row on the real holds.json"
+        "test": "tests/role-hook-error.test.mjs::a crashed role hook named grounding (process tier) and a throwing record-counts (high) deny with a row on the real holds.json",
+        "reason": "no existing role hook test reads the real holds.json tiers"
       },
       {
         "id": "fix-S13F1",
@@ -229,7 +307,8 @@
         "severity": "medium",
         "text": "the sweep lock refuses a message to an open review role and reads findings from the committed closeout",
         "commit": "f20ecd8d",
-        "test": "tests/sweep-lock.test.mjs::K434: after the sweep a SendMessage to an open checker or reviewer is refused; a tester, or no sweep, still goes through"
+        "test": "tests/sweep-lock.test.mjs::K434: after the sweep a SendMessage to an open checker or reviewer is refused; a tester, or no sweep, still goes through",
+        "reason": "no existing sweep lock test sends a message to an open review role"
       },
       {
         "id": "fix-S13F3",
@@ -237,7 +316,8 @@
         "severity": "medium",
         "text": "a Stop retry with stop_hook_active ends the stop in each hook suite",
         "commit": "decf283e",
-        "test": "tests/guard-hook-error.test.mjs::a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present"
+        "test": "tests/guard-hook-error.test.mjs::a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present",
+        "reason": "no existing guard crash test sends a Stop retry through the guard"
       },
       {
         "id": "fix-S12F1",
@@ -270,7 +350,8 @@
         "severity": "medium",
         "text": "round zero names a new Date or performance.now planted in a test file",
         "commit": "513a18fd",
-        "test": "tests/round-zero.test.mjs::round-zero names new Date() and performance.now() planted in a test file"
+        "test": "tests/round-zero.test.mjs::round-zero names new Date() and performance.now() planted in a test file",
+        "reason": "no existing round zero test plants a clock read in a test file"
       },
       {
         "id": "fix-S10F3",
@@ -278,7 +359,8 @@
         "severity": "medium",
         "text": "round zero names a semicolon or pipe hook command and passes a tree with no twin manifest",
         "commit": "513a18fd",
-        "test": "tests/round-zero.test.mjs::round-zero names a ; and a | hook command, and passes a tree with no twin manifest and no settings"
+        "test": "tests/round-zero.test.mjs::round-zero names a ; and a | hook command, and passes a tree with no twin manifest and no settings",
+        "reason": "no existing round zero test plants a semicolon or pipe hook command"
       },
       {
         "id": "fix-S10F4",
@@ -286,7 +368,8 @@
         "severity": "low",
         "text": "an owner yes on one held call lifts only that call, never a second call sharing its first 120 characters",
         "commit": "50cc63e5",
-        "test": "tests/escape-valve.test.mjs::a call B sharing the first 120 characters with A is held after the owner yes on A"
+        "test": "tests/escape-valve.test.mjs::a call B sharing the first 120 characters with A is held after the owner yes on A",
+        "reason": "no existing escape valve test sends a second call sharing the first 120 characters"
       },
       {
         "id": "fix-S10F5",
@@ -294,7 +377,8 @@
         "severity": "low",
         "text": "the unclosed fence audit row is pinned by name",
         "commit": "ee4e29de",
-        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence"
+        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence",
+        "reason": "the unclosed fence audit row needs its own name pin beside the git hooks audits"
       },
       {
         "id": "fix-S8F1",
@@ -302,7 +386,8 @@
         "severity": "medium",
         "text": "the workflow guard run block is tested for its exits under bash with a stub gh",
         "commit": "34c55380",
-        "test": "tests/ci-workflows.test.mjs::workflow-guard run block exits as the owner label rules say, under bash with a stub gh"
+        "test": "tests/ci-workflows.test.mjs::workflow-guard run block exits as the owner label rules say, under bash with a stub gh",
+        "reason": "no existing workflow test runs the guard run block under bash with a stub gh"
       },
       {
         "id": "fix-S8F2",
@@ -310,7 +395,8 @@
         "severity": "medium",
         "text": "the Hold check step may not swallow a failure with || true, || exit 0 or set +e",
         "commit": "34c55380",
-        "test": "tests/ci-workflows.test.mjs::the Hold check step has no || true, || exit 0, || : or set +e after its node lines"
+        "test": "tests/ci-workflows.test.mjs::the Hold check step has no || true, || exit 0, || : or set +e after its node lines",
+        "reason": "no existing workflow test reads the Hold check step for swallowed failures"
       },
       {
         "id": "fix-S8F3",
@@ -318,7 +404,8 @@
         "severity": "medium",
         "text": "a crash in the kit gate and the grounding hook denies on the real holds file",
         "commit": "decf283e",
-        "test": "tests/own-hook-error.test.mjs::a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json"
+        "test": "tests/own-hook-error.test.mjs::a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json",
+        "reason": "no existing own hook error test reaches the real kit gate and grounding tiers"
       },
       {
         "id": "fix-S8F4",
@@ -371,7 +458,8 @@
         "severity": "medium",
         "text": "a spawn of a build role with no unit file list is held at spawn",
         "commit": "cff63e2a",
-        "test": "tests/escape-valve.test.mjs::a builder spawn naming a worktree with no kit-unit-files.txt is held with the list command, an isolated one passes"
+        "test": "tests/escape-valve.test.mjs::a builder spawn naming a worktree with no kit-unit-files.txt is held with the list command, an isolated one passes",
+        "reason": "no existing escape valve test spawns a build role with no unit file list"
       },
       {
         "id": "fix-S11F4",
@@ -379,7 +467,8 @@
         "severity": "medium",
         "text": "the pause card and its log row carry the hold's own reason",
         "commit": "bf26722f",
-        "test": "tests/escape-valve.test.mjs::the pause card and its open-log row carry the hold own reason"
+        "test": "tests/escape-valve.test.mjs::the pause card and its open-log row carry the hold own reason",
+        "reason": "no existing escape valve test reads the pause card reason and its log row"
       },
       {
         "id": "fix-S11F5",
@@ -387,7 +476,8 @@
         "severity": "medium",
         "text": "a main session call with no session id gets the lead wording, not the hand-back card",
         "commit": "bf26722f",
-        "test": "tests/escape-valve.test.mjs::a main session call with no session_id gets the hold own deny worded for a lead, never the subagent hand back card"
+        "test": "tests/escape-valve.test.mjs::a main session call with no session_id gets the hold own deny worded for a lead, never the subagent hand back card",
+        "reason": "no existing escape valve test sends a call with no session id"
       },
       {
         "id": "fix-S11F6",
@@ -395,7 +485,8 @@
         "severity": "low",
         "text": "a shell call outside any git worktree by a listed role gets the no-worktree message",
         "commit": "8b46ffba",
-        "test": "tests/own-hook-error.test.mjs::edit-fence: a builder shell call outside any git top level gets the no-worktree message"
+        "test": "tests/own-hook-error.test.mjs::edit-fence: a builder shell call outside any git top level gets the no-worktree message",
+        "reason": "no existing own hook error test runs a shell call outside any git top level"
       },
       {
         "id": "fix-S6F2",
@@ -601,7 +692,8 @@
         "severity": "medium",
         "text": "round-zero day-0 apply refuses a plan entry that sets any key but the close tag and the note and writes nothing",
         "commit": "88968c55",
-        "test": "tests/round-zero.test.mjs::round-zero --day0 --apply refuses a plan entry that sets any key but the close tag and the note, and writes nothing"
+        "test": "tests/round-zero.test.mjs::round-zero --day0 --apply refuses a plan entry that sets any key but the close tag and the note, and writes nothing",
+        "reason": "no existing round zero test reaches the day 0 apply path with a bad plan entry"
       },
       {
         "id": "fix-R1",
@@ -609,7 +701,8 @@
         "severity": "medium",
         "text": "after the sweep the lead source edit stays refused on a detached head and on a new branch at the swept commit",
         "commit": "b2d9125d",
-        "test": "tests/ci-fix-hook.test.mjs::K479: after the sweep the lead's source edit stays refused on a detached HEAD and on a new branch at the swept commit"
+        "test": "tests/ci-fix-hook.test.mjs::K479: after the sweep the lead's source edit stays refused on a detached HEAD and on a new branch at the swept commit",
+        "reason": "no existing ci fix hook test sets up a detached head or a new branch at the swept commit"
       },
       {
         "id": "fix-R2",
@@ -617,7 +710,8 @@
         "severity": "medium",
         "text": "with two sweeps recorded only a ticket row after the newest decision counts",
         "commit": "4a1d6355",
-        "test": "tests/ci-fix-hook.test.mjs::SH-R4: with two sweeps recorded for the branch, only a ticket row after the newest decision ticket a tester"
+        "test": "tests/ci-fix-hook.test.mjs::SH-R4: with two sweeps recorded for the branch, only a ticket row after the newest decision ticket a tester",
+        "reason": "no existing ci fix hook test records two sweeps for one branch"
       },
       {
         "id": "fix-R3",
@@ -649,7 +743,8 @@
         "severity": "medium",
         "text": "a process-tier hold on a delegated call is denied at once with the pause card",
         "commit": "c40c7458",
-        "test": "tests/escape-valve.test.mjs::a process-tier hold on a call from a subagent is denied at once with the card"
+        "test": "tests/escape-valve.test.mjs::a process-tier hold on a call from a subagent is denied at once with the card",
+        "reason": "no existing escape valve test makes a process tier hold from a delegated call"
       },
       {
         "id": "fix-R7",
@@ -657,7 +752,8 @@
         "severity": "medium",
         "text": "a ref line whose bare destination starts with < or has open parens is prose and a valid definition stays hidden",
         "commit": "32b3ea9c",
-        "test": "tests/git-hooks.test.mjs::a [ref]: line whose bare destination starts with < or has unbalanced parens is prose, a valid definition stays hidden"
+        "test": "tests/git-hooks.test.mjs::a [ref]: line whose bare destination starts with < or has unbalanced parens is prose, a valid definition stays hidden",
+        "reason": "no existing git hooks test reads a ref line with an odd bare destination"
       },
       {
         "id": "fix-R8",
@@ -673,7 +769,8 @@
         "severity": "medium",
         "text": "a no-risk claim over a soft break or inside an inline tag is held and the one-line claim keeps its row",
         "commit": "68d837cb",
-        "test": "tests/git-hooks.test.mjs::a no-risk claim over a soft break or inside an inline tag is held, the one-line claim keeps its row"
+        "test": "tests/git-hooks.test.mjs::a no-risk claim over a soft break or inside an inline tag is held, the one-line claim keeps its row",
+        "reason": "no existing git hooks test reads a no-risk claim over a soft break or inline tag"
       },
       {
         "id": "fix-R10",
@@ -681,7 +778,8 @@
         "severity": "medium",
         "text": "an inline comment opener that never closes in its paragraph is text and a line-start comment block still hides its content",
         "commit": "c8acdd79",
-        "test": "tests/git-hooks.test.mjs::an inline <!-- that never closes in its paragraph is text, a line-start <!-- block still hides its content"
+        "test": "tests/git-hooks.test.mjs::an inline <!-- that never closes in its paragraph is text, a line-start <!-- block still hides its content",
+        "reason": "no existing git hooks test reads an inline comment opener that never closes"
       },
       {
         "id": "fix-R11",
@@ -689,7 +787,8 @@
         "severity": "medium",
         "text": "guard-outward allows read-only format words and @{u} or @~1 revisions in bash and holds the cmd and PowerShell forms",
         "commit": "ea637e7b",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone allows %h%x09%s, --date=format:%Y-%m-%d and @{u} or @~1 revisions in bash; cmd %X% and PowerShell @a stay held"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone allows %h%x09%s, --date=format:%Y-%m-%d and @{u} or @~1 revisions in bash; cmd %X% and PowerShell @a stay held",
+        "reason": "no existing guards hold test runs guard-outward alone on format words and revisions"
       },
       {
         "id": "fix-R12",
@@ -697,7 +796,8 @@
         "severity": "medium",
         "text": "guard-outward holds a dollar word that is not one whole single-quoted span and runs whole single-quoted words",
         "commit": "6132b3c1",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a $ word that is not one whole single-quoted span, incl. a planted U+E000; whole single-quoted words run"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a $ word that is not one whole single-quoted span, incl. a planted U+E000; whole single-quoted words run",
+        "reason": "no existing guards hold test runs guard-outward alone on a dollar word in single quotes"
       },
       {
         "id": "fix-R13",
@@ -705,7 +805,8 @@
         "severity": "medium",
         "text": "guard-outward holds a built option word on diff-tree, stash show and cat-file and a PowerShell paren word",
         "commit": "ea637e7b",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a built option word on diff-tree, stash show and cat-file and a PowerShell paren word; their plain forms run"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a built option word on diff-tree, stash show and cat-file and a PowerShell paren word; their plain forms run",
+        "reason": "no existing guards hold test runs guard-outward alone on built words after diff-tree or cat-file"
       },
       {
         "id": "fix-R14",
@@ -713,7 +814,8 @@
         "severity": "medium",
         "text": "guard-outward holds a built word after a prefixed, value-taking or unknown long option",
         "commit": "367fe68c",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a built word after a prefixed, value-taking or unknown long option; plain message forms run"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a built word after a prefixed, value-taking or unknown long option; plain message forms run",
+        "reason": "no existing guards hold test runs guard-outward alone on built words after long options"
       },
       {
         "id": "fix-R15",
@@ -721,7 +823,8 @@
         "severity": "medium",
         "text": "guard-outward holds a commit or tag word that no -m or -F consumes and runs real message and file values",
         "commit": "06f62461",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a commit or tag word no -m/-F actually consumes; real message and file values run"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a commit or tag word no -m/-F actually consumes; real message and file values run",
+        "reason": "no existing guards hold test runs guard-outward alone on a commit or tag word with no -m or -F"
       },
       {
         "id": "fix-R16",
@@ -729,7 +832,8 @@
         "severity": "medium",
         "text": "guard-outward holds a double-quoted dollar or backtick word on any git subcommand and runs message values, -F and single quotes",
         "commit": "5c27c136",
-        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a double-quoted $ or backtick word on any git subcommand; message values, -F and single quotes run"
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a double-quoted $ or backtick word on any git subcommand; message values, -F and single quotes run",
+        "reason": "no existing guards hold test runs guard-outward alone on double-quoted dollar words after any git subcommand"
       },
       {
         "id": "fix-R17",
@@ -737,7 +841,8 @@
         "severity": "medium",
         "text": "call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms",
         "commit": "234d5078",
-        "test": "tests/kit-hooks.test.mjs::I3: call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms"
+        "test": "tests/kit-hooks.test.mjs::I3: call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms",
+        "reason": "no existing call cap test writes a scratch probe by single-quoted heredoc"
       },
       {
         "id": "fix-R18",
@@ -745,7 +850,8 @@
         "severity": "medium",
         "text": "a grant lift runs the model-gate lifted call once in both launchers and a standing hold does not",
         "commit": "ca7b333b",
-        "test": "tests/launcher-verify.test.mjs::a grant lift runs the agent-model hook lifted(input) once in kit-launch and in the plugin launcher, and a hold that stands does not"
+        "test": "tests/launcher-verify.test.mjs::a grant lift runs the agent-model hook lifted(input) once in kit-launch and in the plugin launcher, and a hold that stands does not",
+        "reason": "no existing launcher verify test runs a grant lift to count lifted calls in both launchers"
       },
       {
         "id": "fix-R19",
@@ -753,7 +859,8 @@
         "severity": "medium",
         "text": "a grant lift with spawn-model.cjs differing from its install hash still lifts but never calls lifted",
         "commit": "c8414164",
-        "test": "tests/launcher-verify.test.mjs::a grant lift with agent-model.cjs differing from its install hash still lifts but never calls lifted()"
+        "test": "tests/launcher-verify.test.mjs::a grant lift with agent-model.cjs differing from its install hash still lifts but never calls lifted()",
+        "reason": "no existing launcher verify test lifts with spawn-model.cjs differing from its install hash"
       },
       {
         "id": "fix-R20",
@@ -761,7 +868,8 @@
         "severity": "medium",
         "text": "a lift whose hook hash differs or whose lifted call throws leaves one open-log row naming the cause",
         "commit": "3d2a25af",
-        "test": "tests/launcher-verify.test.mjs::a lift whose hook hash differs or whose lifted() throws appends one kit-guard-open.log row naming the cause, in kit-launch and the plugin launcher"
+        "test": "tests/launcher-verify.test.mjs::a lift whose hook hash differs or whose lifted() throws appends one kit-guard-open.log row naming the cause, in kit-launch and the plugin launcher",
+        "reason": "no existing launcher verify test lifts with a changed hook hash or a throwing lifted call"
       },
       {
         "id": "fix-R21",
@@ -777,7 +885,8 @@
         "severity": "medium",
         "text": "a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row",
         "commit": "decf283e",
-        "test": "tests/own-hook-error.test.mjs::a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row"
+        "test": "tests/own-hook-error.test.mjs::a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row",
+        "reason": "no existing own hook error test sends a clean tree Stop retry"
       },
       {
         "id": "fix-R23",
@@ -793,7 +902,8 @@
         "severity": "medium",
         "text": "gh pr create and gh search run and a PowerShell double-quoted git.exe path with backslashes runs",
         "commit": "f96bda4a",
-        "test": "tests/owner-proof.test.mjs::gh pr create and gh search run; a PowerShell double-quoted git.exe path with backslashes reads as git and runs"
+        "test": "tests/owner-proof.test.mjs::gh pr create and gh search run; a PowerShell double-quoted git.exe path with backslashes reads as git and runs",
+        "reason": "no existing owner proof test runs gh pr create or a PowerShell git.exe path"
       },
       {
         "id": "fix-R25",
@@ -801,7 +911,8 @@
         "severity": "medium",
         "text": "git options that run a shell line carry payload values that are held and plain values run",
         "commit": "715a183e",
-        "test": "tests/owner-proof.test.mjs::git --upload-pack, -u, --receive-pack, --exec and --to-cmd values are payloads; the same forms with plain values run"
+        "test": "tests/owner-proof.test.mjs::git --upload-pack, -u, --receive-pack, --exec and --to-cmd values are payloads; the same forms with plain values run",
+        "reason": "no existing owner proof test passes a payload through a git option that runs a shell line"
       },
       {
         "id": "fix-R26",
@@ -809,7 +920,8 @@
         "severity": "medium",
         "text": "git bisect run with a quoted the cli payload is held and a plain script runs",
         "commit": "655a562b",
-        "test": "tests/owner-proof.test.mjs::git bisect run with a quoted claude payload is held; bisect run of a plain script runs"
+        "test": "tests/owner-proof.test.mjs::git bisect run with a quoted claude payload is held; bisect run of a plain script runs",
+        "reason": "no existing owner proof test runs git bisect run with a quoted payload"
       },
       {
         "id": "fix-R27",
@@ -817,7 +929,8 @@
         "severity": "medium",
         "text": "a canary Stop crash with stop_hook_active true exits 0 with empty stdout",
         "commit": "decf283e",
-        "test": "tests/role-hook-error.test.mjs::a canary Stop crash with stop_hook_active true exits 0 with empty stdout"
+        "test": "tests/role-hook-error.test.mjs::a canary Stop crash with stop_hook_active true exits 0 with empty stdout",
+        "reason": "no existing role hook error test sends a canary Stop retry"
       },
       {
         "id": "fix-R28",
@@ -825,7 +938,8 @@
         "severity": "medium",
         "text": "round-zero bans an unlisted basename that appears twice across user, project and scripts",
         "commit": "4f6bd1ea",
-        "test": "tests/round-zero.test.mjs::round-zero bans an unlisted basename that appears twice across user, project and scripts"
+        "test": "tests/round-zero.test.mjs::round-zero bans an unlisted basename that appears twice across user, project and scripts",
+        "reason": "no existing round zero test plants an unlisted duplicate basename"
       },
       {
         "id": "fix-R29",
@@ -833,7 +947,8 @@
         "severity": "medium",
         "text": "round-zero covers a duplicate name only when one twin group lists every copy by case-folded stem",
         "commit": "ba1e6adb",
-        "test": "tests/round-zero.test.mjs::round-zero covers a duplicate name only when one twin group lists every copy, comparing case-folded stems of .mjs/.cjs/.js"
+        "test": "tests/round-zero.test.mjs::round-zero covers a duplicate name only when one twin group lists every copy, comparing case-folded stems of .mjs/.cjs/.js",
+        "reason": "no existing round zero test lists a twin group by case-folded stem"
       },
       {
         "id": "fix-R30",
@@ -841,7 +956,8 @@
         "severity": "medium",
         "text": "round-zero fails env -S behind a prefix, watch and flock -c and passes nice node and flock without -c",
         "commit": "ba1e6adb",
-        "test": "tests/round-zero.test.mjs::round-zero fails env -S behind a prefix, watch and flock -c, and passes nice node and flock with no -c"
+        "test": "tests/round-zero.test.mjs::round-zero fails env -S behind a prefix, watch and flock -c, and passes nice node and flock with no -c",
+        "reason": "no existing round zero test plants env -S behind a prefix or flock -c"
       },
       {
         "id": "fix-R31",
@@ -849,7 +965,8 @@
         "severity": "medium",
         "text": "round-zero flags optional, global, computed, destructured and aliased clock reads and process uptime",
         "commit": "ba1e6adb",
-        "test": "tests/round-zero.test.mjs::round-zero flags Date?.now(), globalThis.Date(), Date[k](), { now } = Date, an alias of Date, process.uptime() and performance.timeOrigin"
+        "test": "tests/round-zero.test.mjs::round-zero flags Date?.now(), globalThis.Date(), Date[k](), { now } = Date, an alias of Date, process.uptime() and performance.timeOrigin",
+        "reason": "no existing round zero test plants optional, computed or aliased clock reads"
       },
       {
         "id": "fix-R32",
@@ -857,7 +974,8 @@
         "severity": "medium",
         "text": "round-zero reads a slash after a function or class expression body as division and after a declaration as a regex",
         "commit": "a8eba212",
-        "test": "tests/round-zero.test.mjs::round-zero reads a slash after a function or class expression body as a division, and after a declaration as a regex"
+        "test": "tests/round-zero.test.mjs::round-zero reads a slash after a function or class expression body as a division, and after a declaration as a regex",
+        "reason": "no existing round zero test puts a slash after a function or class body"
       },
       {
         "id": "fix-R33",
@@ -865,7 +983,8 @@
         "severity": "medium",
         "text": "round-zero reads a slash after a labelled or case block as a regex and after an object value as division",
         "commit": "a8eba212",
-        "test": "tests/round-zero.test.mjs::round-zero reads a slash after a labelled or case block as a regex and after an object value as a division"
+        "test": "tests/round-zero.test.mjs::round-zero reads a slash after a labelled or case block as a regex and after an object value as a division",
+        "reason": "no existing round zero test puts a slash after a labelled or case block"
       },
       {
         "id": "fix-R34",
@@ -873,7 +992,8 @@
         "severity": "medium",
         "text": "with a sweep recorded on another branch a detached head keeps the lock",
         "commit": "3f95f83e",
-        "test": "tests/sweep-lock.test.mjs::K436 detached: with a sweep recorded on another branch, a detached HEAD keeps the lock"
+        "test": "tests/sweep-lock.test.mjs::K436 detached: with a sweep recorded on another branch, a detached HEAD keeps the lock",
+        "reason": "no existing sweep lock test records a sweep on another branch before a detached head"
       },
       {
         "id": "fix-R35",
@@ -881,7 +1001,8 @@
         "severity": "medium",
         "text": "a brief with no Role line that says check role is refused with the defer line and a test role that mentions one is not",
         "commit": "3f95f83e",
-        "test": "tests/sweep-lock.test.mjs::K436 plain text: a brief with no Role: line that says checker is refused with the defer line; a tester that mentions one is not"
+        "test": "tests/sweep-lock.test.mjs::K436 plain text: a brief with no Role: line that says checker is refused with the defer line; a tester that mentions one is not",
+        "reason": "no existing sweep lock test sends a brief with no Role line"
       },
       {
         "id": "fix-R36",
@@ -889,7 +1010,8 @@
         "severity": "medium",
         "text": "a record that cannot be read blocks a ticketed test role and an Explore spawn on any branch and is logged",
         "commit": "3f95f83e",
-        "test": "tests/sweep-lock.test.mjs::K436 unreadable: a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch, logged"
+        "test": "tests/sweep-lock.test.mjs::K436 unreadable: a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch, logged",
+        "reason": "no existing sweep lock test makes the sweep record unreadable on any branch"
       },
       {
         "id": "fix-R37",
@@ -897,7 +1019,8 @@
         "severity": "medium",
         "text": "a Ticket naming a finding only in the working tree copy of the closeout file is refused and committed findings still count",
         "commit": "0d02c6c3",
-        "test": "tests/sweep-lock.test.mjs::K469: a Ticket: naming a finding only in the working tree copy of the closeout file is refused; the committed findings still count"
+        "test": "tests/sweep-lock.test.mjs::K469: a Ticket: naming a finding only in the working tree copy of the closeout file is refused; the committed findings still count",
+        "reason": "no existing sweep lock test names a finding only in the working tree closeout copy"
       },
       {
         "id": "fix-R38",
@@ -905,7 +1028,8 @@
         "severity": "medium",
         "text": "tickets S1F1 and S1F10 are two findings in the lock and S1F100 names none",
         "commit": "3f95f83e",
-        "test": "tests/sweep-lock.test.mjs::K475: tickets S1F1 and S1F10 are two findings in the lock, and S1F100 names none"
+        "test": "tests/sweep-lock.test.mjs::K475: tickets S1F1 and S1F10 are two findings in the lock, and S1F100 names none",
+        "reason": "no existing sweep lock test names tickets S1F1, S1F10 and S1F100 together"
       },
       {
         "id": "fix-R39",
@@ -913,7 +1037,8 @@
         "severity": "medium",
         "text": "a decision whose head git does not know keeps the lock and only a known non-ancestor commit lifts it",
         "commit": "e55503c6",
-        "test": "tests/sweep-lock.test.mjs::K478: a decision whose head git does not know keeps the lock; only a known commit that is no ancestor lifts it"
+        "test": "tests/sweep-lock.test.mjs::K478: a decision whose head git does not know keeps the lock; only a known commit that is no ancestor lifts it",
+        "reason": "no existing sweep lock test uses a decision head git does not know"
       },
       {
         "id": "fix-R40",
@@ -921,7 +1046,8 @@
         "severity": "medium",
         "text": "after the sweep a message to an open spawn in a non-build role is refused and a test role, a build role or no sweep goes through",
         "commit": "f9b5f299",
-        "test": "tests/sweep-lock.test.mjs::SH-R1: after the sweep a SendMessage to an open agent in a non-build role is refused; a tester or builder, or no sweep, still goes through"
+        "test": "tests/sweep-lock.test.mjs::SH-R1: after the sweep a SendMessage to an open agent in a non-build role is refused; a tester or builder, or no sweep, still goes through",
+        "reason": "no existing sweep lock test sends a message to an open spawn in a non-build role"
       },
       {
         "id": "fix-R41",
@@ -929,7 +1055,8 @@
         "severity": "medium",
         "text": "after the sweep a reviewer named with a prefix, other case or spaces, an unresolved target and a call with no transcript are refused",
         "commit": "f9b5f299",
-        "test": "tests/sweep-lock.test.mjs::SH-R2: after the sweep a reviewer named with an agent- prefix, other case or spaces, an unresolved target and a call with no transcript_path are all refused"
+        "test": "tests/sweep-lock.test.mjs::SH-R2: after the sweep a reviewer named with an agent- prefix, other case or spaces, an unresolved target and a call with no transcript_path are all refused",
+        "reason": "no existing sweep lock test names a reviewer with a prefix, other case or no transcript"
       }
     ]
   }
