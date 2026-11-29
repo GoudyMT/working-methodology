@@ -81,7 +81,7 @@ const strayLogs = (dir) => {
 const decision = (out) => out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
 const reason = (out) => String((out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '');
 
-// why: guard proof: it catches tier(id) reads security, high or small from holds.json (K375 S1)
+// why: catches tier(id) reads security, high or small from holds.json (K375 S1)
 test('tier(id) reads security, high or small from holds.json', () => {
 	const m = load(hookDir(holdsOf([['alpha', 'security'], ['beta', 'high'], ['gamma', 'small']])));
 	needTier(m);
