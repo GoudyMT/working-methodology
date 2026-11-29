@@ -28,6 +28,8 @@ import { hasRetestLine } from './checklist.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
 const TEST_FOLDER = /^tests\//;
+const WHOLE_MEASURE = /\btest-run(?:\.mjs)?\b[^\n]*--map\b|--map\b[^\n]*\btest-run(?:\.mjs)?\b|\bwhole[- ]branch\b[^\n]*\b(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?)\b[^\n]*\bwhole[- ]branch\b/i;
+const CI_SOURCE = /\bCI\b|\bci-measure(?:\.mjs)?\b/;
 
 // A problem with an input the check cannot read. main() turns it into exit 2.
 class Unreadable extends Error {}
@@ -225,6 +227,7 @@ function checkPlan(text, map) {
 		else at[key] = i;
 	}
 	if (missing.length) return { faults: missing, ids: new Set(), raw: new Map() };
+	const doneAt = table.head.findIndex((h) => h.startsWith('done'));
 	const found = [];
 	const ids = new Set();
 	const raw = new Map();
@@ -239,6 +242,10 @@ function checkPlan(text, map) {
 			for (const f of filesOf(row[at.Files] || '')) {
 				if (!TEST_FOLDER.test(f.replace(/\\/g, '/'))) found.push(`unit ${id} is a retest unit (a Tests line starts "retest:") and its Files hold ${f}: a retest changes tests only, so list test files alone`);
 			}
+		}
+		const measureCells = [...testLines(row[at.Tests]), ...testLines(doneAt >= 0 ? row[doneAt] : '')];
+		if (measureCells.some((l) => WHOLE_MEASURE.test(l) && !CI_SOURCE.test(l))) {
+			found.push(`unit ${id} measures the whole branch without naming CI or ci-measure.mjs as its source`);
 		}
 		found.push(...budgetFaults(id, row, at, map, specRules(text, id)));
 	});

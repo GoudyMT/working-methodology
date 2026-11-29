@@ -1,21 +1,25 @@
-// The test-scope check (K150, build 20; the owner's starred rule "locally run only the changed test, red then green,
-// CI does the rest"). A prose rule slipped: build 19 reran about 170 unchanged tests after each fix. So a local test
-// run is read here, on every Bash and PowerShell call, and allowed only when every test file it names is one the
-// branch changed. The rest needs the owner's pop-up yes, which the one guard process reads (guard.cjs):
-//   a run with no file (the whole suite), test-run.mjs --changed without --pick (it widens to every test the change
-//   reaches), a test file the branch did not change, and the kit's CI-only checks.
-// Allowed with no question: CI itself, no git repository, a detached HEAD exactly on a tag (a throwaway clone of a
-// release, where a proof reproduces a bug with an unchanged test), and a repo with no remote-tracking ref, on its own
-// base branch (nothing to compare with; logged). A folder argument is every test file under it, all of them changed. It is a cost guard, not a security gate: anything unexpected lets the
-// call through, and says why in <git common dir>/kit-guard-open.log (one line, the cause, never the command).
+// The test-scope check (K150, build 20; K355, K414, K264, K291): locally run only the test files of the current fix
+// (at most 2 files per fix, or one named test via --test-name-pattern on a single repo file), while CI runs the rest.
+// Allowed without the owner's pop-up yes: CI itself, no git repository, a verify run in a clone at a detached release
+// tag (when no target reaches into a branch repo), an outside scratch folder whose folder and targets all resolve
+// outside the repo, and a repo with no remote-tracking ref on its own base branch (logged). Any local test run on a
+// busy machine (>40% CPU or >=50% GPU) is held until load drops or the guard is off.
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-// The build 20 sweep: the repo's own config may name a program git runs (fsmonitor), so git runs with that off and from
-// a folder of its own, as guard-outward.cjs runs it.
-const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', timeout: 3000, cwd: path.dirname(process.execPath) });
+// The repo's own config may name a program git runs (fsmonitor), so git runs with that off and from node's own folder.
+const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', timeout: 3000, shell: false, windowsHide: true, cwd: path.dirname(process.execPath) });
 const posix = (p) => String(p).split(path.sep).join('/');
+const normCase = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const safeReal = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+const isInsideOrEqual = (childReal, parentReal) => {
+	const r = path.relative(normCase(parentReal), normCase(childReal));
+	return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
+};
+const overlaps = (aReal, bReal) => isInsideOrEqual(aReal, bReal) || isInsideOrEqual(bReal, aReal);
+
+const MAX_FIX_FILES = 2;
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$/i;
 // What a folder run counts: a file under a test folder named as a test (*.test.*, *.spec.*, or a .js/.mjs/.cjs/.ts file),
 // a test named anywhere, and node's default names (*-test, *_test, test-*, test), which a hint never offers. A JSON
@@ -25,50 +29,191 @@ const FOLDER_TEST = new RegExp(`(^|/)(tests?|__tests__|spec)/.*(\\.(test|spec)\\
 const VALUED = /^(--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--import|--require|-r|--shards|--slice|--always|-k|-m|-p|--config|-c|--project|--testNamePattern|-t|--reporter|--rootdir|-n|--tb|--maxfail|--cov|--cov-report|--maxWorkers|-w|-run|-count|-timeout|--durations|--deselect|--ignore|--grep|-g|--timeout|--env|--environment|--testTimeout|--test-coverage-include|--test-coverage-exclude|--watch-path)$/;
 // Options of a package manager or npx whose value is the next word (a folder, a package).
 const PM_VALUED = /^(--prefix|-C|--dir|--cwd|--filter|-F|--workspace|-w|--package|-p)$/;
+const TIMEOUT_VALUED = /^(-k|--kill-after|-s|--signal)$/;
+const XARGS_VALUED = /^(-n|-L|-I|-P|-s|-d|-a|-E|--max-args|--max-lines|--replace|--max-procs|--max-chars|--delimiter|--arg-file|--eof)$/;
 
-/** The simple commands of a line, split at ; && || | ( ) and new lines outside quotes, each as plain words. */
-function commands(text) {
+/** The simple commands of a line, split at ; && || | & ( ) and new lines outside quotes, with substitutions and shells unwrapped. */
+function commands(text, depth = 0) {
+	if (depth > 8 || typeof text !== 'string') return [];
 	const out = [[]];
+	const subs = [];
 	let word = '';
 	let q = null;
 	const end = () => { if (word) out[out.length - 1].push(word); word = ''; };
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
+		if (q === "'") {
+			if (ch === "'") q = null;
+			else word += ch;
+			continue;
+		}
+		if (q === '"' && ch === '\\' && (text[i + 1] === '"' || text[i + 1] === '$' || text[i + 1] === '`')) {
+			word += text[++i];
+			continue;
+		}
+		if (ch === '$' && text[i + 1] === '(') {
+			let d = 1;
+			let j = i + 2;
+			let sq = null;
+			for (; j < text.length && d > 0; j++) {
+				const c = text[j];
+				if (sq) {
+					if (sq === '"' && c === '\\' && j + 1 < text.length) { j++; continue; }
+					if (c === sq) sq = null;
+				} else if (c === '"' || c === "'") sq = c;
+				else if (c === '(') d++;
+				else if (c === ')') d--;
+			}
+			subs.push(text.slice(i + 2, d === 0 ? j - 1 : j));
+			word += text.slice(i, j);
+			i = j - 1;
+			continue;
+		}
+		if (ch === '`') {
+			let j = i + 1;
+			for (; j < text.length && text[j] !== '`'; j++) {
+				if (text[j] === '\\' && j + 1 < text.length) j++;
+			}
+			subs.push(text.slice(i + 1, j));
+			word += text.slice(i, Math.min(j + 1, text.length));
+			i = j;
+			continue;
+		}
 		if (q) { if (ch === q) q = null; else word += ch; continue; }
 		if (ch === '"' || ch === "'") { q = ch; continue; }
-		if (ch === ' ' || ch === '\t') { end(); continue; }
+		if (ch === ' ' || ch === '\t' || ch === '\r') { end(); continue; }
+		if (ch === '>' && text[i + 1] === '&' && /\d/.test(text[i + 2] || '')) {
+			word += `>&${text[i + 2]}`;
+			i += 2;
+			continue;
+		}
 		if (';&|\n()'.includes(ch)) { end(); if (out[out.length - 1].length) out.push([]); continue; }
 		word += ch;
 	}
 	end();
-	// Text run as shell (bash -c "npm test") is read as commands of its own.
-	return out.filter((c) => c.length).flatMap((c) => {
-		const k = c.findIndex((w, j) => /^(-\w*c)$/.test(w) && j > 0 && /(^|\/)(ba|z|da|k)?sh(\.exe)?$/.test(c[0]));
-		return k > 0 && c[k + 1] ? [c.slice(0, k), ...commands(c[k + 1])] : [c];
-	});
+
+	const unwrap = (raw) => {
+		const c = raw.slice();
+		while (c.length && /^(if|then|elif|else|while|until|do|!|\{)$/.test(c[0])) c.shift();
+		while (c.length && c[c.length - 1] === '}') c.pop();
+		if (!c.length || (c.length === 1 && /^(fi|done|esac)$/.test(c[0]))) return [];
+		let at = 0;
+		while (at < c.length && /^[A-Za-z_]\w*=/.test(c[at])) at++;
+		const head = c.slice(at);
+		if (!head.length) return [c];
+		const base = path.basename(posix(head[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+		if (/^(eval|invoke-expression|iex)$/.test(base) && head.length > 1) {
+			return commands(head.slice(1).join(' '), depth + 1);
+		}
+		if (/^(ba|z|da|k)?sh$/.test(base)) {
+			const k = head.findIndex((w, j) => j > 0 && /^-\w*c$/.test(w));
+			if (k > 0 && head[k + 1]) return [c.slice(0, at + k), ...commands(head[k + 1], depth + 1)];
+		}
+		if (/^(pwsh|powershell)$/.test(base)) {
+			const k = head.findIndex((w, j) => j > 0 && /^-(c|command)$/i.test(w));
+			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...commands(head.slice(k + 1).join(' '), depth + 1)];
+		}
+		if (base === 'cmd') {
+			const k = head.findIndex((w, j) => j > 0 && /^\/[ck]$/i.test(w));
+			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...commands(head.slice(k + 1).join(' '), depth + 1)];
+		}
+		if (base === 'find') {
+			const extra = [];
+			for (let j = 1; j < head.length; j++) {
+				if (/^-(exec|execdir|ok|okdir)$/.test(head[j])) {
+					let endIdx = j + 1;
+					while (endIdx < head.length && !/^(;|\\;|\+)$/.test(head[endIdx])) endIdx++;
+					if (endIdx > j + 1) extra.push(head.slice(j + 1, endIdx));
+					j = endIdx;
+				}
+			}
+			if (extra.length) return [c, ...extra];
+		}
+		return [c];
+	};
+
+	return [...out.filter((c) => c.length).flatMap(unwrap), ...subs.flatMap((s) => commands(s, depth + 1))];
+}
+
+function expandVarToken(token, vars) {
+	const param = /^\$\{([A-Za-z_]\w*)(?::-([^}]*)|:=([^}]*))?\}$/.exec(token);
+	if (param) {
+		const name = param[1];
+		const fallback = param[2] ?? param[3] ?? '';
+		if (vars && vars.has(name)) return vars.get(name);
+		return fallback || null;
+	}
+	const simple = /^\$([A-Za-z_]\w*)$/.exec(token);
+	if (simple && vars) {
+		if (vars.has(simple[1])) return vars.get(simple[1]);
+		const lower = [...vars.entries()].find(([k]) => k.toLowerCase() === simple[1].toLowerCase());
+		if (lower) return lower[1];
+	}
+	return null;
 }
 
 /**
- * What one simple command runs, as a test run: null when it is not one; else { what, files } where files is the list
- * of test paths it names (empty: the whole suite), or { what, never } for a run that is always asked.
+ * What one simple command runs, as a test run: null when it is not one; else { what, files, namedOne? } where files is
+ * the list of test paths it names (empty: the whole suite), or { what, never } for a run that is always asked.
  */
-function testRun(words) {
+function testRun(words, vars = null) {
 	let w = words.slice();
 	while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
-	// A runner's prefix and its options (npx --yes, npx -p x); the build 20 sweep found these spellings passed.
 	for (;;) {
 		if (!w.length) return null;
-		const p0 = path.basename(posix(w[0])).replace(/\.(exe|cmd)$/i, '').toLowerCase();
-		if (!/^(env|npx|pnpx|bunx|exec|time|nice|command)$/.test(p0)) break;
+		const p0 = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+		if (p0 === 'timeout') {
+			w.shift();
+			while (w.length && w[0].startsWith('-')) w.splice(0, TIMEOUT_VALUED.test(w[0]) ? 2 : 1);
+			if (w.length) w.shift();
+			continue;
+		}
+		if (p0 === 'xargs') {
+			w.shift();
+			while (w.length && w[0].startsWith('-')) w.splice(0, XARGS_VALUED.test(w[0]) ? 2 : 1);
+			const inner = testRun(w, vars);
+			return inner ? { what: `xargs ${inner.what}`, never: true } : null;
+		}
+		if (!/^(env|npx|pnpx|bunx|exec|time|nice|command|nohup)$/.test(p0)) break;
 		w.shift();
 		while (w.length && (w[0].startsWith('-') || /^[A-Za-z_]\w*=/.test(w[0]))) w.splice(0, PM_VALUED.test(w[0]) ? 2 : 1);
 	}
-	const prog = path.basename(posix(w[0])).replace(/\.(exe|cmd)$/i, '').toLowerCase();
+	if (!w.length) return null;
+
+	// Fail-closed on variable programs that resolve to or resemble a test runner.
+	if (/[$`]/.test(w[0])) {
+		const expanded = expandVarToken(w[0], vars);
+		if (expanded !== null) {
+			const parts = expanded.trim().split(/\s+/).filter(Boolean);
+			const resolved = parts.length ? testRun([...parts, ...w.slice(1)], null) : null;
+			return resolved ? { what: `${w[0]} (${resolved.what})`, never: true } : null;
+		}
+		const tail = path.basename(posix(w[0]));
+		if (tail && !/[$`]/.test(tail)) {
+			const byTail = testRun([tail, ...w.slice(1)], null);
+			if (byTail) return { what: `${w[0]} (${byTail.what})`, never: true };
+		}
+		const rest = w.slice(1);
+		if (rest.some((a) => a === '--test' || /^(test-run|test-check|mutation-check|ci-install-check)\.mjs$/.test(path.basename(posix(a))) || /^(vitest|jest|mocha|pytest|unittest)$/.test(a) || TEST_FILE.test(posix(a)))) {
+			return { what: `${w[0]} (unresolved test program)`, never: true };
+		}
+		return null;
+	}
+
+	const prog = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
 	const args = w.slice(1);
-	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('='));
+	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^\d*[<>]/.test(a));
+	const finish = (r) => (r && r.files && r.files.some((f) => f.includes('{}')) ? { what: `${r.what} via find -exec`, never: true } : r);
+
 	if (prog === 'node') {
 		const script = args.find((a) => !a.startsWith('-'));
-		if (args.includes('--test')) return { what: 'node --test', files: files(args.filter((a) => a !== '--test')) };
+		if (args.includes('--test')) {
+			const namedOne = args.some((a, k) =>
+				(a === '--test-name-pattern' && Boolean(args[k + 1]) && !args[k + 1].startsWith('-')) ||
+				(a.startsWith('--test-name-pattern=') && a.slice('--test-name-pattern='.length).length > 0)
+			);
+			return finish({ what: 'node --test', files: files(args.filter((a) => a !== '--test')), namedOne });
+		}
 		if (!script) return null;
 		const base = path.basename(posix(script));
 		if (/^(test-check|mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
@@ -78,7 +223,7 @@ function testRun(words) {
 			// --pick only prints with --changed; alone it runs the whole suite (the build 20 sweep).
 			if ((rest.includes('--pick') && rest.includes('--changed')) || rest.includes('--map')) return null;
 			if (rest.includes('--pick')) return { what: 'test-run.mjs --pick without --changed runs the whole suite', never: true };
-			return { what: 'test-run.mjs', files: files(rest) };
+			return finish({ what: 'test-run.mjs', files: files(rest) });
 		}
 		return null;
 	}
@@ -90,16 +235,17 @@ function testRun(words) {
 			if (args[k].startsWith('-')) { if (PM_VALUED.test(args[k])) k++; continue; }
 			plain.push(args[k]);
 		}
-		const at = /^(run|run-script|exec|x)$/.test(plain[0] || '') ? 1 : 0;
+		const at = /^(run|run-script|exec|x|dlx)$/.test(plain[0] || '') ? 1 : 0;
 		const sub = plain[at];
 		if (!/^(test|t|tst)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) return null;
 		const dash = args.indexOf('--');
-		return { what: `${prog} ${sub}`, files: files(dash < 0 ? plain.slice(at + 1) : args.slice(dash + 1)) };
+		const rawRest = (dash < 0 ? plain.slice(at + 1) : args.slice(dash + 1)).filter((a) => !(sub === 'vitest' && a === 'run'));
+		return finish({ what: `${prog} ${sub}`, files: files(rawRest) });
 	}
-	if (/^(jest|vitest|mocha|pytest)$/.test(prog)) return { what: prog, files: files(args.filter((a) => a !== 'run')).map((f) => f.split('::')[0]) };
-	if (/^python[0-9.]*$|^py$/.test(prog) && args[0] === '-m' && /^(pytest|unittest)$/.test(args[1] || '')) return { what: `python -m ${args[1]}`, files: files(args.slice(2)).map((f) => f.split('::')[0]) };
+	if (/^(jest|vitest|mocha|pytest)$/.test(prog)) return finish({ what: prog, files: files(args.filter((a) => a !== 'run')).map((f) => f.split('::')[0]) });
+	if (/^python[0-9.]*$|^py$/.test(prog) && args[0] === '-m' && /^(pytest|unittest)$/.test(args[1] || '')) return finish({ what: `python -m ${args[1]}`, files: files(args.slice(2)).map((f) => f.split('::')[0]) });
 	// A go package is a folder: it is marked dir so the check reads it as one (a path resolve drops a trailing slash).
-	if (prog === 'go' && args[0] === 'test') return { what: 'go test', files: files(args.slice(1)).filter((f) => !f.endsWith('...')).map((f) => `dir:${f.replace(/\/$/, '')}`) };
+	if (prog === 'go' && args[0] === 'test') return finish({ what: 'go test', files: files(args.slice(1)).filter((f) => !f.endsWith('...')).map((f) => `dir:${f.replace(/\/$/, '')}`) });
 	if (/^(cargo|dotnet)$/.test(prog) && args[0] === 'test') return args.length > 1 ? null : { what: `${prog} test`, files: [] };
 	return null;
 }
@@ -111,24 +257,139 @@ function logOpen(cwd, cause) {
 	} catch { /* nothing more to do */ }
 }
 
-/** The test files the branch changed, repo-relative: the diff from the default branch's merge base, plus new files. */
-function changeSet(cwd) {
-	// A detached HEAD passes only on a release tag (a throwaway clone of a release, the build 20 sweep): a detached
-	// feature commit is read like a branch.
-	if (git(cwd, 'symbolic-ref', '-q', 'HEAD').status !== 0 && git(cwd, 'describe', '--exact-match', '--tags', 'HEAD').status === 0) return null;
-	let base = git(cwd, 'symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD').stdout.trim();
-	if (!base) base = ['origin/main', 'origin/master', 'main', 'master'].find((b) => git(cwd, 'rev-parse', '-q', '--verify', b).status === 0) || '';
+function tagRootOf(dir, realRoot, rootBranch) {
+	if (normCase(dir) === normCase(realRoot)) {
+		if (rootBranch !== null) return null;
+		return git(realRoot, 'describe', '--exact-match', '--tags', 'HEAD').status === 0 ? realRoot : null;
+	}
+	const top = git(dir, 'rev-parse', '--show-toplevel');
+	if (top.status !== 0) return null;
+	if (git(dir, 'symbolic-ref', '-q', 'HEAD').status === 0) return null;
+	if (git(dir, 'describe', '--exact-match', '--tags', 'HEAD').status !== 0) return null;
+	const root = top.stdout.trim();
+	return safeReal(root) || path.resolve(root);
+}
+
+function treeOutsideRepo(realTarget, realRoot) {
+	if (!realTarget || overlaps(realTarget, realRoot)) return false;
+	let st;
+	try { st = fs.statSync(realTarget); } catch { return false; }
+	if (!st.isDirectory()) return true;
+	let entries;
+	try { entries = fs.readdirSync(realTarget, { withFileTypes: true }); } catch { return false; }
+	for (const e of entries) {
+		const childReal = safeReal(path.join(realTarget, e.name));
+		if (!treeOutsideRepo(childReal, realRoot)) return false;
+	}
+	return true;
+}
+
+function treeInsideTag(realTarget, tagRoot, projectRoot) {
+	if (!realTarget || !isInsideOrEqual(realTarget, tagRoot)) return false;
+	if (normCase(tagRoot) !== normCase(projectRoot) && overlaps(realTarget, projectRoot)) return false;
+	let st;
+	try { st = fs.statSync(realTarget); } catch { return false; }
+	if (!st.isDirectory()) return true;
+	let entries;
+	try { entries = fs.readdirSync(realTarget, { withFileTypes: true }); } catch { return false; }
+	for (const e of entries) {
+		if (e.name === '.git' || e.name === 'node_modules') continue;
+		const childReal = safeReal(path.join(realTarget, e.name));
+		if (!treeInsideTag(childReal, tagRoot, projectRoot)) return false;
+	}
+	return true;
+}
+
+/** The files of the current fix, repo-relative: uncommitted changes, untracked files, and HEAD when ahead of base. */
+function changeSet(cwd, headBranch) {
+	if (headBranch === null && git(cwd, 'describe', '--exact-match', '--tags', 'HEAD').status === 0) return null;
+	const refsOut = git(cwd, 'for-each-ref', '--format=%(refname)\t%(symref:short)', 'refs/remotes', 'refs/heads/main', 'refs/heads/master').stdout;
+	let originHead = '';
+	let hasRemotes = false;
+	const known = new Set();
+	const remotes = [];
+	for (const line of refsOut.split('\n')) {
+		if (!line.trim()) continue;
+		const [full, sym = ''] = line.split('\t');
+		if (full === 'refs/remotes/origin/HEAD' && sym.trim()) {
+			originHead = sym.trim();
+			hasRemotes = true;
+		} else if (full.startsWith('refs/remotes/')) {
+			const short = full.slice('refs/remotes/'.length).trim();
+			hasRemotes = true;
+			known.add(short);
+			remotes.push(short);
+		} else if (full.startsWith('refs/heads/')) {
+			known.add(full.slice('refs/heads/'.length).trim());
+		}
+	}
+	const base = (originHead && known.has(originHead) ? originHead : '')
+		|| ['origin/main', 'origin/master', ...remotes.filter((r) => /\/(main|master)$/.test(r)), 'main', 'master'].find((b) => known.has(b))
+		|| '';
 	// A local base that is the branch itself (no remote, on main) leaves nothing to compare with: let the call through.
-	if (base && !base.includes('/') && git(cwd, 'symbolic-ref', '-q', '--short', 'HEAD').stdout.trim() === base && !git(cwd, 'for-each-ref', 'refs/remotes').stdout.trim()) {
+	if (base && !base.includes('/') && headBranch === base && !hasRemotes) {
 		logOpen(cwd, `no base to compare with: ${base} is the branch HEAD is on`);
 		return null;
 	}
 	const mb = base ? git(cwd, 'merge-base', 'HEAD', base).stdout.trim() : '';
-	const diff = mb ? git(cwd, 'diff', '--name-only', mb) : git(cwd, 'diff', '--name-only', 'HEAD');
-	// Repo-relative, as the diff is, whatever folder the run starts in.
+	const head = mb ? git(cwd, 'rev-parse', 'HEAD').stdout.trim() : '';
+	const diff = git(cwd, 'diff', '--name-only', 'HEAD');
 	const fresh = git(cwd, 'ls-files', '--full-name', '--others', '--exclude-standard', ':/');
 	if (diff.status !== 0 || fresh.status !== 0) throw new Error('git diff failed');
-	return new Set(`${diff.stdout}\n${fresh.stdout}`.split('\n').map((x) => x.trim()).filter(Boolean));
+	const lastCommit = mb && head && head !== mb ? git(cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').stdout : '';
+	return new Set(`${diff.stdout}\n${fresh.stdout}\n${lastCommit}`.split('\n').map((x) => x.trim()).filter(Boolean));
+}
+
+function nextFolder(here, words) {
+	if (/^popd$/i.test(words[0])) return null;
+	let k = 1;
+	while (k < words.length) {
+		if (/^(-L|-P|\/d)$/i.test(words[k])) { k++; continue; }
+		if (/^-(Path|LiteralPath)$/i.test(words[k])) { k++; break; }
+		if (words[k] === '--') { k++; break; }
+		break;
+	}
+	const target = words[k];
+	if (!target || target === '-' || /[$`~*?[\]]/.test(target)) return null;
+	if (here === null && !path.isAbsolute(target)) return null;
+	return path.resolve(here || '/', target);
+}
+
+function checkMachineLoad(root) {
+	if (process.env.CI || process.env.KIT_LOAD_GUARD_OFF === '1') return null;
+	const candidates = [path.join(root, '.claude', 'load-guard.cjs'), path.join(root, 'project', '.claude', 'load-guard.cjs')];
+	const guardFile = candidates.find((p) => fs.existsSync(p));
+	if (!guardFile) return null;
+	const res = spawnSync(process.execPath, [guardFile], {
+		cwd: path.dirname(process.execPath),
+		shell: false,
+		windowsHide: true,
+		encoding: 'utf8',
+		timeout: 15000,
+	});
+	if (!res.error && res.status === 0) return null;
+	const msg = String(res.stderr || res.stdout || (res.error && res.error.message) || 'the machine is busy').trim();
+	return {
+		kitWhat: `a local test run while the machine is busy (${msg})`,
+		hookSpecificOutput: {
+			hookEventName: 'PreToolUse',
+			permissionDecision: 'deny',
+			permissionDecisionReason: `Held: ${msg}`,
+		},
+	};
+}
+
+function denyScope(what, changed) {
+	const mine = changed ? [...changed].sort().filter((f) => TEST_FILE.test(f)).slice(0, MAX_FIX_FILES + 1) : [];
+	const hint = mine.length ? ` Run only the tests you changed (${mine.join(', ')}); CI runs the rest after you push` : ' CI runs the suite after you push';
+	return {
+		kitWhat: `a local test run past the changed tests: ${what}.${hint}`,
+		hookSpecificOutput: {
+			hookEventName: 'PreToolUse',
+			permissionDecision: 'deny',
+			permissionDecisionReason: `Owner's yes needed: a local test run past the changed tests (${what}).${hint}.`,
+		},
+	};
 }
 
 function check(input) {
@@ -136,63 +397,161 @@ function check(input) {
 	const command = input && input.tool_input && input.tool_input.command;
 	if (typeof command !== 'string') return null;
 	const cwd = String(input.cwd || process.cwd());
-	// Each run with the folder a plain cd before it in the same line moved to, so its files are read from there.
 	let here = cwd;
+	const vars = new Map();
 	const runs = [];
 	for (const words of commands(command)) {
-		if (/^(cd|pushd|Set-Location|sl)$/i.test(words[0]) && words[1] && !/[$`~]/.test(words[1])) { here = path.resolve(here, words[1]); continue; }
-		const r = testRun(words);
+		if (/^(cd|pushd|popd|Set-Location|sl)$/i.test(words[0])) {
+			here = nextFolder(here, words);
+			continue;
+		}
+		if (words.every((w) => /^[A-Za-z_]\w*=/.test(w))) {
+			for (const w of words) {
+				const eq = w.indexOf('=');
+				vars.set(w.slice(0, eq), w.slice(eq + 1));
+			}
+			continue;
+		}
+		if (/^\$[A-Za-z_]\w*$/.test(words[0]) && words[1] === '=') {
+			vars.set(words[0].slice(1), words.slice(2).join(' '));
+			continue;
+		}
+		if (/^\$[A-Za-z_]\w*=/.test(words[0]) && words.length === 1) {
+			const eq = words[0].indexOf('=');
+			vars.set(words[0].slice(1, eq), words[0].slice(eq + 1));
+			continue;
+		}
+		const r = testRun(words, vars);
 		if (r) runs.push({ ...r, from: here });
 	}
 	if (!runs.length) return null;
+
 	try {
 		const top = git(cwd, 'rev-parse', '--show-toplevel');
 		if (top.status !== 0) return null;
 		const root = top.stdout.trim();
-		const changed = changeSet(cwd);
-		if (!changed) return null;
-		const rel = (from, f) => posix(path.relative(root, path.resolve(from, f)));
-		// A changed test that imports a test file the branch did not change runs that one too (the build 20 sweep).
+		const realRoot = safeReal(root) || path.resolve(root);
+		const sym = git(realRoot, 'symbolic-ref', '-q', '--short', 'HEAD');
+		const rootBranch = sym.status === 0 ? sym.stdout.trim() : null;
+		const tagCache = new Map();
+		const getTagRoot = (dir) => {
+			const key = normCase(dir);
+			if (!tagCache.has(key)) tagCache.set(key, tagRootOf(dir, realRoot, rootBranch));
+			return tagCache.get(key);
+		};
+		let changedLoaded = false;
+		let changed = null;
+		const getChanged = () => {
+			if (!changedLoaded) {
+				changed = changeSet(realRoot, rootBranch);
+				changedLoaded = true;
+			}
+			return changed;
+		};
+
+		const rel = (fromDir, f) => {
+			const abs = path.resolve(fromDir, f);
+			const resolved = safeReal(abs);
+			return posix(path.relative(realRoot, resolved || abs));
+		};
 		const reaches = (f) => {
 			let text = '';
-			try { text = fs.readFileSync(path.join(root, f), 'utf8'); } catch { return []; }
+			try { text = fs.readFileSync(path.join(realRoot, f), 'utf8'); } catch { return []; }
 			const out = [];
 			for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)) {
-				const t = posix(path.relative(root, path.resolve(path.dirname(path.join(root, f)), m[1])));
+				const t = posix(path.relative(realRoot, path.resolve(path.dirname(path.join(realRoot, f)), m[1])));
 				if (TEST_FILE.test(t) && /\.(test|spec)\./.test(t)) out.push(t);
 			}
 			return out;
 		};
+
+		const totalRepoFiles = new Set();
 		for (const r of runs) {
+			if (r.never) return denyScope(r.what, changed);
+			if (r.from === null) return denyScope(`${r.what} in an unresolved folder`, changed);
+			const realFrom = safeReal(r.from);
+			if (!realFrom) return denyScope(`${r.what} in a missing folder`, changed);
+
+			// K264: a verify run in a clone detached on a release tag needs no yes when every target stays inside the clone.
+			const tagRoot = getTagRoot(realFrom);
+			if (tagRoot) {
+				if (r.files.length === 0) {
+					if (normCase(tagRoot) === normCase(realRoot) || !overlaps(tagRoot, realRoot)) continue;
+				} else {
+					const plainTag = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
+					const allInTag = plainTag.every((f) => !/[*?[\]]/.test(f) && treeInsideTag(safeReal(path.resolve(realFrom, f)), tagRoot, realRoot));
+					if (allInTag) continue;
+				}
+			}
+
+			// K414: an outside scratch folder passes only when its folder and every target resolve strictly outside the repo.
+			if (!overlaps(realFrom, realRoot)) {
+				if (!r.files.length) return denyScope(`${r.what} with no test file runs the whole suite`, getChanged());
+				const plainOut = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
+				const allOutside = plainOut.every((f) => !/[*?[\]]/.test(f) && treeOutsideRepo(safeReal(path.resolve(realFrom, f)), realRoot));
+				if (allOutside) continue;
+				return denyScope(`${r.what} reaches into the repo or an unresolved path`, getChanged());
+			}
+
+			const fix = getChanged();
+			if (!fix) continue;
+
 			let what = null;
-			if (r.never) what = r.what;
-			else if (!r.files.length) what = `${r.what} with no test file runs the whole suite`;
-			else {
-				// A word that is a folder on disk stands for every test file under it, tracked or not.
-				const isDir = (f) => { try { return fs.statSync(path.resolve(r.from, f)).isDirectory(); } catch { return false; } };
-				const folderOut = (f) => {
-					// A folder outside the repo cannot be listed, and one holding the repo runs its sibling folders too: refuse every one.
-					const at = rel(r.from, f);
-					if (/^\.\.(\/|$)/.test(at) || path.isAbsolute(at)) return [`${posix(path.resolve(r.from, f)).replace(/\/$/, '')}/ (outside the repo)`];
-					const ls = git(root, 'ls-files', '--cached', '--others', '--exclude-standard', '--', at || '.');
-					if (ls.status !== 0) throw new Error('git ls-files failed');
-					const tests = ls.stdout.split('\n').map((x) => x.trim()).filter((x) => x && FOLDER_TEST.test(x));
-					const unchanged = tests.filter((x) => !changed.has(x));
-					return tests.length ? unchanged : [`${rel(r.from, f)}/`];
-				};
+			if (!r.files.length) {
+				what = `${r.what} with no test file runs the whole suite`;
+			} else if (r.files.some((f) => /[*?[\]]/.test(f))) {
+				const globs = r.files.filter((f) => /[*?[\]]/.test(f));
+				what = `${r.what} uses a wildcard (${globs.slice(0, 3).join(', ')}) instead of naming the changed test files`;
+			} else {
+				const isDir = (f) => { try { return fs.statSync(path.resolve(realFrom, f)).isDirectory(); } catch { return false; } };
 				const plain = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
-				const named = plain.filter((f) => !isDir(f)).map((f) => rel(r.from, f));
-				const all = [...named, ...named.flatMap(reaches)];
-				const out = [...all.filter((f) => !changed.has(f)), ...plain.filter(isDir).flatMap(folderOut)];
-				if (out.length) what = `${r.what} reaches ${out.slice(0, 3).join(', ')}, which this branch did not change`;
+
+				// Single named test via --test-name-pattern on one real test file inside the repo (reproducing a CI failure).
+				if (r.namedOne && r.files.length === 1 && !r.files[0].startsWith('dir:') && !isDir(plain[0])) {
+					const realTarget = safeReal(path.resolve(realFrom, plain[0]));
+					if (realTarget && isInsideOrEqual(realTarget, realRoot)) {
+						const relTarget = posix(path.relative(realRoot, realTarget));
+						const extra = reaches(relTarget);
+						if (extra.every((x) => fix.has(x))) {
+							totalRepoFiles.add(relTarget);
+							for (const x of extra) totalRepoFiles.add(x);
+							if (totalRepoFiles.size > MAX_FIX_FILES) {
+								what = `${r.what} runs ${totalRepoFiles.size} test files (at most ${MAX_FIX_FILES} per fix)`;
+							}
+							if (!what) continue;
+						}
+					}
+				}
+
+				if (!what) {
+					const dirFiles = [];
+					const folderOut = (f) => {
+						const at = rel(realFrom, f);
+						if (/^\.\.(\/|$)/.test(at) || path.isAbsolute(at)) return [`${posix(path.resolve(r.from, f)).replace(/\/$/, '')}/ (outside the repo)`];
+						const ls = git(realRoot, 'ls-files', '--cached', '--others', '--exclude-standard', '--', at || '.');
+						if (ls.status !== 0) throw new Error('git ls-files failed');
+						const tests = ls.stdout.split('\n').map((x) => x.trim()).filter((x) => x && FOLDER_TEST.test(x));
+						dirFiles.push(...tests);
+						const unchanged = tests.filter((x) => !fix.has(x));
+						return tests.length ? unchanged : [`${rel(realFrom, f)}/`];
+					};
+					const named = plain.filter((f) => !isDir(f)).map((f) => rel(realFrom, f));
+					const all = [...named, ...named.flatMap(reaches)];
+					const out = [...all.filter((f) => !fix.has(f)), ...plain.filter(isDir).flatMap(folderOut)];
+					if (out.length) {
+						what = `${r.what} reaches ${out.slice(0, 3).join(', ')}, which this branch did not change`;
+					} else {
+						for (const f of [...all, ...dirFiles]) totalRepoFiles.add(f);
+						if (totalRepoFiles.size > MAX_FIX_FILES) {
+							what = `${r.what} runs ${totalRepoFiles.size} test files (${[...totalRepoFiles].slice(0, 3).join(', ')}); at most ${MAX_FIX_FILES} test files of the current fix run locally`;
+						}
+					}
+				}
 			}
-			if (what) {
-				const mine = [...changed].filter((f) => TEST_FILE.test(f)).slice(0, 3);
-				const hint = mine.length ? ` Run only the tests you changed (${mine.join(', ')}); CI runs the rest after you push` : ' CI runs the suite after you push';
-				return { kitWhat: `a local test run past the changed tests: ${what}.${hint}`, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Owner's yes needed: a local test run past the changed tests (${what}).${hint}.` } };
-			}
+			if (what) return denyScope(what, fix);
 		}
-		return null;
+
+		return checkMachineLoad(realRoot);
 	} catch (e) {
 		logOpen(cwd, String(e && e.message).slice(0, 120));
 		return null;

@@ -24,6 +24,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
@@ -31,6 +32,7 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 const { inodeUse, sweepStale, sessionRoot, makeTemp, removeTemp } = kitTemp;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TRACE = path.join(HERE, '..', 'tests', 'map-trace.cjs');
+const LOAD_GUARD = path.join(HERE, '..', 'project', '.claude', 'load-guard.cjs');
 const MAP_FILE = path.join('tests', '.map.json');
 const posix = (p) => p.split(path.sep).join('/');
 // A file by its folder's real name, as git names the repo: a short name (CI's RUNNER~1) or a junction otherwise
@@ -336,9 +338,6 @@ export async function main(argv) {
 	}
 	// The commit the map's line numbers belong to is the one the run starts on, whatever is committed meanwhile.
 	const mapSha = o.map ? git(root, 'rev-parse', 'HEAD').stdout.trim() : '';
-	// Every test process's temp folder lands in this run's own root, so another program's temp files cannot count
-	// as growth, and a run killed outright is swept by the next one.
-	const runRoot = sessionRoot();
 	const testsDir = fs.existsSync(path.join(root, 'tests')) ? path.join(root, 'tests') : path.join(HERE, '..', 'tests');
 	// The slow lane's tests are exempt from the fast-lane cap.
 	const slowDir = real(path.join(testsDir, 'slow'));
@@ -354,6 +353,20 @@ export async function main(argv) {
 		}
 		process.stdout.write('test-run: a local run past the changed tests, on the owner\'s yes.\n');
 	}
+	if (!o.pick && !process.env.CI && process.env.KIT_LOAD_GUARD_OFF !== '1') {
+		const guard = createRequire(import.meta.url)(LOAD_GUARD);
+		const threshold = process.env.LOAD_GUARD_MAX !== undefined ? Number(process.env.LOAD_GUARD_MAX) : guard.DEFAULT_MAX;
+		const busy = await guard.busyPercent();
+		const gpus = guard.gpuBusy();
+		const check = guard.checkLoad({ busy, threshold, top: busy > threshold ? guard.topProcesses() : [], gpus });
+		if (!check.ok) {
+			process.stderr.write(`${check.message}\n`);
+			return 1;
+		}
+	}
+	// Every test process's temp folder lands in this run's own root, so another program's temp files cannot count
+	// as growth, and a run killed outright is swept by the next one.
+	const runRoot = sessionRoot();
 	// K108: a full run reads tests/ at the top and CI's slow lane reads tests/slow, so a test file anywhere else under
 	// tests/ would run in no lane. Refuse the run and name it, rather than let its failures reach no one.
 	if (!o.files.length) {
