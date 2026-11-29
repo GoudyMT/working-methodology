@@ -1634,7 +1634,7 @@ test('the edit fence refuses a tester or writer edit when the session folder is 
   // E-1: a builder outside any git repo has no list to be held to, so it is refused too.
   const builder = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, agent_type: 'builder', tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
   assert.equal(builder.status, 2, builder.stderr);
-  assert.match(builder.stderr, /no git worktree to check its file list/);
+  assert.match(builder.stderr, /no git worktree to check its file list/); // pin: 3 the refusal text the builder reads, kept as written
 });
 
 // why: guards rule:agent-role-table (a finding example copied with its blanks still is refused by the handoff check)

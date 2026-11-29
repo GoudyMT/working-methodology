@@ -390,7 +390,8 @@ test('ConfigChange blocks a user settings change that swaps the sh launcher entr
 	assert.equal(answer(settingsWith({ type: 'command', command: L.launchCommand(file, node, ''), onFailure: 'block' })), null, 'control: the sh entry as install wrote it passes');
 	const out = answer(settingsWith({ type: 'command', command: node, args: [start, file], onFailure: 'block' }));
 	assert.ok(out && out.decision === 'block', 'the swap to the node entry is refused');
-	assert.match(out.reason, /removes or changes the kit guard launcher entry/);});
+	assert.match(out.reason, /removes or changes the kit guard launcher entry/); // pin: 3 the refusal text the owner reads, kept as written
+});
 
 // why: catches a grant that lifts a warm-agents hold without running the hook's lifted() so no ticket row is written (sweep SB-C1)
 // Contract test: the hook's own lifted(input) export arrives with SB's efab08d4, so a stub stands in for the hook here;
