@@ -248,7 +248,7 @@ test('a settings check that throws holds the change with the cause named (K216)'
 	assert.equal(L.configChangeAnswer({ source: 'skills' }), null, 'a change outside the settings files passes as before');
 });
 
-// why: catches kit-start.cjs with NODE_OPTIONS set in any case (U6 scrubbed)
+// why: guard proof: it catches kit-start.cjs with NODE_OPTIONS set in any case (U6 scrubbed)
 test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE before the launcher child runs', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -299,7 +299,7 @@ test('kit-start.cjs hands the launcher tool_name and tool_input when the host se
 	assert.deepEqual(snake.input.tool_input, { command: 'pwd' });
 });
 
-// why: catches launcherWired counting the node entry as wired though it cannot clear NODE_OPTIONS (U6 B1-5, sweep S6F2)
+// why: guard proof: it catches launcherWired counting the node entry as wired though it cannot clear NODE_OPTIONS (U6 B1-5, sweep S6F2)
 // planted: {"file":"user/kit-tools/kit-launch.cjs","was":"!h.args\n\t\t\t&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))","to":"(h.args ? true : eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))"}
 test('launcherWired accepts the legacy sh entry only in build 1: the shell-free node entry and every node lookalike are refused', () => {
 	const { home, file, L } = launcher();
@@ -315,7 +315,7 @@ test('launcherWired accepts the legacy sh entry only in build 1: the shell-free 
 	assert.equal(wired({ type: 'command', command: node, args: [start, path.join(home, 'kit-tools', 'other.cjs')], onFailure: 'block' }), false, 'a node entry that starts another launcher');
 });
 
-// why: catches bypass: NODE_OPTIONS spelled in lower case as node_options (U6 still)
+// why: guard proof: it catches bypass: NODE_OPTIONS spelled in lower case as node_options (U6 still)
 test('bypass: node_options, node_path and node_repl_external_module in lower case are still scrubbed (Windows env is case-folded)', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -328,7 +328,8 @@ test('bypass: node_options, node_path and node_repl_external_module in lower cas
 		const proj = kitTemp.makeTemp('ks-proj-');
 		const run = (input, env = {}) => {
 			const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
-			return spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8', env: { ...base, ...env } });
+			// KIT_MAP_OFF: the map tracer would add its own NODE_OPTIONS to this child's env, which is not a leak by kit-start.
+			return spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8', env: { ...base, ...env, KIT_MAP_OFF: '1' } });
 		};
 		return { proj, run };
 	};
@@ -338,7 +339,7 @@ test('bypass: node_options, node_path and node_repl_external_module in lower cas
 	assert.deepEqual(out.env, [], 'no spelling of a module-loading variable reached the launcher child');
 });
 
-// why: catches fail-closed: kit-start.cjs with a changed user hook SHA (U6 blocks)
+// why: guard proof: it catches fail-closed: kit-start.cjs with a changed user hook SHA (U6 blocks)
 test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no longer matches its install SHA, and the block is logged', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -375,7 +376,7 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 	assert.equal(pre.stub, true, 'PreToolUse with the changed hook still runs the launcher');
 });
 
-// why: catches a ConfigChange that lets the NODE_OPTIONS-clearing sh entry be swapped for the node entry (sweep S6F2)
+// why: guard proof: it catches a ConfigChange that lets the NODE_OPTIONS-clearing sh entry be swapped for the node entry (sweep S6F2)
 // planted: {"file":"user/kit-tools/kit-launch.cjs","was":"!h.args\n\t\t\t&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))","to":"(h.args ? true : eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))"}
 test('ConfigChange blocks a user settings change that swaps the sh launcher entry for the shell-free node entry', () => {
 	const { home, file, L } = launcher();
@@ -395,7 +396,7 @@ test('ConfigChange blocks a user settings change that swaps the sh launcher entr
 	assert.match(out.reason, /removes or changes the kit guard launcher entry/); // pin: 3 the refusal text the owner reads, kept as written
 });
 
-// why: catches a grant that lifts a warm-agents hold without running the hook's lifted() so no ticket row is written (sweep SB-C1)
+// why: guard proof: it catches a grant that lifts a warm-agents hold without running the hook's lifted() so no ticket row is written (sweep SB-C1)
 // Contract test: the hook's own lifted(input) export arrives with SB's efab08d4, so a stub stands in for the hook here;
 // this goes green once kit-launch.cjs and plugin-launch.cjs call lifted(input) after a grant lift, not before.
 test('a grant lift runs the agent-model hook lifted(input) once in kit-launch and in the plugin launcher, and a hold that stands does not', () => {
@@ -443,7 +444,7 @@ test('a grant lift runs the agent-model hook lifted(input) once in kit-launch an
 	assert.equal(fs.readFileSync(path.join(root, 'lifted.log'), 'utf8'), 'ok\n', 'the plugin lift ran the hook lifted() once');
 });
 
-// why: catches a hook file edited after install still being loaded and run by a grant lift (sweep SC-C1)
+// why: guard proof: it catches a hook file edited after install still being loaded and run by a grant lift (sweep SC-C1)
 // planted: {"file":"user/kit-tools/kit-launch.cjs","was":"if (!want || sha(bytes) !== want) cause","to":"if (false) cause"}
 test('a grant lift with agent-model.cjs differing from its install hash still lifts but never calls lifted()', () => {
 	// The SB-C1 stub world: a launcher home with a grant for one held push, a project whose guard holds it, and a hook
@@ -481,7 +482,7 @@ test('a grant lift with agent-model.cjs differing from its install hash still li
 	assert.equal(fs.existsSync(path.join(home, 'lifted.log')), false, 'a changed hook file is never loaded: lifted() is not called');
 });
 
-// why: catches a lift that loses its ticket row with no trace in kit-guard-open.log, hash mismatch or throw (sweep SC-C2)
+// why: guard proof: it catches a lift that loses its ticket row with no trace in kit-guard-open.log, hash mismatch or throw (sweep SC-C2)
 test('a lift whose hook hash differs or whose lifted() throws appends one kit-guard-open.log row naming the cause, in kit-launch and the plugin launcher', () => {
 	// The same stub world as the SC-C1 test, with a reader for the git folder's open log.
 	const liftWorld = (hookText, hashed = hookText) => {
@@ -547,7 +548,7 @@ test('a lift whose hook hash differs or whose lifted() throws appends one kit-gu
 	assert.match(String(pr[0].cause), /boom-lifted/, 'the plugin row names the throw');
 });
 
-// why: catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
+// why: guard proof: it catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
 test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say', () => {
 	assert.ok(fs.existsSync(path.resolve('user/kit-tools/kit-start.cjs')), 'user/kit-tools/kit-start.cjs exists');
 	const home = kitTemp.makeTemp('ks-path-home-');
