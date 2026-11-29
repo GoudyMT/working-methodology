@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 // The four audit files: the project copies and the kit-tools twins must behave alike.
 const AUDITS = [
@@ -18,7 +21,7 @@ const AUDITS = [
 // why: catches a banned word inside a fenced block on a CRLF body being flagged as prose (U4)
 test('a banned word inside a fenced block of a CRLF body is not flagged by any of the four audits', () => {
 	const run = (script, body) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		return spawnSync(process.execPath, [path.resolve(script), file, 'docs: fence case'], { cwd: dir, encoding: 'utf8' });
@@ -34,7 +37,7 @@ test('a banned word inside a fenced block of a CRLF body is not flagged by any o
 // why: catches an unclosed code fence passing the audit instead of failing closed (U4)
 test('an unclosed fence makes every audit exit 1 with a failing row that names the fence', () => {
 	const run = (script, body) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		return spawnSync(process.execPath, [path.resolve(script), file, 'docs: fence case'], { cwd: dir, encoding: 'utf8' });
@@ -50,7 +53,7 @@ test('an unclosed fence makes every audit exit 1 with a failing row that names t
 // why: catches a banned word in a [ref]: link definition being flagged as prose the reader sees (U4)
 test('a [ref]: definition holding a banned word is not flagged by any of the four audits', () => {
 	const run = (script, body) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		return spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
@@ -65,7 +68,7 @@ test('a [ref]: definition holding a banned word is not flagged by any of the fou
 // why: catches the fence stripper hiding an indented line that follows text, which is still prose (U4)
 test('bypass: a banned word in an indented line after a non-blank line is still flagged, one after a blank line is not', () => {
 	const run = (script, body) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		return spawnSync(process.execPath, [path.resolve(script), file, 'docs: indent case'], { cwd: dir, encoding: 'utf8' });
@@ -86,7 +89,7 @@ test('repeat: two fenced blocks and a prose line run twice on one file give the 
 	// Lines 6 and 10 are inside fences; line 13 is prose.
 	const body = ['## Docs: repeat case', '', 'Plain framing line.', '', '```', 'the agent runs here', '```', '', '```', 'the builder runs here', '```', '', 'The swarm is plain prose here.', ''].join('\r\n');
 	for (const script of AUDITS) {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		const go = () => spawnSync(process.execPath, [path.resolve(script), file, 'docs: repeat case'], { cwd: dir, encoding: 'utf8' });
@@ -104,7 +107,7 @@ test('repeat: two fenced blocks and a prose line run twice on one file give the 
 // why: catches an unreadable next.jsonl letting "Accepted risks: none" pass instead of failing closed and logged (U4)
 test('fail-closed: an unreadable docs/builds next.jsonl makes every audit exit 1 and name the file', () => {
 	const run = (script, readable) => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 		if (readable) {
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
@@ -135,7 +138,7 @@ test('.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses
 		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
 		return path.join(d, 'bin', 'bash.exe');
 	};
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-clone-'));
+	const dir = kitTemp.makeTemp('u4-clone-');
 	const clone = path.join(dir, 'clone');
 	const cloned = spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' });
 	assert.equal(cloned.status, 0, cloned.stderr);
@@ -154,12 +157,13 @@ test('.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses
 	const r = spawnSync(bash(), ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', env, input: ref, timeout: 60000, detached: true });
 	assert.notEqual(r.status, null, `the hook finished: ${r.error ? r.error.message : r.signal}`);
 	assert.notEqual(r.status, 0, `the push must not pass: ${r.stdout}${r.stderr}`);
+	// pin: 3 the refusal text is the shared owner-terminal block, frozen across the kit's hooks
 	assert.match(r.stderr, /type the ref's name at their own terminal/, `the refusal asks for the owner's terminal: ${r.stderr}`);
 });
 
 // why: guards rule:outward-acts (all six hooks stay executable and the kit pre-push keeps the owner-terminal block) (U4)
 test('all six hooks are mode 100755 and the kit pre-push carries the shared owner-terminal block in a fresh clone', () => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-clone-'));
+	const dir = kitTemp.makeTemp('u4-clone-');
 	const clone = path.join(dir, 'clone');
 	const cloned = spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' });
 	assert.equal(cloned.status, 0, cloned.stderr);
@@ -182,6 +186,7 @@ test('all six hooks are mode 100755 and the kit pre-push carries the shared owne
 });
 
 // why: catches an entity-encoded fence, indent or ref hiding a banned word GitHub shows as prose (U4)
+// planted: {"file":"project/.claude/pr-body-audit.mjs","was":"shownLines(written.split('\\n'))","to":"shownLines(body.split('\\n'))"}
 test('an entity-encoded fence, indent or ref does not hide a banned word', () => {
 	const bodies = {
 		fence: ['## Docs: entity case', '', 'Plain framing line.', '', '&#96;&#96;&#96;', 'the agent did this', '&#96;&#96;&#96;', ''],
@@ -190,7 +195,7 @@ test('an entity-encoded fence, indent or ref does not hide a banned word', () =>
 	};
 	for (const script of AUDITS) {
 		for (const [kind, lines] of Object.entries(bodies)) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			const file = path.join(dir, 'body.md');
 			fs.writeFileSync(file, lines.join('\n'));
 			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: entity case'], { cwd: dir, encoding: 'utf8' });
@@ -208,7 +213,7 @@ test('a footnote and a [a]: line right after text are shown as prose, a [a]: aft
 	];
 	for (const script of AUDITS) {
 		for (const [lines, want, kind] of bodies) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			const file = path.join(dir, 'body.md');
 			fs.writeFileSync(file, lines.join('\n'));
 			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
@@ -226,7 +231,7 @@ test('next.jsonl: a real closing row closes the finding, a junk closer closes no
 	];
 	for (const script of AUDITS) {
 		for (const [rows, stillOpen, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), `${rows.join('\n')}\n`);
@@ -250,7 +255,7 @@ test('an &lt;!-- or a code span holding <!-- in prose hides nothing, a real comm
 	];
 	for (const script of AUDITS) {
 		for (const [lines, flagged, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
@@ -274,7 +279,7 @@ test('a no-risk claim in emphasis, italics or other words is held to the open fi
 	];
 	for (const script of AUDITS) {
 		for (const [lines, flagged, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
@@ -294,7 +299,7 @@ test('a [note]: line with words after its destination is prose, a whole-line def
 	];
 	for (const script of AUDITS) {
 		for (const [lines, want, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			const file = path.join(dir, 'body.md');
 			fs.writeFileSync(file, ['## Docs: ref case', '', 'Plain framing line.', '', ...lines].join('\n'));
 			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });
@@ -308,7 +313,7 @@ test('a fence marker inside an HTML comment opens nothing, so prose after the co
 	// Lines 3-5 are the comment; line 6 is prose; lines 7-9 are a real fenced block.
 	const body = ['## Docs: comment fence', '', '<!--', '```', '-->', 'the agent is prose here', '```', 'code line', '```', ''].join('\n');
 	for (const script of AUDITS) {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+		const dir = kitTemp.makeTemp('u4-audit-');
 		const file = path.join(dir, 'body.md');
 		fs.writeFileSync(file, body);
 		const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: comment fence'], { cwd: dir, encoding: 'utf8' });
@@ -327,7 +332,7 @@ test('an inline <!-- that never closes in its paragraph is text, a line-start <!
 	];
 	for (const script of AUDITS) {
 		for (const [lines, wantWords, wantFence, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			const file = path.join(dir, 'body.md');
 			fs.writeFileSync(file, ['## Docs: comment case', '', ...lines].join('\n'));
 			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: comment case'], { cwd: dir, encoding: 'utf8' });
@@ -347,7 +352,7 @@ test('a code span across lines and an unclosed inline <!-- hide nothing from the
 	];
 	for (const script of AUDITS) {
 		for (const [lines, flagged, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
@@ -370,7 +375,7 @@ test('a no-risk claim over a soft break or inside an inline tag is held, the one
 	];
 	for (const script of AUDITS) {
 		for (const [lines, flagged, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			fs.writeFileSync(path.join(dir, 'VERSION'), '9.9.9\n');
 			fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'docs', 'builds', '9.9.9.next.jsonl'), open);
@@ -392,7 +397,7 @@ test('a [ref]: line whose bare destination starts with < or has unbalanced paren
 	];
 	for (const script of AUDITS) {
 		for (const [lines, want, kind] of cases) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'u4-audit-'));
+			const dir = kitTemp.makeTemp('u4-audit-');
 			const file = path.join(dir, 'body.md');
 			fs.writeFileSync(file, ['## Docs: ref case', '', 'Plain framing line.', '', ...lines].join('\n'));
 			const r = spawnSync(process.execPath, [path.resolve(script), file, 'docs: ref case'], { cwd: dir, encoding: 'utf8' });

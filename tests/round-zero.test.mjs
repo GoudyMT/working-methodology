@@ -15,6 +15,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 const SCRIPT = path.resolve('scripts/round-zero.mjs');
 const TWIN = 'function twin() { return 1; }\n';
@@ -35,7 +38,7 @@ function cleanTree(root) {
 	write(root, '.kit/twin-manifest.json', JSON.stringify({ groups: [{ name: 'twin-group', files: ['user/a/twin.cjs', 'project/b/twin.cjs'] }] }));
 }
 function withTree(fn) {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'round-zero-'));
+	const root = kitTemp.makeTemp('round-zero-');
 	try { cleanTree(root); return fn(root); } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 function roundZero(root) {
@@ -164,6 +167,7 @@ test('round-zero fails a hook command that joins two commands with a newline', (
 		write(root, '.claude/settings.json', hookSettings(['node a.js\nnode b.js']));
 		const r = roundZero(root);
 		assert.equal(r.code, 1, r.out);
+		// pin: 3 the finding line is the report's frozen text, read in the CI log
 		assert.match(r.out, /settings\.json: hook command 1 holds the shell token/, 'the shell-token gate names it, not only the parser');
 		write(root, '.claude/settings.json', hookSettings(['node a.js']));
 		assert.equal(roundZero(root).code, 0, 'one command on one line still passes');
@@ -238,6 +242,7 @@ test('round-zero judges a gitignored .claude/settings.json while still skipping 
 		write(root, 'ignored/x.test.mjs', 'export const stamp = Date.now();\n');
 		const r = roundZero(root);
 		assert.equal(r.code, 1, r.out);
+		// pin: 3 the finding line is the report's frozen text, read in the CI log
 		assert.match(r.out, /settings\.local\.json: hook command 1 holds the shell token "&&"/);
 		assert.doesNotMatch(r.out, /x\.test\.mjs/, 'an ignored code file is still not judged');
 	});
@@ -265,7 +270,7 @@ test('round-zero names a ; and a | hook command, and passes a tree with no twin 
 		assert.match(r.out, /hook command 1 holds the shell token ";"/);
 		assert.match(r.out, /hook command 2 holds the shell token "\|"/);
 	});
-	const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'round-zero-bare-'));
+	const bare = kitTemp.makeTemp('round-zero-bare-');
 	try {
 		write(bare, 'tests/ok.test.mjs', 'export const two = 1 + 1;\n');
 		const r = roundZero(bare);
@@ -290,7 +295,7 @@ test('round-zero bans an unlisted basename that appears twice across user, proje
 
 // why: catches a day-0 plan writing a row key beyond the close tag and the note through state.mjs (U1 brief line 125)
 test('round-zero --day0 --apply refuses a plan entry that sets any key but the close tag and the note, and writes nothing', () => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'round-zero-day0-'));
+	const dir = kitTemp.makeTemp('round-zero-day0-');
 	try {
 		const list = path.join(dir, '_List.jsonl');
 		const seed = '{"id":"A-1","note":"old"}\n';
