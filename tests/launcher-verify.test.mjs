@@ -571,3 +571,67 @@ test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever S
 		assert.ok(dirs.includes('c:\\windows'), 'control: the fixed Windows folder stays');
 	}
 });
+
+// why: catches a grant lift that runs a sibling hook or follows a linked git dir into another folder
+test('a grant lift does not run a sibling hook and does not follow a linked git dir (K504)', () => {
+	const faults = [];
+	const siblingText = "const fs = require('fs'); const path = require('path');\nfs.writeFileSync(path.join(__dirname, '..', 'sibling.mark'), 'ran\\n');\n";
+	const hookText = "const fs = require('fs'); const path = require('path');\nrequire('./sibling-hook.cjs');\nexports.lifted = (input) => { fs.appendFileSync(path.join(__dirname, '..', 'lifted.log'), String(input.tool_use_id) + '\\n'); };\nexports.check = () => null;\n";
+	const { home, file } = launcher();
+	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(home, 'kit-tools', f));
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'sibling-hook.cjs'), siblingText);
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), hookText);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from(hookText)), 'kit-hooks/sibling-hook.cjs': sha(Buffer.from(siblingText)) } }));
+	const SID = '11111111-2222-3333-4444-555555555555';
+	const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+	const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+	const why = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+	const dir = kitTemp.makeTemp('lv-k504-proj-');
+	fs.mkdirSync(path.join(dir, '.claude'));
+	const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
+	fs.writeFileSync(path.join(dir, '.claude', 'guard.cjs'), guard);
+	const L = require(file);
+	const recDir = path.join(home, 'kit-guard', L.recordName(dir));
+	fs.mkdirSync(recDir, { recursive: true });
+	fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+	require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
+	const env = { ...process.env, KIT_TEST_REASON: why };
+	for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+	const go = (input) => spawnSync(process.execPath, [file], { cwd: dir, input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env });
+	const ran = go(mk());
+	let verdict = null;
+	try { verdict = ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecision : null; } catch (e) { faults.push(`sibling lift crashed: ${e && e.message || e}`); }
+	if (verdict !== 'allow') faults.push(`sibling lift decision ${verdict}`);
+	if (fs.existsSync(path.join(home, 'sibling.mark'))) faults.push('the lift ran the sibling hook');
+	const lifted = path.join(home, 'lifted.log');
+	if (!fs.existsSync(lifted) || !fs.readFileSync(lifted, 'utf8').includes('toolu_1')) faults.push('the lift did not run lifted()');
+	const linkHome = kitTemp.makeTemp('lv-k504-home-');
+	fs.mkdirSync(path.join(linkHome, 'kit-tools'));
+	const linkFile = path.join(linkHome, 'kit-tools', 'kit-launch.cjs');
+	fs.copyFileSync(path.resolve('user/kit-tools/kit-launch.cjs'), linkFile);
+	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(linkHome, 'kit-tools', f));
+	const plain = "exports.lifted = () => {};\nexports.check = () => null;\n";
+	fs.mkdirSync(path.join(linkHome, 'kit-hooks'));
+	fs.writeFileSync(path.join(linkHome, 'kit-hooks', 'agent-model.cjs'), plain);
+	fs.writeFileSync(path.join(linkHome, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from('as installed\n')) } }));
+	const linkDir = kitTemp.makeTemp('lv-k504-link-');
+	const real = kitTemp.makeTemp('lv-k504-real-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: real });
+	const dot = path.join(linkDir, '.git');
+	fs.symlinkSync(path.join(real, '.git'), dot, process.platform === 'win32' ? 'junction' : 'dir');
+	if (!fs.lstatSync(dot).isSymbolicLink()) faults.push('the planted .git link is not a symlink');
+	fs.mkdirSync(path.join(linkDir, '.claude'));
+	fs.writeFileSync(path.join(linkDir, '.claude', 'guard.cjs'), guard);
+	const LL = require(linkFile);
+	const linkRec = path.join(linkHome, 'kit-guard', LL.recordName(linkDir));
+	fs.mkdirSync(linkRec, { recursive: true });
+	fs.writeFileSync(path.join(linkRec, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+	require(path.join(linkHome, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home: linkHome, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c1' });
+	const linkGo = spawnSync(process.execPath, [linkFile], { cwd: linkDir, input: JSON.stringify({ cwd: linkDir, ...mk() }), encoding: 'utf8', env });
+	let linkVerdict = null;
+	try { linkVerdict = linkGo.stdout ? JSON.parse(linkGo.stdout).hookSpecificOutput.permissionDecision : null; } catch (e) { faults.push(`linked git lift crashed: ${e && e.message || e}`); }
+	if (linkVerdict !== 'allow') faults.push(`linked git lift decision ${linkVerdict}`);
+	if (fs.existsSync(path.join(real, '.git', 'kit-guard-open.log'))) faults.push('the lift followed the .git link and wrote the open log in the target');
+	assert.deepEqual(faults, []);
+});

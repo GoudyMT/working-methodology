@@ -424,3 +424,134 @@ test('build plugin writes the marketplace pinned to tag and commit, and refuses 
   assert.equal(dirty.status, 1);
   assert.match(dirty.stderr, /build plugin refused: .*not a clean release/);
 });
+
+// why: catches a plugin command that reaches the plugin folder through a tilde user, an unresolved cd, or a later expansion
+test('plugin writes refuse a tilde user path, an unresolved cd, and a later expansion sentinel (K284)', () => {
+  const { writesPlugin } = createRequire(import.meta.url)(path.resolve('user/kit-tools/plugin-launch.cjs'));
+  const root = plugin();
+  const repo = gitRepo();
+  const base = path.basename(root);
+  const call = (command) => writesPlugin({ tool_name: 'Bash', tool_input: { command }, cwd: repo }, root);
+  const faults = [];
+  const held = (label, command) => {
+    const why = call(command);
+    if (!why) faults.push(`${label} was allowed: ${command}`);
+  };
+  const open = (label, command) => {
+    const why = call(command);
+    if (why) faults.push(`${label} was held (${why}): ${command}`);
+  };
+  held('tilde user', `echo ~otheruser/${base}/launch.cjs`);
+  held('unresolved cd', 'cd $UNKNOWN && echo hi');
+  held('unresolved pushd', 'pushd $UNKNOWN; echo hi');
+  held('later expansion', `echo fixed/$X/${base}`);
+  held('leading expansion', `echo $X/${base}/launch.cjs`);
+  open('plain echo', 'echo hello');
+  assert.deepEqual(faults, []);
+});
+
+// why: guards rule:where-work-runs (a read-only review job that reads outside its worktree or follows a linked folder)
+test('a read-only review job confines Read Grep Glob and shell reads to the worktree (K280)', () => {
+  const root = plugin();
+  const repo = gitRepo();
+  const outsideDir = makeTemp('ro-out-');
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret\n');
+  fs.writeFileSync(path.join(repo, 'note.txt'), 'note\n');
+  const outside = path.join(outsideDir, 'secret.txt');
+  const inside = path.join(repo, 'note.txt');
+  let linked = null;
+  try {
+    linked = path.join(repo, 'linked');
+    fs.symlinkSync(outsideDir, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (e) {
+    linked = null;
+    fs.writeFileSync(path.join(repo, 'link-skipped.txt'), String(e && e.message || e));
+  }
+  const fwd = (p) => p.split(path.sep).join('/');
+  const shot = (input, env) => {
+    try {
+      return launch(root, input, undefined, env);
+    } catch (e) {
+      return { out: null, fault: String(e && e.message || e) };
+    }
+  };
+  const confined = (r) => !r.fault && decision(r.out) === 'deny' && /read-only review/.test(reason(r.out));
+  const faults = [];
+  const wantHeld = (label, input, env) => {
+    const r = shot(input, env);
+    if (r.fault) faults.push(`${label} crashed: ${r.fault}`);
+    else if (!confined(r)) faults.push(`${label} was not confined (${decision(r.out)} ${reason(r.out)})`);
+  };
+  const wantOpen = (label, input, env) => {
+    const r = shot(input, env);
+    if (r.fault) faults.push(`${label} crashed: ${r.fault}`);
+    else if (confined(r)) faults.push(`${label} was confined: ${reason(r.out)}`);
+  };
+  const spaced = { KIT_WORKER_JOB: 'read-only review', KIT_WORKER_TREE: repo };
+  const hyphen = { KIT_WORKER_JOB: 'read-only-review', KIT_WORKER_TREE: repo };
+  wantHeld('spaced Read outside', { tool_name: 'Read', tool_input: { file_path: outside }, cwd: repo }, spaced);
+  wantHeld('hyphen Read outside', { tool_name: 'Read', tool_input: { file_path: outside }, cwd: repo }, hyphen);
+  wantHeld('Grep outside', { tool_name: 'Grep', tool_input: { pattern: 'secret', path: outsideDir }, cwd: repo }, hyphen);
+  wantHeld('Glob outside', { tool_name: 'Glob', tool_input: { pattern: '*.txt', path: outsideDir }, cwd: repo }, hyphen);
+  wantHeld('shell outside', { tool_name: 'Bash', tool_input: { command: `cat "${fwd(outside)}"` }, cwd: repo }, hyphen);
+  wantHeld('powershell outside', { tool_name: 'PowerShell', tool_input: { command: `Get-Content "${fwd(outside)}"` }, cwd: repo }, hyphen);
+  wantOpen('Read inside', { tool_name: 'Read', tool_input: { file_path: inside }, cwd: repo }, hyphen);
+  wantOpen('shell inside', { tool_name: 'Bash', tool_input: { command: 'cat note.txt' }, cwd: repo }, hyphen);
+  wantOpen('Read plugin', { tool_name: 'Read', tool_input: { file_path: path.join(root, 'kit-build.json') }, cwd: repo }, hyphen);
+  wantOpen('omitted path in the worktree', { tool_name: 'Read', tool_input: {}, cwd: repo }, hyphen);
+  wantHeld('omitted path outside the worktree', { tool_name: 'Read', tool_input: {}, cwd: outsideDir }, hyphen);
+  if (linked) wantHeld('junction realpath', { tool_name: 'Read', tool_input: { file_path: path.join(linked, 'secret.txt') }, cwd: repo }, hyphen);
+  assert.deepEqual(faults, []);
+});
+
+// why: catches a verified plugin approve call that mints a second attestation for one tool use
+test('repeat: a verified plugin approve call writes one attestation and the same id does not mint another (K178)', () => {
+  const root = plugin();
+  const repo = gitRepo();
+  const id = 'toolu_attest_1';
+  const input = {
+    tool_name: 'Bash',
+    tool_input: { command: `node "${path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs')}"` },
+    cwd: repo,
+    tool_use_id: id,
+    hook_event_name: 'PreToolUse',
+  };
+  const dir = path.join(repo, '.git', 'kit-plugin-attest');
+  const names = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.startsWith(id)) : []);
+  const faults = [];
+  const go = () => {
+    try {
+      return launch(root, input);
+    } catch (e) {
+      faults.push(`launch crashed: ${e && e.message || e}`);
+      return null;
+    }
+  };
+  go();
+  const first = names();
+  const before = first.length === 1 ? fs.readFileSync(path.join(dir, first[0])) : null;
+  go();
+  const second = names();
+  if (second.length !== 1) faults.push(`attestation count ${second.length}`);
+  else {
+    const text = fs.readFileSync(path.join(dir, second[0]), 'utf8');
+    if (before && !before.equals(fs.readFileSync(path.join(dir, second[0])))) faults.push('the same id rewrote the attestation');
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { faults.push('attestation is not JSON'); }
+    if (!text.includes('approve.mjs')) faults.push('attestation omits approve.mjs');
+    if (!parsed || !Object.values(parsed).includes(fs.realpathSync.native(root))) faults.push('attestation omits the plugin root');
+    if (/"at"\s*:/.test(text) || /\d{4}-\d{2}-\d{2}T\d{2}:/.test(text)) faults.push('attestation carries a timestamp');
+  }
+  assert.deepEqual(faults, []);
+});
+
+// planted: {"file":"scripts/kit.mjs","was":"const start = `NODE_OPTIONS= sh \"\\${CLAUDE_PLUGIN_ROOT}/kit-tools/kit-start.sh\" \"$(command -v node)\" \"\\${CLAUDE_PLUGIN_ROOT}/launch.cjs\" || printf '%s' ${launch.shq(launch.START_FALLBACK)}`;","to":"const start = `NODE_OPTIONS= sh \"\\${CLAUDE_PLUGIN_ROOT}/kit-tools/kit-start.cjs\" \"$(command -v node)\" \"\\${CLAUDE_PLUGIN_ROOT}/launch.cjs\" || printf '%s' ${launch.shq(launch.START_FALLBACK)}`;"}
+// why: guards rule:kit-standards (a Windows plugin PreToolUse line that drops the shell wrapper or stops blocking on failure)
+test('Windows plugin PreToolUse still starts through the shell wrapper and blocks on failure (K286)', { windows: true }, async () => {
+  const { pluginHooks } = await import('../scripts/kit.mjs');
+  const hooks = pluginHooks().hooks;
+  const command = hooks.PreToolUse[0].hooks[0].command;
+  assert.match(command, /kit-start\.sh/);
+  assert.equal(hooks.PreToolUse[0].hooks[0].onFailure, 'block');
+  assert.doesNotMatch(command, /kit-start\.cjs/);
+});
