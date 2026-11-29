@@ -1429,7 +1429,7 @@ test('a small PR body is refused when the diff is more than a small change (K184
 
 // why: catches a repeated Stop crash printing a PreToolUse deny on stdout instead of exiting 0 silently (U3)
 test('hook-error given a Stop payload with stop_hook_active true exits 0 with empty stdout, and still denies on PreToolUse', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-he-'));
+  const root = kitTemp.makeTemp('u3-he-');
   const hooks = path.join(root, 'kit-hooks');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(hooks, { recursive: true });
@@ -1455,7 +1455,7 @@ test('hook-error given a Stop payload with stop_hook_active true exits 0 with em
 
 // why: catches a repeated hook-error run giving a different answer the second time on one payload (U3)
 test('repeat: hook-error run twice on one payload gives the same output', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-rep-'));
+  const root = kitTemp.makeTemp('u3-rep-');
   const hooks = path.join(root, 'kit-hooks');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(hooks, { recursive: true });
@@ -1482,7 +1482,7 @@ test('repeat: hook-error run twice on one payload gives the same output', () => 
 
 // why: catches hold-mode reading the process tier as unknown, so it fails closed to high instead of staying process (U3)
 test('hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-hm-'));
+  const root = kitTemp.makeTemp('u3-hm-');
   fs.copyFileSync(path.resolve('user/kit-hooks/hold-mode.cjs'), path.join(root, 'hold-mode.cjs'));
   const spelled = { a: 'security', b: 'high', c: 'small', d: 'process', e: 'bogus', f: 'Process', g: '' };
   fs.writeFileSync(path.join(root, 'holds.json'), JSON.stringify({ holds: Object.entries(spelled).map(([id, tier]) => ({ id, hook: `${id}.cjs`, mode: 'enforce', tier })) }));
@@ -1497,7 +1497,7 @@ test('hold-mode keeps the tiers security, high, small and process and reads an u
 
 // why: catches a canary crash in a gitdir: file worktree throwing instead of answering with its deny and its row (U3)
 test('canary with .git as a gitdir: file and no hook-error helper answers with its deny and logs its row, without throwing', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-cn-'));
+  const root = kitTemp.makeTemp('u3-cn-');
   const kit = path.join(root, 'kit-hooks');
   fs.mkdirSync(kit, { recursive: true });
   fs.copyFileSync(path.resolve('user/kit-hooks/canary.cjs'), path.join(kit, 'canary.cjs'));
@@ -1541,7 +1541,7 @@ test('agent-model idsOf reads S1F1, S1F10 and K431a as three distinct upper-case
 
 // why: catches a broken holds file letting a hook error through on PreToolUse or blocking a non-blocking SessionStart (U3)
 test('fail-closed: hold-mode given a broken holds file blocks PreToolUse and logs the row, and prints nothing on SessionStart', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-fc-'));
+  const root = kitTemp.makeTemp('u3-fc-');
   const hooks = path.join(root, 'kit-hooks');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(hooks, { recursive: true });
@@ -1567,7 +1567,7 @@ test('fail-closed: hold-mode given a broken holds file blocks PreToolUse and log
 
 // why: catches hook-error answering nothing on a first Stop crash, so a high hook fails open on its first stop (U3)
 test('hook-error on a first Stop payload still denies for a high hook, and answers nothing on SessionStart and PostToolUse', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f2-'));
+  const root = kitTemp.makeTemp('u3-f2-');
   const hooks = path.join(root, 'kit-hooks');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(hooks, { recursive: true });
@@ -1595,9 +1595,9 @@ test('hook-error on a first Stop payload still denies for a high hook, and answe
 // why: catches the plugin launcher blocking a repeated Stop whose role hook crashed again, trapping the agent (U3)
 test('plugin-launch with a high role hook crashing on Stop exits 0 silently when stop_hook_active is true, and exits 2 on a first Stop', () => {
   const crypto = createRequire(import.meta.url)('node:crypto');
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f3r-'));
+  const repo = kitTemp.makeTemp('u3-f3r-');
   assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'u3-f3p-'));
+  const root = kitTemp.makeTemp('u3-f3p-');
   const real = (f) => fs.readFileSync(path.resolve('user', f), 'utf8');
   const files = {
     'launch.cjs': '// stub\n', 'hooks/hooks.json': '{}\n', 'roles.json': JSON.stringify({ builder: { Stop: ['edit-fence.cjs'] } }), 'kit-install.json': '{}\n',

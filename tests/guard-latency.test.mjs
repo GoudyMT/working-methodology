@@ -6,10 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 // why: catches a guard call that leaves no per-hook ms record or overwrites the log, with guard-read giving no row on a plain Bash call (U2)
 test('each guard call appends one latency row per project guard with a numeric ms', () => {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'latency-'));
+	const root = kitTemp.makeTemp('latency-');
 	try {
 		const src = path.resolve('project/.claude');
 		const guards = path.join(root, 'g');
