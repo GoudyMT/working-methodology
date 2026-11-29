@@ -549,6 +549,7 @@ test('a lift whose hook hash differs or whose lifted() throws appends one kit-gu
 
 // why: catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
 test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say', () => {
+	assert.ok(fs.existsSync(path.resolve('user/kit-tools/kit-start.cjs')), 'user/kit-tools/kit-start.cjs exists');
 	const home = kitTemp.makeTemp('ks-path-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));

@@ -666,6 +666,7 @@ test('kit-run.mjs from a linked worktree names the main checkout in KIT_HOOK_PRO
 // why: catches kit-run.mjs sending a tracking script to the main root from a worktree with its own _Active Plan.md (U6)
 test('kit-run.mjs runs a tracking script with cwd = the worktree when the worktree has an _Active Plan.md', () => {
 	const RUN = path.resolve('scripts/kit-run.mjs');
+	assert.ok(fs.existsSync(RUN), 'scripts/kit-run.mjs exists');
 	const id = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'];
 	const g = (cwd, ...a) => { const x = spawnSync('git', [...id, ...a], { cwd, encoding: 'utf8' }); assert.equal(x.status, 0, x.stderr); };
 	const real = (p) => fs.realpathSync.native(p).toLowerCase();

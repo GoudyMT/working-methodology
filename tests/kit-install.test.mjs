@@ -1616,6 +1616,7 @@ test('holds.json carries 5 security, 16 high and 2 process holds, with grounding
 
 // why: catches scripts/kit-prompt.mjs promptCheckReport drifting from scripts/kit.mjs promptCheckReport (U6)
 test('kit-prompt.mjs promptCheckReport gives the same banner and the same notice file as kit.mjs promptCheckReport', async () => {
+  assert.ok(fs.existsSync(path.resolve('scripts/kit-prompt.mjs')), 'scripts/kit-prompt.mjs exists');
   const a = await import(pathToFileURL(path.resolve('scripts/kit-prompt.mjs')).href);
   const b = await import(pathToFileURL(path.resolve('scripts/kit.mjs')).href);
   assert.equal(typeof a.promptCheckReport, 'function');
