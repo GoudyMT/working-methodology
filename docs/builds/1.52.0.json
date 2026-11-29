@@ -1,0 +1,597 @@
+{
+  "version": "1.52.0",
+  "date": "2026-11-28",
+  "level": "minor",
+  "area": "Kit tooling",
+  "title": "feat: build 1 judge-before-work checks and a shell-free launcher",
+  "headline": "Round zero and a workflow guard judge a tree before work, the guards and hooks close the holes the second security pass found, crashed hooks answer by tier, and a shell-free launcher ships beside the sh entry.",
+  "alignment": "v1.52.0 is Build 1 of the Kit 2.0 plan: units U1 to U8a are built; U8b and the 6.1 verification run after the owner's host step.",
+  "items": [
+    {
+      "id": "U1",
+      "kind": "added",
+      "reach": "kit",
+      "text": "Round zero judges a tree before any work, CI runs the base copy of each judging script before the PR's own copy, and a workflow guard holds workflow changes for the owner label.",
+      "evidence": "scripts/round-zero.mjs, .github/workflows/workflow-guard.yml, .github/workflows/ci.yml",
+      "tests": [
+        "tests/round-zero.test.mjs::round-zero fails closed on a JS file it cannot read, and names the file",
+        "tests/round-zero.test.mjs::round-zero fails a hook command run through a shell wrapper",
+        "tests/ci-workflows.test.mjs::in the static job every PR-copy step runs after every base-copy step and the lint, and the fault report is last (C2)",
+        "tests/ci-workflows.test.mjs::workflow-guard.yml judges workflow and holds changes from the base branch with the owner label only (E-2)"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "A third strike on a process-tier hold writes an owner-yes pause card, and the guards hold plugin or mcp acts hidden behind wrappers, expansions, git exec options and gh aliases.",
+      "evidence": "project/.claude/guard.cjs, project/.claude/owner-proof.cjs, project/.claude/guard-outward.cjs",
+      "tests": [
+        "tests/escape-valve.test.mjs::strike 3 on one process-tier hold writes the owner-yes pause card and keeps denying",
+        "tests/owner-proof.test.mjs::claude acts through xargs, sh, the cli.js path, a built-up name, $C and a git pager are held; plain look-alikes run",
+        "tests/guards-hold.test.mjs::git grep -O is held and git grep -o is allowed"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "A user hook that crashes answers by its tier, a Stop retry exits 0, hold-mode reads an unknown tier as high, and the plugin launcher passes the hook input on.",
+      "evidence": "user/kit-hooks/hook-error.cjs, user/kit-hooks/hold-mode.cjs, user/kit-tools/plugin-launch.cjs",
+      "tests": [
+        "tests/kit-hooks.test.mjs::hook-error given a Stop payload with stop_hook_active true exits 0 with empty stdout, and still denies on PreToolUse",
+        "tests/kit-hooks.test.mjs::hold-mode keeps the tiers security, high, small and process and reads an unknown tier as high"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "security",
+      "reach": "projects",
+      "text": "The PR audits skip fenced code and reference lines, read open findings by their text, and the kit pre-push refuses an owner push with no terminal.",
+      "evidence": "project/.claude/pr-body-audit.mjs, .githooks/pre-push, project/.githooks/pre-push",
+      "tests": [
+        "tests/git-hooks.test.mjs::a banned word inside a fenced block of a CRLF body is not flagged by any of the four audits",
+        "tests/git-hooks.test.mjs::.githooks pre-push with KIT_OWNER_PUSH=1, no session id and no tty refuses and asks for the owner terminal"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "The sweep approver refuses a verdict outside the closed set, and watcher alerts and pop-up headers use plain words with no item codes.",
+      "evidence": "user/skills/pre-pr-sweep/approve.mjs, user/kit-tools/guard-rows.mjs, user/kit-tools/watch.mjs",
+      "tests": [
+        "tests/kit-sweep.test.mjs::approve.mjs refuses an outcome whose hand-back carries a verdict outside confirmed and plausible, and logs nothing",
+        "tests/notify.test.mjs::grounding.cjs holds a pop-up whose header is a bare item code and lets the same pop-up through with a plain header"
+      ]
+    },
+    {
+      "id": "U6",
+      "kind": "added",
+      "reach": "kit",
+      "text": "A shell-free `kit-start.cjs` launcher ships in `user/kit-tools`; `launcherWired` stays strict for the host settings file, and holds.json carries 5 security, 16 high and 2 process holds.",
+      "evidence": "user/kit-tools/kit-start.cjs, scripts/kit-run.mjs, user/kit-hooks/holds.json",
+      "where": "A launcher entry in the host settings file",
+      "before": "Only the sh entry counted as wired",
+      "after": "The node entry is not counted as wired in this build",
+      "tests": [
+        "tests/launcher-verify.test.mjs::kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE before the launcher child runs"
+      ]
+    },
+    {
+      "id": "U7",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "The worker test passes its marker by argv, so test-check strict is clean on that file.",
+      "evidence": "tests/worker.test.mjs",
+      "tests": [
+        "tests/worker.test.mjs::a worker past its time is stopped, and the stop ends the programs it started"
+      ]
+    },
+    {
+      "id": "U8a",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "The pinned tests are retested against the new hold counts, the hook tiers and the Stop retry answers.",
+      "evidence": "tests/hook-tiers.test.mjs, tests/guard-hook-error.test.mjs, tests/ci-workflows.test.mjs"
+    },
+    {
+      "id": "K434",
+      "kind": "security",
+      "reach": "kit",
+      "text": "After the sweep the lock refuses a message to an open review role, reads findings from the committed closeout, and stays on when git does not know the swept head.",
+      "evidence": "user/kit-hooks/sweep-guard.cjs, user/kit-hooks/ci-fix.cjs"
+    }
+  ],
+  "verification": [
+    "Each unit's new tests failed on the code before them and pass now.",
+    "U8b (release records and closeout) and the 6.1 verification are not done yet; they run after the owner's host step.",
+    "CI runs the full suite on the PR; the counts below are declared tests, not a full-suite run."
+  ],
+  "decisions": [
+    {
+      "decision": "The sweep lock fixes K434 to K479 landed",
+      "why": "Review roles are refused after the sweep, findings are read from the committed closeout, and a swept head git does not know keeps the lock."
+    },
+    {
+      "decision": "The SA review lane stops after round 4",
+      "why": "Past four narrowing rounds the lane stops; later finds go to the next list. The owner's call."
+    },
+    {
+      "decision": "safe-spawn.cjs keeps no gitSpawnCount cap of 2",
+      "why": "A runtime cap breaks tools that run several git calls; commonDirFs already cuts the git spawns per hook. The owner's call, 2026-11-29."
+    },
+    {
+      "decision": "kit-start.cjs ships in user/kit-tools",
+      "why": "launcherWired stays strict for the host settings file, so the node entry counts as unwired in this build. The owner's call."
+    },
+    {
+      "decision": "S1F1, S2F2 and S6F1 are accepted",
+      "why": "Each is a known limit in 1.52.0 with its closing step named. The owner accepted all three on 2026-11-29."
+    },
+    {
+      "decision": "The ruleset hand step is the owner's",
+      "why": "Requiring the workflow guard check in the repo ruleset is done by the owner on the host, not by the build."
+    }
+  ],
+  "upgrading": "Run install user, then install project: the new tools `round-zero.mjs`, `kit-start.cjs`, `kit-run.mjs` and `kit-prompt.mjs`, the workflow guard and the changed hooks, guards and audits come with them. The owner makes the workflow guard a required check in the ruleset.",
+  "limits": "U8b (the release records, version file and rule map) and the 6.1 verification are not done yet. S1F1, S2F2, S6F1 and S7F6 are accepted limits; the node launcher entry counts as unwired until Build 5. Deferred rows are on the next list.",
+  "tests": {
+    "before": 2269,
+    "after": 2440,
+    "flips": "declared tests at main and on this branch; the PR run gives the final count"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "ba2e10f1b7ee31436b2bdc8f97dde930c06443d7",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "A home-folder path and an opaque message id in the public plan were found and removed (S12F1, S12F2); no other personal text found"
+      },
+      {
+        "name": "Supply chain",
+        "result": "Not touched: no dependency or action pin added"
+      },
+      {
+        "name": "Legal",
+        "result": "Not touched: no copied content"
+      },
+      {
+        "name": "Code security",
+        "result": "Six security roles on the guards, hooks, CI guard, launcher and audits: 14 highs, 9 fixed, 5 closed as accepted or not real"
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Gaps in crash, reuse and fence tests fixed with real-file controls; lock fixes K434-K479 landed; two items deferred by owner call"
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 14,
+      "medium": 31,
+      "low": 24
+    },
+    "accepted": [
+      "high: S1F1 commonDirFs accepts any common folder named .git; bound to the project in Build 4 (accepted by the owner 2026-11-29)",
+      "high: S2F2 the workflow guard becomes a required check by the owner's ruleset hand step; the shipped template keeps one check (accepted by the owner 2026-11-29)",
+      "high: S6F1 the node launcher entry runs under the session env, so launcherWired counts it unwired in Build 1 and Build 5 retires kit-start.sh (accepted by the owner 2026-11-29)",
+      "high: S7F6 a pty wrapper can answer the pre-push owner terminal prompt when no session is set; a known limit (accepted by the owner)",
+      "high: S11F2 an isolated build spawn can never have a list; ruled not real by the lead, who writes the list right after the spawn",
+      "low: S7F7 a list continuation read as code is an accepted gap"
+    ],
+    "deferred": [
+      "medium: S6F3 the launcher hash check needs scripts/kit.mjs, so it waits for a build of that file (next list, owner yes 2026-11-29)",
+      "medium: S13F4 the gitSpawnCount cap of 2 is left out of safe-spawn.cjs; a runtime cap breaks tools that run several git calls (next list, owner yes 2026-11-29)",
+      "low: S3F7 guard-outward does not read a brace-expanded option word such as a brace-expanded long option (next list, owner yes 2026-11-29)",
+      "low: S4F3 the pause strike key hashes the whole tool input, so a changed field starts a new count (next list, owner yes 2026-11-29)",
+      "low: S9F3 the pre-push refusal test asserts one phrase with no pass control (next list, owner yes 2026-11-29)",
+      "low: S10F6 duplicate proofs across the hook-error suites (next list, owner yes 2026-11-29)",
+      "low: S13F5 the O2 row has no retest after its wording change (next list, owner yes 2026-11-29)",
+      "low: S13F6 handoff checks only the fail tag and no other verdict value (next list, owner yes 2026-11-29)",
+      "low: S13F7 a RECORD block with a bad verdict returns null instead of a fault (next list, owner yes 2026-11-29)"
+    ],
+    "fixes": [
+      {
+        "id": "fix-S9F1",
+        "finding": "S9F1",
+        "severity": "low",
+        "text": "the unclosed fence audit test names its row and passes on a closed fence",
+        "commit": "33f75063",
+        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence"
+      },
+      {
+        "id": "fix-S9F2",
+        "finding": "S9F2",
+        "severity": "low",
+        "text": "each new guard test pairs its held shapes with an allow control",
+        "commit": "718842b1",
+        "test": "no test: no real input"
+      },
+      {
+        "id": "fix-S9F4",
+        "finding": "S9F4",
+        "severity": "low",
+        "text": "the crash tests for the process and high hooks run on the real holds file",
+        "commit": "d9f2dd8e",
+        "test": "tests/role-hook-error.test.mjs::a crashed role hook named grounding (process tier) and a throwing record-counts (high) deny with a row on the real holds.json"
+      },
+      {
+        "id": "fix-S13F1",
+        "finding": "S13F1",
+        "severity": "medium",
+        "text": "the sweep lock refuses a message to an open review role and reads findings from the committed closeout",
+        "commit": "c5a8b615",
+        "test": "tests/sweep-lock.test.mjs::K434: after the sweep a SendMessage to an open checker or reviewer is refused; a tester, or no sweep, still goes through"
+      },
+      {
+        "id": "fix-S13F3",
+        "finding": "S13F3",
+        "severity": "medium",
+        "text": "a Stop retry with stop_hook_active ends the stop in each hook suite",
+        "commit": "d9f2dd8e",
+        "test": "tests/guard-hook-error.test.mjs::a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present"
+      },
+      {
+        "id": "fix-S12F1",
+        "finding": "S12F1",
+        "severity": "medium",
+        "text": "the build 1 plan drops a home-folder path",
+        "commit": "0b4c7a56",
+        "test": "no test: no real input"
+      },
+      {
+        "id": "fix-S12F2",
+        "finding": "S12F2",
+        "severity": "low",
+        "text": "the build 1 plan drops an opaque message id",
+        "commit": "0b4c7a56",
+        "test": "no test: no real input"
+      },
+      {
+        "id": "fix-S10F1",
+        "finding": "S10F1",
+        "severity": "high",
+        "text": "a crash in the process and high hooks denies on the real holds file",
+        "commit": "d9f2dd8e",
+        "test": "tests/guard-hook-error.test.mjs::a crash in the real grounding (process tier) and ci-fix (high) hooks denies with one row each, on the real holds.json",
+        "security": true
+      },
+      {
+        "id": "fix-S10F2",
+        "finding": "S10F2",
+        "severity": "medium",
+        "text": "round zero names a new Date or performance.now planted in a test file",
+        "commit": "ccf84731",
+        "test": "tests/round-zero.test.mjs::round-zero names new Date() and performance.now() planted in a test file"
+      },
+      {
+        "id": "fix-S10F3",
+        "finding": "S10F3",
+        "severity": "medium",
+        "text": "round zero names a semicolon or pipe hook command and passes a tree with no twin manifest",
+        "commit": "ccf84731",
+        "test": "tests/round-zero.test.mjs::round-zero names a ; and a | hook command, and passes a tree with no twin manifest and no settings"
+      },
+      {
+        "id": "fix-S10F4",
+        "finding": "S10F4",
+        "severity": "low",
+        "text": "an owner yes on one held call lifts only that call, never a second call sharing its first 120 characters",
+        "commit": "48705663",
+        "test": "tests/escape-valve.test.mjs::a call B sharing the first 120 characters with A is held after the owner yes on A"
+      },
+      {
+        "id": "fix-S10F5",
+        "finding": "S10F5",
+        "severity": "low",
+        "text": "the unclosed fence audit row is pinned by name",
+        "commit": "33f75063",
+        "test": "tests/git-hooks.test.mjs::an unclosed fence makes every audit exit 1 with a failing row that names the fence"
+      },
+      {
+        "id": "fix-S8F1",
+        "finding": "S8F1",
+        "severity": "medium",
+        "text": "the workflow guard run block is tested for its exits under bash with a stub gh",
+        "commit": "2b42b5af",
+        "test": "tests/ci-workflows.test.mjs::workflow-guard run block exits as the owner label rules say, under bash with a stub gh"
+      },
+      {
+        "id": "fix-S8F2",
+        "finding": "S8F2",
+        "severity": "medium",
+        "text": "the Hold check step may not swallow a failure with || true, || exit 0 or set +e",
+        "commit": "2b42b5af",
+        "test": "tests/ci-workflows.test.mjs::the Hold check step has no || true, || exit 0, || : or set +e after its node lines"
+      },
+      {
+        "id": "fix-S8F3",
+        "finding": "S8F3",
+        "severity": "medium",
+        "text": "a crash in the kit gate and the grounding hook denies on the real holds file",
+        "commit": "d9f2dd8e",
+        "test": "tests/own-hook-error.test.mjs::a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json"
+      },
+      {
+        "id": "fix-S8F4",
+        "finding": "S8F4",
+        "severity": "low",
+        "text": "an owner yes on a held call lifts it once and the same call from a spawned role still gets the card",
+        "commit": "48705663",
+        "test": "tests/escape-valve.test.mjs::after strike 3 a 4th call carrying the owner pop-up yes is let through, and the same call from an agent is still the card",
+        "security": true
+      },
+      {
+        "id": "fix-S4F1",
+        "finding": "S4F1",
+        "severity": "medium",
+        "text": "a pause valve lift still writes the sweep ticket row",
+        "commit": "92e1abd8",
+        "test": "tests/escape-valve.test.mjs::a warm-agents spawn lifted by the owner yes still writes its sweep ticket row",
+        "security": true
+      },
+      {
+        "id": "fix-S4F2",
+        "finding": "S4F2",
+        "severity": "low",
+        "text": "a hook with a process row and a high row counts no strike",
+        "commit": "92e1abd8",
+        "test": "tests/escape-valve.test.mjs::a hook with a process row and a high row and no kitHold counts no strike and never reaches the card",
+        "security": true
+      },
+      {
+        "id": "fix-S4OOR1",
+        "finding": "S4OOR1",
+        "severity": "high",
+        "text": "a held spawn, message or question shows its act in the pause card and an owner yes can lift it",
+        "commit": "48705663",
+        "test": "tests/escape-valve.test.mjs::strike 3 on a held Agent, SendMessage or AskUserQuestion quotes an act the owner yes lifts once and no other act",
+        "security": true
+      },
+      {
+        "id": "fix-S11F1",
+        "finding": "S11F1",
+        "severity": "high",
+        "text": "the pause card for a held spawn or message is reachable by the owner yes",
+        "commit": "48705663",
+        "test": "tests/escape-valve.test.mjs::the act digest in a held Agent card is 32 hex characters",
+        "security": true
+      },
+      {
+        "id": "fix-S11F3",
+        "finding": "S11F3",
+        "severity": "medium",
+        "text": "a spawn of a build role with no unit file list is held at spawn",
+        "commit": "63caec06",
+        "test": "tests/escape-valve.test.mjs::a builder spawn naming a worktree with no kit-unit-files.txt is held with the list command, an isolated one passes"
+      },
+      {
+        "id": "fix-S11F4",
+        "finding": "S11F4",
+        "severity": "medium",
+        "text": "the pause card and its log row carry the hold's own reason",
+        "commit": "92e1abd8",
+        "test": "tests/escape-valve.test.mjs::the pause card and its open-log row carry the hold own reason"
+      },
+      {
+        "id": "fix-S11F5",
+        "finding": "S11F5",
+        "severity": "medium",
+        "text": "a main session call with no session id gets the lead wording, not the hand-back card",
+        "commit": "92e1abd8",
+        "test": "tests/escape-valve.test.mjs::a main session call with no session_id gets the hold own deny worded for a lead, never the subagent hand back card"
+      },
+      {
+        "id": "fix-S11F6",
+        "finding": "S11F6",
+        "severity": "low",
+        "text": "a shell call outside any git worktree by a listed role gets the no-worktree message",
+        "commit": "773e51ff",
+        "test": "tests/own-hook-error.test.mjs::edit-fence: a builder shell call outside any git top level gets the no-worktree message"
+      },
+      {
+        "id": "fix-S6F2",
+        "finding": "S6F2",
+        "severity": "high",
+        "text": "ConfigChange blocks a settings change that swaps the sh launcher entry for the node entry",
+        "commit": "3ca5a84a",
+        "test": "tests/launcher-verify.test.mjs::ConfigChange blocks a user settings change that swaps the sh launcher entry for the shell-free node entry",
+        "security": true
+      },
+      {
+        "id": "fix-S6F4",
+        "finding": "S6F4",
+        "severity": "medium",
+        "text": "the launcher child PATH is pinned to the fixed Windows folders",
+        "commit": "e2f5e003",
+        "test": "tests/launcher-verify.test.mjs::kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say",
+        "security": true
+      },
+      {
+        "id": "fix-S5F1",
+        "finding": "S5F1",
+        "severity": "low",
+        "text": "a stop retry crash is logged before the stop is let through",
+        "commit": "2af7537a",
+        "test": "tests/role-hook-error.test.mjs::a role hook crash on a Stop with stop_hook_active true lets the stop end and still writes its row",
+        "security": true
+      },
+      {
+        "id": "fix-S1F2",
+        "finding": "S1F2",
+        "severity": "high",
+        "text": "a newline in a hook command is a shell token",
+        "commit": "a39df624",
+        "test": "tests/round-zero.test.mjs::round-zero fails a hook command that joins two commands with a newline",
+        "security": true
+      },
+      {
+        "id": "fix-S1F3",
+        "finding": "S1F3",
+        "severity": "medium",
+        "text": "a shell word behind a prefix command is a shell wrapper",
+        "commit": "705a83b9",
+        "test": "tests/round-zero.test.mjs::round-zero fails a shell behind a nice, timeout, nohup, xargs or busybox prefix and the fish, tcsh, mksh or wsl shells",
+        "security": true
+      },
+      {
+        "id": "fix-S1F4",
+        "finding": "S1F4",
+        "severity": "medium",
+        "text": "a computed or bare Date call is a clock read",
+        "commit": "05a89be6",
+        "test": "tests/round-zero.test.mjs::round-zero flags Date[\"now\"](), a bare Date() call and performance[\"now\"]()",
+        "security": true
+      },
+      {
+        "id": "fix-S1F5",
+        "finding": "S1F5",
+        "severity": "medium",
+        "text": "a slash after an object brace or a postfix increment is a division",
+        "commit": "86752806",
+        "test": "tests/round-zero.test.mjs::round-zero flags Date.now after a division that follows a closing brace or a ++",
+        "security": true
+      },
+      {
+        "id": "fix-S1F6",
+        "finding": "S1F6",
+        "severity": "medium",
+        "text": "process substitution is a hook shell token",
+        "commit": "8b2bcbf6",
+        "test": "tests/round-zero.test.mjs::round-zero names <( and >( as shell tokens in a hook command",
+        "security": true
+      },
+      {
+        "id": "fix-S1F7",
+        "finding": "S1F7",
+        "severity": "medium",
+        "text": "a gitignored `.claude` settings file is judged by the hook gate",
+        "commit": "48952832",
+        "test": "tests/round-zero.test.mjs::round-zero judges a gitignored .claude/settings.json while still skipping other ignored files",
+        "security": true
+      },
+      {
+        "id": "fix-S7F1",
+        "finding": "S7F1",
+        "severity": "high",
+        "text": "an html entity for a comment opener no longer cuts the page before the open-finding check",
+        "commit": "e544eecf",
+        "test": "tests/git-hooks.test.mjs::an &lt;!-- or a code span holding <!-- in prose hides nothing, a real comment still hides its text",
+        "security": true
+      },
+      {
+        "id": "fix-S7F2",
+        "finding": "S7F2",
+        "severity": "medium",
+        "text": "a no-risk claim in emphasis or other words is held to the open finding list",
+        "commit": "622972f9",
+        "test": "tests/git-hooks.test.mjs::a no-risk claim in emphasis, italics or other words is held to the open finding list",
+        "security": true
+      },
+      {
+        "id": "fix-S7F3",
+        "finding": "S7F3",
+        "severity": "medium",
+        "text": "a ref definition is a whole valid line only",
+        "commit": "f3dcd871",
+        "test": "tests/git-hooks.test.mjs::a [note]: line with words after its destination is prose, a whole-line definition stays hidden",
+        "security": true
+      },
+      {
+        "id": "fix-S7F5",
+        "finding": "S7F5",
+        "severity": "medium",
+        "text": "a fence marker inside an html comment opens nothing",
+        "commit": "7f4375c9",
+        "test": "tests/git-hooks.test.mjs::a fence marker inside an HTML comment opens nothing, so prose after the comment is still checked",
+        "security": true
+      },
+      {
+        "id": "fix-S2F1",
+        "finding": "S2F1",
+        "severity": "high",
+        "text": "the workflow guard covers the PR's own test runner",
+        "commit": "957c3e57",
+        "test": "tests/ci-workflows.test.mjs::workflow-guard fails a PR that changes scripts/test-run.mjs with no owner label event",
+        "security": true
+      },
+      {
+        "id": "fix-S2F3",
+        "finding": "S2F3",
+        "severity": "medium",
+        "text": "the guard job has a unique name no other job carries",
+        "commit": "957c3e57",
+        "test": "tests/ci-workflows.test.mjs::the guard job has a unique name that no other job in .github/workflows carries",
+        "security": true
+      },
+      {
+        "id": "fix-S2F4",
+        "finding": "S2F4",
+        "severity": "medium",
+        "text": "the base build check skips only when kit.mjs or a module it imports changed",
+        "commit": "db499d68",
+        "test": "tests/ci-workflows.test.mjs::Build is fresh skips only when scripts/kit.mjs or a module it imports changed",
+        "security": true
+      },
+      {
+        "id": "fix-S3F1",
+        "finding": "S3F1",
+        "severity": "high",
+        "text": "a mcp act beside a PowerShell parenthesized or joined word is held",
+        "commit": "1ca960a3",
+        "test": "tests/owner-proof.test.mjs::claude with a PowerShell parenthesized or concatenated word is held; the same parens around a plain command run",
+        "security": true
+      },
+      {
+        "id": "fix-S3F2",
+        "finding": "S3F2",
+        "severity": "high",
+        "text": "a mcp act beside an expansion is held under timeout, stdbuf, watch and chronic",
+        "commit": "a46e7745",
+        "test": "tests/owner-proof.test.mjs::claude next to an expansion is held under timeout, stdbuf, watch and chronic; the wrapper round a plain command runs",
+        "security": true
+      },
+      {
+        "id": "fix-S3F3",
+        "finding": "S3F3",
+        "severity": "medium",
+        "text": "a program word built from an expansion is held",
+        "commit": "a5ea80fd",
+        "test": "tests/owner-proof.test.mjs::a claude program word built from an expansion is held; an expansion inside a plain command runs",
+        "security": true
+      },
+      {
+        "id": "fix-S3F4",
+        "finding": "S3F4",
+        "severity": "medium",
+        "text": "a quoted payload of a git exec option is read",
+        "commit": "058ef4c6",
+        "test": "tests/owner-proof.test.mjs::git forms that run a quoted payload are held when it holds a claude act; the same forms without one run",
+        "security": true
+      },
+      {
+        "id": "fix-S3F5",
+        "finding": "S3F5",
+        "severity": "medium",
+        "text": "gh alias and extension acts are held",
+        "commit": "ba332040",
+        "test": "tests/owner-proof.test.mjs::gh alias set and gh extension acts are held; gh pr view runs",
+        "security": true
+      },
+      {
+        "id": "fix-S3F6",
+        "finding": "S3F6",
+        "severity": "medium",
+        "text": "a git option word built at run time is held",
+        "commit": "f7827097",
+        "test": "tests/guards-hold.test.mjs::guard-outward alone holds a git option word holding $, a backtick, % or a leading @; git diff --stat runs",
+        "security": true
+      }
+    ]
+  }
+}
