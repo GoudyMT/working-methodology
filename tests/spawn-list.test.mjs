@@ -115,6 +115,7 @@ test('a tester spawn with the list passes', () => {
 });
 
 // why: catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
+// renamed from: a builder spawn is not affected
 test('a builder spawn with no list is refused and one with a list goes through', () => {
 	const wt = worktree(false);
 	const listed = worktree(true);
