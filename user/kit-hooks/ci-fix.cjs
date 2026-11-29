@@ -263,7 +263,7 @@ function headAncestor(repo, head) {
 	return r.status !== 1;
 }
 
-// The branch's recorded sweep: {since} (the decision's time in ms) for a decision with an outcome that is not noneRan, on this
+// The branch's recorded sweep: {since} (the newest such decision's time in ms) for a decision with an outcome that is not noneRan, on this
 // branch or with its head at or behind HEAD, or any decision on a detached HEAD (twin of recordedSweep in agent-model.cjs, which
 // this file cannot import); null when none. Throws on a line that is not a record.
 function sweepOf(repo, branch) {
@@ -274,10 +274,10 @@ function sweepOf(repo, branch) {
 		if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`${SWEEP_RECORD} has a line that is not a record`);
 		return o;
 	});
-	const d = rows.find((x) => x.kind === 'decision' && typeof x.contract === 'string'
+	const times = rows.filter((x) => x.kind === 'decision' && typeof x.contract === 'string'
 		&& rows.some((o) => o.kind === 'outcome' && o.contract === x.contract && o.noneRan !== true)
-		&& (branch === null || x.branch === branch || headAncestor(repo, x.head)));
-	return d ? { since: Date.parse(String(d.time)) || 0 } : null;
+		&& (branch === null || x.branch === branch || headAncestor(repo, x.head))).map((x) => Date.parse(String(x.time)) || 0);
+	return times.length ? { since: Math.max(...times) } : null;
 }
 
 // A ticketed tester: a row of this session in kit-agent-model.log with a real ticket, role tester, no reason, at or after the sweep.
