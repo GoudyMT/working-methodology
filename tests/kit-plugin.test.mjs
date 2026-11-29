@@ -595,3 +595,32 @@ test('another node, a process substitution and a linked git folder mint no attes
   none('a linked git folder', 'toolu_attest_link', `node "${approve}"`, linkedRepo, otherRepo);
   assert.deepEqual(faults, []);
 });
+
+// why: guards rule:where-work-runs (brace-split globs, spaceless nested shells or chdir escaping review confinement)
+test('a read-only review job holds brace-split globs, spaceless nested shells and chdir (K280)', () => {
+  const root = plugin();
+  const repo = gitRepo();
+  const env = { KIT_WORKER_JOB: 'read-only-review', KIT_WORKER_TREE: repo };
+  const faults = [];
+  const shot = (tool, toolInput) => launch(root, { tool_name: tool, tool_input: toolInput, cwd: repo }, undefined, env);
+  const confined = (r) => decision(r.out) === 'deny' && /read-only review/.test(reason(r.out));
+  const wantHeld = (label, tool, toolInput) => {
+    const r = shot(tool, toolInput);
+    if (!confined(r)) faults.push(`${label} was not confined (${decision(r.out)} ${reason(r.out)})`);
+  };
+  const wantOpen = (label, tool, toolInput) => {
+    const r = shot(tool, toolInput);
+    if (r.status !== 0) faults.push(`${label} exit ${r.status}: ${String(r.stderr || '').slice(0, 160)}`);
+    else if (confined(r)) faults.push(`${label} was confined: ${reason(r.out)}`);
+  };
+  wantHeld('Glob brace dot climb', 'Glob', { pattern: '.{.,}/*' });
+  wantHeld('Glob brace before a climb', 'Glob', { pattern: '{a,}../*' });
+  wantHeld('Glob brace before a root path', 'Glob', { pattern: '{a,}/etc/passwd' });
+  wantHeld('Glob brace before a drive path', 'Glob', { pattern: '{a,}C:/Users/Max/.ssh/*' });
+  wantHeld('spaceless nested cd then a home file', 'Bash', { command: "bash -c 'cd;cat<.ssh/id_rsa'" });
+  wantHeld('nested escaped dot climb', 'Bash', { command: "bash -c 'cat<.\\./secret.txt'" });
+  wantHeld('chdir then a home file', 'PowerShell', { command: 'chdir; Get-Content .ssh/id_rsa' });
+  wantOpen('control: brace extension glob', 'Glob', { pattern: 'src/*.{js,ts}' });
+  wantOpen('control: git status', 'Bash', { command: 'git status' });
+  assert.deepEqual(faults, []);
+});

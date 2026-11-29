@@ -462,3 +462,61 @@ test('lower case argument names are held and send_message keeps its recipient (F
 	if (fs.existsSync(marker)) faults.push('sweep-guard ran after canary denied');
 	assert.deepEqual(faults, []);
 });
+
+// why: guards rule:security-standards (alternate read argument names, empty paths or missing cwd bypassing adapter checks)
+test('other read argument names and empty calls are denied, and an installed adapter checks the workspace guards (F1, F2)', () => {
+  assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+  const { handle } = require(ADAPTER);
+  const faults = [];
+  const call = (name, args) => handle({ hookEventName: 'PreToolUse', cwd: KIT, conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: KIT, platform: 'win32', now: NOW });
+  const want = (label, name, args, decision) => {
+    const out = call(name, args);
+    if (!out || out.decision !== decision) faults.push(`${label} decided ${out && out.decision}: ${out && out.reason}`);
+  };
+  want('view_file AbsolutePath secret', 'view_file', { AbsolutePath: 'C:/Users/Max/.env' }, 'deny');
+  want('read_file lower case path secret', 'read_file', { path: '.env' }, 'deny');
+  want('read_file with no path', 'read_file', {}, 'deny');
+  want('run_command lower camel force push', 'run_command', { commandLine: 'git push --force origin main' }, 'deny');
+  want('run_command with no command', 'run_command', {}, 'deny');
+  want('control: view_file AbsolutePath README', 'view_file', { AbsolutePath: path.join(KIT, 'README.md') }, 'allow');
+
+  // The installed adapter, run from an unrelated folder with no input cwd, checks the workspace the call names.
+  const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+  const launch = require(path.resolve('user/kit-tools/kit-launch.cjs'));
+  const cliHome = kitTemp.makeTemp('agy-r2-home-');
+  fs.mkdirSync(path.join(cliHome, 'kit-tools'));
+  fs.mkdirSync(path.join(cliHome, 'kit-hooks'));
+  for (const f of ['agy-adapter.cjs', 'owner-grant.cjs', 'owner-yes.cjs', 'kit-launch.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cliHome, 'kit-tools', f));
+  for (const f of ['edit-fence.cjs', 'why-rule.cjs', 'safe-spawn.cjs', 'hook-error.cjs']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cliHome, 'kit-hooks', f));
+  const recProj = kitTemp.makeTemp('agy-r2-proj-');
+  fs.mkdirSync(path.join(recProj, '.claude'));
+  const pass = 'exports.check = () => null;\n';
+  const guards = {
+    'guard.cjs': pass, 'owner-proof.cjs': pass, 'guard-delete.cjs': pass, 'guard-outward.cjs': `exports.decide = () => '';\n${pass}`,
+    'guard-read.cjs': fs.readFileSync(path.resolve('project/.claude/guard-read.cjs'), 'utf8'),
+  };
+  const files = {};
+  for (const [name, text] of Object.entries(guards)) {
+    fs.writeFileSync(path.join(recProj, '.claude', name), text);
+    files[`.claude/${name}`] = sum(text);
+  }
+  const recDir = path.join(cliHome, 'kit-guard', launch.recordName(recProj));
+  fs.mkdirSync(recDir, { recursive: true });
+  fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ projectDir: recProj, files, shims: {} }));
+  const unrelatedEmptyDir = kitTemp.makeTemp('agy-r2-empty-');
+  const cli = (toolCall = { id: 'toolu_1', name: 'read_file', args: { Path: 'README.md' } }) => {
+    const r = spawnSync(process.execPath, [path.join(cliHome, 'kit-tools', 'agy-adapter.cjs')], {
+      cwd: unrelatedEmptyDir, encoding: 'utf8', timeout: 20000,
+      input: JSON.stringify({ hookEventName: 'PreToolUse', workspacePaths: [recProj], conversationId: 'conv-12345678', toolCall }),
+    });
+    try { return JSON.parse(r.stdout); } catch { return { decision: 'unreadable', reason: `${r.status} ${r.stderr}` }; }
+  };
+  const intact = cli();
+  if (intact.decision !== 'allow') faults.push(`installed adapter with intact workspace guards decided ${intact.decision}: ${intact.reason}`);
+  const intactCmd = cli({ id: 'toolu_2', name: 'run_command', args: { CommandLine: 'echo safe' } });
+  if (intactCmd.decision !== 'ask') faults.push(`installed adapter run_command with intact workspace guards decided ${intactCmd.decision}: ${intactCmd.reason}`);
+  fs.writeFileSync(path.join(recProj, '.claude', 'guard-outward.cjs'), `exports.decide = () => 'swapped';\n${pass}`);
+  const tampered = cli();
+  if (tampered.decision !== 'deny') faults.push(`installed adapter with a tampered workspace guard decided ${tampered.decision}: ${tampered.reason}`);
+  assert.deepEqual(faults, []);
+});

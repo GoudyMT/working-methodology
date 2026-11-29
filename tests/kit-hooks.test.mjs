@@ -1806,3 +1806,37 @@ test('nested PowerShell git text and a short no-v are held while quoted braces p
   want('git am --no-v', 'git am --no-v x.patch', 'deny');
   assert.deepEqual(faults, []);
 });
+
+// why: guards rule:outward-acts (nested brace expansion or a quoted PowerShell path bypassing outward git holds)
+test('nested brace words and a quoted PowerShell program path are held while plain git passes (K493, K501, K502)', () => {
+  const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+  const kitDir = path.resolve('.');
+  const faults = [];
+  const ask = (command) => {
+    try {
+      return check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+    } catch (e) {
+      return { hookSpecificOutput: { permissionDecision: 'crash', permissionDecisionReason: String(e && e.message || e) } };
+    }
+  };
+  const wantHeld = (label, command) => {
+    const out = ask(command);
+    const got = out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
+    if (got !== 'deny') faults.push(`${label}: ${got || 'pass'}`);
+  };
+  const wantPass = (label, command) => {
+    const out = ask(command);
+    if (out !== null) faults.push(`${label} did not pass: ${JSON.stringify(out).slice(0, 200)}`);
+  };
+  wantHeld('nested brace push', 'git --namespace {{},push} origin main');
+  wantHeld('nested brace no-verify', 'git commit -m {{},--no-verify}');
+  wantHeld('nested brace ext-diff', 'git diff -G {{},--ext-diff}');
+  wantPass('control: brace range', 'git log --oneline -{1..2}');
+  wantPass('control: quoted braces', 'git commit -m "fix: handle {a, b}"');
+  wantPass('control: status', 'git status');
+  wantPass('control: upstream rev syntax', 'git rev-parse @{u}');
+  wantHeld('quoted pwsh path dollar message', '"C:/Program Files/PowerShell/7/pwsh.exe" -Command \'git commit -m "cost is $n"\'');
+  wantHeld('quoted powershell dollar message', '"powershell" -Command \'git commit -m "cost is $n"\'');
+  wantHeld('quoted powershell unclosed quote', '"powershell" -Command \'git commit -m "hello\'');
+  assert.deepEqual(faults, []);
+});

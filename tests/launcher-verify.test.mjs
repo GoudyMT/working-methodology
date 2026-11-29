@@ -706,3 +706,43 @@ test('a grant lift stays out of a linked gitdir parent and the lone real hook li
 	if (!fs.existsSync(path.join(swept, '.git', 'kit-agent-model.log'))) faults.push('lifted() never reached its row for the recorded sweep');
 	assert.deepEqual(faults, []);
 });
+
+// why: guards rule:outward-acts (a lift failure log following a linked gitdir into an unlinked commondir target)
+test('a grant lift writes no log through a linked gitdir into the folder its commondir names (K504)', () => {
+  const faults = [];
+  const SID = '11111111-2222-3333-4444-555555555555';
+  const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+  const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+  const why = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+  const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
+  const env = { ...process.env, KIT_TEST_REASON: why };
+  for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+  // The recorded hook hash is stale, so the lift has a failure row to place.
+  const { home, file, L } = launcher();
+  for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(home, 'kit-tools', f));
+  fs.mkdirSync(path.join(home, 'kit-hooks'));
+  fs.writeFileSync(path.join(home, 'kit-hooks', 'agent-model.cjs'), "exports.lifted = () => {};\nexports.check = () => null;\n");
+  fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from('as installed\n')) } }));
+  // The common folder is a plain path, and the git folder that names it is reached through a linked parent.
+  const realCommon = fs.realpathSync.native(kitTemp.makeTemp('lv-k504-common-'));
+  const realGitdir = fs.realpathSync.native(kitTemp.makeTemp('lv-k504-gitdir-'));
+  fs.mkdirSync(path.join(realGitdir, 'wt'));
+  fs.writeFileSync(path.join(realGitdir, 'wt', 'commondir'), `${realCommon}\n`);
+  const linkParent = path.join(kitTemp.makeTemp('lv-k504-via-'), 'linked');
+  fs.symlinkSync(realGitdir, linkParent, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(fs.lstatSync(linkParent).isSymbolicLink(), true, 'the planted gitdir parent is not a link');
+  const treeDir = kitTemp.makeTemp('lv-k504-wt-');
+  fs.writeFileSync(path.join(treeDir, '.git'), `gitdir: ${path.join(linkParent, 'wt')}\n`);
+  fs.mkdirSync(path.join(treeDir, '.claude'));
+  fs.writeFileSync(path.join(treeDir, '.claude', 'guard.cjs'), guard);
+  const recDir = path.join(home, 'kit-guard', L.recordName(treeDir));
+  fs.mkdirSync(recDir, { recursive: true });
+  fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+  require(path.join(home, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c4' });
+  const ran = spawnSync(process.execPath, [file], { cwd: treeDir, input: JSON.stringify({ cwd: treeDir, ...mk() }), encoding: 'utf8', env });
+  let verdict = null;
+  try { verdict = ran.stdout ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecision : null; } catch (e) { faults.push(`commondir lift crashed: ${e && e.message || e}`); }
+  if (verdict !== 'allow') faults.push(`commondir lift decision ${verdict}`);
+  if (fs.existsSync(path.join(realCommon, 'kit-guard-open.log'))) faults.push('the lift followed the linked gitdir and wrote the open log in the commondir target');
+  assert.deepEqual(faults, []);
+});
