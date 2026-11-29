@@ -8,6 +8,7 @@
 // One file, three installed copies, byte for byte (tests/safe-spawn.test.mjs): .claude/ in each project, and
 // kit-tools/audits/ and kit-hooks/ in the Claude config folder, since a hook or an audit loads only its own folder.
 // Guards that must load alone keep the same options inline; scripts/spawn-check.mjs holds every launch to this.
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -68,7 +69,11 @@ function options(opts = {}, tmp = null) {
 /** Runs fn with a new temp folder of its own, and removes the folder after, even when fn throws. */
 function withTmp(fn) {
 	let dir = null;
-	try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-spawn-')); } catch { dir = null; }
+	// mkdirSync fails when the name exists, so a name another process holds is never taken; a few tries cover a clash.
+	for (let n = 0; n < 5 && !dir; n++) {
+		const made = path.join(os.tmpdir(), `kit-spawn-${crypto.randomBytes(6).toString('hex')}`);
+		try { fs.mkdirSync(made, { mode: 0o700 }); dir = made; } catch (e) { if (!e || e.code !== 'EEXIST') break; }
+	}
 	try { return fn(dir); } finally {
 		if (dir) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* a folder in use is left to the system's temp sweep */ } }
 	}
