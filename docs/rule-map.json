@@ -321,7 +321,9 @@
   "cost-first": {
    "guards": [],
    "scripts": [],
-   "tests": [],
+   "tests": [
+    "tests/ci-shape.test.mjs"
+   ],
    "workflows": []
   },
   "fact-check": {
@@ -986,7 +988,6 @@
   "design-for-human-error",
   "enumerate-before-you-count",
   "snag-response",
-  "cost-first",
   "dual-horizon",
   "goal-before-mechanism",
   "success-charter",
