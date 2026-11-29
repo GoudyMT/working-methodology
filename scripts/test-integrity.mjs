@@ -206,7 +206,7 @@ function weakness(body) {
 	if (calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
 	const names = [...masked.matchAll(MOCK_MAKER)].map((m) => m[1]);
 	if (names.length) {
-		const onMock = (c) => c.args.slice(0, 2).some((a) => /\.mock\b/.test(a) || names.some((n) => new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}\\b`).test(a)));
+		const onMock = (c) => c.args.slice(0, 2).some((a) => /\.mock\b/.test(a) || names.some((n) => new RegExp(`(?<![\\w$.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(a)));
 		if (calls.every(onMock)) return 'asserts only on a mock it made itself: it checks the stand-in, not the code';
 	}
 	return null;
