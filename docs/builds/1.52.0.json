@@ -133,8 +133,8 @@
       "why": "Requiring the workflow guard check in the repo ruleset is done by the owner on the host, not by the build."
     },
     {
-      "decision": "A builder spawn needs a unit list",
-      "why": "A builder spawned into a worktree with no kit-unit-files.txt is refused at spawn, as a tester or writer already was; the lead writes the list from the worktree first."
+      "decision": "A build-role spawn needs a unit list",
+      "why": "A build-role spawn into a worktree with no kit-unit-files.txt is refused at spawn, as a test or writer spawn already was; the lead writes the list from the worktree first."
     }
   ],
   "upgrading": "Run install user, then install project: the new tools `round-zero.mjs`, `kit-start.cjs`, `kit-run.mjs` and `kit-prompt.mjs`, the workflow guard and the changed hooks, guards and audits come with them. The owner makes the workflow guard a required check in the ruleset.",
