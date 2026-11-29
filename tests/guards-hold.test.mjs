@@ -2013,3 +2013,19 @@ test('guard-outward alone allows %h%x09%s, --date=format:%Y-%m-%d and @{u} or @~
 	assert.equal(verdict('Bash', 'git diff %X%'), 'deny');
 	assert.equal(verdict('PowerShell', 'git diff @a'), 'deny');
 });
+
+// why: catches a double-quoted word holding $ or a backtick running unheld on stash show, cat-file, fetch, checkout and commit, while commit and tag messages, -F files and single-quoted words stay allowed (sweep SA-R3)
+test('guard-outward alone holds a double-quoted $ or backtick word on any git subcommand; message values, -F and single quotes run', () => {
+	const verdict = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const skipFlag = '--no-' + 'verify';
+	const held = ['git stash show "$X"', 'git cat-file "$X" HEAD:a', 'git fetch "$X" origin', 'git checkout "$(echo x)"', `NV=${skipFlag}; git commit "$NV" -m x`, 'git fetch "`echo origin`"'];
+	const open = held.filter((command) => verdict(command) !== 'deny');
+	assert.deepEqual(open, [], 'these double-quoted built words were not held');
+	const allowed = ['git commit -m "$msg"', 'git commit --message="$msg"', 'git tag -m "$msg" v1', 'git commit -F "$f"', "git log '$x'", "git stash show '$x'"];
+	const shut = allowed.filter((command) => verdict(command) !== 'allow');
+	assert.deepEqual(shut, [], 'these exempt forms were held');
+});
