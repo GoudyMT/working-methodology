@@ -51,7 +51,9 @@ const BARE_MARK = String.fromCharCode(0xE001);
 // Every $ or backtick outside single quotes gets DOUBLE_MARK (and BARE_MARK when no quote holds it) in front of it, read
 // with bash's rule: a backslash outside single quotes escapes the next character, so \' is no quote. A marker already in
 // the text is dropped first, so typed text cannot fake a quote state.
-function tokenizeKinds(text) {
+// K502: PowerShell has no backslash escape (its escape is the backtick), so a backslash there is a plain character, and a
+// quote left open at the end of the text is flagged on the result (unclosed) for the caller to hold.
+function tokenizeKinds(text, ps = false) {
 	let marked = '';
 	let quote = '';
 	const chars = [...text].filter((ch) => ch !== DOUBLE_MARK && ch !== BARE_MARK);
@@ -61,7 +63,7 @@ function tokenizeKinds(text) {
 		if (quote === "'") {
 			marked += ch;
 			if (ch === "'") quote = '';
-		} else if (ch === BACKSLASH && c + 1 < chars.length) {
+		} else if (ch === BACKSLASH && !ps && c + 1 < chars.length) {
 			marked += ch + mark(chars[++c]);
 		} else {
 			marked += mark(ch);
@@ -78,6 +80,7 @@ function tokenizeKinds(text) {
 			if (word.double) word.value = word.value.split(DOUBLE_MARK).join('').split(BARE_MARK).join('');
 		}
 	}
+	segments.unclosed = quote !== '';
 	return segments;
 }
 
@@ -138,6 +141,9 @@ const HOOK_SUBS = new Set(['commit', 'push', 'merge', 'rebase', 'am', 'pull', 'c
 function gitHooksOff(words, start, at) {
 	// git takes a long option by any start that names only it: --no-verif skips the hooks too (the 1.25.0 sweep).
 	if (words.slice(start).some((w) => /^--no-ve(r(i(f(y)?)?)?)?(=|$)/.test(w))) return 'git with its hooks skipped';
+	// K509: a bare --no- (or --no-v, --no-ve, --no-ver...) is an ambiguous start of --no-verify and of --no-edit, --no-verbose
+	// and the others; a complete flag such as --no-edit is not matched, so it passes.
+	if (words.slice(start).some((w) => /^--no-(?:ve(?:r(?:i(?:f(?:y)?)?)?)?)?(=|$)/.test(w))) return 'git with its hooks skipped';
 	// commit's -n is --no-verify, alone or in a cluster of short flags (-anm x); a flag that takes a value ends the
 	// cluster, so -mn is a message "n".
 	if (words[at] === 'commit') {
@@ -199,8 +205,8 @@ function gitOutward(words, start, written, read = {}) {
 		const argv = (written || words).slice(at + 1);
 		// git takes a unique prefix of a long option; one that is unknown or ambiguous ends every exemption after it,
 		// since the walk cannot tell whether it takes the next word.
-		const LONG_TAKES = new Set(['message', 'file', 'author', 'date', 'cleanup', 'template', 'reuse-message', 'reedit-message', 'fixup', 'squash', 'trailer', 'pathspec-from-file', 'local-user', 'sort', 'format', 'contains', 'no-contains', 'points-at', 'merged', 'no-merged', 'color', 'column']);
-		const LONG_FLAGS = ['all', 'interactive', 'patch', 'edit', 'no-edit', 'amend', 'no-verify', 'verify', 'no-post-rewrite', 'include', 'only', 'signoff', 'no-signoff', 'verbose', 'no-verbose', 'quiet', 'dry-run', 'short', 'branch', 'porcelain', 'long', 'null', 'reset-author', 'allow-empty', 'allow-empty-message', 'status', 'no-status', 'gpg-sign', 'no-gpg-sign', 'untracked-files', 'sign', 'no-sign', 'annotate', 'force', 'delete', 'list', 'create-reflog', 'no-create-reflog', 'ignore-case', 'omit-empty', 'no-column', 'no-color', 'mailmap', 'no-mailmap'];
+		const LONG_TAKES = new Set(['message', 'file', 'author', 'date', 'cleanup', 'template', 'reuse-message', 'reedit-message', 'fixup', 'squash', 'trailer', 'pathspec-from-file', 'local-user', 'sort', 'format', 'contains', 'no-contains', 'points-at', 'merged', 'no-merged']);
+		const LONG_FLAGS = ['all', 'interactive', 'patch', 'edit', 'no-edit', 'amend', 'no-verify', 'verify', 'no-post-rewrite', 'include', 'only', 'signoff', 'no-signoff', 'verbose', 'no-verbose', 'quiet', 'dry-run', 'short', 'branch', 'porcelain', 'long', 'null', 'reset-author', 'allow-empty', 'allow-empty-message', 'status', 'no-status', 'gpg-sign', 'no-gpg-sign', 'untracked-files', 'sign', 'no-sign', 'annotate', 'force', 'delete', 'list', 'create-reflog', 'no-create-reflog', 'ignore-case', 'omit-empty', 'no-column', 'no-color', 'color', 'column', 'mailmap', 'no-mailmap'];
 		const LONG_ALL = [...LONG_TAKES, ...LONG_FLAGS];
 		for (let k = 0; k < argv.length; k++) {
 			const w = argv[k];
@@ -226,12 +232,14 @@ function gitOutward(words, start, written, read = {}) {
 		}
 	}
 	const messageValue = (k) => consumers.has(k);
-	const built = (w, k) => {
-		const q = quoted[at + 1 + k] === true;
-		if (/[$`]/.test(w)) return !(q && double[at + 1 + k] !== true) && !(q && read.bare?.[at + 1 + k] !== true && messageValue(k) && !/\$\(|`/.test(w));
+	// i is the word's index in the whole argv. A PowerShell message never gets the bash $ exemption (K501: "$n" expands there).
+	const builtAt = (w, i) => {
+		const q = quoted[i] === true;
+		if (/[$`]/.test(w)) return !(q && double[i] !== true) && !(q && read.bare?.[i] !== true && messageValue(i - at - 1) && !/\$\(|`/.test(w) && read.ps !== true);
 		return (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
 	};
-	if (words.slice(at + 1).some(built) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
+	// K503: a word before the subcommand (git -c "$X" status) is read the same way as one after it.
+	if (words.slice(start, at).some((w, k) => builtAt(w, start + k)) || words.slice(at + 1).some((w, k) => builtAt(w, at + 1 + k)) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
 	const after = words.slice(at + 1).filter((w) => !w.startsWith('-'));
 	if (sub === 'remote' && ['add', 'set-url', 'rename', 'set-head', 'remove', 'rm'].includes(after[0])) return 'git with its remote changed';
@@ -358,13 +366,14 @@ function markersCleared(flat) {
 	// An unset or env -u whose name is built at run time may name a marker (the 1.28.0 sweep): held.
 	if (/\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*[$`]|--unset[= ][^;|&\n\s]*[$`]|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*[^;|&\n\s]*[$`]/i.test(flat)) return true;
 	const psClear = /(^|[^$\w])env:/i.test(flat) && /(^|[\s;|&(])(remove-item|ri|rm|del|erase|rd|rmdir|clear-item|cli)(\s|;|$)/i.test(flat);
-	return /\b(CLAUDECODE|AI_AGENT)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
+	return /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
 }
 
 // K2 (the 1.27.0 sweep): a marker named only as a word a plain reader prints or searches for, or inside a commit
 // message, clears nothing. The exemption holds only for a command with no way to clear or run anything: no setting,
 // unsetting or env, no shell, eval or source, no Env: drive, and every command that names a marker a reader of it.
-const MARKER = /\b(CLAUDECODE|AI_AGENT)\b/i;
+// The session-id names are markers too: a shell that sets one makes the next call read as another session (K493 group).
+const MARKER = /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID)\b/i;
 const MARKER_READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'echo', 'printf', 'cat', 'type', 'get-content', 'gc', 'head', 'tail', 'git']);
 function markerOnlyNamed(text, again = true) {
 	// Read with git or gh written by its bare name, so a folder on its path (Git/cmd/git.exe) is not read as a shell.
@@ -450,8 +459,16 @@ function findOutward(text, depth, tool = '') {
 	}
 	// Its input from a file (sh < push.txt); a here-document or here-string is written out in the text, so read.
 	if (/(^|[\s;&|(])(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s[^;|&\n]*?)?(^|[^<\d])<(?![<(&])/im.test(text)) return 'a shell fed a script the guard cannot read';
+	// K493: a brace list that makes an option (--{ext-diff,} expands to --ext-diff) is read from the text itself, since the
+	// tokenizer splits a brace list at its comma. @{u} (no comma or range inside) stays a plain revision.
+	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.
+	const braceLists = text.match(/\{[^{}]*(?:,|\.\.)[^{}]*\}/g) || [];
+	if (braceLists.some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)) && /\bgit\b/i.test(text)) return 'git with an option word built at run time';
 	const psShell = tool === 'PowerShell';
-	for (const all of tokenizeKinds(joinContinuations(text))) {
+	const kinds = tokenizeKinds(joinContinuations(text), psShell);
+	// K502: a PowerShell quote left open is a span the guard cannot place, so the command is held rather than read past.
+	if (psShell && kinds.unclosed) return 'the guard could not read this command';
+	for (const all of kinds) {
 		const segment = all.filter((word) => !word.redirect);
 		const words = segment.map((word) => word.value.toLowerCase());
 		for (let i = 0; i < segment.length; i++) {

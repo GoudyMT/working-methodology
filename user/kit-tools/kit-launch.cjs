@@ -1005,6 +1005,8 @@ function runLifted(input) {
 			const m = new Module(file, null);
 			m.filename = file;
 			m.paths = Module._nodeModulePaths(path.dirname(file));
+			// K504: built-ins load; a sibling hook (require('./x.cjs')) gets an empty object and never runs.
+			m.require = (id) => (Module.isBuiltin(id) ? require(id) : {});
 			m._compile(bytes.toString('utf8'), file);
 			if (typeof m.exports.lifted === 'function') m.exports.lifted(input);
 		}
@@ -1019,12 +1021,15 @@ function logLiftFailure(input, cause) {
 		for (;;) {
 			const dot = path.join(dir, '.git');
 			if (fs.existsSync(dot)) {
+				// K504: a .git that is a link (or a junction) is never followed: its target is another folder's git.
+				if (fs.lstatSync(dot).isSymbolicLink()) return;
 				let common = dot;
 				if (!fs.statSync(dot).isDirectory()) {
 					const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
 					if (!m) return;
 					common = path.resolve(dir, m[1].trim());
 					try { common = path.resolve(common, fs.readFileSync(path.join(common, 'commondir'), 'utf8').trim()); } catch { /* own folder */ }
+					if (fs.existsSync(common) && fs.lstatSync(common).isSymbolicLink()) return;
 				}
 				fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause, at: new Date().toISOString() })}\n`);
 				return;

@@ -105,16 +105,26 @@ const expandHome = (w) => w.replace(/^~(?=\/|\\|$)/, HOME_DIR)
 	.replace(/^(\$\{?CLAUDE_CONFIG_DIR\}?|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=\/|\\|$)/i, process.env.CLAUDE_CONFIG_DIR || path.join(HOME_DIR, '.claude'));
 function reachesBy(command, cwd, roots) {
 	let base = cwd;
-	const words = command.split(/[\s"';&|<>()]+/).filter(Boolean).map(expandHome);
+	const raw = command.split(/[\s"';&|<>()]+/).filter(Boolean);
+	// K284: a ~user path names another user's home, which no check here can resolve.
+	if (raw.some((w) => /^~[^/\\]+/.test(w))) return true;
+	const words = raw.map(expandHome);
 	for (let i = 0; i < words.length; i++) {
 		const w = words[i];
-		if (/^(cd|pushd|set-location|sl)$/i.test(w) && words[i + 1]) { base = path.resolve(base, words[++i]); if (roots.some((r) => within(base, r))) return true; continue; }
+		if (/^(cd|pushd|set-location|sl)$/i.test(w)) {
+			// K284: a cd with no folder, a dash, or a folder still holding an expansion is unresolved, so it may reach the plugin.
+			const next = words[i + 1];
+			if (!next || next === '-' || /[*?[{$%`~]/.test(next)) return true;
+			base = path.resolve(base, words[++i]);
+			if (roots.some((r) => within(base, r))) return true;
+			continue;
+		}
 		if (!/[/\\]/.test(w) && !/^\.\.?$/.test(w)) continue;
 		const parts = w.replace(/\\/g, '/').split('/');
 		const cut = parts.findIndex((x) => GLOB.test(x));
-		// A word that opens with an expansion may stand for any folder: it reaches the plugin when the rest of it names
-		// the plugin folder's own name (the commit security review: $X/kit-plugin/launch.cjs).
-		if (cut === 0 && /[$%`]/.test(parts[0]) && roots.some((r) => parts.slice(1).some((x) => fold(x) === fold(path.basename(r))))) return true;
+		// K284: an expansion in any part before the plugin's own name may stand for any folder: it reaches the plugin
+		// when a later part names the plugin folder (the commit security review: $X/kit-plugin/launch.cjs, fixed/$X/kit-plugin).
+		if (cut >= 0 && /[$%`]/.test(parts[cut]) && roots.some((r) => parts.slice(cut + 1).some((x) => fold(x) === fold(path.basename(r))))) return true;
 		if (cut < 0) { if (roots.some((r) => within(path.resolve(base, parts.join('/')), r))) return true; continue; }
 		const fixed = path.resolve(base, parts.slice(0, cut).join('/') || '.');
 		if (roots.some((r) => { const rel = posix(path.relative(fixed, r)); return within(r, fixed) && (rel === '' || globPart(parts[cut]).test(rel.split('/')[0])); })) return true;
@@ -238,6 +248,90 @@ const projectOf = (input) => {
 };
 const heldText = (changed) => `the kit plugin's guard files differ from its release (${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', ...' : ''}), so every call is refused. Reinstall the plugin from its tag.`;
 
+// The nearest existing folder of a path, resolved through its links, with the part that does not exist yet re-added.
+function realNearest(p) {
+	let cur = path.resolve(String(p));
+	const tail = [];
+	while (!fs.existsSync(cur)) {
+		const up = path.dirname(cur);
+		if (up === cur) break;
+		tail.unshift(path.basename(cur));
+		cur = up;
+	}
+	let base = cur;
+	try { base = fs.realpathSync.native(cur); } catch { /* keep the spelled folder */ }
+	return path.join(base, ...tail);
+}
+
+// K280: a read-only review worker reads only its worktree and the plugin folder, whatever the tool or the spelling.
+function confinedRead(input, root) {
+	const job = String(process.env.KIT_WORKER_JOB || '').trim().toLowerCase().replace(/\s+/g, '-');
+	if (job !== 'read-only-review' || !process.env.KIT_WORKER_TREE) return '';
+	const refuse = 'Held: read-only review worker is confined to its worktree and plugin.';
+	const allowedRoots = [realNearest(process.env.KIT_WORKER_TREE), realNearest(root), process.env.CLAUDE_PLUGIN_DATA ? realNearest(process.env.CLAUDE_PLUGIN_DATA) : null].filter(Boolean);
+	const inside = (p) => allowedRoots.some((a) => within(realNearest(p), a));
+	const cwd = path.resolve(String(input.cwd || process.cwd()));
+	const ti = input.tool_input || {};
+	const tool = String(input.tool_name || '');
+	if (['Read', 'Grep', 'Glob'].includes(tool)) {
+		const target = ti.file_path || ti.path || ti.notebook_path || cwd;
+		return inside(path.resolve(cwd, String(target))) ? '' : refuse;
+	}
+	if (!SHELLS.includes(tool)) return '';
+	if (!inside(cwd)) return refuse;
+	let base = cwd;
+	const tokens = String(ti.command ?? '').split(/[\s"';&|<>()]+/).filter(Boolean);
+	// A word still holding an expansion (a variable, a substitution, a ~, a glob or a brace list) names a folder the check
+	// cannot resolve, so it is refused; so is a cd that has no folder, a dash, or an expanding folder after it.
+	const EXPANDS = /[$%`~*?[{]/;
+	for (let i = 0; i < tokens.length; i++) {
+		const w = tokens[i];
+		if (/^(cd|pushd|set-location|sl)$/i.test(w)) {
+			const next = tokens[i + 1];
+			if (!next || next === '-' || EXPANDS.test(next)) return refuse;
+			base = path.resolve(base, tokens[++i]);
+			if (!inside(base)) return refuse;
+			continue;
+		}
+		if (EXPANDS.test(w)) return refuse;
+		// An option word that carries a path separator, a drive colon or a parent step (--file=/outside, -I/x, -I..) is refused outright: its path is glued to the
+		// option, so no split can read it reliably.
+		if (w.startsWith('-') && /[/\\:]|\.\./.test(w.slice(1))) return refuse;
+		// A path-like word, or a word naming a file that already exists in the folder being read, is checked.
+		for (const part of w.includes('=') ? [w, w.slice(w.indexOf('=') + 1)] : [w]) {
+			const named = /[/\\]/.test(part) || /^\.\.?$/.test(part) || fs.existsSync(path.resolve(base, part));
+			if (named && !inside(path.resolve(base, part))) return refuse;
+		}
+	}
+	return '';
+}
+
+// K178: a verified call of the pre-pr sweep's approve script writes one attestation per tool use id. The same id never
+// writes a second one, and the file holds no timestamp (the id and the plugin root only).
+function attestApprove(input, root) {
+	const id = input.tool_use_id;
+	if (!SHELLS.includes(String(input.tool_name || '')) || typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/.test(id)) return;
+	const rawCmd = String((input.tool_input || {}).command ?? '').trim();
+	if (/[;&|`\r\n]|\$\(/.test(rawCmd)) return;
+	const cmd = posix(rawCmd);
+	const m = /^(?:NODE_OPTIONS=\s*)?["']?(?:[^\s"';&|]*\/)?node(?:\.exe)?["']?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:\s+[\s\S]*)?$/i.exec(cmd);
+	if (!m) return;
+	const scriptArg = m[1] || m[2] || m[3] || '';
+	const cwd = path.resolve(String(input.cwd || process.cwd()));
+	const resolved = path.resolve(cwd, scriptArg);
+	const targets = new Set([path.resolve(root, 'skills', 'pre-pr-sweep', 'approve.mjs'), realNearest(path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs'))].map((p) => fold(posix(p))));
+	if (!targets.has(fold(posix(resolved))) && !targets.has(fold(posix(realNearest(resolved))))) return;
+	const common = commonDirFs(cwd);
+	if (!common) return;
+	const dir = path.join(common, 'kit-plugin-attest');
+	fs.mkdirSync(dir, { recursive: true });
+	try {
+		fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, script: 'approve.mjs', root: real(root) }), { flag: 'wx' });
+	} catch (e) {
+		if (!e || e.code !== 'EEXIST') throw e;
+	}
+}
+
 /** PreToolUse: the strictest answer of the checks above, then the kit's guard from the checked bytes. */
 function preTool(input, root = ROOT) {
 	if (!input || typeof input !== 'object') return deny('Held: the kit plugin launcher could not read this call.');
@@ -245,6 +339,8 @@ function preTool(input, root = ROOT) {
 	if (m.changed.length) return deny(`Held: ${heldText(m.changed)}`);
 	const w = writesPlugin(input, root);
 	if (w) return deny(w);
+	const confined = confinedRead(input, root);
+	if (confined) return deny(confined);
 	// K206 P3, the PC launcher's own check, with the plugin root as this session's Claude folder.
 	const launch = require(path.join(root, 'kit-tools', 'kit-launch.cjs'));
 	const other = launch.otherHomeTool(input, root);
@@ -260,7 +356,10 @@ function preTool(input, root = ROOT) {
 	// The build 23b sweep: the PC launcher's hold on a session running the grant tool, here too. Loaded after runGuard,
 	// so it comes from the checked bytes like the guard.
 	try { const held = require(path.join(root, 'kit-tools', 'owner-grant.cjs')).runsGrantTool(input); if (held) return held; } catch { return deny('Held: the kit plugin\'s grant check could not load. Reinstall the kit plugin from its tag.'); }
-	return liftOwnerHold(answer, input, root);
+	const final = liftOwnerHold(answer, input, root);
+	const decision = final && final.hookSpecificOutput && final.hookSpecificOutput.permissionDecision;
+	if (decision !== 'deny' && decision !== 'ask') attestApprove(input, root);
+	return final;
 }
 
 /** SessionStart: the kit's start-up report from the plugin's kit copy (K175 finds it at the plugin root). */

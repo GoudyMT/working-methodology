@@ -8,7 +8,8 @@
 // prompt through.
 const fs = require('fs');
 const path = require('path');
-const safeSpawn = require('./safe-spawn.cjs');
+// Loaded inside the try at the bottom (K463): a load crash answers by the tier, not as a bare exit 1.
+let safeSpawn = null;
 
 // K375 (U10): a crash in this hook obeys its tier. hook-error.cjs decides (small: the prompt goes through and the row is
 // logged); with the helper missing the call is refused and one row is written, found with fs reads only (no child
@@ -35,18 +36,44 @@ function commonDirFs(from) {
 	}
 }
 
+// K463: this hook's own tier, read straight from holds.json with fs alone (a broken helper must not hide it). Null when the
+// file cannot be read or parsed, or holds no row for this hook.
+function holdTier() {
+	try {
+		const holds = JSON.parse(fs.readFileSync(path.join(__dirname, 'holds.json'), 'utf8')).holds;
+		const row = Array.isArray(holds) ? holds.find((h) => h && h.id === HOOK) : null;
+		return row ? row.tier : null;
+	} catch { return null; }
+}
+
+// One row for a crash the helper cannot record, written with fs reads only; a failure to write it is swallowed.
+function logCrash(error, cause) {
+	try {
+		const dir = commonDirFs(callCwd);
+		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `${cause}: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
+	} catch { /* the refusal stands without its row */ }
+}
+
 // The refusal for stderr when this hook's crash is a deny, or null when its tier lets the prompt through.
 function failed(error) {
+	const tier = holdTier();
+	// No readable tier: nothing says how this crash counts, so the prompt goes through with its row.
+	if (!tier) {
+		logCrash(error, 'holds.json has no readable kit-gate tier');
+		return null;
+	}
 	let helper = null;
 	try { helper = require('./hook-error.cjs'); } catch { helper = null; }
+	// A small tier lets the prompt through; the helper logs the row when it loads.
+	if (tier === 'small') {
+		if (helper) helper.onError(HOOK, error, callCwd); else logCrash(error, 'hook-error.cjs is missing');
+		return null;
+	}
 	if (helper) {
 		const answer = helper.onError(HOOK, error, callCwd);
 		return answer ? answer.hookSpecificOutput.permissionDecisionReason : null;
 	}
-	try {
-		const dir = commonDirFs(callCwd);
-		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'hook-error', id: 'hook-error', hook: `${HOOK}.cjs`, error: `hook-error.cjs is missing: ${String((error && error.message) || error).split('\n')[0]}`, at: new Date().toISOString() })}\n`);
-	} catch { /* the refusal stands without its row */ }
+	logCrash(error, 'hook-error.cjs is missing');
 	return 'hook error: lead review: hook-error.cjs is missing';
 }
 
@@ -161,6 +188,7 @@ function main() {
 
 // A crash obeys the tier: small lets the prompt through (the row is logged); a tier that denies writes exit 2 and the reason.
 try {
+	safeSpawn = require('./safe-spawn.cjs');
 	main();
 } catch (error) {
 	const reason = failed(error);
