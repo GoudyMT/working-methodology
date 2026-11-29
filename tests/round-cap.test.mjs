@@ -320,7 +320,10 @@ test('M3 a Role line that names the checker as a word counts as a checker', () =
 		assert.ok(denied(third), `"Role: ${role}" is a checker and is the third round, got ${JSON.stringify(third)}`);
 	}
 	for (const role of ['the builder for U17', 'checkers-list', 'rechecker', "builder for the checker's findings", 'builder, hands its red commit to the tester']) {
-		const [, , other] = checkCalls(repo(), [checker('U17'), checker('U17'), phrased(role)]);
+		// A builder spawn waits for the worktree's file list, so this repo holds one: only the checker reading is under test.
+		const dir = repo();
+		fs.writeFileSync(git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']), 'tests/round-cap.test.mjs\n');
+		const [, , other] = checkCalls(dir, [checker('U17'), checker('U17'), phrased(role)]);
 		assert.equal(other, null, `"Role: ${role}" is no checker, got ${JSON.stringify(other)}`);
 	}
 });

@@ -114,13 +114,16 @@ test('a tester spawn with the list passes', () => {
 	assert.equal(writer, null);
 });
 
-// why: catches a builder spawn is not affected (K360 S2)
-test('a builder spawn is not affected', () => {
+// why: catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
+test('a builder spawn with no list is refused and one with a list goes through', () => {
 	const wt = worktree(false);
+	const listed = worktree(true);
 	const types = ['reviewer', 'checker', 'Explore', 'general-purpose'];
-	const [builder, tester, mismatch, ...rest] = checkCalls(wt, [spawnCall('builder', wt), spawnCall('tester', wt), { ...spawnCall('builder', wt), model: 'opus' }, ...types.map((t) => spawnCall(t, wt))]);
+	const [builder, tester, withList, mismatch, ...rest] = checkCalls(wt, [spawnCall('builder', wt), spawnCall('tester', wt), spawnCall('builder', listed), { ...spawnCall('builder', listed), model: 'opus' }, ...types.map((t) => spawnCall(t, wt))]);
 	assert.ok(denied(tester), `the tester spawn into the same worktree is refused, got ${JSON.stringify(tester)}`);
-	assert.equal(builder, null);
+	assert.ok(denied(builder), `a builder spawn with no list is refused, got ${JSON.stringify(builder)}`);
+	assert.ok(reason(builder).includes(COMMAND), `the refusal names the command: ${reason(builder)}`);
+	assert.equal(withList, null, 'a builder spawn into a worktree with a list goes through');
 	assert.equal(mismatch, null, 'a model-family mismatch still returns null: the agent-model hold stays log');
 	rest.forEach((d, i) => assert.equal(d, null, `a ${types[i]} spawn is not affected`));
 });
@@ -129,11 +132,11 @@ test('a builder spawn is not affected', () => {
 test('a general-purpose agent briefed as tester (Role: tester line) is checked too', () => {
 	const bare = worktree(false);
 	const listed = worktree(true);
-	const [noList, withList, other] = checkCalls(bare, [spawnCall('general-purpose', bare, 'tester'), spawnCall('general-purpose', listed, 'tester'), spawnCall('general-purpose', bare, 'builder')]);
+	const [noList, withList, other] = checkCalls(bare, [spawnCall('general-purpose', bare, 'tester'), spawnCall('general-purpose', listed, 'tester'), spawnCall('general-purpose', listed, 'builder')]);
 	assert.ok(denied(noList), `the briefed tester with no list is refused, got ${JSON.stringify(noList)}`);
 	assert.ok(reason(noList).includes(COMMAND), `the refusal names the command: ${reason(noList)}`);
 	assert.equal(withList, null);
-	assert.equal(other, null);
+	assert.equal(other, null, 'a briefed builder with a list goes through');
 	const spellings = [spawnCall('kit:tester', bare), spawnCall('kit:writer', bare), spawnCall('general-purpose', bare, 'writer'), { subagent_type: 'general-purpose', prompt: `role: Tester\nWorktree: ${bare}\nGo.` }];
 	checkCalls(bare, spellings).forEach((d, i) => assert.ok(denied(d), `spelling ${i} is refused in a bare worktree, got ${JSON.stringify(d)}`));
 	const [plain] = checkCalls(bare, [spawnCall('general-purpose', bare)]);
@@ -170,10 +173,11 @@ test('a worktree whose git folder cannot be read lets the spawn through and is l
 // why: catches a briefed tester whose Role line has bold markup or a unit tag slipping past the list gate (K360 S3 F3)
 test('a Role line of "tester (U13)" or "**tester**" is read as tester', () => {
 	const bare = worktree(false);
-	const prompt = (role) => ({ subagent_type: 'general-purpose', prompt: `Role: ${role}\nWorktree: ${bare}\nGo.` });
+	const listed = worktree(true);
+	const prompt = (role, wt = bare) => ({ subagent_type: 'general-purpose', prompt: `Role: ${role}\nWorktree: ${wt}\nGo.` });
 	const roles = ['tester (U13)', '**tester**', '**Tester** (U13)'];
-	const [builder, ...results] = checkCalls(bare, [prompt('builder (U13)'), ...roles.map(prompt)]);
-	assert.equal(builder, null, 'a builder Role line is not refused');
+	const [builder, ...results] = checkCalls(bare, [prompt('builder (U13)', listed), ...roles.map((r) => prompt(r))]);
+	assert.equal(builder, null, 'a builder Role line with a list is not refused');
 	results.forEach((d, i) => assert.ok(denied(d), `Role: ${roles[i]} with no list is refused, got ${JSON.stringify(d)}`));
 });
 

@@ -365,6 +365,8 @@ function runHook(prompt, { type = 'checker' } = {}) {
 	const config = tmp('flow-config-');
 	for (const t of ['checker', 'builder']) put(config, `agents/${t}.md`, `---\nname: ${t}\nmodel: opus\n---\nrole\n`);
 	const dir = repo();
+	// A builder spawn waits for the worktree's file list, so the repo a builder call runs against holds one.
+	if (type === 'builder') fs.writeFileSync(path.join(dir, '.git', 'kit-unit-files.txt'), 'tests/flow-lock.test.mjs\n');
 	const script = `const m = require(${JSON.stringify(path.join(hookDir, 'agent-model.cjs'))}); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', tool_input: { subagent_type: ${JSON.stringify(type)}, prompt: ${JSON.stringify(prompt)} }, cwd: ${JSON.stringify(dir)} })));`;
 	const r = spawnSync(process.execPath, ['-e', script], { env: env({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config }), encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);
