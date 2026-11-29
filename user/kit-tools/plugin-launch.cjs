@@ -289,7 +289,7 @@ function realNearest(p) {
 	return path.join(base, ...tail);
 }
 
-const CD_WORD = /^(cd|pushd|set-location|sl)$/i;
+const CD_WORD = /^(cd|chdir|pushd|set-location|sl)$/i;
 // The options a cd may carry before its folder.
 const CD_OPTION = /^(-L|-P|-e|-@|--|-Path|-LiteralPath|\/d)$/i;
 // A word still holding an expansion (a variable, a substitution, a ~, a glob or a brace list) names a folder the check
@@ -361,7 +361,8 @@ function lineLeaves(text, ps, bases, inside, depth) {
 				continue;
 			}
 			if ([...bases].some((b) => wordLeaves(w, b, inside))) return true;
-			if (nested !== null && /[\s"']/.test(w) && lineLeaves(w, nested, new Set(bases), inside, depth + 1)) return true;
+			// A nested command may hold no space or quote (cd;cat<x), so every argument but an option is read.
+			if (nested !== null && !w.startsWith('-') && lineLeaves(w, nested, new Set(bases), inside, depth + 1)) return true;
 			const program = w.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
 			if (SHELL_PROGRAMS.test(program)) nested = /^(pwsh|powershell|iex|invoke-expression)$/.test(program);
 		}
@@ -369,15 +370,47 @@ function lineLeaves(text, ps, bases, inside, depth) {
 	return false;
 }
 
+const MAX_BRACES = 64;
+// A pair with no comma stays as text, held aside under these marks while the pairs around it are expanded.
+const KEPT_OPEN = '\u0001';
+const KEPT_CLOSE = '\u0002';
+
+// Every pattern a Glob's brace lists stand for; null when they cannot be read: too many, or a brace with no partner.
+function expandBraces(pattern) {
+	if (pattern.split('{').length - 1 > MAX_BRACES) return null;
+	const todo = [pattern];
+	const done = [];
+	while (todo.length) {
+		const p = todo.pop();
+		const m = /\{([^{}]*)\}/.exec(p);
+		if (!m) {
+			if (/[{}]/.test(p)) return null;
+			done.push(p.split(KEPT_OPEN).join('{').split(KEPT_CLOSE).join('}'));
+			continue;
+		}
+		const parts = m[1].split(',');
+		const choices = parts.length > 1 ? parts : [`${KEPT_OPEN}${m[1]}${KEPT_CLOSE}`];
+		for (const c of choices) todo.push(p.slice(0, m.index) + c + p.slice(m.index + m[0].length));
+		if (todo.length + done.length > MAX_BRACES) return null;
+	}
+	return done;
+}
+
 // Whether a Glob pattern can leave the folder it searches: a parent step (spelled out or inside a brace list), or a
-// home, absolute or drive start. An absolute start is allowed only when its fixed part stays inside.
+// home, absolute or drive start, in any pattern its brace lists make. An absolute start is allowed only when its fixed
+// part stays inside.
 function globLeaves(pattern, cwd, inside) {
-	if (/(^|[\\/])\.\.([\\/]|$)/.test(pattern) || /\{[^}]*\.\./.test(pattern) || /[{,]\s*(?:[\\/~]|[A-Za-z]:)/.test(pattern) || pattern.startsWith('~')) return true;
-	if (!/^(?:[\\/]|[A-Za-z]:)/.test(pattern)) return false;
-	const parts = pattern.split(/[\\/]/);
-	const cut = parts.findIndex((x) => /[*?[{]/.test(x));
-	// The trailing slash keeps a bare drive (C:) from being read as the current folder on that drive.
-	return !inside(path.resolve(cwd, `${parts.slice(0, cut < 0 ? parts.length : cut).join('/')}/`));
+	if (/\{[^}]*\.\./.test(pattern) || /[{,]\s*(?:[\\/~]|[A-Za-z]:)/.test(pattern)) return true;
+	const expanded = expandBraces(pattern);
+	if (!expanded) return true;
+	return expanded.some((one) => {
+		if (/(^|[\\/])\.\.([\\/]|$)/.test(one) || one.startsWith('~')) return true;
+		if (!/^(?:[\\/]|[A-Za-z]:)/.test(one)) return false;
+		const parts = one.split(/[\\/]/);
+		const cut = parts.findIndex((x) => /[*?[{]/.test(x));
+		// The trailing slash keeps a bare drive (C:) from being read as the current folder on that drive.
+		return !inside(path.resolve(cwd, `${parts.slice(0, cut < 0 ? parts.length : cut).join('/')}/`));
+	});
 }
 
 // K280: a read-only review worker reads only its worktree and the plugin folder, whatever the tool or the spelling.

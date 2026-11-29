@@ -434,10 +434,27 @@ function unquotedText(text, ps) {
 	return quote ? text : out;
 }
 
+// Every {...} span, nested ones included, that holds a comma or a range: {{},push} is a list around an empty pair.
+function braceSpans(text) {
+	const open = [];
+	const spans = [];
+	for (let c = 0; c < text.length; c++) {
+		if (text[c] === '{') open.push(c);
+		else if (text[c] === '}' && open.length) {
+			const span = text.slice(open.pop(), c + 1);
+			if (/,|\.\./.test(span)) spans.push(span);
+		}
+	}
+	return spans;
+}
+
 // The shell that reads a quoted string, by the last shell named in the words before it: its tool name, or the caller's
 // when none is named. Only a string handed to PowerShell is one PowerShell must be able to read to its end.
 function readerOf(before, tool) {
-	const named = before.filter((w) => !w.quoted && !w.redirect).map((w) => base(programName(w.value))).findLast((n) => /^(powershell|pwsh|sh|bash|zsh|dash|ksh)$/.test(n));
+	// A quoted word names a shell only as the program itself: "bash" -c, after any NAME=value settings.
+	const words = before.filter((w) => !w.redirect);
+	const program = words.find((w) => !/^[A-Za-z_]\w*=/.test(w.value));
+	const named = words.filter((w) => !w.quoted || w === program).map((w) => base(programName(w.value))).findLast((n) => /^(powershell|pwsh|sh|bash|zsh|dash|ksh)$/.test(n));
 	const ps = named === 'powershell' || named === 'pwsh';
 	return { tool: ps ? 'PowerShell' : named ? 'Bash' : tool, strict: ps };
 }
@@ -504,7 +521,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.
 	// A quoted brace is plain text to the shell; a quoted string another shell runs is read again below.
 	const psShell = tool === 'PowerShell';
-	const braceLists = unquotedText(text, psShell).match(/\{[^{}]*(?:,|\.\.)[^{}]*\}/g) || [];
+	const braceLists = braceSpans(unquotedText(text, psShell));
 	if (braceLists.some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)) && /\bgit\b/i.test(text)) return 'git with an option word built at run time';
 	const kinds = tokenizeKinds(joinContinuations(text), psShell);
 	// K502: a PowerShell quote left open is a span the guard cannot place, so the command is held rather than read past.

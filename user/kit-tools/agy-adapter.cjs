@@ -52,6 +52,16 @@ function sentStrings(value, field = '', depth = 0) {
   return Object.entries(value).flatMap(([key, v]) => sentStrings(v, Array.isArray(value) ? field : key, depth + 1));
 }
 
+// The names a host may give one argument.
+const READ_PATH_NAMES = ['AbsolutePath', 'Path', 'path', 'file_path', 'TargetFile'];
+const COMMAND_NAMES = ['CommandLine', 'commandLine', 'command', 'cmd'];
+
+// The one non-empty text those names hold; '' when there is none, or when two differ and the host's pick is unknown.
+function oneArg(args, names) {
+  const found = new Set(names.map((k) => args[k]).filter((v) => typeof v === 'string' && v.trim()));
+  return found.size === 1 ? [...found][0] : '';
+}
+
 /**
  * Maps one Antigravity tool call to the kit's tool shape.
  *
@@ -75,8 +85,12 @@ function normalizeInput(input, opts = {}) {
   const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
   const bare = bareOf(name);
   if (name === 'run_command') {
-    out.tool_name = (opts.platform || process.platform) === 'win32' ? 'PowerShell' : 'Bash';
-    out.tool_input = { command: String(args.CommandLine ?? '') };
+    const command = oneArg(args, COMMAND_NAMES);
+    if (!command) out.denied = 'Held: run_command requires one non-empty command.';
+    else {
+      out.tool_name = (opts.platform || process.platform) === 'win32' ? 'PowerShell' : 'Bash';
+      out.tool_input = { command };
+    }
   } else if (name === 'edit_file') {
     out.tool_name = 'Edit';
     out.tool_input = { file_path: String(args.Path ?? ''), old_string: String(args.Target ?? ''), new_string: String(args.Replacement ?? ''), replace_all: true };
@@ -87,8 +101,12 @@ function normalizeInput(input, opts = {}) {
       out.tool_input = { file_path: String(args.Path ?? ''), content: String(args.Content ?? '') };
     }
   } else if (name === 'read_file' || name === 'view_file') {
-    out.tool_name = 'Read';
-    out.tool_input = { file_path: String(args.Path ?? '') };
+    const file = oneArg(args, READ_PATH_NAMES);
+    if (!file) out.denied = 'Held: a read call requires one non-empty path.';
+    else {
+      out.tool_name = 'Read';
+      out.tool_input = { file_path: file };
+    }
   } else if (name === 'ask_question') {
     out.tool_name = 'AskUserQuestion';
     out.tool_input = {
@@ -549,7 +567,8 @@ if (require.main === module) {
     const claudeHome = installed
       ? path.dirname(__dirname)
       : process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-    out = handle(input, { claudeHome, projectDir: input.cwd || process.cwd() });
+    const projectDir = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
+    out = handle(input, { claudeHome, projectDir });
   } catch (e) {
     out = inputFault(e);
   }

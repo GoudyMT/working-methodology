@@ -1055,16 +1055,20 @@ function logLiftFailure(input, cause) {
 		for (;;) {
 			const dot = path.join(dir, '.git');
 			if (fs.existsSync(dot)) {
+				if (hasLink(dot)) return;
 				let common = dot;
+				// K504: no part of the way to the log is a link or a junction: its target is another folder's git.
+				if (hasLink(dot)) return;
 				if (!fs.statSync(dot).isDirectory()) {
 					const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
 					if (!m) return;
 					common = path.resolve(dir, m[1].trim());
+					// Checked before commondir is read: through a link, that file names any folder it likes.
+					if (hasLink(common)) return;
 					try { common = path.resolve(common, fs.readFileSync(path.join(common, 'commondir'), 'utf8').trim()); } catch { /* own folder */ }
 				}
 				const log = path.join(common, 'kit-guard-open.log');
-				// K504: no part of the way to the log is a link or a junction: its target is another folder's git.
-				if (hasLink(dot) || hasLink(log)) return;
+				if (hasLink(common) || hasLink(log)) return;
 				fs.appendFileSync(log,`${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause, at: new Date().toISOString() })}\n`);
 				return;
 			}
