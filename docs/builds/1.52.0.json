@@ -159,7 +159,7 @@
       },
       {
         "name": "Code security",
-        "result": "Six security roles on the guards, hooks, CI guard, launcher and audits: 14 highs, 9 fixed, 5 closed as accepted or not real"
+        "result": "Seven security roles on the guards, hooks, CI guard, launcher and audits: 20 highs (14 from the sweep, 6 from later check rounds), 15 fixed, 5 accepted by the owner"
       },
       {
         "name": "Gaps, scaling, test value",
