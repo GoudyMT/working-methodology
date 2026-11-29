@@ -191,15 +191,36 @@ function gitOutward(words, start, written, read = {}) {
 	const double = read.double || [];
 	// Only a single-quoted word is inert; a double-quoted one still expands $ and a backtick. The value of a commit or
 	// tag message or file option is text, whatever it holds.
-	const messageValue = (k) => {
-		if (sub !== 'commit' && sub !== 'tag') return false;
-		const w = (written || words)[at + 1 + k];
-		const prev = k > 0 ? (written || words)[at + k] : '';
-		return /^--(message|file)=/.test(w) || /^-[A-Za-z]*[mF]$/.test(prev) || /^--(message|file)$/.test(prev) || /^-[A-Za-z]*[mF]./.test(w);
-	};
+	// A left-to-right walk of the argv, stopping at --: a word is a message or file value only when an -m, -F, --message
+	// or --file takes it (apart, attached or after =, or in a cluster ending in m or F); a word another option takes is
+	// never read as an option, so -m -m "$X" leaves "$X" a plain word.
+	const consumers = new Set();
+	if (sub === 'commit' || sub === 'tag') {
+		const argv = (written || words).slice(at + 1);
+		const LONG_TAKES = /^--(message|file|author|date|cleanup|template|reuse-message|reedit-message|fixup|squash|trailer|pathspec-from-file|local-user|sign)$/;
+		for (let k = 0; k < argv.length; k++) {
+			const w = argv[k];
+			if (w === '--') break;
+			if (/^--(message|file)=/.test(w)) consumers.add(k);
+			else if (/^--/.test(w)) {
+				if (LONG_TAKES.test(w)) {
+					if (/^--(message|file)$/.test(w)) consumers.add(k + 1);
+					k++;
+				}
+			} else if (/^-[A-Za-z]/.test(w)) {
+				for (let j = 1; j < w.length; j++) {
+					if (!'mFcCtuS'.includes(w[j])) continue;
+					const kind = w[j];
+					if (j + 1 < w.length) { if (kind === 'm' || kind === 'F') consumers.add(k); } else if (kind !== 'S') { if (kind === 'm' || kind === 'F') consumers.add(k + 1); k++; }
+					break;
+				}
+			}
+		}
+	}
+	const messageValue = (k) => consumers.has(k);
 	const built = (w, k) => {
 		const q = quoted[at + 1 + k] === true;
-		if (/[$`]/.test(w)) return !(q && double[at + 1 + k] !== true) && !(q && messageValue(k));
+		if (/[$`]/.test(w)) return !(q && double[at + 1 + k] !== true) && !(q && read.bare?.[at + 1 + k] !== true && messageValue(k) && !/\$\(|`/.test(w));
 		return (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
 	};
 	if (words.slice(at + 1).some(built) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
