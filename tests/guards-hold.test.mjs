@@ -2060,3 +2060,19 @@ test('guard-outward alone holds a commit or tag word no -m/-F actually consumes;
 	const shut = allowed.filter((command) => verdict(command) !== 'allow');
 	assert.deepEqual(shut, [], 'these message and file values were held');
 });
+
+// why: catches a commit or tag option the walk reads by full name only, so a prefix (--templ, --mess), a value option (--sort, --author) or an unknown long option makes -m swallow a built word that git reads as an option (sweep SA-R6)
+test('guard-outward alone holds a built word after a prefixed, value-taking or unknown long option; plain message forms run', () => {
+	const verdict = (command) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return (r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecision) || 'allow';
+	};
+	const pre = 'A=--no-; B=verify; NV=$A$B; ';
+	const held = [pre + 'git commit --templ -m "$NV"', pre + 'git commit --auth -m "$NV"', pre + 'git commit --reuse -m "$NV"', pre + 'git commit --zzz -m "$NV"', pre + 'git commit --mess "$NV"', pre + 'git tag --sort -m "$NV" v1'];
+	const open = held.filter((command) => verdict(command) !== 'deny');
+	assert.deepEqual(open, [], 'these built words after a long option were not held');
+	const allowed = ['git commit -m "$msg"', 'git commit --message="$msg"', 'git commit -am "$msg"', 'git tag -m "$msg" v1', 'git commit --author="A <a@b>" -m "$msg"'];
+	const shut = allowed.filter((command) => verdict(command) !== 'allow');
+	assert.deepEqual(shut, [], 'these message forms were held');
+});
