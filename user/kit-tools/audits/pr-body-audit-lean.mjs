@@ -223,8 +223,11 @@ if (process.env.PR_BASE) {
 // is in pr-body-audit.mjs; keep the two alike.
 const pageText = pageLines.join('\n');
 // Inline tags and emphasis marks are dropped and whitespace runs (soft breaks too) collapse first, so **none**, _none_,
-// <b>none</b> and a claim wrapped over two lines read as the claim they are.
-if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(pageText.replace(/<\/?[a-z][^>]*>/gi, '').replace(/[*_~`]/g, '').replace(/\s+/g, ' '))) {
+// <b>none</b> and a claim wrapped over two lines read as the claim they are. Tags are stripped until none is left, so a
+// tag split by another (<<b>b>) does not rebuild itself from the pieces.
+let untagged = pageText;
+for (let before = ''; before !== untagged;) { before = untagged; untagged = untagged.replace(/<\/?[a-z][^>]*>/gi, ''); }
+if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(untagged.replace(/[*_~`]/g, '').replace(/\s+/g, ' '))) {
 	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const root = top.status === 0 ? top.stdout.trim() : process.cwd();
 	let version = '';
