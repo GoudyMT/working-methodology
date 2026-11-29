@@ -858,3 +858,34 @@ test('K284 K432 a kit repo write to package.json, tsconfig, jsconfig, types, age
 	const open = denied.filter(([tool, input]) => run(tool, input, kit) !== 'deny').map(([, , name]) => name);
 	assert.deepEqual(open, [], 'kit-repo writes were allowed');
 });
+
+// why: guards rule:outward-acts
+test('K284 K432 shell writes through links to kit files and wildcards or links to separate-git kit-lead-state-ok are refused', () => {
+	const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+	const fakeKit = kitTemp.makeTemp('proof-kit-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'types'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'kit.config.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'package.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'types', 'index.d.ts'), 'export type X = 1\n');
+	const work = kitTemp.makeTemp('proof-work-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', work], { encoding: 'utf8' }).status, 0);
+	fs.symlinkSync(path.join(fakeKit, 'types'), path.join(work, 'tlink'), linkType);
+	fs.symlinkSync(fakeKit, path.join(work, 'klink'), linkType);
+	assert.equal(run('Bash', { command: 'echo x > tlink/index.d.ts' }, work), 'deny', 'bash write through types link');
+	assert.equal(run('PowerShell', { command: 'Set-Content tlink\\index.d.ts x' }, work), 'deny', 'powershell write through types link');
+	assert.equal(run('Bash', { command: 'echo x > klink/package.json' }, work), 'deny', 'bash write through kit root link');
+	const sepGit = kitTemp.makeTemp('proof-sepgit-');
+	const sepRepo = kitTemp.makeTemp('proof-seprepo-');
+	const sepInit = spawnSync('git', ['init', '--separate-git-dir', sepGit, '-q', '-b', 'main', sepRepo], { encoding: 'utf8' });
+	assert.equal(sepInit.status, 0, sepInit.stderr);
+	fs.writeFileSync(path.join(sepGit, 'kit-lead-state-ok'), 'ok');
+	fs.symlinkSync(sepGit, path.join(sepRepo, 'glink'), linkType);
+	const sepSlash = sepGit.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `rm "${sepSlash}"/kit*` }, sepRepo), 'deny', 'wildcard kit* in separate git dir');
+	assert.equal(run('Bash', { command: `rm "${sepSlash}"/*lead-state-ok` }, sepRepo), 'deny', 'wildcard *lead-state-ok in separate git dir');
+	assert.equal(run('Bash', { command: 'echo x > glink/kit-lead-state-ok' }, sepRepo), 'deny', 'bash write through separate git link');
+	assert.equal(run('PowerShell', { command: 'Set-Content glink\\kit-lead-state-ok x' }, sepRepo), 'deny', 'powershell write through separate git link');
+	assert.equal(run('Write', { file_path: path.join(sepRepo, 'notes.txt'), content: 'ok' }, sepRepo), 'allow', 'plain file in separate-git repo');
+});

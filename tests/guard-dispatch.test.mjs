@@ -573,3 +573,31 @@ test('K284 an outward pull request create or merge, issue write, or secret reque
 		else process.env.CLAUDE_CONFIG_DIR = prevCfg;
 	}
 });
+
+// why: guards rule:outward-acts
+test('K284 invoke_subagent Model and Role, thread launch modelSelection and swarm add brief reach hooks intact', () => {
+	const seen = path.join(kitTemp.makeTemp('agent-seen-f3-'), 'in.json');
+	const hook = `const fs = require("fs"); const i = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); const t = i.tool_input || {}; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tool_name: i.tool_name, subagent_type: t.subagent_type || "", model: t.model || "", prompt: t.prompt || "" })); const text = String(t.prompt || t.message || ""); if (text.includes("LEAK-PHRASE")) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "canary leak" } }));\n`;
+	const cfg = kitTemp.makeTemp('agent-cfg-f3-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	fs.writeFileSync(path.join(cfg, 'kit-hooks', 'canary.cjs'), hook);
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': require('node:crypto').createHash('sha256').update(hook).digest('hex') } }));
+	const dir = kitTemp.makeTemp('agent-dir-f3-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const start = (tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: dir } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+	};
+	start('invoke_subagent', { Prompt: 'check code', Model: 'flash', Role: 'reviewer' });
+	assert.equal(fs.existsSync(seen), true, 'invoke_subagent reached the canary hook');
+	assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), { tool_name: 'Agent', subagent_type: 'reviewer', model: 'flash', prompt: 'check code' });
+	fs.rmSync(seen, { force: true });
+	start('mcp_t3-code_t3_thread_launch', { message: 'run check', modelSelection: { model: 'gemini-4-carbon' } });
+	assert.equal(fs.existsSync(seen), true, 'thread launch reached the canary hook');
+	assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), { tool_name: 'Agent', subagent_type: '', model: 'gemini-4-carbon', prompt: 'run check' });
+	assert.notEqual(start('swarm', { action: 'status' }).permissionDecision, 'deny', 'swarm status needs no text');
+	const addLeak = start('swarm', { action: 'add', brief: 'LEAK-PHRASE' });
+	assert.equal(addLeak.permissionDecision, 'deny', 'swarm add brief is scanned by canary');
+	assert.match(addLeak.permissionDecisionReason || '', /canary leak/);
+});
