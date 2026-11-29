@@ -1,0 +1,21 @@
+{"text":"1.52.0 sweep low S3F7: guard-outward does not read a brace-expanded option word such as --{ext-diff,}","at":"2026-11-29T02:50:47.567Z"}
+{"text":"1.52.0 sweep low S4F3: the pause strike key hashes the whole tool_input, so a changed field gives a fresh strike count","at":"2026-11-29T02:50:47.657Z"}
+{"text":"1.52.0 sweep low S9F3: the pre-push refusal test asserts one phrase with no pass control","at":"2026-11-29T02:50:47.744Z"}
+{"text":"1.52.0 sweep low S10F6: duplicate proofs across the hook-error suites","at":"2026-11-29T02:50:47.831Z"}
+{"text":"1.52.0 sweep low S13F5: the O2 row has no retest after its wording change","at":"2026-11-29T02:50:47.921Z"}
+{"text":"1.52.0 sweep low S13F6: handoff checks only FAIL_TAG and no other verdict value","at":"2026-11-29T02:50:48.009Z"}
+{"text":"1.52.0 sweep low S13F7: a RECORD block with a bad verdict returns null instead of a fault","at":"2026-11-29T02:50:48.109Z"}
+{"text":"1.52.0 build medium: round-zero lexer reads a bare async as a modifier and a key colon after ${ or a spread as a label, so a clock read can hide behind a slash","at":"2026-11-29T02:50:48.203Z"}
+{"text":"1.52.0 build medium SA-R7: under PowerShell a quoted git message value holding $ can split into extra arguments at native call time; hold it when read.ps is true","at":"2026-11-29T02:50:48.294Z"}
+{"text":"1.52.0 build medium SA-R8: tokenizeKinds applies bash backslash escapes under PowerShell; skip them there and hold a word whose quote states disagree","at":"2026-11-29T02:50:48.385Z"}
+{"text":"1.52.0 build medium: guard-outward does not hold a built -c value before the git subcommand, such as git -c \"$X\" status","at":"2026-11-29T02:50:48.484Z"}
+{"text":"1.52.0 build medium SC-C4: next-list item from the lane SC round 2 check (launcher)","at":"2026-11-29T02:50:48.574Z"}
+{"text":"1.52.0 build low SE-C4 and SE-C5: workflow-guard lane round 2 lows","at":"2026-11-29T02:50:48.662Z"}
+{"text":"1.52.0 build low SG-C2: the own-hook-error grounding half is a second proof of the guard suite row","at":"2026-11-29T02:50:48.762Z"}
+{"text":"1.52.0 build low SG-C3: the guard-hook-error Stop pin runs no hook; rename it a guard-on-Stop pin","at":"2026-11-29T02:50:48.851Z"}
+{"text":"1.52.0 build low SA-R9: guard-outward lists --color and --column as value-taking though git binds them only with =; move them to the flag list","at":"2026-11-29T02:50:48.947Z"}
+{"text":"1.52.0 build low: no test covers an ambiguous long option prefix such as --no- in the commit and tag walk","at":"2026-11-29T02:50:49.036Z"}
+{"text":"1.52.0 build low: the sweep lock headAncestor rule lacks approve.mjs's samePatches rule for a rebased swept head","at":"2026-11-29T02:50:49.133Z"}
+{"text":"1.52.0 sweep low S6F3: the launcher fix needs scripts/kit.mjs (graded), so it waits for a kit.mjs build","at":"2026-11-29T02:50:49.229Z"}
+{"text":"1.52.0 build check: does edit-fence hold a PowerShell write outside the agent worktree (a tester wrote to the scratch folder that way after Bash and Write were refused)","at":"2026-11-29T02:50:49.323Z"}
+{"text":"1.52.0 sweep high S1F1 accepted by the owner: commonDirFs in cli.mjs and state.mjs accepts any common folder named .git; bind it to the project in Build 4","at":"2026-11-29T02:50:49.417Z"}
