@@ -31,6 +31,70 @@ const VALUED = /^(--test-name-pattern|--test-skip-pattern|--test-reporter|--test
 const PM_VALUED = /^(--prefix|-C|--dir|--cwd|--filter|-F|--workspace|-w|--package|-p)$/;
 const TIMEOUT_VALUED = /^(-k|--kill-after|-s|--signal)$/;
 const XARGS_VALUED = /^(-n|-L|-I|-P|-s|-d|-a|-E|--max-args|--max-lines|--replace|--max-procs|--max-chars|--delimiter|--arg-file|--eof)$/;
+// The marker for code the hook cannot read (an eval or shell -c of a substitution): always asked, never run as a test.
+const OPAQUE = '__kit_opaque_cmd__';
+// A redirection operator as its own word (2>, >>, &>): its target is a file the command writes, never a test it runs.
+const REDIRECT = /^(?:\d*[<>]+|&>>?)$/;
+// Inline node code (-e, -p) that starts a test runner: a runner name, or a package manager running a test script.
+const INLINE_RUNNER = /--test\b|test-run\.mjs|\b(vitest|jest|mocha|pytest|node:test)\b|\b(npm|pnpm|yarn|bun|npx|pnpx|bunx|cargo|go)\b[^'"]*\btest\b|\.(test|spec)\.[cm]?[jt]sx?\b/i;
+// Node options whose value is the next word, so it is never read as the script.
+const NODE_VALUED = /^(-r|--require|--import|--loader|--experimental-loader|--mock-loader|--conditions|-C|--input-type|--redirect-warnings|--diagnostic-dir|--env-file|--env-file-if-exists|--watch-path|--title|--openssl-config|--icu-data-dir|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--test-name-pattern|--test-skip-pattern|--test-shard)$/;
+// PowerShell's -EncodedCommand and -Command switches, by any unambiguous prefix, with a dash or a slash.
+const isPwshEncFlag = (w) => {
+	if (!/^[-/](?:e|ec|en[a-z]*)$/i.test(w)) return false;
+	const f = w.slice(1).toLowerCase();
+	return f === 'e' || f === 'ec' || (f.startsWith('en') && 'encodedcommand'.startsWith(f));
+};
+const isPwshCmdFlag = (w) => {
+	if (!/^[-/](?:c|cmd|co[a-z]*)$/i.test(w)) return false;
+	const f = w.slice(1).toLowerCase();
+	return f === 'c' || f === 'cmd' || (f.startsWith('co') && 'command'.startsWith(f));
+};
+// The test files a node command preloads with -r or --require or --import, in either spelling of each.
+function preloadTargets(list) {
+	const out = [];
+	list.forEach((a, k) => {
+		if (/^(-r|--require|--import)$/.test(a)) {
+			if (k + 1 < list.length) out.push(list[k + 1]);
+			return;
+		}
+		const m = /^(?:--require=|--import=|-r)(.+)$/.exec(a);
+		if (m) out.push(m[1]);
+	});
+	return out;
+}
+
+// The index of the script node runs: its first word that is not an option or one of an option's values. -1 when none.
+function nodeScriptAt(args) {
+	for (let k = 0; k < args.length; k++) {
+		if (NODE_VALUED.test(args[k])) { k++; continue; }
+		if (!args[k].startsWith('-')) return k;
+	}
+	return -1;
+}
+
+// The command text of a powershell -EncodedCommand: base64 of UTF-16LE. Null when it is not base64 or holds no readable text.
+function decodePwshEncoded(token) {
+	if (!/^[A-Za-z0-9+/=]+$/.test(token) || token.length < 4 || token.length % 4 !== 0) return null;
+	const text = Buffer.from(token, 'base64').toString('utf16le');
+	return /[\x20-\x7E]{3,}/.test(text) ? text : null;
+}
+
+// Whether HEAD is a version tag that some remote holds (or that has no remote to be checked against). Any other tag is no release.
+function isReleaseTag(dir) {
+	const desc = git(dir, 'describe', '--exact-match', '--tags', 'HEAD');
+	if (desc.status !== 0) return false;
+	const tag = desc.stdout.trim();
+	if (!/^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(tag)) return false;
+	const rem = git(dir, 'remote');
+	const remotes = rem.status === 0 ? rem.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+	if (remotes.length === 0) return true;
+	const head = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	return remotes.some((r) => {
+		const ls = git(dir, 'ls-remote', '--tags', r, `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
+		return ls.status === 0 && ls.stdout.split(/\r?\n/).some((line) => line.split(/\s+/)[0] === head);
+	});
+}
 
 /** The simple commands of a line, split at ; && || | & ( ) and new lines outside quotes, with substitutions and shells unwrapped. */
 function commands(text, depth = 0) {
@@ -102,20 +166,37 @@ function commands(text, depth = 0) {
 		const head = c.slice(at);
 		if (!head.length) return [c];
 		const base = path.basename(posix(head[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+		// A payload with a substitution is also asked as opaque: the hook cannot see what the substitution prints.
+		const opaque = (p) => (/\$\(|`/.test(p) ? [[OPAQUE, p]] : []);
 		if (/^(eval|invoke-expression|iex)$/.test(base) && head.length > 1) {
-			return commands(head.slice(1).join(' '), depth + 1);
+			const payload = head.slice(1).join(' ');
+			return [...opaque(payload), ...commands(payload, depth + 1)];
 		}
 		if (/^(ba|z|da|k)?sh$/.test(base)) {
 			const k = head.findIndex((w, j) => j > 0 && /^-\w*c$/.test(w));
-			if (k > 0 && head[k + 1]) return [c.slice(0, at + k), ...commands(head[k + 1], depth + 1)];
+			if (k > 0 && head[k + 1]) return [c.slice(0, at + k), ...opaque(head[k + 1]), ...commands(head[k + 1], depth + 1)];
 		}
 		if (/^(pwsh|powershell)$/.test(base)) {
-			const k = head.findIndex((w, j) => j > 0 && /^-(c|command)$/i.test(w));
-			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...commands(head.slice(k + 1).join(' '), depth + 1)];
+			const enc = head.findIndex((w, j) => j > 0 && isPwshEncFlag(w));
+			if (enc > 0 && head[enc + 1]) {
+				const decoded = decodePwshEncoded(head[enc + 1]);
+				if (decoded !== null) return [c.slice(0, at + enc), ...commands(decoded, depth + 1)];
+			}
+			const k = head.findIndex((w, j) => j > 0 && isPwshCmdFlag(w));
+			if (k > 0 && head.length > k + 1) {
+				const payload = head.slice(k + 1).join(' ');
+				return [c.slice(0, at + k), ...opaque(payload), ...commands(payload, depth + 1)];
+			}
 		}
 		if (base === 'cmd') {
 			const k = head.findIndex((w, j) => j > 0 && /^\/[ck]$/i.test(w));
 			if (k > 0 && head.length > k + 1) return [c.slice(0, at + k), ...commands(head.slice(k + 1).join(' '), depth + 1)];
+			// A glued switch (cmd /c"node --test") leaves its payload in the same word as the switch.
+			const g = head.findIndex((w, j) => j > 0 && /^\/[ck]./i.test(w));
+			if (g > 0) {
+				const payload = [head[g].slice(2), ...head.slice(g + 1)].join(' ').trim();
+				if (payload) return [c.slice(0, at + g), ...commands(payload, depth + 1)];
+			}
 		}
 		if (base === 'find') {
 			const extra = [];
@@ -149,6 +230,14 @@ function expandVarToken(token, vars) {
 		const lower = [...vars.entries()].find(([k]) => k.toLowerCase() === simple[1].toLowerCase());
 		if (lower) return lower[1];
 	}
+	// A cmd variable: %NAME% (expanded at the prompt) or !NAME! (delayed expansion), looked up without regard to case.
+	const cmdVar = /^%([A-Za-z_]\w*)%$|^!([A-Za-z_]\w*)!$/.exec(token);
+	const cmdName = cmdVar && (cmdVar[1] || cmdVar[2]);
+	if (cmdName && vars) {
+		if (vars.has(cmdName)) return vars.get(cmdName);
+		const lower = [...vars.entries()].find(([k]) => k.toLowerCase() === cmdName.toLowerCase());
+		if (lower) return lower[1];
+	}
 	return null;
 }
 
@@ -158,10 +247,15 @@ function expandVarToken(token, vars) {
  */
 function testRun(words, vars = null) {
 	let w = words.slice();
+	if (w[0] === OPAQUE) return { what: 'eval or shell command with command substitution', never: true };
 	while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
 	for (;;) {
 		if (!w.length) return null;
 		const p0 = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+		if (p0 === 'call') {
+			w.shift();
+			continue;
+		}
 		if (p0 === 'timeout') {
 			w.shift();
 			while (w.length && w[0].startsWith('-')) w.splice(0, TIMEOUT_VALUED.test(w[0]) ? 2 : 1);
@@ -181,15 +275,16 @@ function testRun(words, vars = null) {
 	if (!w.length) return null;
 
 	// Fail-closed on variable programs that resolve to or resemble a test runner.
-	if (/[$`]/.test(w[0])) {
+	if (/[$`%!]/.test(w[0])) {
 		const expanded = expandVarToken(w[0], vars);
 		if (expanded !== null) {
 			const parts = expanded.trim().split(/\s+/).filter(Boolean);
 			const resolved = parts.length ? testRun([...parts, ...w.slice(1)], null) : null;
 			return resolved ? { what: `${w[0]} (${resolved.what})`, never: true } : null;
 		}
+		if (/^%[^%]+%$|^![^!]+!$/.test(w[0])) return { what: `${w[0]} (unresolved cmd variable)`, never: true };
 		const tail = path.basename(posix(w[0]));
-		if (tail && !/[$`]/.test(tail)) {
+		if (tail && !/[$`%!]/.test(tail)) {
 			const byTail = testRun([tail, ...w.slice(1)], null);
 			if (byTail) return { what: `${w[0]} (${byTail.what})`, never: true };
 		}
@@ -202,11 +297,21 @@ function testRun(words, vars = null) {
 
 	const prog = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
 	const args = w.slice(1);
-	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^\d*[<>]/.test(a));
+	// A powershell that reaches here still holds an encoded command the unwrap could not read: asked, never run.
+	if ((prog === 'powershell' || prog === 'pwsh') && args.some((a) => isPwshEncFlag(a))) return { what: `${prog} encoded command`, never: true };
+	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1])));
 	const finish = (r) => (r && r.files && r.files.some((f) => f.includes('{}')) ? { what: `${r.what} via find -exec`, never: true } : r);
 
 	if (prog === 'node') {
-		const script = args.find((a) => !a.startsWith('-'));
+		// Inline code (-e, -p) is what runs, so its text is read as code and never as a file name.
+		const inlineAt = args.findIndex((a) => /^(-e|--eval|-p|--print)$/.test(a) || /^--(eval|print)=/.test(a) || /^-[ep]./.test(a));
+		if (inlineAt >= 0) {
+			const at = args[inlineAt];
+			const code = /^--(eval|print)=/.test(at) ? at.slice(at.indexOf('=') + 1) : /^-[ep]./.test(at) ? at.slice(2) : (args[inlineAt + 1] || '');
+			return INLINE_RUNNER.test(code) ? { what: 'node -e spawning a test runner', never: true } : null;
+		}
+		const scriptAt = nodeScriptAt(args);
+		const script = scriptAt >= 0 ? args[scriptAt] : null;
 		if (args.includes('--test')) {
 			const namedOne = args.some((a, k) =>
 				(a === '--test-name-pattern' && Boolean(args[k + 1]) && !args[k + 1].startsWith('-')) ||
@@ -214,8 +319,7 @@ function testRun(words, vars = null) {
 			);
 			return finish({ what: 'node --test', files: files(args.filter((a) => a !== '--test')), namedOne });
 		}
-		if (!script) return null;
-		const base = path.basename(posix(script));
+		const base = script ? path.basename(posix(script)) : '';
 		if (/^(test-check|mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
 		if (base === 'test-run.mjs') {
 			const rest = args.slice(args.indexOf(script) + 1);
@@ -225,7 +329,10 @@ function testRun(words, vars = null) {
 			if (rest.includes('--pick')) return { what: 'test-run.mjs --pick without --changed runs the whole suite', never: true };
 			return finish({ what: 'test-run.mjs', files: files(rest) });
 		}
-		return null;
+		// A test file run as a script, or preloaded with -r, --require or --import, is a test run too: each one counts.
+		const named = [script, ...preloadTargets(args), ...(script ? files(args.slice(scriptAt + 1)) : [])].filter((f) => f && TEST_FILE.test(posix(f)));
+		const testFiles = [...new Set(named)];
+		return testFiles.length ? finish({ what: 'node', files: testFiles }) : null;
 	}
 	if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
 		// The words that are not options (npm --prefix x -s run-script test): the first is the subcommand.
@@ -237,6 +344,13 @@ function testRun(words, vars = null) {
 		}
 		const at = /^(run|run-script|exec|x|dlx)$/.test(plain[0] || '') ? 1 : 0;
 		const sub = plain[at];
+		// An exec verb runs the program after it: the same run as that program started directly.
+		if (/^(exec|x|dlx)$/.test(plain[0] || '') && !/^(test|t|tst)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) {
+			const inner = args.slice(args.indexOf(plain[0]) + 1);
+			const dash = inner.indexOf('--');
+			if (dash >= 0) inner.splice(dash, 1);
+			return testRun(inner, vars);
+		}
 		if (!/^(test|t|tst)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) return null;
 		const dash = args.indexOf('--');
 		const rawRest = (dash < 0 ? plain.slice(at + 1) : args.slice(dash + 1)).filter((a) => !(sub === 'vitest' && a === 'run'));
@@ -260,12 +374,12 @@ function logOpen(cwd, cause) {
 function tagRootOf(dir, realRoot, rootBranch) {
 	if (normCase(dir) === normCase(realRoot)) {
 		if (rootBranch !== null) return null;
-		return git(realRoot, 'describe', '--exact-match', '--tags', 'HEAD').status === 0 ? realRoot : null;
+		return isReleaseTag(realRoot) ? realRoot : null;
 	}
 	const top = git(dir, 'rev-parse', '--show-toplevel');
 	if (top.status !== 0) return null;
 	if (git(dir, 'symbolic-ref', '-q', 'HEAD').status === 0) return null;
-	if (git(dir, 'describe', '--exact-match', '--tags', 'HEAD').status !== 0) return null;
+	if (!isReleaseTag(dir)) return null;
 	const root = top.stdout.trim();
 	return safeReal(root) || path.resolve(root);
 }
@@ -302,7 +416,7 @@ function treeInsideTag(realTarget, tagRoot, projectRoot) {
 
 /** The files of the current fix, repo-relative: uncommitted changes, untracked files, and HEAD when ahead of base. */
 function changeSet(cwd, headBranch) {
-	if (headBranch === null && git(cwd, 'describe', '--exact-match', '--tags', 'HEAD').status === 0) return null;
+	if (headBranch === null && isReleaseTag(cwd)) return null;
 	const refsOut = git(cwd, 'for-each-ref', '--format=%(refname)\t%(symref:short)', 'refs/remotes', 'refs/heads/main', 'refs/heads/master').stdout;
 	let originHead = '';
 	let hasRemotes = false;
@@ -419,6 +533,22 @@ function check(input) {
 		if (/^\$[A-Za-z_]\w*=/.test(words[0]) && words.length === 1) {
 			const eq = words[0].indexOf('=');
 			vars.set(words[0].slice(1, eq), words[0].slice(eq + 1));
+			continue;
+		}
+		if (/^export$/i.test(words[0]) && words.length > 1) {
+			for (const w of words.slice(1)) {
+				const m = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w);
+				if (m) vars.set(m[1], m[2]);
+			}
+			continue;
+		}
+		// A cmd set assigns the text after its first "=" (set /p and set /a are no assignment of a test run).
+		if (/^set$/i.test(words[0])) {
+			const rest = words.slice(1);
+			if (rest.length && /^\/[pa]$/i.test(rest[0])) rest.shift();
+			const joined = rest.join(' ');
+			const eq = joined.indexOf('=');
+			if (eq > 0) vars.set(joined.slice(0, eq).trim().replace(/^"/, ''), joined.slice(eq + 1).replace(/"$/, ''));
 			continue;
 		}
 		const r = testRun(words, vars);

@@ -28,8 +28,15 @@ import { hasRetestLine } from './checklist.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
 const TEST_FOLDER = /^tests\//;
-const WHOLE_MEASURE = /\btest-run(?:\.mjs)?\b[^\n]*--map\b|--map\b[^\n]*\btest-run(?:\.mjs)?\b|\bwhole[- ]branch\b[^\n]*\b(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?)\b[^\n]*\bwhole[- ]branch\b/i;
 const CI_SOURCE = /\bCI\b|\bci-measure(?:\.mjs)?\b/;
+// A CI source counts only when no negation sits in front of it ("not CI", "CI is not the source").
+const NEGATED_CI = /\b(?:not|no|without|never)\b[^.;\n]*\b(?:CI|ci-measure(?:\.mjs)?)\b|\b(?:CI|ci-measure(?:\.mjs)?)\s+is\s+not\b/i;
+const validCiSource = (s) => CI_SOURCE.test(s) && !NEGATED_CI.test(s);
+// A local whole-branch map run (test-run --map), in any cell, even one that also names CI: it always faults.
+const LOCAL_MAP_CMD = /\btest-run(?:\.mjs)?\b(?:[^\n;]|<br\s*\/?>)*--map\b|--map\b(?:[^\n;]|<br\s*\/?>)*\btest-run(?:\.mjs)?\b/i;
+// A whole-branch measure phrase within one line of a cell, and one split across a line break (its words on two lines).
+const WHOLE_MEASURE_LINE = /\bwhole[- ]branch\b[^.,;\n]*\b(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?|times?|map)\s+(?:(?:of|for|on|across)\s+)?(?:the\s+)?whole[- ]branch\b/i;
+const SPLIT_MEASURE = /\bwhole[- ]branch\s*<br\s*\/?>\s*(?:test\s+)?(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?|times?|map)\s*<br\s*\/?>\s*(?:(?:of|for|on|across)\s+)?(?:the\s+)?whole[- ]branch\b/i;
 
 // A problem with an input the check cannot read. main() turns it into exit 2.
 class Unreadable extends Error {}
@@ -243,8 +250,11 @@ function checkPlan(text, map) {
 				if (!TEST_FOLDER.test(f.replace(/\\/g, '/'))) found.push(`unit ${id} is a retest unit (a Tests line starts "retest:") and its Files hold ${f}: a retest changes tests only, so list test files alone`);
 			}
 		}
-		const measureCells = [...testLines(row[at.Tests]), ...testLines(doneAt >= 0 ? row[doneAt] : '')];
-		if (measureCells.some((l) => WHOLE_MEASURE.test(l) && !CI_SOURCE.test(l))) {
+		// Raw cells are read whole, since a local map run and a split measure span a line break (F10, F11); each clause is read alone.
+		const rawCells = [row[at.Tests] || '', doneAt >= 0 ? row[doneAt] || '' : ''];
+		const measured = rawCells.flatMap(testLines).some((l) => LOCAL_MAP_CMD.test(l) || (WHOLE_MEASURE_LINE.test(l) && !validCiSource(l)))
+			|| rawCells.some((c) => LOCAL_MAP_CMD.test(c) || (SPLIT_MEASURE.test(c) && !validCiSource(c.replace(/<br\s*\/?>/gi, ' '))));
+		if (measured) {
 			found.push(`unit ${id} measures the whole branch without naming CI or ci-measure.mjs as its source`);
 		}
 		found.push(...budgetFaults(id, row, at, map, specRules(text, id)));
