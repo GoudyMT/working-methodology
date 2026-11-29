@@ -311,7 +311,9 @@ test('a worker past its time is stopped, and the stop ends the programs it start
 	const t = repo();
 	const marker = path.join(t.root, 'child.pid');
 	// The script is a constant: the marker path and the init subtype arrive as argv, never as script text.
-	const REAL_SCRIPT = "const { spawn } = require('child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(process.argv[1], String(c.pid)); console.log(JSON.stringify({ type: 'system', subtype: process.argv[2], permissionMode: 'acceptEdits', plugins: [] })); setInterval(() => {}, 1000);";
+	// On Windows a plain child dies with its parent in a kill-on-close job, whatever flags taskkill gets; detached takes it out of
+	// that job, so only the stop's /T (the whole tree) can end it. On POSIX a detached child leaves the process group and would outlive the stop.
+	const REAL_SCRIPT = "const { spawn } = require('child_process'); const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform === 'win32' }); require('fs').writeFileSync(process.argv[1], String(c.pid)); console.log(JSON.stringify({ type: 'system', subtype: process.argv[2], permissionMode: 'acceptEdits', plugins: [] })); setInterval(() => {}, 1000);";
 	const real = (cmd, args, opts) => spawn(process.execPath, ['-e', REAL_SCRIPT, marker, INIT], { ...opts, stdio: ['pipe', 'pipe', 'inherit'] });
 	const out = [];
 	const c2 = await main(['run', '--plugin', t.plugin, '--branch', 'feat/add-login', '--brief', t.brief, '--repo', t.dir, '--job', 'tests'], { env: cloud, start: real, which: WHICH, print: (s) => out.push(s) });
