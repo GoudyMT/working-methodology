@@ -162,17 +162,43 @@ function hookError(root, id, error, where, payload) {
 	return helper.onError(id, error, where, payload);
 }
 
-// The git common dir of `where`, from fs reads only (no child process, as hook-error.cjs reads it); null when `where` is in no repo.
+// macOS keeps /var, /tmp and /etc as the system's own links into /private.
+const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
+
+// Whether any existing part of a path is a link or a junction, a dangling one included. A part that cannot be read
+// counts as one.
+function hasLink(p) {
+	let cur = path.resolve(p);
+	for (;;) {
+		try {
+			if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
+		} catch (e) {
+			if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
+		}
+		const up = path.dirname(cur);
+		if (up === cur) return false;
+		cur = up;
+	}
+}
+
+// The git common dir of `where`, from fs reads only (no child process, as hook-error.cjs reads it); null when `where` is in
+// no repo, or when a link leads to it: nothing is written through one.
 function commonDirFs(from) {
 	let dir = path.resolve(String(from || process.cwd()));
+	if (hasLink(dir)) return null;
+	const plain = (p) => (hasLink(p) ? null : p);
 	for (;;) {
 		const dotGit = path.join(dir, '.git');
 		if (fs.existsSync(dotGit)) {
+			if (hasLink(dotGit)) return null;
 			if (fs.statSync(dotGit).isDirectory()) return dotGit;
 			const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
 			if (!m) return null;
 			const gitdir = path.resolve(dir, m[1].trim());
-			try { return path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { return gitdir; }
+			if (hasLink(gitdir)) return null;
+			let common = gitdir;
+			try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { /* the git dir is its own common dir */ }
+			return plain(common);
 		}
 		const up = path.dirname(dir);
 		if (up === dir) return null;
@@ -263,6 +289,97 @@ function realNearest(p) {
 	return path.join(base, ...tail);
 }
 
+const CD_WORD = /^(cd|pushd|set-location|sl)$/i;
+// The options a cd may carry before its folder.
+const CD_OPTION = /^(-L|-P|-e|-@|--|-Path|-LiteralPath|\/d)$/i;
+// A word still holding an expansion (a variable, a substitution, a ~, a glob or a brace list) names a folder the check
+// cannot resolve.
+const EXPANDS = /[$%`~*?[{]/;
+const SHELL_PROGRAMS = /^(sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)$/;
+
+// Whether one command word, read from `base`, reaches outside. An option word that carries a path separator, a drive
+// colon or a parent step (--file=/outside, -I/x, -I..) does: its path is glued to the option, so no split can read it
+// reliably. Otherwise a path-like word, or a word naming a file that exists in `base`, is checked.
+function wordLeaves(w, base, inside) {
+	if (w.startsWith('-') && /[/\\:]|\.\./.test(w.slice(1))) return true;
+	return (w.includes('=') ? [w, w.slice(w.indexOf('=') + 1)] : [w]).some((part) => {
+		const named = /[/\\]/.test(part) || /^\.\.?$/.test(part) || fs.existsSync(path.resolve(base, part));
+		return named && !inside(path.resolve(base, part));
+	});
+}
+
+// A command line as the shell reads it: one list of words for each command, split at the unquoted separators, with
+// touching quoted spans joined into one word. Null when it cannot be read: an unclosed quote, or an expansion outside
+// single quotes.
+function shellCommands(text, ps) {
+	const commands = [[]];
+	let word = null;
+	let quote = '';
+	const endWord = () => { if (word !== null) commands[commands.length - 1].push(word); word = null; };
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		const next = text[i + 1] ?? '';
+		if (quote !== "'" && EXPANDS.test(c)) return null;
+		// A POSIX backslash joins the next character to the word; inside double quotes only before a few characters.
+		if (!ps && c === '\\' && quote !== "'" && next && (!quote || /["\\\n]/.test(next))) {
+			if (next !== '\n') word = (word ?? '') + next;
+			i++;
+		} else if (quote) {
+			if (c === quote) quote = '';
+			else word += c;
+		} else if (c === '"' || c === "'") {
+			quote = c;
+			word ??= '';
+		} else if (/[;|&\n\r()]/.test(c)) {
+			endWord();
+			commands.push([]);
+		} else if (/[\s<>]/.test(c)) endWord();
+		else word = (word ?? '') + c;
+	}
+	endWord();
+	return quote ? null : commands;
+}
+
+// Whether a command line, read by its own words, reaches outside. A cd may fail, wait on a condition or stay in a
+// subshell, so each folder the line could be in stays a candidate and every word must hold from all of them. A string
+// handed to another shell is read the same way.
+function lineLeaves(text, ps, bases, inside, depth) {
+	const commands = depth > 3 ? null : shellCommands(text, ps);
+	if (!commands) return true;
+	for (const words of commands) {
+		let nested = null;
+		for (let i = 0; i < words.length; i++) {
+			const w = words[i];
+			if (CD_WORD.test(w)) {
+				while (CD_OPTION.test(words[i + 1] ?? '')) i++;
+				const folder = words[++i];
+				if (!folder || folder.startsWith('-')) return true;
+				const moved = [...bases].map((b) => path.resolve(b, folder));
+				if (!moved.every(inside)) return true;
+				for (const m of moved) bases.add(m);
+				if (bases.size > 64) return true;
+				continue;
+			}
+			if ([...bases].some((b) => wordLeaves(w, b, inside))) return true;
+			if (nested !== null && /[\s"']/.test(w) && lineLeaves(w, nested, new Set(bases), inside, depth + 1)) return true;
+			const program = w.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+			if (SHELL_PROGRAMS.test(program)) nested = /^(pwsh|powershell|iex|invoke-expression)$/.test(program);
+		}
+	}
+	return false;
+}
+
+// Whether a Glob pattern can leave the folder it searches: a parent step (spelled out or inside a brace list), or a
+// home, absolute or drive start. An absolute start is allowed only when its fixed part stays inside.
+function globLeaves(pattern, cwd, inside) {
+	if (/(^|[\\/])\.\.([\\/]|$)/.test(pattern) || /\{[^}]*\.\./.test(pattern) || /[{,]\s*(?:[\\/~]|[A-Za-z]:)/.test(pattern) || pattern.startsWith('~')) return true;
+	if (!/^(?:[\\/]|[A-Za-z]:)/.test(pattern)) return false;
+	const parts = pattern.split(/[\\/]/);
+	const cut = parts.findIndex((x) => /[*?[{]/.test(x));
+	// The trailing slash keeps a bare drive (C:) from being read as the current folder on that drive.
+	return !inside(path.resolve(cwd, `${parts.slice(0, cut < 0 ? parts.length : cut).join('/')}/`));
+}
+
 // K280: a read-only review worker reads only its worktree and the plugin folder, whatever the tool or the spelling.
 function confinedRead(input, root) {
 	const job = String(process.env.KIT_WORKER_JOB || '').trim().toLowerCase().replace(/\s+/g, '-');
@@ -274,36 +391,30 @@ function confinedRead(input, root) {
 	const ti = input.tool_input || {};
 	const tool = String(input.tool_name || '');
 	if (['Read', 'Grep', 'Glob'].includes(tool)) {
-		const target = ti.file_path || ti.path || ti.notebook_path || cwd;
-		return inside(path.resolve(cwd, String(target))) ? '' : refuse;
+		const target = path.resolve(cwd, String(ti.file_path || ti.path || ti.notebook_path || cwd));
+		if (!inside(target)) return refuse;
+		return tool === 'Glob' && globLeaves(String(ti.pattern || ''), target, inside) ? refuse : '';
 	}
 	if (!SHELLS.includes(tool)) return '';
 	if (!inside(cwd)) return refuse;
+	const command = String(ti.command ?? '');
+	// Two readings, and either one refuses. The first cuts at every quote, so a word inside a nested string is seen.
 	let base = cwd;
-	const tokens = String(ti.command ?? '').split(/[\s"';&|<>()]+/).filter(Boolean);
-	// A word still holding an expansion (a variable, a substitution, a ~, a glob or a brace list) names a folder the check
-	// cannot resolve, so it is refused; so is a cd that has no folder, a dash, or an expanding folder after it.
-	const EXPANDS = /[$%`~*?[{]/;
+	const tokens = command.split(/[\s"';&|<>()]+/).filter(Boolean);
+	// A word holding an expansion is refused; so is a cd that has no folder, a dash, or an expanding folder after it.
 	for (let i = 0; i < tokens.length; i++) {
 		const w = tokens[i];
-		if (/^(cd|pushd|set-location|sl)$/i.test(w)) {
+		if (CD_WORD.test(w)) {
 			const next = tokens[i + 1];
 			if (!next || next === '-' || EXPANDS.test(next)) return refuse;
 			base = path.resolve(base, tokens[++i]);
 			if (!inside(base)) return refuse;
 			continue;
 		}
-		if (EXPANDS.test(w)) return refuse;
-		// An option word that carries a path separator, a drive colon or a parent step (--file=/outside, -I/x, -I..) is refused outright: its path is glued to the
-		// option, so no split can read it reliably.
-		if (w.startsWith('-') && /[/\\:]|\.\./.test(w.slice(1))) return refuse;
-		// A path-like word, or a word naming a file that already exists in the folder being read, is checked.
-		for (const part of w.includes('=') ? [w, w.slice(w.indexOf('=') + 1)] : [w]) {
-			const named = /[/\\]/.test(part) || /^\.\.?$/.test(part) || fs.existsSync(path.resolve(base, part));
-			if (named && !inside(path.resolve(base, part))) return refuse;
-		}
+		if (EXPANDS.test(w) || wordLeaves(w, base, inside)) return refuse;
 	}
-	return '';
+	// The second reads the shell's own words, where empty quotes cannot hide a parent step.
+	return lineLeaves(command, tool === 'PowerShell', new Set([cwd]), inside, 0) ? refuse : '';
 }
 
 // K178: a verified call of the pre-pr sweep's approve script writes one attestation per tool use id. The same id never
@@ -312,11 +423,14 @@ function attestApprove(input, root) {
 	const id = input.tool_use_id;
 	if (!SHELLS.includes(String(input.tool_name || '')) || typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/.test(id)) return;
 	const rawCmd = String((input.tool_input || {}).command ?? '').trim();
-	if (/[;&|`\r\n]|\$\(/.test(rawCmd)) return;
-	const cmd = posix(rawCmd);
-	const m = /^(?:NODE_OPTIONS=\s*)?["']?(?:[^\s"';&|]*\/)?node(?:\.exe)?["']?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:\s+[\s\S]*)?$/i.exec(cmd);
+	// Nothing that chains, redirects or substitutes another command is read as one verified call; quoted parens in a path pass.
+	if (/[<>$;&|`\r\n]/.test(rawCmd) || /[()]/.test(rawCmd.replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, ''))) return;
+	const m = /^(?:NODE_OPTIONS=\s*)?(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:\s+[\s\S]*)?$/i.exec(posix(rawCmd));
 	if (!m) return;
-	const scriptArg = m[1] || m[2] || m[3] || '';
+	// The program is the bare name node, or the full path of the node this hook runs on; any other path may be anything.
+	const program = m[1] || m[2] || m[3] || '';
+	if (!/^node(\.exe)?$/i.test(program) && !(path.isAbsolute(program) && fold(real(program)) === fold(real(process.execPath)))) return;
+	const scriptArg = m[4] || m[5] || m[6] || '';
 	const cwd = path.resolve(String(input.cwd || process.cwd()));
 	const resolved = path.resolve(cwd, scriptArg);
 	const targets = new Set([path.resolve(root, 'skills', 'pre-pr-sweep', 'approve.mjs'), realNearest(path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs'))].map((p) => fold(posix(p))));
@@ -324,9 +438,12 @@ function attestApprove(input, root) {
 	const common = commonDirFs(cwd);
 	if (!common) return;
 	const dir = path.join(common, 'kit-plugin-attest');
+	if (hasLink(dir)) return;
 	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(dir, `${id}.json`);
+	if (hasLink(file)) return;
 	try {
-		fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, script: 'approve.mjs', root: real(root) }), { flag: 'wx' });
+		fs.writeFileSync(file, JSON.stringify({ id, script: 'approve.mjs', root: real(root) }), { flag: 'wx' });
 	} catch (e) {
 		if (!e || e.code !== 'EEXIST') throw e;
 	}

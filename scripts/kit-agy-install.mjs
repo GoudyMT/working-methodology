@@ -4,7 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+const { throughLink } = createRequire(import.meta.url)('../user/kit-tools/owner-yes.cjs');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ADAPTER_SOURCE = path.resolve(HERE, '..', 'user', 'kit-tools', 'agy-adapter.cjs');
@@ -12,27 +15,30 @@ const SKILL_NAME = /^[a-z0-9-]{1,64}$/;
 const SHELL_META = /[&|^<>"%\r\n\0$;`\\'\t!()]/;
 const GUIDE = 'K298: cloud push is off by default; configure per-project push setup explicitly.';
 const COMPAT_LINE = 'hooks = false';
-const SKILLS_LINE = 'ignore = ["~/.claude/skills/*-rules"]';
+const SKILLS_ENTRY = '~/.claude/skills/*-rules';
+const SKILLS_LINE = `ignore = ["${SKILLS_ENTRY}"]`;
+// A TOML table header line, with any comment after it.
+const TABLE_LINE = /^\s*\[\[?\s*[A-Za-z0-9_."' -]+\s*\]\]?\s*(#.*)?$/;
 
 const posix = (p) => String(p).split('\\').join('/');
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-// A path from the filesystem root to the target: every existing part must be a real folder, not a link.
+// A path from the filesystem root to the target: every existing part must be a real folder or file, not a link. The
+// walk is the one the owner's grant uses, which lets a Windows short name and the macOS system links through.
 function refuseLinks(target) {
-  const full = path.resolve(target);
-  let cur = full;
+  let cur = path.resolve(target);
   for (;;) {
-    let st = null;
-    try { st = fs.lstatSync(cur); } catch { /* not there yet: nothing to refuse */ }
-    if (st && st.isSymbolicLink()) throw new Error('Refused: symlink or junction in install path');
+    try {
+      fs.lstatSync(cur);
+      break;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+    }
     const up = path.dirname(cur);
-    if (up === cur) break;
+    if (up === cur) return;
     cur = up;
   }
-  if (fs.existsSync(full)) {
-    const real = fs.realpathSync.native(full);
-    if (real.toLowerCase() !== full.toLowerCase()) throw new Error('Refused: symlink or junction in install path');
-  }
+  if (throughLink(cur)) throw new Error('Refused: symlink or junction in install path');
 }
 
 // Every write goes through here: the folder is checked for links before and after it is made, and a file that is already a
@@ -50,17 +56,65 @@ function writeSafe(file, data) {
   fs.renameSync(tmp, file);
 }
 
-// Adds one key to a TOML table: under its header when the table exists, else as a new table at the end.
-function mergeToml(text, header, line) {
-  if (text.split(/\r?\n/).includes(line)) return text;
+// The TOML array that opens at `from`, over as many lines as it takes: its strings, the last character before it closes
+// that is neither space nor comment, or null when it never closes.
+function readArray(text, from) {
+  const strings = [];
+  let depth = 0;
+  let quote = '';
+  let opened = 0;
+  let last = from;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\' && quote === '"') i++;
+      else if (c === quote) {
+        strings.push(text.slice(opened, i));
+        quote = '';
+      }
+      last = i;
+    } else if (c === '#') {
+      const eol = text.indexOf('\n', i);
+      i = eol < 0 ? text.length : eol;
+    } else if (!/\s/.test(c)) {
+      if (c === ']' && --depth === 0) return { strings, last };
+      if (c === '[') depth++;
+      if (c === '"' || c === "'") {
+        quote = c;
+        opened = i + 1;
+      }
+      last = i;
+    }
+  }
+  return null;
+}
+
+// Sets one key inside its own table and nowhere else. A missing table is added at the end and a missing key under its
+// header. With an entry, the key is a list that keeps what it holds and gains the entry once.
+function mergeToml(text, header, key, line, entry) {
   const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => l.trim() === `[${header}]`);
-  if (at >= 0) {
-    lines.splice(at + 1, 0, line);
+  const at = lines.findIndex((l) => l.replace(/#.*$/, '').replace(/\s+/g, '') === `[${header}]`);
+  if (at < 0) {
+    const body = text.endsWith('\n') || text === '' ? text : `${text}\n`;
+    return `${body}\n[${header}]\n${line}\n`;
+  }
+  const next = lines.findIndex((l, i) => i > at && TABLE_LINE.test(l));
+  const end = next < 0 ? lines.length : next;
+  const own = new RegExp(`^\\s*${key}\\s*=`);
+  const has = lines.findIndex((l, i) => i > at && i < end && own.test(l));
+  if (has < 0 || !entry) {
+    if (has < 0) lines.splice(at + 1, 0, line);
+    else lines[has] = line;
     return lines.join('\n');
   }
-  const body = text.endsWith('\n') || text === '' ? text : `${text}\n`;
-  return `${body}\n[${header}]\n${line}\n`;
+  const joined = lines.join('\n');
+  const value = lines.slice(0, has).join('\n').length + 1 + lines[has].indexOf('=') + 1;
+  const open = value + /^\s*/.exec(joined.slice(value))[0].length;
+  const list = joined[open] === '[' ? readArray(joined, open) : null;
+  if (!list) throw new Error(`Refused: ${key} in the [${header}] table of the grok config is not a list`);
+  if (list.strings.includes(entry)) return joined;
+  const comma = joined[list.last] === '[' || joined[list.last] === ',' ? '' : ',';
+  return `${joined.slice(0, list.last + 1)}${comma} "${entry}"${joined.slice(list.last + 1)}`;
 }
 
 /**
@@ -95,14 +149,21 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   const destSkills = path.join(projectDir, '.agents', 'skills');
   for (const name of fs.readdirSync(skillsDir)) {
     if (!SKILL_NAME.test(name) || name.endsWith('-rules')) continue;
+    // A linked skill folder would copy from outside the skills folder.
+    const folder = fs.lstatSync(path.join(skillsDir, name));
+    if (folder.isSymbolicLink() || !folder.isDirectory()) continue;
     const src = path.join(skillsDir, name, 'SKILL.md');
     if (!fs.existsSync(src) || fs.lstatSync(src).isSymbolicLink()) continue;
     writeSafe(path.join(destSkills, name, 'SKILL.md'), fs.readFileSync(src));
   }
 
   // The hook file: every event runs the adapter with the recorded node. A PreToolUse failure to launch is a deny.
+  // sort reads a fixed deny file in both POSIX sh and Windows cmd.exe; the single-quoted echo backs up POSIX sh.
+  const denyFile = path.join(claudeHome, 'kit-agy', 'deny.json');
+  writeSafe(denyFile, '{"decision":"deny","reason":"Held: hook launch failure."}\n');
+  const denyPosix = posix(denyFile);
   const run = `"${nodePosix}" "${adapterPosix}"`;
-  const fallback = ' || echo {"decision":"deny","reason":"Held: hook launch failure."}';
+  const fallback = ` || sort "${denyPosix}" || echo '{"decision":"deny","reason":"Held: hook launch failure."}'`;
   const hooks = {
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: run }] }],
@@ -116,11 +177,11 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   writeSafe(path.join(projectDir, '.agents', 'hooks.json'), hooksText);
   writeSafe(path.join(claudeHome, 'kit-agy', 'hooks.sha'), sha256(hooksText));
 
-  // The Grok config: the Claude hooks stay off and the rule packs are ignored; existing keys are kept as they are.
+  // The Grok config: the Claude hooks stay off and the rule packs are ignored; every other key is kept as it is.
   const tomlPath = path.join(grokHome, 'config.toml');
   let toml = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
-  toml = mergeToml(toml, 'compat.claude', COMPAT_LINE);
-  toml = mergeToml(toml, 'skills', SKILLS_LINE);
+  toml = mergeToml(toml, 'compat.claude', 'hooks', COMPAT_LINE);
+  toml = mergeToml(toml, 'skills', 'ignore', SKILLS_LINE, SKILLS_ENTRY);
   writeSafe(tomlPath, toml);
 
   // The Grok hook: one shell-free argument list, so no shell reads it.

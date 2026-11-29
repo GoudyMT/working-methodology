@@ -992,26 +992,60 @@ function preToolUse(input) {
 	return out;
 }
 
+// A user-layer hook compiled from bytes already hashed against the install record. K504: built-ins load; a sibling hook
+// gets an empty object and never runs. hold-mode.cjs, where a hold's mode is read, loads the same way when the record
+// vouches for its bytes; otherwise it is reported as a missing module, which its caller answers with its own fallback.
+function recordedHook(name, bytes, installed) {
+	const file = path.join(HOME, 'kit-hooks', name);
+	const m = new Module(file, null);
+	m.filename = file;
+	m.paths = Module._nodeModulePaths(path.dirname(file));
+	m.require = (id) => {
+		if (Module.isBuiltin(id)) return require(id);
+		if (id !== './hold-mode.cjs') return {};
+		const sibling = path.join(HOME, 'kit-hooks', 'hold-mode.cjs');
+		const held = fs.existsSync(sibling) ? fs.readFileSync(sibling) : null;
+		if (held && installed['kit-hooks/hold-mode.cjs'] === sha(held)) return recordedHook('hold-mode.cjs', held, installed);
+		throw Object.assign(new Error('Cannot find a recorded copy of hold-mode.cjs'), { code: 'MODULE_NOT_FOUND' });
+	};
+	m._compile(bytes.toString('utf8'), file);
+	return m.exports;
+}
+
 // A lifted hold may owe a record (the warm-agents sweep ticket row): the agent-model hook's lifted(input) writes it. The
 // hook loads from bytes hashed against the install record, and only when it exports lifted; a failure leaves the lift.
 function runLifted(input) {
 	let cause = '';
 	try {
-		const file = path.join(HOME, 'kit-hooks', 'agent-model.cjs');
-		const want = (JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files || {})['kit-hooks/agent-model.cjs'];
-		const bytes = fs.readFileSync(file);
+		const installed = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files || {};
+		const want = installed['kit-hooks/agent-model.cjs'];
+		const bytes = fs.readFileSync(path.join(HOME, 'kit-hooks', 'agent-model.cjs'));
 		if (!want || sha(bytes) !== want) cause = want ? 'agent-model.cjs hash differs from kit-install.json: lifted() not run' : 'agent-model.cjs has no hash in kit-install.json: lifted() not run';
 		else {
-			const m = new Module(file, null);
-			m.filename = file;
-			m.paths = Module._nodeModulePaths(path.dirname(file));
-			// K504: built-ins load; a sibling hook (require('./x.cjs')) gets an empty object and never runs.
-			m.require = (id) => (Module.isBuiltin(id) ? require(id) : {});
-			m._compile(bytes.toString('utf8'), file);
-			if (typeof m.exports.lifted === 'function') m.exports.lifted(input);
+			const hook = recordedHook('agent-model.cjs', bytes, installed);
+			if (typeof hook.lifted === 'function') hook.lifted(input);
 		}
 	} catch (e) { cause = `agent-model.cjs lifted() failed: ${e && e.message}`; }
 	if (cause) logLiftFailure(input, cause);
+}
+
+// macOS keeps /var, /tmp and /etc as the system's own links into /private.
+const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
+
+// Whether any existing part of a path is a link or a junction, a dangling one included. A part that cannot be read
+// counts as one.
+function hasLink(p) {
+	let cur = path.resolve(p);
+	for (;;) {
+		try {
+			if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
+		} catch (e) {
+			if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
+		}
+		const up = path.dirname(cur);
+		if (up === cur) return false;
+		cur = up;
+	}
 }
 
 // The lift stands whatever happens; a record it could not write leaves one row in the git folder's open log.
@@ -1021,17 +1055,17 @@ function logLiftFailure(input, cause) {
 		for (;;) {
 			const dot = path.join(dir, '.git');
 			if (fs.existsSync(dot)) {
-				// K504: a .git that is a link (or a junction) is never followed: its target is another folder's git.
-				if (fs.lstatSync(dot).isSymbolicLink()) return;
 				let common = dot;
 				if (!fs.statSync(dot).isDirectory()) {
 					const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
 					if (!m) return;
 					common = path.resolve(dir, m[1].trim());
 					try { common = path.resolve(common, fs.readFileSync(path.join(common, 'commondir'), 'utf8').trim()); } catch { /* own folder */ }
-					if (fs.existsSync(common) && fs.lstatSync(common).isSymbolicLink()) return;
 				}
-				fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause, at: new Date().toISOString() })}\n`);
+				const log = path.join(common, 'kit-guard-open.log');
+				// K504: no part of the way to the log is a link or a junction: its target is another folder's git.
+				if (hasLink(dot) || hasLink(log)) return;
+				fs.appendFileSync(log,`${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause, at: new Date().toISOString() })}\n`);
 				return;
 			}
 			const up = path.dirname(dir);
