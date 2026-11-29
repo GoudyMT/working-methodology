@@ -529,14 +529,17 @@ const canonId = (s) => idsOf(String(s))[0] || String(s).toUpperCase();
 // which this file cannot import (it loads alone from the Claude folder).
 const isTicketFinding = (f) => ['high', 'critical'].includes(f.severity) || f.security === true || f.owner === true;
 
-// The findings list of the closeout file in the working tree, named by HEAD's VERSION. Throws when git, the file or its list cannot be read.
+// The findings list of the closeout file named by HEAD's VERSION, read from HEAD so an uncommitted edit adds no ticket; the working
+// tree copy counts only when HEAD holds none. Throws when git, the file or its list cannot be read.
 function sweepFindings(cwd) {
 	const top = gitLine(cwd, ['--show-toplevel']);
 	if (top === null) throw new Error(`git cannot read the top folder of ${cwd}`);
 	const version = gitRun(cwd, ['show', 'HEAD:VERSION']);
 	if (version.status !== 0) throw new Error('VERSION in HEAD cannot be read');
-	const file = path.join(top, CLOSEOUT_DIR, `${version.stdout.trim()}.closeout.json`);
-	const co = JSON.parse(fs.readFileSync(file, 'utf8'));
+	const name = `${version.stdout.trim()}.closeout.json`;
+	const file = path.join(top, CLOSEOUT_DIR, name);
+	const committed = gitRun(cwd, ['show', `HEAD:${CLOSEOUT_DIR}/${name}`]);
+	const co = JSON.parse(committed.status === 0 ? committed.stdout : fs.readFileSync(file, 'utf8'));
 	if (!co || typeof co !== 'object' || !Array.isArray(co.findings)) throw new Error(`${file} has no findings list`);
 	return co.findings;
 }
