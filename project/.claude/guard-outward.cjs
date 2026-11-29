@@ -43,6 +43,37 @@ const GH_READ_SUBS = new Set(['view', 'list', 'status', 'checks', 'diff', 'watch
 const { plainText, joinContinuations, tokenize, canonical } = require('./guard-read.cjs');
 const { home, ownerYes, askText, yesText, neverText, heldText, parseAct, recordYes, logOpen } = require('./owner-yes.cjs');
 
+// tokenize drops the quote marks, so a double-quoted span that holds $ or a backtick is marked with a private
+// character first (read with the tokenizer's own quote rule: the next same quote ends a span) and the mark is turned
+// into word.double afterwards.
+const DOUBLE_MARK = String.fromCharCode(0xE000);
+function tokenizeKinds(text) {
+	let marked = '';
+	let quote = '';
+	const chars = [...text];
+	for (let c = 0; c < chars.length; c++) {
+		const ch = chars[c];
+		marked += ch;
+		if (quote) {
+			if (ch === quote) quote = '';
+		} else if (ch === "'" || ch === '"') {
+			quote = ch;
+			if (ch === '"') {
+				const end = chars.indexOf('"', c + 1);
+				if (/[$`]/.test(chars.slice(c + 1, end < 0 ? chars.length : end).join(''))) marked += DOUBLE_MARK;
+			}
+		}
+	}
+	const segments = tokenize(marked);
+	for (const segment of segments) {
+		for (const word of segment) {
+			word.double = word.value.includes(DOUBLE_MARK);
+			if (word.double) word.value = word.value.split(DOUBLE_MARK).join('');
+		}
+	}
+	return segments;
+}
+
 // A program name without a Windows launch extension: docker.exe -> docker, twine.cmd -> twine.
 const base = (name) => name.replace(/\.(exe|cmd|bat|com|ps1)$/, '');
 
@@ -150,11 +181,19 @@ function gitOutward(words, start, written, read = {}) {
 	// (a quoted commit message may hold a $). %X% counts only outside quotes and outside a --format or --date value, whose
 	// %h%x09 are placeholders; @ starts a PowerShell splat only, bash reads @{u} and @~1 as revisions.
 	const quoted = read.quoted || [];
-	const reads = ['diff', 'log', 'show', 'grep', 'blame', 'whatchanged', 'range-diff', 'difftool'].includes(sub);
+	const double = read.double || [];
+	// Only a single-quoted word is inert; a double-quoted one still expands $ and a backtick. The value of a commit or
+	// tag message or file option is text, whatever it holds.
+	const messageValue = (k) => {
+		if (sub !== 'commit' && sub !== 'tag') return false;
+		const w = (written || words)[at + 1 + k];
+		const prev = k > 0 ? (written || words)[at + k] : '';
+		return /^--(message|file)=/.test(w) || /^-[A-Za-z]*[mF]$/.test(prev) || /^--(message|file)$/.test(prev) || /^-[A-Za-z]*[mF]./.test(w);
+	};
 	const built = (w, k) => {
 		const q = quoted[at + 1 + k] === true;
-		if (q && !reads) return false;
-		return /[$`]/.test(w) || (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
+		if (/[$`]/.test(w)) return !(q && double[at + 1 + k] !== true) && !(q && messageValue(k));
+		return (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
 	};
 	if (words.slice(at + 1).some(built) || (read.ps === true && read.paren === true)) return 'git with an option word built at run time';
 	// Where origin points decides where a feature-branch push goes without a yes, so moving it is held (T1).
@@ -376,7 +415,7 @@ function findOutward(text, depth, tool = '') {
 	// Its input from a file (sh < push.txt); a here-document or here-string is written out in the text, so read.
 	if (/(^|[\s;&|(])(sh|bash|zsh|dash|ksh|pwsh|powershell)(\.exe)?(\s[^;|&\n]*?)?(^|[^<\d])<(?![<(&])/im.test(text)) return 'a shell fed a script the guard cannot read';
 	const psShell = tool === 'PowerShell';
-	for (const all of tokenize(joinContinuations(text))) {
+	for (const all of tokenizeKinds(joinContinuations(text))) {
 		const segment = all.filter((word) => !word.redirect);
 		const words = segment.map((word) => word.value.toLowerCase());
 		for (let i = 0; i < segment.length; i++) {
@@ -388,7 +427,7 @@ function findOutward(text, depth, tool = '') {
 			// git-svn and git-p4 are the bridges' own programs: git-svn dcommit is git svn dcommit.
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
-				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), ps: psShell, paren: all.end === '(' });
+				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), ps: psShell, paren: all.end === '(' });
 				// xargs hands git its subcommand from input, so a git with none after xargs could be a push.
 				const x = words.slice(0, i).findIndex((w) => programName(w) === 'xargs' || programName(w) === 'xargs.exe');
 				// With -I (or -i, --replace) the input may stand in any word, the subcommand too: git % is git push.
