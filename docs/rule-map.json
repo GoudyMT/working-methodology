@@ -189,6 +189,8 @@
    ],
    "tests": [
     "tests/ci-workflows.test.mjs",
+    "tests/escape-valve.test.mjs",
+    "tests/git-hooks.test.mjs",
     "tests/guard-dispatch.test.mjs",
     "tests/guard-prompts.test.mjs",
     "tests/guards-hold.test.mjs",
@@ -863,6 +865,7 @@
     "tests/rule-map.test.mjs",
     "tests/test-check.test.mjs",
     "tests/test-format.test.mjs",
+    "tests/test-integrity.test.mjs",
     "tests/test-value.test.mjs",
     "tests/why-at-write.test.mjs"
    ],
