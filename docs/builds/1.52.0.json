@@ -591,6 +591,14 @@
         "commit": "f7827097",
         "test": "tests/guards-hold.test.mjs::guard-outward alone holds a git option word holding $, a backtick, % or a leading @; git diff --stat runs",
         "security": true
+      },
+      {
+        "id": "fix-U1-day0-1",
+        "finding": "S13F4",
+        "severity": "medium",
+        "text": "round-zero day-0 apply refuses a plan entry that sets any key but the close tag and the note and writes nothing",
+        "commit": "0a355ca0943cffc55d63ac860a2fe84206c3aa48",
+        "test": "tests/round-zero.test.mjs::round-zero --day0 --apply refuses a plan entry that sets any key but the close tag and the note, and writes nothing"
       }
     ]
   }
