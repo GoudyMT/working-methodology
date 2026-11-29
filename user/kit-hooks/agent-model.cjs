@@ -517,10 +517,11 @@ function recordedSweep(cwd, common, branch) {
 
 // A commit id the decision's head may be: hex only, so no value can reach git as an option.
 const COMMIT_ID = /^[0-9a-f]{4,64}$/i;
-// True when commit head is HEAD or one of its ancestors. A head that is not a commit id, or that git does not know, is not.
+// True when commit head is HEAD or one of its ancestors. A head that is not a commit id is not. Only merge-base status 1 (a known
+// commit that is no ancestor) says no; any other status, such as 128 for a commit git no longer knows after a rebase, keeps the lock.
 function headAncestor(cwd, head) {
 	if (typeof head !== 'string' || !COMMIT_ID.test(head)) return false;
-	return gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status === 0;
+	return gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status !== 1;
 }
 
 // The canonical id of a finding id, as idsOf reads an id.
