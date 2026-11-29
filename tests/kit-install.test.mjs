@@ -1571,7 +1571,7 @@ test('scratch clean starts the system PowerShell, never one in the current folde
   assert.ok(!fs.existsSync(p), 'the probe folder was not moved to the Recycle Bin');
 });
 
-// why: catches kit-hook.cjs outside the kit repo (U6 inline)
+// why: guards the owner's locked Build 1 U6 decision that kit-hook.cjs runs its inline report when the kit has no kit-prompt.mjs
 test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its inline report when the kit has none', () => {
   const hook = path.resolve('project/.claude/kit-hook.cjs');
   const stubKit = (withPrompt) => {

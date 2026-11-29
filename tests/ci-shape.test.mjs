@@ -84,7 +84,7 @@ test('each shipped CI template meets the shape, and a project with no workflow i
 	assert.match(none.stdout, /no workflow in \.github\/workflows[\s\S]*_Templates\/ci-<stack>\.yml/);
 });
 
-// why: catches a commented-out cancel-in-progress line satisfying the stale-run check and hiding the gap (U4)
+// why: guards rule:cost-first: a commented-out cancel-in-progress line must not satisfy the stale-run check, since stale runs spend CI minutes (U4)
 test('a workflow whose only cancel-in-progress is a comment still reports the stale-run gap', () => {
 	const text = 'name: CI\non:\n  pull_request:\nconcurrency:\n  group: ci\n  # cancel-in-progress: true\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n';
 	const r = run(project({ '.github/workflows/ci.yml': text }), '--json');

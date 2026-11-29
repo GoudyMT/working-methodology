@@ -10,7 +10,7 @@ import kitTemp from '../project/.claude/kit-temp.cjs';
 
 kitTemp.sessionRoot();
 
-// why: catches a guard call that leaves no per-hook ms record or overwrites the log, with guard-read giving no row on a plain Bash call (U2)
+// why: guards the owner's locked Build 1 U2 decision that each guard call logs one latency row per project guard, with a numeric ms and no overwrite
 test('each guard call appends one latency row per project guard with a numeric ms', () => {
 	const root = kitTemp.makeTemp('latency-');
 	try {
