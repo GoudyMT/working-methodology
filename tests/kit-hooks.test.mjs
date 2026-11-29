@@ -1788,3 +1788,21 @@ test('a missing gate helper or an unreadable holds tier lets the prompt through,
   if (first.status !== 2) faults.push(`first clean-tree crash exit ${first.status}: ${String(first.stderr || '').slice(0, 160)}`);
   assert.deepEqual(faults, []);
 });
+
+// why: catches nested shell git text that runs, or quoted braces that are wrongly held
+test('nested PowerShell git text and a short no-v are held while quoted braces pass (F8)', () => {
+  const faults = [];
+  const want = (label, command, decision) => {
+    const r = runHook('project/.claude/guard-outward.cjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+    const raw = String(r.stdout || '').trim();
+    const h = raw ? JSON.parse(raw).hookSpecificOutput || {} : {};
+    const got = r.status !== 0 ? `exit ${r.status}` : h.permissionDecision || 'pass';
+    if (got !== decision) faults.push(`${label}: ${got} ${String(h.permissionDecisionReason || '').slice(0, 140)}`);
+  };
+  want('nested powershell dollar message', 'powershell -Command \'git commit -m "cost is $n"\'', 'deny');
+  want('nested powershell unclosed quote', 'powershell -Command \'git commit -m "hello\'', 'deny');
+  want('quoted braces in commit message', 'git commit -m "fix: handle {a, b}"', 'pass');
+  want('quoted quantifier in git grep', "git grep -E 'foo{1,3}'", 'pass');
+  want('git am --no-v', 'git am --no-v x.patch', 'deny');
+  assert.deepEqual(faults, []);
+});

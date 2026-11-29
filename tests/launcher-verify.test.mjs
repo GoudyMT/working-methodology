@@ -635,3 +635,74 @@ test('a grant lift does not run a sibling hook and does not follow a linked git 
 	if (fs.existsSync(path.join(real, '.git', 'kit-guard-open.log'))) faults.push('the lift followed the .git link and wrote the open log in the target');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches a lift log written through a linked parent, or a lone hook that crashes
+test('a grant lift stays out of a linked gitdir parent and the lone real hook lifts cleanly (K504)', () => {
+	const faults = [];
+	const SID = '11111111-2222-3333-4444-555555555555';
+	const ACT = 'KIT_PUSH_APPROVED=1 git push --force origin main';
+	const mk = (over = {}) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: ACT }, session_id: SID, tool_use_id: 'toolu_1', ...over });
+	const why = require('../project/.claude/owner-yes.cjs').askText('a force push is outside the push bound', mk(), ACT);
+	const guard = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: process.env.KIT_TEST_REASON } });\n";
+	const env = { ...process.env, KIT_TEST_REASON: why };
+	for (const k of ['CLAUDE_PROJECT_DIR', 'KIT_CLAUDE_HOME']) delete env[k];
+	// The recorded hook hash is stale, so every lift here has a failure row to place.
+	const { home: linkHome, file: linkFile, L: LL } = launcher();
+	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(linkHome, 'kit-tools', f));
+	fs.mkdirSync(path.join(linkHome, 'kit-hooks'));
+	fs.writeFileSync(path.join(linkHome, 'kit-hooks', 'agent-model.cjs'), "exports.lifted = () => {};\nexports.check = () => null;\n");
+	fs.writeFileSync(path.join(linkHome, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(Buffer.from('as installed\n')) } }));
+	// A .git file whose folder is reached through a linked parent writes nothing where the link points either.
+	const realTarget = kitTemp.makeTemp('lv-k504-target-');
+	fs.mkdirSync(path.join(realTarget, 'sub'));
+	const linkParent = path.join(kitTemp.makeTemp('lv-k504-parent-'), 'linked');
+	fs.symlinkSync(realTarget, linkParent, process.platform === 'win32' ? 'junction' : 'dir');
+	const treeDir = kitTemp.makeTemp('lv-k504-tree-');
+	fs.writeFileSync(path.join(treeDir, '.git'), `gitdir: ${path.join(linkParent, 'sub')}\n`);
+	fs.mkdirSync(path.join(treeDir, '.claude'));
+	fs.writeFileSync(path.join(treeDir, '.claude', 'guard.cjs'), guard);
+	const treeRec = path.join(linkHome, 'kit-guard', LL.recordName(treeDir));
+	fs.mkdirSync(treeRec, { recursive: true });
+	fs.writeFileSync(path.join(treeRec, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+	require(path.join(linkHome, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home: linkHome, session: SID, tool: 'Bash', act: ACT, card: 'cmsg_c2' });
+	const treeGo = spawnSync(process.execPath, [linkFile], { cwd: treeDir, input: JSON.stringify({ cwd: treeDir, ...mk({ tool_use_id: 'toolu_2' }) }), encoding: 'utf8', env });
+	let treeVerdict = null;
+	try { treeVerdict = treeGo.stdout ? JSON.parse(treeGo.stdout).hookSpecificOutput.permissionDecision : null; } catch (e) { faults.push(`linked gitdir lift crashed: ${e && e.message || e}`); }
+	if (treeVerdict !== 'allow') faults.push(`linked gitdir lift decision ${treeVerdict}`);
+	if (fs.existsSync(path.join(realTarget, 'sub', 'kit-guard-open.log'))) faults.push('the lift wrote the open log through the linked gitdir parent');
+	// The real hook, installed alone: its lifted() runs for an Agent lift with no helper beside it and logs no failure.
+	const { home: aloneHome, file: aloneFile } = launcher();
+	for (const f of ['owner-grant.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(aloneHome, 'kit-tools', f));
+	fs.mkdirSync(path.join(aloneHome, 'kit-hooks'));
+	const realHook = fs.readFileSync(path.resolve('user/kit-hooks/agent-model.cjs'));
+	fs.writeFileSync(path.join(aloneHome, 'kit-hooks', 'agent-model.cjs'), realHook);
+	fs.writeFileSync(path.join(aloneHome, 'kit-install.json'), JSON.stringify({ node: process.execPath, files: { 'kit-hooks/agent-model.cjs': sha(realHook) } }));
+	const swept = kitTemp.makeTemp('lv-k504-swept-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: swept });
+	fs.writeFileSync(path.join(swept, 'VERSION'), '1.0.0\n');
+	fs.mkdirSync(path.join(swept, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(swept, 'docs', 'builds', '1.0.0.closeout.json'), '{"findings":[]}\n');
+	git(swept, 'add', '.');
+	git(swept, 'commit', '-q', '-m', 'init');
+	// A recorded sweep takes lifted() as far as reading the hold's mode.
+	fs.writeFileSync(path.join(swept, '.git', 'kit-sweep-approvals.jsonl'), `${JSON.stringify({ kind: 'decision', contract: 'c1', branch: 'main', time: '2026-01-01T00:00:00.000Z' })}\n${JSON.stringify({ kind: 'outcome', contract: 'c1' })}\n`);
+	fs.mkdirSync(path.join(swept, '.claude'));
+	fs.writeFileSync(path.join(swept, '.claude', 'guard.cjs'), guard);
+	const AL = require(aloneFile);
+	const aloneRec = path.join(aloneHome, 'kit-guard', AL.recordName(swept));
+	fs.mkdirSync(aloneRec, { recursive: true });
+	fs.writeFileSync(path.join(aloneRec, 'record.json'), JSON.stringify({ files: { '.claude/guard.cjs': sha(guard) }, shims: {} }));
+	const agentCall = { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: 'builder', description: 'build', prompt: 'build the unit' }, session_id: SID, tool_use_id: 'toolu_agent' };
+	const yes = require('../project/.claude/owner-yes.cjs');
+	const agentAct = yes.actText(agentCall);
+	require(path.join(aloneHome, 'kit-tools', 'owner-grant.cjs')).writeGrant({ home: aloneHome, session: SID, tool: 'Agent', act: agentAct, card: 'cmsg_c3' });
+	const aloneGo = spawnSync(process.execPath, [aloneFile], { cwd: swept, input: JSON.stringify({ cwd: swept, ...agentCall }), encoding: 'utf8', env: { ...env, KIT_TEST_REASON: yes.askText('a spawn is held', agentCall, agentAct) } });
+	let aloneVerdict = null;
+	try { aloneVerdict = aloneGo.stdout ? JSON.parse(aloneGo.stdout).hookSpecificOutput.permissionDecision : null; } catch (e) { faults.push(`agent lift crashed: ${e && e.message || e}`); }
+	if (aloneVerdict !== 'allow') faults.push(`agent lift decision ${aloneVerdict}`);
+	const openLog = path.join(swept, '.git', 'kit-guard-open.log');
+	const failures = fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8').split('\n').filter((l) => /lift-record|TypeError|is not a function/.test(l)) : [];
+	if (failures.length) faults.push(`the real hook's lifted() logged a failure: ${failures[0].slice(0, 200)}`);
+	if (!fs.existsSync(path.join(swept, '.git', 'kit-agent-model.log'))) faults.push('lifted() never reached its row for the recorded sweep');
+	assert.deepEqual(faults, []);
+});

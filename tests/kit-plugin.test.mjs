@@ -555,3 +555,43 @@ test('Windows plugin PreToolUse still starts through the shell wrapper and block
   assert.equal(hooks.PreToolUse[0].hooks[0].onFailure, 'block');
   assert.doesNotMatch(command, /kit-start\.cjs/);
 });
+
+// why: guards rule:where-work-runs (a review worker read that climbs or hides a parent step)
+test('a read-only review job holds a climbing glob, a bare cd and empty-quote dots (K280)', () => {
+  const root = plugin();
+  const repo = gitRepo();
+  const env = { KIT_WORKER_JOB: 'read-only-review', KIT_WORKER_TREE: repo };
+  const faults = [];
+  const wantHeld = (label, tool, toolInput) => {
+    const r = launch(root, { tool_name: tool, tool_input: toolInput, cwd: repo }, undefined, env);
+    if (decision(r.out) !== 'deny' || !/read-only review/.test(reason(r.out))) faults.push(`${label} was not confined (${decision(r.out)} ${reason(r.out)})`);
+  };
+  wantHeld('Glob climbing pattern', 'Glob', { pattern: '../*' });
+  wantHeld('bare cd then a home file', 'Bash', { command: 'cd; cat .ssh/id_rsa' });
+  wantHeld('empty double quotes before a dot', 'Bash', { command: 'cat .""./secret.txt' });
+  wantHeld('empty single quotes before a dot', 'Bash', { command: "cat .''./secret.txt" });
+  assert.deepEqual(faults, []);
+});
+
+// why: guards rule:security-standards (an attestation minted for a call that was never verified)
+test('another node, a process substitution and a linked git folder mint no attestation (K178)', () => {
+  const root = plugin();
+  const repo = gitRepo();
+  const approve = path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs');
+  const linkedRepo = makeTemp('plugin-linked-git-');
+  const otherRepo = gitRepo();
+  fs.symlinkSync(path.join(otherRepo, '.git'), path.join(linkedRepo, '.git'), process.platform === 'win32' ? 'junction' : 'dir');
+  const faults = [];
+  launch(root, { tool_name: 'Bash', tool_input: { command: `node "${approve}"` }, cwd: repo, tool_use_id: 'toolu_attest_ok', hook_event_name: 'PreToolUse' });
+  if (!fs.existsSync(path.join(repo, '.git', 'kit-plugin-attest', 'toolu_attest_ok.json'))) faults.push('control: a verified approve.mjs call minted no attestation');
+  const none = (label, useId, command, cwd, gitHome) => {
+    launch(root, { tool_name: 'Bash', tool_input: { command }, cwd, tool_use_id: useId, hook_event_name: 'PreToolUse' });
+    const at = path.join(gitHome, '.git', 'kit-plugin-attest');
+    const wrote = fs.existsSync(at) ? fs.readdirSync(at).filter((n) => n.startsWith(useId)).length : 0;
+    if (wrote) faults.push(`${label} wrote ${wrote} attestation file(s)`);
+  };
+  none('a node from a relative folder', 'toolu_attest_evil', `./evil/node "${approve}"`, repo, repo);
+  none('a process substitution', 'toolu_attest_subst', `node "${approve}" <(cat /etc/passwd)`, repo, repo);
+  none('a linked git folder', 'toolu_attest_link', `node "${approve}"`, linkedRepo, otherRepo);
+  assert.deepEqual(faults, []);
+});

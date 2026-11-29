@@ -142,3 +142,72 @@ test('antigravity install merges the grok config once and writes a shell-free ki
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: catches an install that copies through a linked skill folder
+test('antigravity install never copies a skill from a linked skill folder (K298)', async () => {
+	const installAgy = await load();
+	const projectDir = kitTemp.makeTemp('agy-proj-');
+	const skillsDir = skillTree();
+	const outsideSkillDir = kitTemp.makeTemp('agy-outside-skill-');
+	fs.writeFileSync(path.join(outsideSkillDir, 'SKILL.md'), 'from outside\n');
+	fs.symlinkSync(outsideSkillDir, path.join(skillsDir, 'linked-skill'), process.platform === 'win32' ? 'junction' : 'dir');
+	await installAgy({ projectDir, claudeHome: kitTemp.makeTemp('agy-claude-'), grokHome: kitTemp.makeTemp('agy-grok-'), skillsDir, nodePath: process.execPath });
+	assert.equal(fs.existsSync(path.join(projectDir, '.agents', 'skills', 'tdd', 'SKILL.md')), true, 'control: a real skill is copied');
+	assert.equal(fs.existsSync(path.join(projectDir, '.agents', 'skills', 'linked-skill', 'SKILL.md')), false, 'a linked skill folder was copied');
+});
+
+// why: catches a launch fallback that prints an answer no host can read
+test('the antigravity PreToolUse fallback prints a readable deny from a real shell (K298)', async () => {
+	const installAgy = await load();
+	const { spawnSync } = await import('node:child_process');
+	const projectDir = kitTemp.makeTemp('agy-proj-');
+	await installAgy({ projectDir, claudeHome: kitTemp.makeTemp('agy-claude-'), grokHome: kitTemp.makeTemp('agy-grok-'), skillsDir: skillTree(), nodePath: process.execPath });
+	const hooks = JSON.parse(fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8'));
+	const guarded = String(hooks.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '');
+	const at = guarded.indexOf('||');
+	assert.ok(at > 0, `the PreToolUse command has no fallback: ${guarded}`);
+	const ran = spawnSync('sh', ['-c', `false || ${guarded.slice(at + 2).trim()}`], { encoding: 'utf8', timeout: 20000 });
+	assert.equal(ran.status, 0, String(ran.stderr || ran.error || ''));
+	let answer = null;
+	try { answer = JSON.parse(ran.stdout); } catch { /* the assertion below shows what it printed */ }
+	assert.equal(answer && answer.decision, 'deny', `the fallback printed ${String(ran.stdout).trim()}`);
+	if (process.platform === 'win32') {
+		const missingNode = path.join(kitTemp.makeTemp('agy-miss-'), 'node.exe').split('\\').join('/');
+		const cmdLine = `"${missingNode}" "${path.join(projectDir, 'missing.cjs').split('\\').join('/')}" || ${guarded.slice(at + 2).trim()}`;
+		const winRan = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], { encoding: 'utf8', windowsVerbatimArguments: true, timeout: 20000 });
+		assert.equal(winRan.status, 0, String(winRan.stderr || winRan.error || ''));
+		let winAnswer = null;
+		try { winAnswer = JSON.parse(winRan.stdout); } catch { /* the assertion below shows what it printed */ }
+		assert.equal(winAnswer && winAnswer.decision, 'deny', `the win32 fallback printed ${String(winRan.stdout).trim()}`);
+	}
+});
+
+// why: catches a grok merge that edits the wrong table or doubles keys
+test('antigravity install merges keys inside their own grok tables without a duplicate (K298)', async () => {
+	const installAgy = await load();
+	const opts = { projectDir: kitTemp.makeTemp('agy-proj-'), claudeHome: kitTemp.makeTemp('agy-claude-'), skillsDir: skillTree(), nodePath: process.execPath };
+	const faults = [];
+	// A config that already has these tables: the keys change inside their own table, and no key is written twice.
+	const usedHome = kitTemp.makeTemp('agy-grok-used-');
+	fs.writeFileSync(path.join(usedHome, 'config.toml'), '[other]\nhooks = false\n\n[compat.claude]\nhooks = true\n\n[skills]\nignore = ["custom"]\n');
+	await installAgy({ ...opts, grokHome: usedHome });
+	await installAgy({ ...opts, grokHome: usedHome });
+	const used = fs.readFileSync(path.join(usedHome, 'config.toml'), 'utf8');
+	const table = (name) => {
+		const lines = used.split(/\r?\n/);
+		const from = lines.findIndex((l) => l.trim() === `[${name}]`);
+		if (from < 0) return '';
+		const end = lines.findIndex((l, i) => i > from && /^\s*\[[\w.-]+\]\s*$/.test(l));
+		return lines.slice(from + 1, end < 0 ? lines.length : end).join('\n');
+	};
+	const compat = table('compat.claude');
+	if (!/^\s*hooks\s*=\s*false\s*$/m.test(compat)) faults.push(`compat.claude does not set hooks = false: ${JSON.stringify(compat)}`);
+	if (/^\s*hooks\s*=\s*true/m.test(compat)) faults.push('compat.claude still holds hooks = true');
+	if (!/^\s*hooks\s*=\s*false\s*$/m.test(table('other'))) faults.push('the other table lost its hooks line');
+	const skills = table('skills');
+	const keys = (skills.match(/^\s*ignore\s*=/gm) || []).length;
+	if (keys !== 1) faults.push(`skills holds ${keys} ignore keys`);
+	const ignored = (/ignore\s*=\s*\[([^\]]*)\]/.exec(skills) || [])[1] || '';
+	if (!ignored.includes('"custom"') || !ignored.includes('~/.claude/skills/*-rules')) faults.push(`skills ignore does not merge both entries: ${ignored}`);
+	assert.deepEqual(faults, []);
+});

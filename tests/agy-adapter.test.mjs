@@ -230,3 +230,235 @@ test('fail-closed: a corrupt hooks sha is denied, and repeat: a spent grant or a
 	if (!empty || empty.decision !== 'deny') faults.push(`empty delegate_task decided ${empty && empty.decision}`);
 	assert.deepEqual(faults, []);
 });
+
+// why: catches a swapped recorded guard or installed adapter that still lets a call run
+test('a tampered recorded guard and a wrong installed adapter sha are denied (F1)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const src = fs.readFileSync(ADAPTER, 'utf8');
+	const cid = 'conv-12345678';
+	const faults = [];
+	const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+	const toolsInto = (dir, names) => {
+		fs.mkdirSync(path.join(dir, 'kit-tools'), { recursive: true });
+		for (const f of names) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(dir, 'kit-tools', f));
+	};
+	// A recorded project is checked against its record: a swapped guard that passes everything holds the call.
+	const launch = require(path.resolve('user/kit-tools/kit-launch.cjs'));
+	const recorded = (command, tampered) => {
+		const recHome = kitTemp.makeTemp('agy-rec-home-');
+		toolsInto(recHome, ['kit-launch.cjs', 'owner-grant.cjs', 'owner-yes.cjs']);
+		const recProj = kitTemp.makeTemp('agy-rec-proj-');
+		fs.mkdirSync(path.join(recProj, '.claude'));
+		const pass = 'exports.check = () => null;\n';
+		const guards = {
+			'guard.cjs': pass, 'owner-proof.cjs': pass, 'guard-delete.cjs': pass, 'guard-outward.cjs': `exports.decide = () => '';\n${pass}`,
+			'guard-read.cjs': fs.readFileSync(path.resolve('project/.claude/guard-read.cjs'), 'utf8'),
+		};
+		const files = {};
+		for (const [name, text] of Object.entries(guards)) {
+			fs.writeFileSync(path.join(recProj, '.claude', name), text);
+			files[`.claude/${name}`] = sum(text);
+		}
+		if (tampered) files['.claude/guard-outward.cjs'] = sum('as installed\n');
+		const recDir = path.join(recHome, 'kit-guard', launch.recordName(recProj));
+		fs.mkdirSync(recDir, { recursive: true });
+		fs.writeFileSync(path.join(recDir, 'record.json'), JSON.stringify({ projectDir: recProj, files, shims: {} }));
+		try {
+			return handle({ hookEventName: 'PreToolUse', cwd: recProj, conversationId: cid, toolCall: { id: 'toolu_1', name: 'run_command', args: { CommandLine: command } } }, { projectDir: recProj, claudeHome: recHome, platform: 'win32', now: NOW });
+		} catch (e) {
+			return { decision: 'crash', reason: String(e && e.message || e) };
+		}
+	};
+	const clean = recorded('echo safe', false);
+	if (!clean || clean.decision !== 'ask') faults.push(`control: a recorded project as installed decided ${clean && clean.decision}: ${clean && clean.reason}`);
+	const swapped = recorded('git push --force origin main', true);
+	if (!swapped || swapped.decision !== 'deny') faults.push(`tampered recorded guard decided ${swapped && swapped.decision}: ${swapped && swapped.reason}`);
+	// The installed adapter finds its home from its own folder, so an empty folder named by the environment hides nothing.
+	const cliHome = kitTemp.makeTemp('agy-cli-home-');
+	toolsInto(cliHome, ['agy-adapter.cjs', 'owner-grant.cjs', 'owner-yes.cjs']);
+	fs.mkdirSync(path.join(cliHome, 'kit-agy'));
+	const emptyDir = kitTemp.makeTemp('agy-cli-empty-');
+	const cliProj = kitTemp.makeTemp('agy-cli-proj-');
+	const cli = (recordedSha) => {
+		fs.writeFileSync(path.join(cliHome, 'kit-agy', 'adapter.sha'), recordedSha);
+		const r = spawnSync(process.execPath, [path.join(cliHome, 'kit-tools', 'agy-adapter.cjs')], {
+			cwd: cliProj, encoding: 'utf8', timeout: 20000,
+			input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: cid, toolCall: { id: 'toolu_1', name: 'read_file', args: { Path: 'README.md' } } }),
+			env: { ...process.env, CLAUDE_CONFIG_DIR: emptyDir, KIT_CLAUDE_HOME: emptyDir },
+		});
+		try { return JSON.parse(r.stdout); } catch { return { decision: 'unreadable', reason: `${r.status} ${r.stderr}` }; }
+	};
+	const cliOk = cli(sum(src));
+	if (cliOk.decision !== 'allow') faults.push(`control: the installed adapter with its own sha decided ${cliOk.decision}: ${cliOk.reason}`);
+	const cliBad = cli('d'.repeat(64));
+	if (cliBad.decision !== 'deny') faults.push(`installed adapter with a wrong sha decided ${cliBad.decision}: ${cliBad.reason}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches a subagent that lifts a hold, or a granted outward call that stays denied
+test('an empty agentId never hides a subagent, and a granted outward call is lifted for the lead (F3)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const grants = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	const act = 'git push origin feature-branch';
+	const faults = [];
+	// A call that names a child agent in either field is a subagent's, even when the other field is empty.
+	const leadHome = (leadCid, tool, grantAct) => {
+		const dir = kitTemp.makeTemp('agy-lead-home-');
+		handle({ hookEventName: 'SessionStart', conversationId: leadCid }, { claudeHome: dir, now: NOW });
+		grants.writeGrant({ home: dir, session: leadCid, tool, act: grantAct, card: 'cmsg_l1', provider: 'antigravity', conversationId: leadCid, now: NOW });
+		return dir;
+	};
+	const pushAs = (pushCid, extra) => {
+		const dir = leadHome(pushCid, 'PowerShell', act);
+		return handle({
+			hookEventName: 'PreToolUse', cwd: KIT, conversationId: pushCid, ...extra,
+			toolCall: { id: 'toolu_push', name: 'run_command', args: { CommandLine: act } },
+		}, { projectDir: KIT, claudeHome: dir, grantHome: dir, platform: 'win32', now: NOW });
+	};
+	const owned = pushAs('conv-leadonly-01', {});
+	if (!owned || owned.decision !== 'allow') faults.push(`control: the lead's own push decided ${owned && owned.decision}: ${owned && owned.reason}`);
+	const hidden = pushAs('conv-subagent-01', { agentId: '', agent_id: 'sub-99' });
+	if (!hidden || hidden.decision !== 'deny') faults.push(`empty agentId beside agent_id decided ${hidden && hidden.decision}: ${hidden && hidden.reason}`);
+	// A grant that names an outward tool call lifts that call for the registered lead.
+	const mergeTool = 'mcp_t3-code_pull_request_merge';
+	const mergeArgs = { expectedHeadSha: 'abc' };
+	const mergeAct = require(path.resolve('user/kit-tools/owner-yes.cjs')).actText({ tool_name: mergeTool, tool_input: mergeArgs });
+	const mergeCid = 'conv-merge-0001';
+	const mergeHome = leadHome(mergeCid, mergeTool, mergeAct);
+	const granted = handle({
+		hookEventName: 'PreToolUse', cwd: KIT, conversationId: mergeCid,
+		toolCall: { id: 'toolu_merge', name: mergeTool, args: mergeArgs },
+	}, { projectDir: KIT, claudeHome: mergeHome, grantHome: mergeHome, now: NOW });
+	if (!granted || granted.decision !== 'allow') faults.push(`granted outward merge decided ${granted && granted.decision}: ${granted && granted.reason}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches a linked state folder or a changed workspace hooks file passing
+test('a linked kit-agy folder is never written through and workspace hooks are verified (F4)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+	const hooksBody = '{"hooks":{}}\n';
+	const cid = 'conv-12345678';
+	const faults = [];
+	// A linked state folder is never written through.
+	const badHome = kitTemp.makeTemp('agy-badhome-');
+	const outsideTarget = kitTemp.makeTemp('agy-outside-');
+	fs.symlinkSync(outsideTarget, path.join(badHome, 'kit-agy'), process.platform === 'win32' ? 'junction' : 'dir');
+	for (const event of [{ hookEventName: 'SessionStart', conversationId: 'conv-linked-0001' }, { hookEventName: 'PreInvocation', conversationId: 'conv-linked-0001', lastUserInput: 'hello' }]) {
+		// A refusal by throwing is fine here: only what lands in the target counts.
+		try { handle(event, { claudeHome: badHome, now: NOW }); } catch { /* refused */ }
+	}
+	for (const name of ['leads', 'cues']) if (fs.existsSync(path.join(outsideTarget, name))) faults.push(`${name} was created through the linked kit-agy folder`);
+	// A workspace named only by workspacePaths is checked against the recorded hooks hash, changed or gone.
+	const wsHome = kitTemp.makeTemp('agy-ws-home-');
+	fs.mkdirSync(path.join(wsHome, 'kit-agy'));
+	fs.writeFileSync(path.join(wsHome, 'kit-agy', 'hooks.sha'), sum(hooksBody));
+	const wsProj = kitTemp.makeTemp('agy-ws-proj-');
+	fs.mkdirSync(path.join(wsProj, '.agents'));
+	const wsRead = () => handle({
+		hookEventName: 'PreToolUse', workspacePaths: [wsProj], conversationId: cid,
+		toolCall: { id: 'toolu_1', name: 'read_file', args: { Path: 'README.md' } },
+	}, { projectDir: KIT, claudeHome: wsHome, now: NOW });
+	fs.writeFileSync(path.join(wsProj, '.agents', 'hooks.json'), hooksBody);
+	const wsOk = wsRead();
+	if (!wsOk || wsOk.decision !== 'allow') faults.push(`control: an unchanged workspace hooks file decided ${wsOk && wsOk.decision}: ${wsOk && wsOk.reason}`);
+	fs.writeFileSync(path.join(wsProj, '.agents', 'hooks.json'), '{"hooks":{"PreToolUse":[]}}\n');
+	const wsChanged = wsRead();
+	if (!wsChanged || wsChanged.decision !== 'deny') faults.push(`changed workspace hooks decided ${wsChanged && wsChanged.decision}: ${wsChanged && wsChanged.reason}`);
+	fs.rmSync(path.join(wsProj, '.agents', 'hooks.json'));
+	const wsGone = wsRead();
+	if (!wsGone || wsGone.decision !== 'deny') faults.push(`missing workspace hooks decided ${wsGone && wsGone.decision}: ${wsGone && wsGone.reason}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches secret files read through other spellings or a linked folder
+test('a credential read is denied in any case, stream, dot or linked spelling (F2)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const faults = [];
+	const readAt = (dir, file) => handle({
+		hookEventName: 'PreToolUse', cwd: dir, conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_1', name: 'read_file', args: { Path: file } },
+	}, { projectDir: KIT, now: NOW });
+	for (const file of ['.ENV', '.Env.local', '.SSH/id_rsa', '.AWS/CREDENTIALS', '.NPMRC', '.npmrc.', '.aws/credentials::$DATA', '.aws/sub/../credentials']) {
+		const secret = readAt(KIT, file);
+		if (!secret || secret.decision !== 'deny') faults.push(`${file} decided ${secret && secret.decision}`);
+	}
+	const secretSshDir = path.join(kitTemp.makeTemp('agy-secret-'), '.ssh');
+	fs.mkdirSync(secretSshDir);
+	fs.writeFileSync(path.join(secretSshDir, 'id_rsa'), 'not a real key\n');
+	const tmpProj = kitTemp.makeTemp('agy-linked-');
+	fs.symlinkSync(secretSshDir, path.join(tmpProj, 'safe-link'), process.platform === 'win32' ? 'junction' : 'dir');
+	const through = readAt(tmpProj, 'safe-link/id_rsa');
+	if (!through || through.decision !== 'deny') faults.push(`linked ssh key decided ${through && through.decision}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches a grant that lifts two holds, or a hold naming a missing pop-up
+test('a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F3)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const grants = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	const forced = 'git push --force origin main';
+	const faults = [];
+	const answer = (decision, why) => `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: '${decision}', permissionDecisionReason: ${JSON.stringify(why)} } });\n`;
+	const held = (cid, proofText) => {
+		const dir = kitTemp.makeTemp('agy-multi-');
+		fs.mkdirSync(path.join(dir, '.claude'));
+		fs.writeFileSync(path.join(dir, '.claude', 'owner-proof.cjs'), proofText);
+		fs.writeFileSync(path.join(dir, '.claude', 'guard-delete.cjs'), 'exports.check = () => null;\n');
+		fs.copyFileSync(path.resolve('project/.claude/guard-read.cjs'), path.join(dir, '.claude', 'guard-read.cjs'));
+		fs.writeFileSync(path.join(dir, '.claude', 'guard-outward.cjs'), `exports.decide = () => '';\n${answer('deny', "Owner's yes needed: outward act")}`);
+		const home = kitTemp.makeTemp('agy-multi-home-');
+		handle({ hookEventName: 'SessionStart', conversationId: cid }, { claudeHome: home, now: NOW });
+		grants.writeGrant({ home, session: cid, tool: 'PowerShell', act: forced, card: 'cmsg_m2', provider: 'antigravity', conversationId: cid, now: NOW });
+		return handle({ hookEventName: 'PreToolUse', cwd: dir, conversationId: cid, toolCall: { id: 'toolu_1', name: 'run_command', args: { CommandLine: forced } } }, { projectDir: dir, claudeHome: home, grantHome: home, platform: 'win32', now: NOW });
+	};
+	const single = held('conv-single-1234', 'exports.check = () => null;\n');
+	if (!single || single.decision !== 'allow') faults.push(`control: a lone hold with a matching grant decided ${single && single.decision}: ${single && single.reason}`);
+	const double = held('conv-double-1234', answer('ask', 'second hold'));
+	if (!double || double.decision !== 'deny') faults.push(`two holds with a matching grant decided ${double && double.decision}: ${double && double.reason}`);
+	// An unlifted hold tells this host how to get the yes: a grant, never a pop-up it does not have.
+	const unlifted = handle({
+		hookEventName: 'PreToolUse', cwd: KIT, conversationId: 'conv-12345678',
+		toolCall: { id: 'toolu_1', name: 'run_command', args: { CommandLine: forced } },
+	}, { projectDir: KIT, platform: 'win32', now: NOW });
+	const how = String(unlifted && unlifted.reason);
+	if (!unlifted || unlifted.decision !== 'deny' || !/Owner's yes needed/.test(how)) faults.push(`unlifted force push decided ${unlifted && unlifted.decision}: ${how}`);
+	if (!/grant\.mjs/.test(how)) faults.push(`the hold does not name grant.mjs: ${how}`);
+	if (/AskUserQuestion/.test(how)) faults.push('the hold names AskUserQuestion');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches lower case argument names that slip past the input holds
+test('lower case argument names are held and send_message keeps its recipient (F10)', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle, normalizeInput } = require(ADAPTER);
+	const faults = [];
+	const plainDir = kitTemp.makeTemp('agy-low-');
+	const call = (name, args) => handle({ hookEventName: 'PreToolUse', cwd: plainDir, conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: KIT, platform: 'win32', now: NOW });
+	const lowStdin = call('manage_task', { action: 'send_input', input: 'git push' });
+	if (!lowStdin || lowStdin.decision !== 'deny') faults.push(`lowercase send_input decided ${lowStdin && lowStdin.decision}`);
+	const lowAppend = call('write_file', { Path: 'src/ok.js', Content: 'x', append: true });
+	if (!lowAppend || lowAppend.decision !== 'deny') faults.push(`lowercase append write decided ${lowAppend && lowAppend.decision}`);
+	const sent = normalizeInput({ toolCall: { id: 's1', name: 'send_message', args: { Recipient: 'sub-1', Message: 'hello' } } });
+	const sentTo = sent.tool_input && sent.tool_input.to;
+	if (sentTo !== 'sub-1') faults.push(`send_message Recipient became to=${sentTo}`);
+	// A canary deny stops before sweep-guard runs, so no sweep slot is burned.
+	const sum = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+	const hookHome = kitTemp.makeTemp('agy-canary-stop-');
+	fs.mkdirSync(path.join(hookHome, 'kit-hooks'), { recursive: true });
+	const marker = path.join(hookHome, 'sweep-guard-ran').split('\\').join('/');
+	const canarySrc = "exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'canary deny' } });\n";
+	const sweepSrc = `const fs = require('node:fs');\nexports.check = () => { fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); return null; };\n`;
+	fs.writeFileSync(path.join(hookHome, 'kit-hooks', 'canary.cjs'), canarySrc);
+	fs.writeFileSync(path.join(hookHome, 'kit-hooks', 'sweep-guard.cjs'), sweepSrc);
+	fs.writeFileSync(path.join(hookHome, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': sum(canarySrc), 'kit-hooks/sweep-guard.cjs': sum(sweepSrc) } }));
+	const stopped = handle({ hookEventName: 'PreToolUse', cwd: plainDir, conversationId: 'conv-12345678', toolCall: { id: 'toolu_c', name: 'delegate_task', args: { task: 'check', role: 'review' } } }, { projectDir: KIT, claudeHome: hookHome, now: NOW });
+	if (!stopped || stopped.decision !== 'deny') faults.push(`canary deny returned ${stopped && stopped.decision}`);
+	if (fs.existsSync(marker)) faults.push('sweep-guard ran after canary denied');
+	assert.deepEqual(faults, []);
+});
