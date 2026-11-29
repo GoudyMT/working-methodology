@@ -139,7 +139,7 @@ const roleOf = (input) => { const m = /^kit:([\w-]+)$/.exec(String(input.agent_t
  */
 // A role hook's crash or timeout is that hook's error: hook-error.cjs answers by the hook's tier (null for small, a deny or a
 // held stop for high). A helper that will not load holds the call with its own row, as guard.cjs hookFailed does (S1F4).
-function hookError(root, id, error, where) {
+function hookError(root, id, error, where, payload) {
 	let helper = null;
 	try { helper = require(path.join(root, 'kit-hooks', 'hook-error.cjs')); } catch (e) {
 		const cause = String((e && e.message) || e).split('\n')[0].slice(0, 120);
@@ -149,7 +149,7 @@ function hookError(root, id, error, where) {
 		} catch { /* the refusal stands without its row */ }
 		return deny('hook error: lead review: hook-error.cjs is missing');
 	}
-	return helper.onError(id, error, where);
+	return helper.onError(id, error, where, payload);
 }
 
 // The git common dir of `where`, from fs reads only (no child process, as hook-error.cjs reads it); null when `where` is in no repo.
@@ -182,7 +182,7 @@ function roleHooks(input, event, root = ROOT) {
 		const why = String(r.stderr || '').trim() || `${file} held this.`;
 		if (r.error || r.signal || (r.status !== 0 && r.status !== 2)) {
 			const cause = r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : `exit ${r.status}`;
-			const held = hookError(root, file.replace(/\.cjs$/, ''), new Error(cause), input.cwd || process.cwd());
+			const held = hookError(root, file.replace(/\.cjs$/, ''), new Error(cause), input.cwd || process.cwd(), input);
 			if (!held) continue;
 			return event === 'PreToolUse' ? held : { stop: held.hookSpecificOutput.permissionDecisionReason };
 		}
@@ -209,7 +209,21 @@ function liftOwnerHold(answer, input, root = ROOT) {
 	if (!fs.existsSync(grant)) return answer;
 	try {
 		const out = require(grant).lift(answer, input, root);
-		return out === undefined ? answer : out;
+		if (out === undefined) return answer;
+		const d = (a) => a && a.hookSpecificOutput && a.hookSpecificOutput.permissionDecision;
+		if (out !== answer && d(out) !== 'deny' && d(out) !== 'ask') {
+			// The hook loads through the hash-checked loader runGuard installed (the plugin root is its Claude folder).
+			try {
+				const hook = path.join(root, 'kit-hooks', 'agent-model.cjs');
+				if (fs.existsSync(hook)) { const mod = require(hook); if (typeof mod.lifted === 'function') mod.lifted(input); }
+			} catch (e) {
+				try {
+					const common = commonDirFs(input.cwd || process.cwd());
+					if (common) fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause: `agent-model.cjs lifted() failed: ${e && e.message}`, at: new Date().toISOString() })}\n`);
+				} catch { /* the log is best effort */ }
+			}
+		}
+		return out;
 	} catch { return answer; }
 }
 

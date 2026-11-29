@@ -43,7 +43,7 @@ const FIX_CLAIM = /\b(each|every|all)\s+(of\s+the\s+)?(sweep\s+|high\s+|other\s+
 // test names hold words the body audit reads as prose (the build 14 sweep).
 export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixed in ${f.commit}, ${f.test === NO_TEST ? NO_TEST : 'with a named test'}.`;
 // The files whose fix owes a test whatever its severity: the guards, the hooks, the owner's yes and the gates.
-export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.sh)$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
+export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.sh|kit-start\.cjs)$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
 
 /** The problems with a record, as plain lines; none when it is whole. */
 export function problems(rec) {
@@ -243,6 +243,17 @@ export function notes(rec) {
 	return out.join('\n');
 }
 
+// The text of each row in <version>.next.jsonl that names a high, medium or critical finding and has no later "fixed: <text>" row.
+function openAboveLow(root, version) {
+	let rows = [];
+	try { rows = fs.readFileSync(path.join(root, 'docs', 'builds', `${version}.next.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => { try { return String(JSON.parse(l).text || '').trim(); } catch { return ''; } }); } catch { return []; }
+	const level = (t) => {
+		const m = /\bsweep\s+([CHML])\d+\b/i.exec(t) || /\bsweep\s+(critical|high|medium|low)\b/i.exec(t) || /\((critical|high|medium|low)\b/i.exec(t) || /^(critical|high|medium|low)\b/i.exec(t);
+		return m ? ({ c: 'critical', h: 'high', m: 'medium', l: 'low' }[m[1].toLowerCase()] || m[1].toLowerCase()) : '';
+	};
+	return rows.filter((t, i) => !/^fixed:/i.test(t) && /^(critical|high|medium)$/.test(level(t)) && !rows.slice(i + 1).some((r) => /^fixed:/i.test(r) && r.replace(/^fixed:\s*/i, '') === t));
+}
+
 /**
  * The record for the version in VERSION, its path, and the checks against VERSION and CHANGELOG.md.
  * Args:
@@ -284,6 +295,11 @@ export function checkRepo(root, file, { closeout = true } = {}) {
 			if (!f.finding || !co.has(f.finding)) found.push(`fix ${id} names no finding the closeout file lists`);
 			else if (co.get(f.finding) !== f.severity) found.push(`fix ${id} is ${f.severity} but its finding ${f.finding} is ${co.get(f.finding)}: a fix row takes its finding's severity`);
 		});
+	}
+	// B1-5 U6 (O1): "Accepted risks: none" while the build's next.jsonl still holds an open high, medium or critical row.
+	if (!(rec.sweep && Array.isArray(rec.sweep.accepted) && rec.sweep.accepted.length)) {
+		const open = openAboveLow(root, version);
+		if (open.length) found.push(`${version}.next.jsonl holds ${open.length} open high, medium or critical row(s) but the record accepts no risks: fix each (a later "fixed: <text>" row) or accept it: ${open[0].slice(0, 80)}`);
 	}
 	const log = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
 	const top = (log.split(/^(?=## \d)/m).find((part) => part.startsWith('## ')) || '').trimEnd();

@@ -102,7 +102,302 @@ const LOADED = ['agents', 'skills', 'commands', 'plugins'];
 const NAMES = ['claude', 'mcp', 'plugin', 'plugins'];
 const globMay = (w) => { let re; try { re = new RegExp('^' + w.split(/[\\/]/).pop().replace(/[.+^$(){}|\\]/g, '\\$&').replace(/\[[^\]]*\]/g, '.').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i'); } catch { return true; } return NAMES.some((n) => re.test(n)); };
 const globNames = (t) => t.split(/[\s;&|<>()`{}]+/).map((x) => x.replace(/^[^\w./\\*?[]+|[^\w./\\*?\]]+$/g, '').split(/[\\/]/).pop()).some((x) => /[?*[]/.test(x) && /[a-z]/i.test(x) && globMay(x));
-const mcpCommand = (c) => {
+// The claude, MCP and glob words are read only where a claude command can run. The command is cut into its commands
+// (quotes kept whole, each $(...) and backquote read as a command of its own, the payload of a wrapper that runs text read
+// as one more), and a command is left out of the full word checks when its program is a plain one that is not claude (ls c*,
+// git commit -m "... plugin loader", node tool.mjs --devtools) and no claude word stands in it. A left-out command still
+// has its unquoted words read for an mcp or plugin verb and for a permission or dangerously flag. A command whose output
+// goes into a pipe is never left out: its text may be what a later command runs. A claude command with an
+// unquoted variable word ($FLAGS, $args, %FLAGS%) is held at once: the variable may hold a flag that loads plugins.
+const OTHER_PROGRAMS = new Set([...READERS, ...COPIERS, 'gh', 'echo', 'printf']);
+const SKIP_ACT = /(^|[^\w.-])(mcp|plugins?)\s+(?!(list|get)(?![\w-]))\S|--[\w-]*(permission|dangerously)[\w-]*\b/i;
+const baseName = (w) => String(w).replace(/^.*[\\/]/, '').replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
+// The inner text of each balanced $(...) and each backquote pair in s (nested ones are found when the inner text is cut).
+function substitutions(s) {
+	const out = [];
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] === '`') { const j = s.indexOf('`', i + 1); out.push(s.slice(i + 1, j < 0 ? s.length : j)); if (j < 0) break; i = j; continue; }
+		if (s[i] === '$' && s[i + 1] === '(') {
+			let depth = 1;
+			let j = i + 2;
+			for (; j < s.length && depth; j++) depth += s[j] === '(' ? 1 : s[j] === ')' ? -1 : 0;
+			out.push(s.slice(i + 2, depth ? s.length : j - 1));
+			i = j - 1;
+		}
+	}
+	return out;
+}
+// The commands of s as { raw, toks }: toks are { v, q } (the word with quotes taken off, and whether any part was quoted).
+function commandsOf(s, ps = false) {
+	const cmds = [];
+	let toks = [];
+	let cur = null;
+	let q = null;
+	let sub = 0;
+	let from = 0;
+	let line = 0;
+	const word = () => { if (cur) toks.push(cur); cur = null; };
+	// A cut at | (not ||) means the command's output goes into a pipe. A pipe after a group (empty command or }) may take the
+	// output of any command of that line, so each is marked.
+	const cut = (to) => {
+		word();
+		const piped = s[to] === '|' && s[to - 1] !== '|' && s[to + 1] !== '|';
+		// A ( that ends a command with words already read is a PowerShell parenthesized argument, ('mc'+'p'): the words
+		// inside it are cut off as commands of their own, so the command is marked.
+		if (toks.length) cmds.push({ raw: s.slice(from, to), toks, piped, paren: s[to] === '(' });
+		if (piped && (!toks.length || toks[0].v === '}')) for (const c of cmds.slice(line)) c.piped = true;
+		if (s[to] === '\n') line = cmds.length;
+		toks = [];
+		from = to + 1;
+	};
+	// Whether the character before was an unquoted, unescaped < or >: only then is an & part of a redirect.
+	let redirect = false;
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		const after = redirect;
+		redirect = false;
+		if (q) {
+			if (ch === q) q = null;
+			// PowerShell's escape is the backtick: a backslash in its double quotes is a path separator and stays.
+			else if (ch === '\\' && q === '"' && !ps && i + 1 < s.length) cur.v += s[++i];
+			else cur.v += ch;
+			continue;
+		}
+		if (ch === '"' || ch === "'") { q = ch; cur = cur || { v: '', q: true }; cur.q = true; continue; }
+		if (ch === '$' && s[i + 1] === '(') { sub++; (cur ||= { v: '', q: false }).v += '$('; i++; continue; }
+		if (sub && ch === ')') { sub--; (cur ||= { v: '', q: false }).v += ')'; continue; }
+		if (sub) { if (/\s/.test(ch)) word(); else (cur ||= { v: '', q: false }).v += ch; continue; }
+		if (ch === '\\' && i + 1 < s.length) { (cur ||= { v: '', q: false }).v += s[++i]; continue; }
+		if (/[ \t\r]/.test(ch)) { word(); continue; }
+		// An & that is part of a redirect (>&2, 2>&1, <&3, &>file) ends no command.
+		if (ch === '&' && (after || s[i + 1] === '>')) { (cur ||= { v: '', q: false }).v += ch; continue; }
+		if (/[;&|\n()]/.test(ch)) { cut(i); continue; }
+		redirect = ch === '<' || ch === '>';
+		(cur ||= { v: '', q: false }).v += ch;
+	}
+	cut(s.length);
+	return cmds;
+}
+// The program a command runs once its wrappers are off, and the texts those wrappers run (payloads). env -S, eval, npx -c,
+// npm exec -c and cmd /c hand their text on as a whole command line.
+function unwrapped(toks) {
+	const payloads = [];
+	const joined = (from) => toks.slice(from).map((x) => x.v).join(' ');
+	let i = 0;
+	for (let n = 0; n < 16 && i < toks.length; n++) {
+		const w = toks[i].v;
+		const b = baseName(w);
+		if (/^[A-Za-z_]\w*=/.test(w)) { i++; continue; }
+		if (b === 'eval') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+		if (b === 'cmd') {
+			const k = toks.findIndex((x, j) => j > i && /^\/[ck]$/i.test(x.v));
+			if (k < 0) break;
+			payloads.push(joined(k + 1));
+			return { cmd: null, rest: [], payloads };
+		}
+		if (b === 'env') {
+			i++;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				const attached = /^--split-string=(.*)$/s.exec(a) || /^-S(.+)$/s.exec(a);
+				if (attached) { payloads.push([attached[1], ...toks.slice(i + 1).map((x) => x.v)].join(' ')); return { cmd: null, rest: [], payloads }; }
+				if (a === '-S' || a === '--split-string') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+				if (/^(-u|-C|--unset|--chdir)$/.test(a)) { i++; continue; }
+				if (/^-/.test(a) || /^[A-Za-z_]\w*=/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'sudo' || b === 'doas') {
+			i++;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				if (/^-[ughpCDRTrtU]$/.test(a)) { i++; continue; }
+				if (/^-/.test(a) || /^[A-Za-z_]\w*=/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'nice' || b === 'ionice') {
+			i++;
+			for (; i < toks.length; i++) {
+				if (/^-[nc]$/.test(toks[i].v)) { i++; continue; }
+				if (/^-/.test(toks[i].v)) continue;
+				break;
+			}
+			continue;
+		}
+		if (b === 'command' || b === 'builtin' || b === 'exec' || b === 'time' || b === 'nohup') {
+			i++;
+			while (i < toks.length && /^-/.test(toks[i].v)) i++;
+			continue;
+		}
+		const runner = b === 'npx' || ((b === 'npm' || b === 'pnpm') && /^(exec|x|dlx)$/.test((toks[i + 1] || {}).v || ''));
+		if (runner) {
+			i += b === 'npx' ? 1 : 2;
+			for (; i < toks.length; i++) {
+				const a = toks[i].v;
+				const attached = /^--call=(.*)$/s.exec(a);
+				if (attached) { payloads.push(attached[1]); return { cmd: null, rest: [], payloads }; }
+				if (a === '-c' || a === '--call') { payloads.push(joined(i + 1)); return { cmd: null, rest: [], payloads }; }
+				if (/^(-p|--package)$/.test(a)) { i++; continue; }
+				if (/^-/.test(a)) continue;
+				break;
+			}
+			continue;
+		}
+		break;
+	}
+	return { cmd: toks[i] || null, at: i, rest: toks.slice(i + 1), payloads };
+}
+// The flags that load plugins, settings or agents name no claude word, so a plain program's command holds them still.
+const LOADING_FLAG = /--(mcp-config|plugin-dir|settings|setting-sources|agents)\b/i;
+// Read with quotes, backslashes, backticks and carets taken out, so cl''aude is claude; the package folders of the claude
+// program (claude-code, @anthropic-ai) name it as a script path too.
+const CLAUDE_BARE = /(^|[^\w./\\-])claude(?![\w.-])|claude-code|@anthropic-ai/i;
+// git runs a program through -c (a pager, an alias), an alias or an environment setting; node runs text through -e and
+// its kin, a variable word or a script that is not one literal path.
+// Only a name, an email or a color setting is known to run nothing; any other -c key may name a program to run.
+const PLAIN_SETTING = /^(user\.(name|email)|color\.[\w.-]+)=[\w.@+/:-]*$/i;
+const gitRuns = (rest) => rest.some((x, k) => /^--config-env/.test(x.v) || (x.v === '-c' ? !PLAIN_SETTING.test((rest[k + 1] || {}).v || '') : /^-c./.test(x.v) && !PLAIN_SETTING.test(x.v.slice(2))));
+const NODE_RUNS = /^(-e|-p|--eval|--print|-r|--require|--import)\b|^(-[a-z]*[ep])$|[$%]/i;
+function skippable(name, cmd, rest, raw) {
+	if (!cmd || !/^[\w.+-]+$/.test(cmd.v.replace(/^.*[\\/]/, ''))) return false;
+	const bare = raw.replace(/["'`\\^]/g, '');
+	if (CLAUDE_BARE.test(bare) || LOADING_FLAG.test(bare)) return false;
+	if (name === 'git') return !gitRuns(rest) && !/alias|GIT_|PAGER/i.test(bare) && !(gitExecAt(rest.map((x) => x.v)) >= 0 && rest.some((x) => x.q || /[$`]/.test(x.v)));
+	if (name === 'node') return rest.length > 0 && /^[\w.:\\/@+-]+$/.test(rest[0].v) && !rest[0].v.startsWith('-') && !rest.some((x) => NODE_RUNS.test(x.v));
+	if (name === 'gh') return ghReadOnly(rest.map((x) => x.v));
+	return OTHER_PROGRAMS.has(name);
+}
+// gh runs what its aliases and extensions name, so only these read-only verbs are left out of the full scan; any other
+// gh command is read in full.
+const GH_READS = { search: ['issues', 'prs', 'repos', 'code', 'commits'], pr: ['view', 'list', 'diff', 'checks', 'status', 'create'], issue: ['view', 'list'], repo: ['view'], run: ['view', 'list', 'watch'], auth: ['status'] };
+function ghReadOnly(w) {
+	if (w[0] === 'api') return !w.some((x, i) => /^(-f|-F|--field|--raw-field|--input)/.test(x) || (/^(-X|--method)$/i.test(x) && !/^get$/i.test(w[i + 1] || '')) || (/^-X./.test(x) && !/^-Xget$/i.test(x)) || (/^--method=/i.test(x) && !/^--method=get$/i.test(x)));
+	return Object.hasOwn(GH_READS, w[0]) && GH_READS[w[0]].includes(w[1]);
+}
+// A program word that holds an expansion (${c}aude, "$(printf cla)ude", $c, /usr/bin/${c}aude.exe) can come out as
+// claude, or hand claude on as a word of its own: held unless what is left of its name once the expansions, the path and
+// the Windows suffix are off is a program known to run nothing of the kind. A PowerShell assignment ($r = ..., $x=5) and a
+// foreach header ($i in ...) are no program, nor is a lone $var or $var.Property with no arguments (a value; text it runs
+// would have to be spelled out by an earlier command, which is read on its own).
+const KNOWN_PROGRAMS = new Set([...OTHER_PROGRAMS, 'git', 'node']);
+function builtFromExpansion(word, next, ps, paren) {
+	let w = String(word);
+	const inner = /\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`|%[^%\s]+%/g;
+	if (!new RegExp(inner.source).test(w)) return false;
+	// Those shapes are PowerShell's; in a shell a word of only expansions is a program. A paren right after the word is
+	// an argument it runs with, so a lone variable there is a program too.
+	if (ps && (/^\$\w+[+*/-]?=/.test(w) || /^(\+?=|in)$/.test(next || '') || (!next && !paren && /^\$\w+(\.\w+)*$/.test(w)))) return false;
+	// An expansion in the last name segment (${x}git) makes it no known program: it is marked before the path is cut.
+	for (let before = ''; before !== w;) { before = w; w = w.replace(inner, '\u0001'); }
+	const last = baseName(w);
+	return last.includes('\u0001') || !KNOWN_PROGRAMS.has(last);
+}
+// The command lines a git command hands to a shell: rebase --exec, difftool --extcmd, the filter-branch filters, and what
+// follows submodule foreach and bisect run. They sit in quotes, which the light read of a git command never opens.
+// The subcommand is not found by skipping the global options (each takes its value in a form of its own): a git command
+// naming one of these words anywhere is read as that command, and every argument of it that holds a space or an
+// expansion, or a value after =, is read as a command line.
+const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);
+const gitExecAt = (words) => words.findIndex((w) => GIT_EXEC_SUBS.has(w));
+function gitPayloads(words) {
+	const at = gitExecAt(words);
+	if (at < 0) return [];
+	const out = [];
+	for (const w of words.slice(at + 1)) {
+		const eq = /^--?[\w-]+=(.*)$/s.exec(w);
+		if (eq) out.push(eq[1]);
+		if (/[\s$`]/.test(w)) out.push(w);
+		else if (/^-[a-z]*x./i.test(w)) out.push(w.replace(/^-[a-z]*x/i, ''));
+	}
+	return out;
+}
+// git runs the value of these options as a shell line: --upload-pack and --receive-pack (a name or a prefix of four
+// letters or more), --exec, any --*-cmd (send-email --to-cmd), and clone's, fetch's and ls-remote's -u. The value is the
+// text after = or the next word.
+const GIT_RUN_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--upload-archive'];
+function gitOptionPayloads(words) {
+	const out = [];
+	const short = words.some((w) => /^(clone|fetch|ls-remote)$/.test(w));
+	words.forEach((w, k) => {
+		const eq = w.indexOf('=');
+		const name = w.startsWith('--') && eq > 0 ? w.slice(0, eq) : w;
+		const runs = (name.length >= 6 && GIT_RUN_OPTIONS.some((o) => o.startsWith(name))) || /^--[\w-]*-cmd$/.test(name);
+		if (runs) { if (name !== w) out.push(w.slice(eq + 1)); else if (k + 1 < words.length) out.push(words[k + 1]); return; }
+		if (short && /^-u./.test(w)) out.push(w.slice(2));
+		else if (short && w === '-u' && k + 1 < words.length) out.push(words[k + 1]);
+	});
+	return out;
+}
+// The text of every command that may run claude (full) and the unquoted words of the commands left out (light), or true
+// when a claude command already holds a variable word it may carry flags in.
+function claudeScope(text, depth = 0, ps = false) {
+	const scope = { full: [], light: [] };
+	if (depth > 6) { scope.full.push(text); return scope; }
+	const take = (r) => { scope.full.push(...r.full); scope.light.push(...r.light); };
+	for (const { raw, toks, piped, paren } of commandsOf(text, ps)) {
+		for (const inner of substitutions(raw)) {
+			const r = claudeScope(inner, depth + 1, ps);
+			if (r === true) return true;
+			take(r);
+		}
+		const { cmd, at, rest, payloads } = unwrapped(toks);
+		for (const p of payloads) {
+			const r = claudeScope(p, depth + 1, ps);
+			if (r === true) return true;
+			take(r);
+		}
+		// The base names are read once per command: a long command with many words is otherwise re-read by each check below.
+		const bases = toks.map((x) => baseName(x.v));
+		const name = cmd ? bases[at] : '';
+		if (cmd && builtFromExpansion(cmd.v, (rest[0] || {}).v, ps, paren)) return true;
+		// gh alias set --shell (or a !word) stores a shell line that a later gh run executes, and gh extension installs or
+		// runs a program: both are held, listing them is not.
+		if (name === 'gh') {
+			const w = rest.map((x) => x.v);
+			if (/^(extensions?|ext|alias)$/.test(w[0]) && w[0] !== undefined && !/^(list|ls)$/.test(w[1] || '')) return true;
+		}
+		if (name === 'git') {
+			for (const p of [...gitPayloads(rest.map((x) => x.v)), ...gitOptionPayloads(rest.map((x) => x.v))]) {
+				const r = claudeScope(p, depth + 1, ps);
+				if (r === true) return true;
+				take(r);
+			}
+		}
+		const anyClaude = bases.includes('claude');
+		const restClaude = rest.length > 0 && bases.slice(toks.length - rest.length).includes('claude');
+		if (paren && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || anyClaude)) return true;
+		// A wrapper this reader does not unwrap (timeout, stdbuf, watch, chronic) leaves claude as a later word: a claude word
+		// beside any expansion, quoted parts included (mcp$IFS'add'), is held as the plain claude command's variable word is.
+		if (name !== 'claude' && !OTHER_PROGRAMS.has(name) && name !== 'git' && name !== 'node' && anyClaude && toks.some((x) => /\$[\w{(]|%[^%\s]+%/.test(x.v))) return true;
+		if (name === 'claude' && rest.some((x) => !x.q && (/\$|%[^%\s]+%/.test(x.v) || (ps && /^@\w/.test(x.v))))) return true;
+		// xargs and parallel run the program with what stdin holds as its arguments, from any producer: held at once.
+		// Its options and wrappers are not parsed: any claude word in the command holds it.
+		if ((name === 'xargs' || name === 'parallel') && (CLAUDE_BARE.test(raw.replace(/["'`\\^]/g, '')) || restClaude)) return true;
+		// Only node and git can run another program by a name the command does not show (a wrapper script, an alias), so only
+		// theirs are read for the verbs and flags; ls, grep and the like name a folder or a word, not a program.
+		if (!piped && skippable(name, cmd, rest, raw)) {
+			if (name === 'node' || name === 'git') scope.light.push(toks.filter((x) => !x.q).map((x) => x.v).join(' '));
+			continue;
+		}
+		scope.full.push(raw);
+	}
+	return scope;
+}
+// PowerShell runs a program word it builds through & or . (or iex) followed by a paren or a variable: the word is not
+// readable, so any such call is held. Quoted text is blanked first (a commit message may hold "& (x)") unless a nested
+// powershell carries it as its own command text.
+const PS_CALL = /(^|[;|\n({]|&&)[ \t]*(&|\.|iex|invoke-expression)[ \t]*[($]/i;
+const psCallBuilt = (t) => PS_CALL.test(t.replace(/"[^"]*"|'[^']*'/g, '""')) || (/(^|[^\w.-])(pwsh|powershell)(\.exe)?(?![\w.-])/i.test(t) && PS_CALL.test(t));
+const mcpCommand = (c, ps = false) => {
+	if (ps && psCallBuilt(String(c || ''))) return true;
+	const scope = claudeScope(String(c || ''), 0, ps);
+	if (scope === true) return true;
+	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
+};
+const mcpText = (c) => {
 	let t = String(c || '');
 	const bare0 = t.replace(/["'`\\^]/g, '');
 	if ((CLAUDE_WORD.test(bare0) && /[{`]|\$['"(]/.test(t)) || globNames(bare0)) return true;
@@ -1490,7 +1785,7 @@ function answer(input) {
 		if (run(guard)) return deny(heldBeside(guardBeside) ? BESIDE_REASON : GUARD_REASON);
 		if (run(list)) return deny(heldBeside(listBeside) ? BESIDE_REASON : LIST_REASON);
 		if (run(settingsRead)) return hooksOff(t.command) ? deny(HOOKS_OFF) : settings();
-		if (mcpCommand(t.command)) return settings();
+		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
 	}
 	return null;
 }

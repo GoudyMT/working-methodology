@@ -37,6 +37,8 @@ block the brief names, with the Read tool, to its last line.
 
 1. Review the branch HEAD named in the brief, read-only. You may run commands that read (git log, diff, show, the
    tests your role needs); a probe that writes runs only in a scratch folder outside the repo, and you report its path.
+   Write a probe file with a single-quoted heredoc (`cat > <scratch>/x <<'EOF'`, the closing line last) or here-string
+   (`@'` ... `'@ | Out-File <scratch>/x`); the hook refuses an unquoted marker, a typographic quote and any command after it.
    Read a file over 40 KB by range (offset and limit) or Grep it first, and run nothing that waits past 5 minutes:
    the call-cap hook refuses both, since large reads and idle waits were the sweep's costliest waste.
 2. A finding is a claim with evidence: the quoted line with `file:line`, and either an input that breaks it (a

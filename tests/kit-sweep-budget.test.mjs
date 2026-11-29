@@ -1873,3 +1873,38 @@ test('a reviewer writes only inside its sweep scratch folder; reads and other ag
   assert.equal(run('Get-Content a.txt 2>$null', {}, 'PowerShell'), 'allow', 'a PowerShell read');
   assert.equal(run('echo x > notes.txt', { agent_type: 'builder' }), 'allow', 'only reviewers');
 });
+
+// why: guard proof: it catches call-cap refusing a reviewer's scratch heredoc probe, or passing one with typographic quotes (U3)
+test('call-cap allows a single-quoted scratch heredoc and here-string and blocks typographic quotes', () => {
+  const dir = makeTemp('cap-');
+  const scratch = path.join(os.tmpdir(), 'kit-sweep-0123abcd', 'role-1').split(path.sep).join('/');
+  const run = (command, tool = 'Bash') => capHook(dir, 1, 12, { tool_name: tool, tool_input: { command } }).permissionDecision;
+  const open = String.fromCharCode(0x2018);
+  const close = String.fromCharCode(0x2019);
+  assert.equal(run(`cat > ${scratch}/probe.txt <<'EOF'\nhello\nEOF`), 'allow', 'a single-quoted heredoc written to scratch');
+  assert.equal(run(`cat <<'EOF'\nhello\nEOF`), 'allow', 'a single-quoted heredoc read to the screen');
+  assert.equal(run(`@'\nhello\n'@ | Out-File ${scratch}/probe.txt`, 'PowerShell'), 'allow', 'a single-quoted here-string written to scratch');
+  assert.equal(run(`cat > ${scratch}/probe.txt <<${open}EOF${close}\nhello\nEOF`), 'deny', 'typographic quotes around the marker');
+  assert.equal(run(`cat > /elsewhere/probe.txt <<'EOF'\nhello\nEOF`), 'deny', 'a heredoc written outside scratch');
+});
+
+// why: guard proof: it catches a heredoc probe carrying a Unicode newline or a comma operator slipping a second command past the fence (U3)
+test('bypass: a scratch heredoc with a Unicode newline or a comma operator is blocked', () => {
+  const dir = makeTemp('cap-');
+  const scratch = path.join(os.tmpdir(), 'kit-sweep-0123abcd', 'role-1').split(path.sep).join('/');
+  const run = (command, tool = 'Bash') => capHook(dir, 1, 12, { tool_name: tool, tool_input: { command } }).permissionDecision;
+  assert.equal(run(`cat > ${scratch}/probe.txt <<'EOF'\nhello\nEOF`), 'allow', 'the plain heredoc is the control');
+  assert.equal(run(`cat > ${scratch}/probe.txt <<'EOF'${String.fromCharCode(0x2028)}rm -rf reports\nhello\nEOF`), 'deny', 'a Unicode line separator after the marker');
+  assert.equal(run(`cat > ${scratch}/probe.txt <<'EOF'\nhel${String.fromCharCode(0x2028)}lo\nEOF`), 'deny', 'a Unicode line separator in the body');
+  assert.equal(run(`cat <<'EOF', rm -rf reports\nhello\nEOF`), 'deny', 'a comma operator after the marker');
+  assert.equal(run(`@'\nhello\n'@, 'x' | Out-File ${scratch}/probe.txt`, 'PowerShell'), 'deny', 'a comma operator after the here-string');
+  assert.equal(run(`cat > ${scratch}/p.txt <<EOF\n$(rm -rf reports)\nEOF`), 'deny', 'an unquoted marker expands its body');
+  assert.equal(run(`cat > ${scratch}/p.txt <<'EOF'\nhello\nEOF\nrm -rf reports`), 'deny', 'a command on the line after the closing marker');
+  assert.equal(run(`@'\nhello\n'@ | Out-File ${scratch}/p.txt\nRemove-Item reports`, 'PowerShell'), 'deny', 'a command on the line after the here-string');
+  assert.equal(run(`cat > ${scratch}/p.txt:ads <<'EOF'\nhello\nEOF`), 'deny', 'a non-drive colon in the target path (the drive-letter scratch path above is the control)');
+  assert.equal(run(`cat > ${scratch}/x #<<'EOF'\nrm -rf reports\nEOF`), 'deny', 'a marker inside a comment opens no heredoc');
+  assert.equal(run(`cat <<<'EOF'\nrm -rf reports\nEOF`), 'deny', 'a here-string is no heredoc');
+  assert.equal(run(`cat "<<'EOF'\nfoo" ; echo x > y #\nEOF`), 'deny', 'a marker inside double quotes opens no heredoc');
+  assert.equal(run(`cat \\<<'EOF'\nrm -rf reports\nEOF`), 'deny', 'a backslash before the marker');
+  assert.equal(run(`cat > ${scratch}/x ; rm -rf reports #<<'EOF'\nEOF`), 'deny', 'a second command before a commented marker');
+});

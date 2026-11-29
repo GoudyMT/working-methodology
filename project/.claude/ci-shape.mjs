@@ -34,8 +34,10 @@ function block(lines, key, indent) {
 }
 
 /** The gaps and levers of one workflow file. */
-export function shapeOf(text) {
-	const lines = text.replace(/\r\n/g, '\n').split('\n');
+export function shapeOf(source) {
+	// A commented-out line is no setting: "# cancel-in-progress: true" must not satisfy the stale-run check.
+	const text = source.replace(/\r\n?/g, '\n').split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+	const lines = text.split('\n');
 	const gaps = [];
 	const levers = [];
 	const on = block(lines, 'on', 0) || block(lines, '"on"', 0) || [];

@@ -986,7 +986,54 @@ function preToolUse(input) {
 	const best = answers.reduce((best, o) => (rank(o) > rank(best) ? o : best), null);
 	// K176: a grant lifts a refusal only when it is the one refusal (the others are not merged into it).
 	// The build 23b sweep: an ask beside the one refusal is a hold too, so a grant lifts only a lone hold of either kind.
-	return answers.filter((o) => rank(o) >= 2).length === 1 ? grant.lift(best, input, HOME) : best;
+	if (answers.filter((o) => rank(o) >= 2).length !== 1) return best;
+	const out = grant.lift(best, input, HOME);
+	if (out !== best && rank(best) >= 2 && rank(out) < 2) runLifted(input);
+	return out;
+}
+
+// A lifted hold may owe a record (the warm-agents sweep ticket row): the agent-model hook's lifted(input) writes it. The
+// hook loads from bytes hashed against the install record, and only when it exports lifted; a failure leaves the lift.
+function runLifted(input) {
+	let cause = '';
+	try {
+		const file = path.join(HOME, 'kit-hooks', 'agent-model.cjs');
+		const want = (JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files || {})['kit-hooks/agent-model.cjs'];
+		const bytes = fs.readFileSync(file);
+		if (!want || sha(bytes) !== want) cause = want ? 'agent-model.cjs hash differs from kit-install.json: lifted() not run' : 'agent-model.cjs has no hash in kit-install.json: lifted() not run';
+		else {
+			const m = new Module(file, null);
+			m.filename = file;
+			m.paths = Module._nodeModulePaths(path.dirname(file));
+			m._compile(bytes.toString('utf8'), file);
+			if (typeof m.exports.lifted === 'function') m.exports.lifted(input);
+		}
+	} catch (e) { cause = `agent-model.cjs lifted() failed: ${e && e.message}`; }
+	if (cause) logLiftFailure(input, cause);
+}
+
+// The lift stands whatever happens; a record it could not write leaves one row in the git folder's open log.
+function logLiftFailure(input, cause) {
+	try {
+		let dir = path.resolve(String((input && input.cwd) || process.cwd()));
+		for (;;) {
+			const dot = path.join(dir, '.git');
+			if (fs.existsSync(dot)) {
+				let common = dot;
+				if (!fs.statSync(dot).isDirectory()) {
+					const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dot, 'utf8'));
+					if (!m) return;
+					common = path.resolve(dir, m[1].trim());
+					try { common = path.resolve(common, fs.readFileSync(path.join(common, 'commondir'), 'utf8').trim()); } catch { /* own folder */ }
+				}
+				fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ kind: 'lift-record', id: 'lift-record', cause, at: new Date().toISOString() })}\n`);
+				return;
+			}
+			const up = path.dirname(dir);
+			if (up === dir) return;
+			dir = up;
+		}
+	} catch { /* the log is best effort */ }
 }
 
 function projectCheck(input, only = false) {
@@ -1051,8 +1098,11 @@ const everyTool = (m) => m === undefined || m === null || m === '' || m === '*' 
 function launcherWired(s, launcher = __filename, nodePath = installedNode()) {
 	if (!nodePath) return false;
 	const eq = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
+	// The shell-free node entry (kit-start.cjs) is not counted: node has no way to clear NODE_OPTIONS before it loads, so
+	// only the sh entry that clears it is wired until the node entry has an env-clearing form.
 	const has = (event, mode, extra) => (((s && s.hooks) || {})[event] || []).some((e) => everyTool(e.matcher)
-		&& (e.hooks || []).some((h) => h.type === 'command' && !h.args && !h.if && eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)) && extra(h)));
+		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && extra(h) && !h.args
+			&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))));
 	// K216: both entries block on failure; a settings check that cannot start must hold the change, not apply it.
 	return has('PreToolUse', '', (h) => h.onFailure === 'block') && has('ConfigChange', 'config-change', (h) => h.onFailure === 'block');
 }

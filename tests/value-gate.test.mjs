@@ -169,6 +169,21 @@ test('user/kit-tools/test-value.mjs runs the named mutation tool and prints its 
 	assert.match(unreadable.stdout, /not measured \(kit\.config\.json cannot be read\)/); // pin: 1
 });
 
+// why: catches test-value with a planted exe on PATH (U1 planted)
+test('user/kit-tools/test-value.mjs starts the mutation command with no shell, so a chained second program never runs', () => {
+	assert.ok(fs.existsSync(KIT_VALUE), 'the project step exists');
+	const dir = kitTemp.makeTemp('value-gate-');
+	const marker = path.join(dir, 'planted-ran.txt');
+	write(dir, 'first.mjs', "console.log('FIRST-RAN');\n");
+	write(dir, 'planted.mjs', `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(marker)}, 'ran');\n`);
+	// A shell reads "&&" and starts the second program; a launch with no shell hands it to the first as an argument.
+	write(dir, 'kit.config.json', JSON.stringify({ mutationCommand: 'node first.mjs && node planted.mjs' }));
+	const r = spawnSync(process.execPath, [KIT_VALUE], { cwd: dir, encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	assert.equal(fs.existsSync(marker), false, 'the chained program ran, so a shell read the command');
+	assert.match(r.stdout, /FIRST-RAN/, 'the first program still runs and its report prints');
+});
+
 // why: guards rule:agent-team-adapter (the build skill tells the lead to fold or drop a test that catches nothing)
 test('agent-team-build SKILL.md says the lead folds or drops a test that catches nothing before merge', () => {
 	const src = fs.readFileSync(SKILL, 'utf8');

@@ -183,7 +183,7 @@ test('build plugin writes the plugin layout, the same bytes on every run (K174)'
   assert.doesNotMatch(builder, /^hooks:/m);
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'skills/agent-team-build/SKILL.md'), 'utf8'), /\{\{CLAUDE_HOME\}\}/);
   const roles = JSON.parse(fs.readFileSync(path.join(root, 'roles.json'), 'utf8'));
-  assert.deepEqual(roles.builder, { PreToolUse: [['SubagentHandback', 'canary.cjs'], ['Edit|Write|NotebookEdit', 'edit-fence.cjs']], Stop: ['canary.cjs'] });
+  assert.deepEqual(roles.builder, { PreToolUse: [['SubagentHandback', 'canary.cjs'], ['Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell', 'edit-fence.cjs']], Stop: ['canary.cjs'] });
   assert.deepEqual(roles.checker.Stop, ['canary.cjs', 'clean-tree.cjs']);
   // The manifest names every file a hook runs or loads, by its hash.
   const man = JSON.parse(fs.readFileSync(path.join(root, 'guard-manifest.json'), 'utf8')).files;

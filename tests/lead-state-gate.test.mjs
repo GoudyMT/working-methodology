@@ -53,6 +53,8 @@ function fixture({ withRecord = true } = {}) {
 	git(root, ['add', '-A']);
 	git(root, ['commit', '-q', '-m', 'init']);
 	const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	// A builder spawn waits for the worktree's file list, so the repo the spawns run against holds one.
+	fs.writeFileSync(git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']), 'tests/lead-state-gate.test.mjs\n');
 	const fx = { root, dir, plan, flow: path.join(dir, 'flow.jsonl'), record: path.join(dir, 'lead-state.json'), common, pass: (session = 's1') => path.join(common, PASS_FILE, session.replace(/[^\w.-]/g, '_')), transcript: path.join(root, 't.jsonl'), open: path.join(common, 'kit-guard-open.log') };
 	fs.writeFileSync(fx.transcript, jsonl([{ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'go' } }]));
 	if (withRecord) {

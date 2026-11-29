@@ -1,0 +1,885 @@
+{
+  "version": "1.52.0",
+  "head": "ba2e10f1b7ee31436b2bdc8f97dde930c06443d7",
+  "findings": [
+    {
+      "id": "S9F1",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "unclosed-fence audit test matches any FAIL row containing fence, no control"
+    },
+    {
+      "id": "S9F2",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "held lists have one allow control each; over-denying build passes"
+    },
+    {
+      "id": "S9F3",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "pre-push refusal asserted by one phrase, no pass control"
+    },
+    {
+      "id": "S9F4",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "small-tier crash tests read doctored holds; real kit-gate/record-counts crash under high untested"
+    },
+    {
+      "id": "S13F1",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "U3 K435 hardening of 5 hooks not built, no ruling"
+    },
+    {
+      "id": "S13F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "U1 K425 item 8 closeout zero-step/billing/runner classification not built"
+    },
+    {
+      "id": "S13F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "no stop_hook_active case in 2 of 3 suites; progress line overclaims"
+    },
+    {
+      "id": "S13F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "BANNED_UNGRADED_KEYS, duplicate-basename ban, gitSpawnCount<=2 not built; lead ruling only"
+    },
+    {
+      "id": "S13F5",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "O2 retest missing"
+    },
+    {
+      "id": "S13F6",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "no verdict validation, only FAIL_TAG"
+    },
+    {
+      "id": "S13F7",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "RECORD-shape bad verdict returns null, not named refusal"
+    },
+    {
+      "id": "S13F8",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "U2 K432/K297 read/delete/outward-check files untouched"
+    },
+    {
+      "id": "S12F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "home-folder path with owner name; CI scrub fails"
+    },
+    {
+      "id": "S12F2",
+      "severity": "low",
+      "security": false,
+      "owner": false,
+      "text": "opaque owner message id and name in public plan"
+    },
+    {
+      "id": "S10F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "process-tier crash untested on real holds; hook-error denies process crash"
+    },
+    {
+      "id": "S10F2",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "new Date, performance.now, | ; untested"
+    },
+    {
+      "id": "S10F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "skip-when-input-missing untested"
+    },
+    {
+      "id": "S10F4",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "owner yes: different command and reuse untested"
+    },
+    {
+      "id": "S10F5",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "unclosed-fence weak control"
+    },
+    {
+      "id": "S10F6",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "duplicate proofs"
+    },
+    {
+      "id": "S8F1",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "workflow-guard pinned by substring; per-branch exit 1 and job-level permissions unpinned"
+    },
+    {
+      "id": "S8F2",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "hold-check pin misses || true / || exit 0"
+    },
+    {
+      "id": "S8F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "process-tier crash untested (dup of role 10 F1)"
+    },
+    {
+      "id": "S8F4",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "owner yes reuse untested (dup of role 10 F4)"
+    },
+    {
+      "id": "S4F1",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "lifted warm-agents deny skips sweep-lock ticket row (latent)"
+    },
+    {
+      "id": "S4F2",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "holdOf picks first row for hook file, not strictest tier"
+    },
+    {
+      "id": "S4F3",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "strike key hashes full tool_input; varied loop never reaches card"
+    },
+    {
+      "id": "S4OOR1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "actText empty for Agent/SendMessage/AskUserQuestion, so owner-yes lift unreachable for both real process holds; pause permanent"
+    },
+    {
+      "id": "S11F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "pause card owner-yes unreachable for warm-agents and grounding (dup role 4 OOR1)"
+    },
+    {
+      "id": "S11F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "isolated builder can never have a list (lead triage: not real, lead writes list at worktree git path right after spawn; done all build)"
+    },
+    {
+      "id": "S11F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "spawn-list gate omits builder"
+    },
+    {
+      "id": "S11F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "pause card and open-log row drop the hold's reason"
+    },
+    {
+      "id": "S11F5",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "main session with no session_id gets the subagent hand-back card"
+    },
+    {
+      "id": "S11F6",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "no-git-top shell call gets wrong 'no file list' message"
+    },
+    {
+      "id": "S6F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "node entry runs kit-start.cjs under session env; NODE_OPTIONS --require runs before the scrub"
+    },
+    {
+      "id": "S6F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "launcherWired accepts node entry, so ConfigChange lets an edit swap the NODE_OPTIONS-clearing sh entry"
+    },
+    {
+      "id": "S6F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "nothing hashes kit-start.cjs"
+    },
+    {
+      "id": "S6F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "pinned PATH built from SystemRoot/ProgramFiles env"
+    },
+    {
+      "id": "S6F5",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "SessionStart fail-closed check not wired anywhere"
+    },
+    {
+      "id": "S6F6",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "kit-run spawns git with session PATH/env; trusts worktree .git"
+    },
+    {
+      "id": "S5F1",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "stop retry crash returns null before log row is written"
+    },
+    {
+      "id": "S1F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "commonDirFs accepts a common folder anywhere; forged release log passes doneProof"
+    },
+    {
+      "id": "S1F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "newline separator passes shell-token and PS gates"
+    },
+    {
+      "id": "S1F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "shell wrapper behind nice/timeout etc or unlisted shell passes"
+    },
+    {
+      "id": "S1F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "Date[now]() and Date() pass clock gate"
+    },
+    {
+      "id": "S1F5",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "lexer regex/division confusion after } or ++ hides clock read"
+    },
+    {
+      "id": "S1F6",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "process substitution not a token"
+    },
+    {
+      "id": "S1F7",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "gitignored settings.local.json hooks never judged"
+    },
+    {
+      "id": "S1F8",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "empty twin manifest silences kit twins"
+    },
+    {
+      "id": "S7F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "&lt;!-- entity cuts the page before O1 check"
+    },
+    {
+      "id": "S7F2",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "O1 pattern misses **none**, _none_, nothing"
+    },
+    {
+      "id": "S7F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "ref-def pattern blanks non-definition lines"
+    },
+    {
+      "id": "S7F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "fenced content skips banned-word check (vs K115)"
+    },
+    {
+      "id": "S7F5",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "fence opener inside HTML comment hides prose"
+    },
+    {
+      "id": "S7F6",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "no-session tty prompt answerable by pty wrapper"
+    },
+    {
+      "id": "S7F7",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "list continuation read as code (accepted gap)"
+    },
+    {
+      "id": "S2F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "PR's own test-run.mjs runs; guard does not protect it; runner commit not a finding"
+    },
+    {
+      "id": "S2F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "guard check not required by ruleset template"
+    },
+    {
+      "id": "S2F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "bare job name guard spoofable by a PR job"
+    },
+    {
+      "id": "S2F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "any scripts/ diff skips base build freshness"
+    },
+    {
+      "id": "S2F5",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "executingNames counts tests that never run"
+    },
+    {
+      "id": "S2F6",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "weak-test detector misses constant expressions"
+    },
+    {
+      "id": "S3F1",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "claude ('mc'+'p') add x y passes (PowerShell paren expression)"
+    },
+    {
+      "id": "S3F2",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "timeout 9 claude mcp$IFS'add' passes (unknown wrapper skips variable hold)"
+    },
+    {
+      "id": "S3F3",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "name and verb built wholly from variables pass"
+    },
+    {
+      "id": "S3F4",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "git rebase -x quoted payload unread by light read"
+    },
+    {
+      "id": "S3F5",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "gh skipped entirely; gh alias set --shell stores act"
+    },
+    {
+      "id": "S3F6",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "variable option word git diff $X not held"
+    },
+    {
+      "id": "S3F7",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "brace expansion --{ext-diff,}"
+    },
+    {
+      "id": "R1",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K479 (later round on the S13F1 fix): after the sweep the lead source edit stays refused on a detached head and on a new branch at the swept commit"
+    },
+    {
+      "id": "R2",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SH-R4 (later round on the S13F1 fix): with two sweeps recorded only a ticket row after the newest decision counts"
+    },
+    {
+      "id": "R3",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "SE-C2 (later round on the S2F2 fix): the shipped branch protection template requires exactly the gate check and not the workflow guard"
+    },
+    {
+      "id": "R4",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "SE-C1 (later round on the S2F1 fix): the workflow guard fails a PR that changes the runner temp module with no owner label event"
+    },
+    {
+      "id": "R5",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "SB-C3 (later round on the S11F1 fix): a held pop-up with answers filled in has no act in its card and the card shows the prompt excerpt"
+    },
+    {
+      "id": "R6",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "U2 (later round on the S11F5 fix): a process-tier hold on a delegated call is denied at once with the pause card"
+    },
+    {
+      "id": "R7",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SF-C4 (later round on the S7F3 fix): a ref line whose bare destination starts with < or has open parens is prose and a valid definition stays hidden"
+    },
+    {
+      "id": "R8",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "SF-C2 (later round on the S7F1 fix): a code span across lines and an unclosed inline comment opener hide nothing from the open-finding check"
+    },
+    {
+      "id": "R9",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SF-C3 (later round on the S7F2 fix): a no-risk claim over a soft break or inside an inline tag is held and the one-line claim keeps its row"
+    },
+    {
+      "id": "R10",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SF-C1 (later round on the S7F5 fix): an inline comment opener that never closes in its paragraph is text and a line-start comment block still hides its content"
+    },
+    {
+      "id": "R11",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-C4 (later round on the S3F6 fix): guard-outward allows read-only format words and @{u} or @~1 revisions in bash and holds the cmd and PowerShell forms"
+    },
+    {
+      "id": "R12",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-R5 (later round on the S3F6 fix): guard-outward holds a dollar word that is not one whole single-quoted span and runs whole single-quoted words"
+    },
+    {
+      "id": "R13",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-C3 (later round on the S3F6 fix): guard-outward holds a built option word on diff-tree, stash show and cat-file and a PowerShell paren word"
+    },
+    {
+      "id": "R14",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-R6 (later round on the S3F6 fix): guard-outward holds a built word after a prefixed, value-taking or unknown long option"
+    },
+    {
+      "id": "R15",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-R4 (later round on the S3F6 fix): guard-outward holds a commit or tag word that no -m or -F consumes and runs real message and file values"
+    },
+    {
+      "id": "R16",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-R3 (later round on the S3F6 fix): guard-outward holds a double-quoted dollar or backtick word on any git subcommand and runs message values, -F and single quotes"
+    },
+    {
+      "id": "R17",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "I3 (later round on the S13F1 fix): call-cap lets a reviewer write a scratch probe by a single-quoted heredoc or here-string and holds the hiding forms"
+    },
+    {
+      "id": "R18",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SB-C1 (later round on the S4F1 fix): a grant lift runs the model-gate lifted call once in both launchers and a standing hold does not"
+    },
+    {
+      "id": "R19",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SC-C1 (later round on the S4F1 fix): a grant lift with spawn-model.cjs differing from its install hash still lifts but never calls lifted"
+    },
+    {
+      "id": "R20",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SC-C2 (later round on the S4F1 fix): a lift whose hook hash differs or whose lifted call throws leaves one open-log row naming the cause"
+    },
+    {
+      "id": "R21",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "S6F2 (later round on the S6F2 fix): launcherWired accepts the legacy sh entry only in build 1 and refuses the node entry and its lookalikes"
+    },
+    {
+      "id": "R22",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "S13F3-stop-a (later round on the S13F3 fix): a crashed clean-tree stop with stop_hook_active exits 0 with empty stdout and still logs its row"
+    },
+    {
+      "id": "R23",
+      "severity": "high",
+      "security": true,
+      "owner": false,
+      "text": "SA-C1 (later round on the S3F1 fix): PowerShell call operator, iex and a splat over a built program word are held and plain calls run"
+    },
+    {
+      "id": "R24",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-C5 (later round on the S3F5 fix): gh pr create and gh search run and a PowerShell double-quoted git.exe path with backslashes runs"
+    },
+    {
+      "id": "R25",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-C2 (later round on the S3F4 fix): git options that run a shell line carry payload values that are held and plain values run"
+    },
+    {
+      "id": "R26",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SA-C6 (later round on the S3F4 fix): git bisect run with a quoted the cli payload is held and a plain script runs"
+    },
+    {
+      "id": "R27",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "S13F3-stop-b (later round on the S13F3 fix): a canary Stop crash with stop_hook_active true exits 0 with empty stdout"
+    },
+    {
+      "id": "R28",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "U1-dupname (later round on the S13F4 fix): round-zero bans an unlisted basename that appears twice across user, project and scripts"
+    },
+    {
+      "id": "R29",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SD-C5 (later round on the S13F4 fix): round-zero covers a duplicate name only when one twin group lists every copy by case-folded stem"
+    },
+    {
+      "id": "R30",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SD-C4 (later round on the S1F3 fix): round-zero fails env -S behind a prefix, watch and flock -c and passes nice node and flock without -c"
+    },
+    {
+      "id": "R31",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SD-C3 (later round on the S1F4 fix): round-zero flags optional, global, computed, destructured and aliased clock reads and process uptime"
+    },
+    {
+      "id": "R32",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SD-C2 (later round on the S1F5 fix): round-zero reads a slash after a function or class expression body as division and after a declaration as a regex"
+    },
+    {
+      "id": "R33",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SD-C1 (later round on the S1F5 fix): round-zero reads a slash after a labelled or case block as a regex and after an object value as division"
+    },
+    {
+      "id": "R34",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K436-1 (later round on the S13F1 fix): with a sweep recorded on another branch a detached head keeps the lock"
+    },
+    {
+      "id": "R35",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K436-2 (later round on the S13F1 fix): a brief with no Role line that says check role is refused with the defer line and a tester that mentions one is not"
+    },
+    {
+      "id": "R36",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K436-3 (later round on the S13F1 fix): a record that cannot be read blocks a ticketed tester and an Explore spawn on any branch and is logged"
+    },
+    {
+      "id": "R37",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K469 (later round on the S13F1 fix): a Ticket naming a finding only in the working tree copy of the closeout file is refused and committed findings still count"
+    },
+    {
+      "id": "R38",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K475 (later round on the S13F1 fix): tickets S1F1 and S1F10 are two findings in the lock and S1F100 names none"
+    },
+    {
+      "id": "R39",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "K478 (later round on the S13F1 fix): a decision whose head git does not know keeps the lock and only a known non-ancestor commit lifts it"
+    },
+    {
+      "id": "R40",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SH-R1 (later round on the S13F1 fix): after the sweep a message to an open spawn in a non-build role is refused and a tester, a builder or no sweep goes through"
+    },
+    {
+      "id": "R41",
+      "severity": "medium",
+      "security": true,
+      "owner": false,
+      "text": "SH-R2 (later round on the S13F1 fix): after the sweep a reviewer named with a prefix, other case or spaces, an unresolved target and a call with no transcript are refused"
+    }
+  ],
+  "tickets": [
+    "S9F1",
+    "S9F2",
+    "S9F3",
+    "S9F4",
+    "S13F1",
+    "S13F3",
+    "S13F4",
+    "S13F5",
+    "S13F6",
+    "S13F7",
+    "S13F8",
+    "S10F1",
+    "S10F2",
+    "S10F3",
+    "S10F4",
+    "S10F5",
+    "S10F6",
+    "S8F1",
+    "S8F2",
+    "S8F3",
+    "S8F4",
+    "S4F1",
+    "S4F2",
+    "S4F3",
+    "S4OOR1",
+    "S11F1",
+    "S11F2",
+    "S11F3",
+    "S11F4",
+    "S11F5",
+    "S11F6",
+    "S6F1",
+    "S6F2",
+    "S6F3",
+    "S6F4",
+    "S6F5",
+    "S6F6",
+    "S5F1",
+    "S1F1",
+    "S1F2",
+    "S1F3",
+    "S1F4",
+    "S1F5",
+    "S1F6",
+    "S1F7",
+    "S1F8",
+    "S7F1",
+    "S7F2",
+    "S7F3",
+    "S7F4",
+    "S7F5",
+    "S7F6",
+    "S7F7",
+    "S2F1",
+    "S2F2",
+    "S2F3",
+    "S2F4",
+    "S2F5",
+    "S2F6",
+    "S3F1",
+    "S3F2",
+    "S3F3",
+    "S3F4",
+    "S3F5",
+    "S3F6",
+    "S3F7",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "R7",
+    "R8",
+    "R9",
+    "R10",
+    "R11",
+    "R12",
+    "R13",
+    "R14",
+    "R15",
+    "R16",
+    "R17",
+    "R18",
+    "R19",
+    "R20",
+    "R21",
+    "R22",
+    "R23",
+    "R24",
+    "R25",
+    "R26",
+    "R27",
+    "R28",
+    "R29",
+    "R30",
+    "R31",
+    "R32",
+    "R33",
+    "R34",
+    "R35",
+    "R36",
+    "R37",
+    "R38",
+    "R39",
+    "R40",
+    "R41"
+  ]
+}

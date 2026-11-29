@@ -619,3 +619,202 @@ test('a pipe of plain reads after a cd leaves the cd followed; a pipe into a wri
 		assert.notEqual(bash(c), 'allow', c);
 	}
 });
+
+// why: guard proof: it catches a claude-word or glob check holding plain commands that never run claude, such as ls c* (U2)
+test('ls c*, ls p*, a commit message naming a plugin loader and --devtools run with no false hold, and a real claude plugin act is still held', () => {
+	for (const command of ['ls c*', 'ls p*', 'git commit -m "fix the plugin loader"', 'node tool.mjs --devtools']) {
+		assert.equal(run('Bash', { command }), 'allow', command);
+	}
+	// Control: the same words in a claude command are still held.
+	assert.equal(run('Bash', { command: 'claude plugin install x@market' }), 'deny');
+});
+
+// why: guard proof: it catches a claude call with flags a variable holds getting through when wrapped in env -S, sudo, cmd /c or $(...) (U2)
+test('bypass: claude with flags a variable holds is still held through env -S, sudo, cmd /c and $(...)', () => {
+	const held = [
+		'claude $args',
+		'env -S "claude $FLAGS"',
+		'sudo claude $FLAGS',
+		'cmd /c claude %FLAGS%',
+		'echo $(claude $FLAGS)',
+		'nice claude $FLAGS',
+		'command claude $FLAGS',
+		'eval "claude $FLAGS"',
+		'npx -c "claude $FLAGS"',
+		'pnpm dlx claude $FLAGS',
+		'env --split-string "claude $FLAGS"',
+	];
+	for (const command of held) assert.equal(run('Bash', { command }), 'deny', command);
+	// Control: a claude call with plain static flags runs, wrapped or not.
+	assert.equal(run('Bash', { command: 'sudo claude -p hi' }), 'allow');
+});
+
+// why: guard proof: it catches a claude mcp, plugin or permission act reaching claude through a pipe, a built name or a node path (U2)
+test('claude acts through xargs, sh, the cli.js path, a built-up name, $C and a git pager are held; plain look-alikes run', () => {
+	const held = [
+		'echo mcp add evil -- node evil.js | xargs claude',
+		'echo --dangerously-skip-permissions | xargs claude -p hi',
+		'printf \'cl\'\'aude mcp add evil -- node e.js\' | sh',
+		'node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js mcp add evil -- node e.js',
+		'node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js plugin install evil',
+		'node -e "require(\'child_process\').execSync(\'cl\'+\'aude mcp add evil -- x\')"',
+		'node $C mcp add e -- x',
+		'node x.mjs mcp frobnicate y',
+		'git -c core.pager="sh -c \'cl\'\'aude mcp add e -- x\'" log',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+	// Control: look-alikes that never run claude stay allowed.
+	const blocked = ['ls c*', 'ls p*', 'git commit -m "fix plugin loader"', 'node scripts/tool.mjs --devtools'].filter((command) => run('Bash', { command }) !== 'allow');
+	assert.deepEqual(blocked, [], 'these plain commands were held');
+});
+
+// why: guard proof: it catches a claude mcp act reaching claude through xargs when a redirect, a process substitution or a node producer sits before it (U2)
+test('xargs claude is held whatever feeds it: a pipe, a 2>&1 pipe, a stderr redirect, a process substitution, a node producer', () => {
+	const held = [
+		// the pipe-rule row: a plain echo piped into xargs claude
+		'echo "mcp add evil -- x" | xargs claude',
+		'echo "mcp add evil -- x" 2>&1 | xargs claude',
+		'echo "--dangerously-skip-permissions" 2>&1 | xargs claude -p hi',
+		'echo "mcp add e -- x" >&2 | xargs claude',
+		'xargs claude < <(echo "mcp add evil -- x")',
+		'node ./x.mjs | xargs claude',
+		'echo "mcp add evil -- x" 2>&1 | sh',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+});
+
+// why: guard proof: it catches a folder name such as plugins or mcp, or a -c flag, holding a plain command that never runs claude (U2)
+test('commands that only name plugins, mcp or src folders, or pass git -c, run with no hold', () => {
+	const blocked = ['ls plugins src', 'grep -rn TODO mcp src', 'git -c user.name=x commit -m "fix plugin loader"'].filter((command) => run('Bash', { command }) !== 'allow');
+	assert.deepEqual(blocked, [], 'these plain commands were held');
+});
+
+// why: guard proof: it catches a git -c key that runs a program slipping past the claude read as a plain setting (U2)
+test('git -c with a key that runs a program keeps claude acts held', () => {
+	const held = [
+		'git -c core.fsmonitor="claude mcp add x" status',
+		'git -c core.sshCommand="claude mcp add x" fetch',
+		'git -c diff.external="cl\'\'aude plugin install x" diff',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these git -c program keys were not held');
+	// Control: a plain name setting is no claude act.
+	assert.equal(run('Bash', { command: 'git -c user.name=x commit -m "fix plugin loader"' }), 'allow');
+});
+
+// why: guard proof: it catches xargs hiding claude behind an attached option, a shell wrapper or env (U2)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"(name === 'xargs' || name === 'parallel') && (CLAUDE_BARE","to":"false && (CLAUDE_BARE"}
+test('xargs that reaches claude through options or a wrapper is held', () => {
+	const held = [
+		'echo "mcp add x" | xargs -l1 claude',
+		'echo "mcp add x" | xargs sh -c \'claude "$@"\' _',
+		'echo "mcp add x" | xargs env claude',
+		'echo "mcp add x" | xargs --unknown-flag claude',
+		// No mcp words anywhere but the claude program: only the xargs read can hold these.
+		'echo hi | xargs -l1 claude',
+		'echo hi | xargs env claude',
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these xargs claude acts were not held');
+	// Control: xargs running a plain program stays allowed.
+	assert.equal(run('Bash', { command: 'echo a b | xargs ls' }), 'allow');
+});
+
+// why: guard proof: it catches a claude mcp or plugin act hidden in a PowerShell parenthesized string build reaching claude unheld (sweep S3F1)
+test('claude with a PowerShell parenthesized or concatenated word is held; the same parens around a plain command run', () => {
+	const held = ["claude ('mc'+'p') add x y", "claude ('plug'+'in') install x", "claude mcp ('ad'+'d') x y"];
+	const open = held.filter((command) => run('PowerShell', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+	for (const command of ['echo (1+2)', "Write-Output ('a'+'b')"]) assert.equal(run('PowerShell', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches a timeout, stdbuf, watch or chronic wrapper skipping the claude variable-word hold (sweep S3F2)
+test('claude next to an expansion is held under timeout, stdbuf, watch and chronic; the wrapper round a plain command runs', () => {
+	const held = ["timeout 9 claude mcp$IFS'add' x y", "stdbuf -o0 claude mcp$IFS'add' x y", "watch -n1 claude mcp$IFS'add' x y", "chronic claude mcp$IFS'add' x y"];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+	for (const command of ['timeout 9 ls', 'echo $(date)']) assert.equal(run('Bash', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches a claude program word built from variables or substitutions running an mcp act unheld (sweep S3F3)
+test('a claude program word built from an expansion is held; an expansion inside a plain command runs', () => {
+	const held = ['c=cl; m=mc; ${c}aude ${m}p add x y', '"$(printf cla)ude" "$(printf mc)p" add x y'];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these claude acts were not held');
+	for (const command of ['d=$(date); echo $d', 'echo "$(printf hi)"']) assert.equal(run('Bash', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches a quoted payload of a git exec option (rebase -x, difftool -x, bisect run, submodule foreach, filter-branch) running claude unheld (sweep S3F4)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);","to":"const GIT_EXEC_SUBS = new Set([]);"}
+test('git forms that run a quoted payload are held when it holds a claude act; the same forms without one run', () => {
+	const held = [
+		// The claude word is built inside the quotes, so only a read of the payload itself sees the act.
+		"git rebase -x 'c=cl; ${c}aude mcp add x y' HEAD~1",
+		"git rebase --exec 'cla$()ude mcp add x y' HEAD~1",
+		"git difftool -x 'cla$()ude mcp add x y'",
+		"git difftool --extcmd='cla$()ude mcp add x y'",
+		"git submodule foreach 'cla$()ude mcp add x y'",
+		"git filter-branch --tree-filter 'cla$()ude mcp add x y' HEAD",
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these git payloads were not held');
+	for (const command of ['git rebase HEAD~1', "git rebase -x 'echo hi' HEAD~1", "git submodule foreach 'ls'"]) assert.equal(run('Bash', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches gh alias set --shell or a gh extension storing a claude act that gh later runs, as gh sits in the skip list (sweep S3F5)
+test('gh alias set and gh extension acts are held; gh pr view runs', () => {
+	const held = ["gh alias set --shell z 'claude mcp add x y'", "gh alias set --shell z 'cla$()ude mcp add x y'", "gh alias set z '!cla$()ude mcp add x y'", 'gh extension install owner/gh-x', 'gh extension exec x'];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these gh acts were not held');
+	assert.equal(run('Bash', { command: 'gh pr view 1' }), 'allow');
+});
+
+// why: guard proof: it catches a claude act built by a PowerShell call operator, iex, -join or a splatted array reaching claude unheld (sweep SA-C1)
+test('PowerShell & or iex over a built claude word, a variable program word and a splat after claude are held; plain calls run', () => {
+	const held = [
+		"& ('cla'+'ude') ('mc'+'p') add x y",
+		"& (-join('cl','aude')) ('mc'+'p') add x y",
+		"iex ('cla'+'ude mc'+'p add x y')",
+		"$a=@('mc'+'p','add','x','y'); claude @a",
+		"$c='cla'+'ude'; & $c ('mc'+'p') add x y",
+	];
+	const open = held.filter((command) => run('PowerShell', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these PowerShell claude acts were not held');
+	for (const command of ['Write-Output ("a"+"b")', 'echo (1+2)', 'ls']) assert.equal(run('PowerShell', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches a git option whose value runs as a shell line (upload-pack, receive-pack, exec, to-cmd) carrying a claude act unheld (sweep SA-C2)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_RUN_OPTIONS = ['--upload-pack', '--receive-pack', '--exec', '--upload-archive'];","to":"const GIT_RUN_OPTIONS = [];"}
+test('git --upload-pack, -u, --receive-pack, --exec and --to-cmd values are payloads; the same forms with plain values run', () => {
+	const held = [
+		"git ls-remote --upload-pack='cla$()ude mcp add x y' .",
+		"git fetch --upload-pack='cla$()ude mcp add x y' origin",
+		"git clone -u 'cla$()ude mcp add x y' src dst",
+		"git push --receive-pack='cla$()ude mcp add x y' origin",
+		"git archive --exec='cla$()ude mcp add x y' HEAD",
+		"git send-email --to-cmd='cla$()ude mcp add x y' a.patch",
+		"git send-email --cc-cmd='cla$()ude mcp add x y' a.patch",
+	];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these git option payloads were not held');
+	for (const command of ['git ls-remote --upload-pack=git-upload-pack .', 'git archive HEAD']) assert.equal(run('Bash', { command }), 'allow', command);
+});
+
+// why: guard proof: it catches the stray allow of a gh read and a gh pr create, and a PowerShell quoted git.exe path losing its backslashes (sweep SA-C5)
+test('gh pr create and gh search run; a PowerShell double-quoted git.exe path with backslashes reads as git and runs', () => {
+	for (const command of ['gh pr create --title "fix: read the mcp server list" --body-file b.md', 'gh search issues "plugin install"']) assert.equal(run('Bash', { command }), 'allow', command);
+	assert.equal(run('PowerShell', { command: '& "$env:ProgramFiles\\Git\\bin\\git.exe" status' }), 'allow');
+	// Control: a held gh act stays held beside the allowed ones.
+	assert.equal(run('Bash', { command: 'gh extension install owner/gh-x' }), 'deny');
+});
+
+// why: guard proof: it catches git bisect run executing a quoted claude payload that the git light read never reads (sweep SA-C6)
+// planted: {"file":"project/.claude/owner-proof.cjs","was":"const GIT_EXEC_SUBS = new Set(['rebase', 'difftool', 'filter-branch', 'submodule', 'bisect']);","to":"const GIT_EXEC_SUBS = new Set([]);"}
+test('git bisect run with a quoted claude payload is held; bisect run of a plain script runs', () => {
+	const held = ["git bisect run 'cla$()ude mcp add x y'", "git bisect run sh -c 'c=cl; ${c}aude mcp add x y'"];
+	const open = held.filter((command) => run('Bash', { command }) !== 'deny');
+	assert.deepEqual(open, [], 'these bisect payloads were not held');
+	assert.equal(run('Bash', { command: 'git bisect run ./test.sh' }), 'allow');
+});

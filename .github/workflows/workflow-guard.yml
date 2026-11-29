@@ -1,0 +1,66 @@
+# E-2: a PR that changes a workflow, the holds file or the test runner files needs the owner's label. pull_request_target runs this file from the
+# base branch, so the PR cannot change the guard that judges it; the job never checks out or runs the PR's code. It reads
+# the PR's changed file list and its labels through the API only, and the token is read-only.
+name: Workflow guard
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: workflow-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Owner label for protected paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Protected paths need the owner-approved label
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          SENDER: ${{ github.event.sender.login }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "the PR number is not an integer" >&2; exit 1; }
+          [[ "$CHANGED" =~ ^[0-9]+$ ]] || { echo "the changed file count is not an integer" >&2; exit 1; }
+          # The API lists at most 3000 files of a PR: from there the list cannot be known to be whole.
+          if [ "$CHANGED" -ge 3000 ]; then echo "::error::the PR changes $CHANGED files, more than the file list holds, so it cannot be judged"; exit 1; fi
+          # F lines are the files of the PR, P lines the names a rename left behind. A name with a control character would
+          # split into more lines than files, so jq answers BAD for it and the run stops.
+          rows="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | if ((.filename + (.previous_filename // "")) | (test("[\u0001-\u001f\u007f]") or contains("\u0000"))) then "BAD" else (("F " + .filename), (if .previous_filename then "P " + .previous_filename else empty end)) end')"
+          if grep -qx 'BAD' <<< "$rows"; then echo "::error::a file name of this PR holds a control character, so it cannot be judged"; exit 1; fi
+          listed="$(printf '%s\n' "$rows" | grep -c '^F ' || true)"
+          if [ "$listed" -lt "$CHANGED" ]; then echo "::error::the file list holds $listed of the PR's $CHANGED files, so it cannot be judged"; exit 1; fi
+          files="$(printf '%s\n' "$rows" | sed 's/^[FP] //')"
+          hit="$(printf '%s\n' "$files" | grep -E '^(\.github/workflows/|user/kit-hooks/holds\.json$)' || true)"
+          # CI runs the PR's own test runner and the temp module it imports, so a PR that rewrites either judges itself.
+          runner="$(printf '%s\n' "$files" | grep -xE 'scripts/test-run\.mjs|project/\.claude/kit-temp\.cjs' || true)"
+          hit="$(printf '%s\n%s\n' "$hit" "$runner" | sed '/^$/d')"
+          if [ -z "$hit" ]; then echo "no workflow, holds file or test runner file changed"; exit 0; fi
+          # With a protected path changed, only the event that applies owner-approved passes, and only when the label was
+          # applied by the repository owner and the PR's head is still the commit the event was sent for. A label from
+          # before the latest push, a reopen, an edit or a re-run never carries over.
+          if [ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]; then
+            [ -n "$SENDER" ] && [ "$SENDER" = "$OWNER" ] || { echo "::error::owner-approved was applied by '$SENDER', not by the repository owner"; exit 1; }
+            now="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha || true)"
+            [ -n "$HEAD" ] && [ "$now" = "$HEAD" ] || { echo "::error::the PR head is not the commit owner-approved was applied to, so it cannot be judged"; exit 1; }
+            echo "owner-approved was just applied by the owner to the current head: the protected paths below may change"; printf '%s\n' "$hit"; exit 0
+          fi
+          echo "::error::this PR changes a protected path: only the owner applying owner-approved passes it (event: $ACTION)"
+          printf '%s\n' "$hit"
+          exit 1

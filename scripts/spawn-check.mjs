@@ -11,6 +11,8 @@
 // It follows child_process under any name a file gives it (import * as x, a default import, const x = require(...)),
 // a call renamed as it is taken out ({ spawnSync: run }, { execSync as sh }), and a program held in a const set to a
 // string. A cwd counts only at the top level of the options object, never one nested in another option.
+// It also names a launch whose shell option is anything but the word false, a program path that holds a .. segment, and
+// a .bat or .cmd name that ends in a dot.
 // What it does not judge: a program named by any other variable or call (merge-gate's realRun, watch.mjs's program(),
 // the browser visuals.mjs finds), which those files resolve to a full path themselves; a dynamic import(); shell
 // scripts (.sh, .ps1).
@@ -109,6 +111,8 @@ function closer(masked, open) {
 const SAFE_VALUE = String.raw`(?:path|require\(\s*['"](?:node:)?path['"]\s*\))\.dirname\(\s*process\.execPath\s*\)`;
 const MODULE = String.raw`['"](?:node:)?child_process['"]`;
 const NAME = String.raw`[A-Za-z_$][\w$]*`;
+// A shell option key, bare or quoted or computed ([ 'shell' ]), and the value text up to the next comma or brace.
+const SHELL_OPTION = /(?:\bshell|\[\s*(['"`])shell\1\s*\]|(['"])shell\2)\s*:\s*([^,}\n]+)/g;
 const esc = (x) => x.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
 // The names a file gives child_process and its calls (the build 23a sweep, V2): receivers (proc in proc.spawnSync)
@@ -184,15 +188,24 @@ export function scanText(src) {
 			const v = masked.slice(a).match(new RegExp(String.raw`^(${NAME})\s*[,)]`));
 			lit = v && held.has(v[1]) ? held.get(v[1]) : null;
 		}
-		if (lit === null) continue;
-		const program = SHELL_LINE.has(call) ? (lit.trim().split(/\s+/)[0] || '').replace(/^["']|["']$/g, '') : lit;
-		if (!program || /[\\/:]/.test(program)) continue;
 		const end = closer(masked, open);
 		// The options are read in the source, and count only in code, so a cwd: written inside a string never does.
 		const own = src.slice(open, end + 1);
+		const line = src.slice(0, m.index + m[1].length).split('\n').length;
+		// A shell option the check cannot read as the plain word false (a variable, a comparison, a computed key) may start
+		// a shell, so any launch that sets one is named, whatever program it starts.
+		const shell = [...own.matchAll(SHELL_OPTION)].find((h) => inCode(open + h.index) && openAt(masked, open, open + h.index) === '({' && h[3].trim() !== 'false');
+		if (shell) { found.push({ line, call, program: lit ?? '?', why: `shell: ${shell[3].trim()}` }); continue; }
+		if (lit === null) continue;
+		const program = SHELL_LINE.has(call) ? (lit.trim().split(/\s+/)[0] || '').replace(/^["']|["']$/g, '') : lit;
+		// A program path that climbs out of its folder, or a .bat/.cmd with a trailing dot (Windows drops the dot and runs
+		// the batch file through a shell), is named even though it is no bare name.
+		if (/(^|[\\/])\.\.([\\/]|$)/.test(program)) { found.push({ line, call, program, why: 'path with ..' }); continue; }
+		if (/\.(bat|cmd)\.+$/i.test(program)) { found.push({ line, call, program, why: 'trailing dot after .bat or .cmd' }); continue; }
+		if (!program || /[\\/:]/.test(program)) continue;
 		// Only a cwd at the top of an options object counts, never one inside another option or the argument list.
 		const safe = [...own.matchAll(safeCwd)].some((h) => inCode(open + h.index) && openAt(masked, open, open + h.index) === '({');
-		if (!safe) found.push({ line: src.slice(0, m.index + m[1].length).split('\n').length, call, program });
+		if (!safe) found.push({ line, call, program });
 	}
 	return found;
 }
@@ -219,7 +232,7 @@ export function scan(root, dirs = ['project', 'user']) {
 	return out;
 }
 
-export const lineOf = (f) => `${f.file}:${f.line} ${f.call}('${f.program}')`;
+export const lineOf = (f) => `${f.file}:${f.line} ${f.call}('${f.program}')${f.why ? ` ${f.why}` : ''}`;
 
 function main(argv) {
 	const args = argv.slice(2);

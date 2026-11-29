@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck, leanFitCheck } from './version-bump-check.mjs';
@@ -8,11 +9,130 @@ const [file, title, number] = process.argv.slice(2);
 // The squash subject on main is the title plus " (#n)": with no number yet, room is kept for four digits (K16).
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 // Read as the page shows it: an entity (&#65;I) is the character it stands for.
-const written = readFileSync(file, 'utf8');
+// A CRLF body reads as the LF body GitHub shows.
+const written = readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
 const body = entities(written);
-const lines = body.split(/\r?\n/);
+const lines = body.split('\n');
 const rows = [];
 const row = (name, ok, detail) => rows.push({ name, ok, detail });
+
+// The body as the page shows it: a fenced block (0-3 spaces, backticks or tildes), an indented code block after a blank
+// line and a [ref]: definition are blanked, line for line, so a line number still points at the body. This runs before
+// any <!-- --> comment is stripped, so a comment marker inside a fence cannot hide the text after it. An indented line
+// that follows text is a paragraph's own line and stays. A fence that never closes swallows the rest of the page, so it
+// fails the audit (K470). Known CommonMark gap, accepted: a 4-space line inside a list item after a blank line is read as code, though GitHub shows it as prose.
+// One raw line with its HTML comments cut out; a marker inside a code span is text, and a span runs over the soft
+// breaks of its paragraph. Only a line-start `<!--` (an HTML
+// block), or an inline one that closes later in the same paragraph, holds comment state over the lines after it; an
+// inline one that never closes is text.
+function cutComments(l, st, restOf) {
+	let text = '';
+	let i = 0;
+	while (i < l.length) {
+		if (st.comment) {
+			const end = l.indexOf('-->', i);
+			if (end < 0) return text;
+			i = end + 3;
+			st.comment = false;
+			continue;
+		}
+		if (st.span) {
+			const end = l.indexOf(st.span, i);
+			if (end < 0) return text + l.slice(i);
+			text += l.slice(i, end + st.span.length);
+			i = end + st.span.length;
+			st.span = '';
+			continue;
+		}
+		const ticks = /^`+/.exec(l.slice(i));
+		if (ticks) {
+			const close = l.indexOf(ticks[0], i + ticks[0].length);
+			if (close < 0 && restOf().some((r) => r.includes(ticks[0]))) {
+				st.span = ticks[0];
+				return text + l.slice(i);
+			}
+			const stop = close < 0 ? i + ticks[0].length : close + ticks[0].length;
+			text += l.slice(i, stop);
+			i = stop;
+		} else if (l.startsWith('<!--', i)) {
+			if (l.indexOf('-->', i + 4) >= 0 || /^ {0,3}$/.test(l.slice(0, i)) || restOf().some((r) => r.includes('-->'))) st.comment = true;
+			else text += '<!--';
+			i += 4;
+		} else {
+			text += l[i++];
+		}
+	}
+	return text;
+}
+// The raw lines that follow in the same paragraph: up to a blank line or a fence opener.
+function paragraphRest(all, i) {
+	const rest = [];
+	for (let j = i + 1; j < all.length && all[j].trim() !== '' && !/^ {0,3}(`{3,}|~{3,})/.test(all[j]); j++) rest.push(all[j]);
+	return rest;
+}
+// A reference definition is a whole line: a destination (in <> or bare; a bare one does not start with < and its
+// parentheses balance) and an optional title.
+function isDefinition(l) {
+	const m = /^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/.exec(l);
+	if (!m) return false;
+	if (m[1][0] === '<') return true;
+	let depth = 0;
+	for (const c of m[1]) {
+		if (c === '(') depth++;
+		else if (c === ')' && --depth < 0) return false;
+	}
+	return depth === 0;
+}
+function shownLines(all) {
+	let fence = null;
+	let code = false;
+	let prevBlank = true;
+	let prevDef = false;
+	const st = { comment: false, span: '' };
+	const page = [];
+	const out = all.map((l, i) => {
+		const blank = l.trim() === '';
+		let keep = l;
+		let isDef = false;
+		// A line that starts inside an HTML comment is comment text: a fence marker there opens or closes nothing.
+		if (st.comment) {
+			code = false;
+		} else if (fence) {
+			if (new RegExp(`^ {0,3}${fence.ch}{${fence.len},}[ \\t]*$`).test(l)) fence = null;
+			keep = '';
+		} else {
+			const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+			if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+				fence = { ch: open[1][0], len: open[1].length, line: i + 1 };
+				code = false;
+				keep = '';
+			} else if (!blank && /^(    |\t)/.test(l) && (prevBlank || code)) {
+				code = true;
+				keep = '';
+			} else if (!blank) {
+				code = false;
+				// A definition cannot interrupt a paragraph, and [^n]: is a footnote GitHub shows. Only a whole line (a
+				// destination and an optional title) is a definition; words after the destination make a paragraph.
+				if (isDefinition(l) && (prevBlank || prevDef)) { keep = ''; isDef = true; }
+			}
+		}
+		prevBlank = blank;
+		prevDef = isDef;
+		if (keep === '') page.push('');
+		else {
+			page.push(cutComments(l, st, () => paragraphRest(all, i)));
+		}
+		return keep;
+	});
+	return { out, page, unclosed: fence ? fence.line : 0 };
+}
+// Fences, indents and definitions are read on the raw text, as GitHub reads them; an entity such as &#96; is no fence
+// mark. Each line that stays is then decoded, as the page shows it.
+const shownBody = shownLines(written.split('\n'));
+const proseLines = shownBody.out.map((l) => entities(l));
+// The text with comments cut on the raw line, then decoded: a decoded &lt;!-- is a word, never a comment opener.
+const pageLines = shownBody.page.map((l) => entities(l));
+row('no unclosed code fence', !shownBody.unclosed, shownBody.unclosed ? `the fence opened at line ${shownBody.unclosed} never closes` : 'none');
 const attribution = attributionFaults(written);
 row('no attribution block', attribution.length === 0, attribution.join(', ') || 'none');
 
@@ -35,7 +155,7 @@ const banned = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\ba
 // K115 (1.42.0): a code span quoting a path or a command (a slash, a dot or a flag) is code; a span of bare words is
 // still those words (the 1.42.0 Visuals sweep: `Claude Opus` passed).
 const prose = (l) => l.replace(/`[^`]*`/g, (s) => (/[/.]|(^|\s)-/.test(s.slice(1, -1)) ? '``' : s));
-const bannedHits = banned.flatMap((re) => lines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
+const bannedHits = banned.flatMap((re) => proseLines.flatMap((l, i) => (re.test(prose(l)) ? [`${re} @${i + 1}`] : [])));
 row('no mechanism or AI words', bannedHits.length === 0, bannedHits.join(', ') || 'none');
 
 const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_Active|_Session|_Loop|\.claude\//;
@@ -90,10 +210,49 @@ if (process.env.PR_BASE) {
 	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const log = safeSpawn.gitRead(top.status === 0 ? top.stdout.trim() : process.cwd(), ['--no-replace-objects', 'log', '--format=%H %s', 'HEAD', '--not', process.env.PR_BASE], { encoding: 'utf8' });
 	const retests = log.status === 0 ? log.stdout.split('\n').filter((l) => /^[0-9a-f]{40} retest(\([^)]*\))?!?:/.test(l)) : [];
-	const shown = body.replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, '');
+	const shown = pageLines.join('\n');
 	const unnamed = retests.map((l) => l.slice(0, 7)).filter((s) => !shown.includes(`retest: ${s}`));
 	row('every retest: commit of the PR is named in the body', log.status === 0 && unnamed.length === 0,
 		log.status !== 0 ? 'the PR commits cannot be read' : unnamed.length ? `not named: ${unnamed.map((s) => `retest: ${s} <subject>`).join(', ')}` : `${retests.length} retest commit(s)`);
+}
+
+// O1: a body that says no risk is accepted, or every finding above low is fixed, is held to the build's own deferred list
+// (closeout.mjs defer writes {text, at} lines to docs/builds/<ver>.next.jsonl). A row is an open above-low finding when
+// its text names high, medium or critical and no later row of the form "closed|fixed|resolved: <that text>" closes it.
+// A file that exists but cannot be read fails closed; a missing one or one with nothing open adds no row. The same block
+// is in pr-body-audit.mjs; keep the two alike.
+const pageText = pageLines.join('\n');
+// Inline tags and emphasis marks are dropped and whitespace runs (soft breaks too) collapse first, so **none**, _none_,
+// <b>none</b> and a claim wrapped over two lines read as the claim they are. Tags are stripped until none is left, so a
+// tag split by another (<<b>b>) does not rebuild itself from the pieces.
+let untagged = pageText;
+for (let before = ''; before !== untagged;) { before = untagged; untagged = untagged.replace(/<\/?[a-z][^>]*>/gi, ''); }
+if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |are )?(?:fixed|resolved)/i.test(untagged.replace(/[*_~`]/g, '').replace(/\s+/g, ' '))) {
+	const top = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+	const root = top.status === 0 ? top.stdout.trim() : process.cwd();
+	let version = '';
+	try { version = readFileSync(path.join(root, 'VERSION'), 'utf8').trim(); } catch { /* no build record */ }
+	const next = path.join(root, 'docs', 'builds', `${version}.next.jsonl`);
+	if (/^[\w.+-]+$/.test(version) && existsSync(next)) {
+		const name = `docs/builds/${version}.next.jsonl`;
+		try {
+			const texts = readFileSync(next, 'utf8').split('\n').filter((l) => l.trim()).map((l) => String(JSON.parse(l).text ?? ''));
+			// A closing row is never an open finding itself, and it settles one only by its text: equal after the prefix, or one
+			// holds the other and the shorter is at least 12 characters, so "fixed a" or "closed:" settle nothing.
+			const CLOSER = /^(?:closed|fixed|resolved)\b[: -]*(.*)$/i;
+			const closes = (c, t) => {
+				const rest = (CLOSER.exec(c.trim()) || [, ''])[1].trim();
+				const mine = t.trim();
+				const [short, long] = rest.length <= mine.length ? [rest, mine] : [mine, rest];
+				return rest === mine || (short.length >= 12 && long.includes(short));
+			};
+			const open = texts.filter((t, i) => !CLOSER.test(t.trim()) && /\b(high|medium|critical)\b/i.test(t)
+				&& !texts.slice(i + 1).some((c) => CLOSER.test(c.trim()) && closes(c, t)));
+			if (open.length) row('no open above-low finding behind "no risk" claims', false, `${open.length} open in ${name}: ${open[0].slice(0, 60)}`);
+		} catch {
+			row(`${path.basename(name)} is readable`, false, `${name} exists but cannot be read`);
+		}
+	}
 }
 
 // The agents' confirmation phrase never goes out (rule:agent-canary).

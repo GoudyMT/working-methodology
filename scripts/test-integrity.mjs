@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { mask } from './spawn-check.mjs';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test path as the pre-push scan and unit-lock count it: case-insensitive.
@@ -174,6 +175,55 @@ function freshShape(lines, b) {
 	return false;
 }
 
+// U1: a test that proves nothing. The block's code is read with comments, strings and regex literals blanked (so a word in
+// a comment or a message is no assertion), and its assertion calls are read with their arguments cut at the top level.
+const ASSERT_CALL = /(?<![\w$.])assert(?:\.(\w+))?\s*\(/g;
+const EQUAL_FAMILY = /^(equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual|match|doesNotMatch)$/;
+const LITERAL = /^(?:true|false|null|undefined|NaN|-?\d[\d_.]*n?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`$]*`)$/;
+const MOCK_MAKER = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\w+\.)?(?:mock\.(?:fn|method|getter|setter)|jest\.(?:fn|spyOn)|sinon\.(?:stub|spy|fake))\s*\(/g;
+const ANY_ASSERT = /(?<![\w$.])(?:assert|expect|should|fail)\b|\b\w*(?:[Aa]ssert|[Ee]xpect|[Cc]heck|[Vv]erify|[Mm]ust|[Ee]nsure)\w*\s*\(|\bthrow\b|\.(?:rejects|throws|plan|assert)\b/;
+// The top-level arguments of the call whose "(" is at open in code text, cut with the same brackets the masked text shows.
+function argsAt(code, masked, open) {
+	const out = [];
+	let depth = 0;
+	let from = open + 1;
+	for (let k = open; k < masked.length; k++) {
+		const ch = masked[k];
+		if (ch === '(' || ch === '[' || ch === '{') depth++;
+		else if (ch === ')' || ch === ']' || ch === '}') {
+			depth--;
+			if (depth === 0) { const last = code.slice(from, k).trim(); if (last) out.push(last); return out; }
+		} else if (ch === ',' && depth === 1) { out.push(code.slice(from, k).trim()); from = k + 1; }
+	}
+	return out;
+}
+function weakness(body) {
+	const masked = mask(body);
+	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
+	if (!calls.length) return ANY_ASSERT.test(masked) ? null : 'asserts nothing: no assertion call in its body';
+	// A constant: a value the code cannot change (true, 1, a literal), or the same text on both sides of an equality.
+	const constant = (c) => (EQUAL_FAMILY.test(c.method) ? c.args.length >= 2 && (c.args.slice(0, 2).every((a) => LITERAL.test(a)) || c.args[0] === c.args[1]) : /^(ok|assert|ifError|doesNotThrow)$/.test(c.method) && c.args.length >= 1 && LITERAL.test(c.args[0]));
+	if (calls.every(constant)) return 'asserts only a constant (such as assert.ok(true)): it passes whatever the code does';
+	const names = [...masked.matchAll(MOCK_MAKER)].map((m) => m[1]);
+	if (names.length) {
+		const onMock = (c) => c.args.slice(0, 2).some((a) => /\.mock\b/.test(a) || names.some((n) => new RegExp(`(?<![\\w$.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(a)));
+		if (calls.every(onMock)) return 'asserts only on a mock it made itself: it checks the stand-in, not the code';
+	}
+	return null;
+}
+// The faults of the new test( blocks in lines: each named by its test name.
+function weakTests(lines, list) {
+	const out = [];
+	for (const b of list) {
+		const first = b.commas[0];
+		const raw = first ? textBetween(lines, [b.at, 5], [first.line, first.col]).trim() : '';
+		const name = raw.replace(/^(['"`])([\s\S]*)\1$/, '$2');
+		const fault = weakness(textBetween(lines, [b.at, 0], [b.end, lines[b.end].length]));
+		if (fault) out.push(`test "${name}" ${fault}`);
+	}
+	return out;
+}
+
 // Why a commit's change to one test path is not a pure addition, or null. parents is empty for a root commit.
 function judgePath(c, parents, p) {
 	const merge = parents.length > 1;
@@ -181,7 +231,10 @@ function judgePath(c, parents, p) {
 	const patch = git(['diff-tree', '-p', '-U0', '--no-renames', '--text', '--no-commit-id', '-r', ...range, '--', `:(top,literal)${p}`]);
 	if (!/^diff /m.test(patch)) return 'its change cannot be read';
 	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
-	if (/^new file mode/m.test(patch)) return null;
+	if (/^new file mode/m.test(patch)) {
+		const whole = text(c, p).split('\n');
+		return weakTests(whole, blocks(whole)).join('; ') || null;
+	}
 	if (/^(Binary files |GIT binary patch)/m.test(patch)) return 'a binary test file is changed';
 	const mode = /^old mode (\d+)\r?\nnew mode (\d+)/m.exec(patch);
 	if (mode && mode[1].slice(0, 2) !== mode[2].slice(0, 2)) return 'the file type is changed';
@@ -212,7 +265,7 @@ function judgePath(c, parents, p) {
 		if (line.trim() === '' || /^\s*\/\//.test(line)) continue;
 		if (!fresh.some((b) => n - 1 >= b.start && n - 1 <= b.end)) return `a line is added outside a complete new test( block (line ${n})`;
 	}
-	return null;
+	return weakTests(lines, fresh).join('; ') || null;
 }
 
 function run(base, retestsFile) {

@@ -44,20 +44,47 @@ function actText(input) {
 	if (name === 'MultiEdit' && str(t.file_path) && Array.isArray(t.edits) && t.edits.every((e) => e && str(e.old_string) && str(e.new_string))) {
 		return squash(`MultiEdit ${t.file_path}: ${t.edits.map((e) => `${e.old_string} => ${e.new_string}${e.replace_all ? ' (every match)' : ''}`).join(' ; ')}`);
 	}
+	// A process hold (a spawn, a message, a question) stops a call with no file or command to quote: its act is the tool, its
+	// target and a hash of the whole input, so the quote names the call and no other (a backtick in a named part ends the quote).
+	const digest = (v) => require('crypto').createHash('sha256').update(stable(v)).digest('hex').slice(0, 32);
+	const plain = (v) => str(v) && !v.includes('`');
+	// A readable start of the text the call sends, so the owner sees what the yes lifts; the hash binds the rest.
+	const gist = (v) => squash((str(v) ? v : stable(v)).replace(/\s+/g, ' ').slice(0, 120));
+	if (['Agent', 'Task'].includes(name) && plain(t.subagent_type || '') && plain(t.description || '') && str(t.prompt) && !gist(t.prompt).includes('`')) return squash(`${name} ${t.subagent_type || ''}: ${t.description || ''} | ${gist(t.prompt)} #${digest(t)}`);
+	if (name === 'SendMessage' && plain(t.to) && t.message !== undefined && !gist(t.message).includes('`')) return squash(`SendMessage to ${t.to}: ${gist(t.message)} #${digest(t)}`);
+	// A pop-up with its answers filled in is no question to a person, so it has no act and no yes.
+	if (name === 'AskUserQuestion' && Array.isArray(t.questions) && t.answers === undefined) return `AskUserQuestion #${digest(t)}`;
 	return '';
+}
+// The input as text that does not depend on key order.
+function stable(v) {
+	if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+	if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}`;
+	return JSON.stringify(v === undefined ? null : v);
 }
 
 // A transcript's lines, read from its end: a yes counts only while fresh, so only the recent part can hold one, and a
 // transcript past V8's string limit could otherwise never be read at all (the 1.25.0 sweep, R7.3). The first line of
 // a cut read is a partial one and is dropped.
 const TAIL_BYTES = 64 * 1024 * 1024;
+// One guard process asks the same transcript several times for a call, so a read is kept while the file's size and time
+// are the same: the file is read once, and a transcript that grew is read again.
+const TAIL_MEMO = new Map();
 function tailLines(file, cap = TAIL_BYTES) {
-	const size = fs.statSync(file).size;
-	if (size <= cap) return fs.readFileSync(file, 'utf8').split('\n');
-	const buf = Buffer.alloc(cap);
-	const fd = fs.openSync(file, 'r');
-	try { fs.readSync(fd, buf, 0, cap, size - cap); } finally { fs.closeSync(fd); }
-	return buf.toString('utf8').split('\n').slice(1);
+	const st = fs.statSync(file);
+	const stamp = `${cap}:${st.size}:${st.mtimeMs}`;
+	const kept = TAIL_MEMO.get(file);
+	if (kept && kept.stamp === stamp) return kept.lines;
+	let lines;
+	if (st.size <= cap) lines = fs.readFileSync(file, 'utf8').split('\n');
+	else {
+		const buf = Buffer.alloc(cap);
+		const fd = fs.openSync(file, 'r');
+		try { fs.readSync(fd, buf, 0, cap, st.size - cap); } finally { fs.closeSync(fd); }
+		lines = buf.toString('utf8').split('\n').slice(1);
+	}
+	TAIL_MEMO.set(file, { stamp, lines });
+	return lines;
 }
 
 // R7.1 (build 23a): the record shape a person's answer must carry to count, in one place, so the readers here and the

@@ -14,7 +14,7 @@ hooks:
       hooks:
         - type: command
           command: node "{{CLAUDE_HOME}}/kit-hooks/canary.cjs"
-    - matcher: "Edit|Write|NotebookEdit"
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
       hooks:
         - type: command
           command: node "{{CLAUDE_HOME}}/kit-hooks/edit-fence.cjs"

@@ -3,6 +3,9 @@ import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 const read = (f) => fs.readFileSync(path.resolve(f), 'utf8');
 // A job's text: from its "  <name>:" line to the next job.
@@ -101,4 +104,222 @@ test('every feature-branch push runs main\'s secret scan and name check (S1)', (
 	assert.match(step(flow, 'Same check as main'), /git diff --quiet origin\/main HEAD -- \.github\/workflows\/branch-push\.yml/); // pin: 1 (GitHub runs this line)
 	// pin: 1 (GitHub runs this line)
 	assert.match(step(flow, 'Branch and commit names'), /name-check\.mjs" branch "\$GITHUB_REF_NAME"/);
+});
+
+// E-3 (build 1 U1): the base commit's copy of a check judges the PR first, and the PR's own copy runs too, so a PR that
+// weakens a script is held by whichever copy sees it. Each PR-copy twin runs only on a pull request, and the test check's
+// twin leaves when the base has no copy (the base's step already ran the PR's).
+// why: guards rule:outward-acts (a PR that weakens a check hides behind the base copy, or skips its own copy)
+test('ci.yml runs the base commit\'s copy and the PR\'s own copy of each judging script (E-3)', () => {
+	const ci = read('.github/workflows/ci.yml');
+	const tc = job(ci, 'test-check');
+	assert.ok(tc.indexOf('- name: Test check\n') >= 0 && tc.indexOf('- name: Test check\n') < tc.indexOf("- name: Test check, the PR's own copy\n"), 'the test check runs the base copy first');
+	assert.match(step(tc, 'Test check'), /G="\$RUNNER_TEMP\/base"; \[ -f "\$G\/scripts\/test-check\.mjs" \]/);
+	const own = step(tc, "Test check, the PR's own copy");
+	assert.match(own, /node scripts\/test-check\.mjs "\$BASE_SHA" --strict/, 'the PR\'s copy runs from the head tree');
+	assert.match(own, /\[ -f "\$RUNNER_TEMP\/base\/scripts\/test-check\.mjs" \] \|\| \{[^}]*exit 0; \}/, 'with no base copy the twin leaves');
+	const st = job(ci, 'static');
+	const twins = [["Scrub, the PR's own copy", /KIT_CHECK_ROOT=\. node scripts\/kit\.mjs scrub/], ["Word check, the PR's own copy", /node scripts\/word-check\.mjs \./], ["Build is fresh, the PR's own copy", /KIT_CHECK_ROOT=\. node scripts\/kit\.mjs build/]];
+	for (const [name, runs] of twins) {
+		const s = step(st, name);
+		assert.match(s, /if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}/, `${name}: runs on a pull request only`);
+		assert.match(s, runs, `${name}: runs the PR's own script`);
+	}
+	// Control: the base-copy steps these twins pair with still run the base's script, not the PR's.
+	assert.match(step(st, 'Scrub'), /K="\$RUNNER_TEMP\/base\/scripts\/kit\.mjs"/);
+	assert.match(step(st, 'Word check'), /W="\$RUNNER_TEMP\/base\/scripts\/word-check\.mjs"/);
+	// The test integrity job has no PR-copy twin on purpose, and its copy is the base's.
+	assert.match(step(job(ci, 'test-integrity'), "Test integrity, the base commit's copy"), /G="\$RUNNER_TEMP\/base"; \[ -f "\$G\/scripts\/test-integrity\.mjs" \]/);
+});
+
+// C2 (build 1 U1 check round 1): the PR's own copies run PR code, which could swap the unpacked base copy or the tools, so in
+// the static job every PR-copy step comes after every base-copy step, the recall gate and the workflow lint, and the
+// base-copy fault report comes last.
+// why: pin: the static job runs every base-copy step before every PR-copy step and the lint (C2)
+test('in the static job every PR-copy step runs after every base-copy step and the lint, and the fault report is last (C2)', () => {
+	const st = job(read('.github/workflows/ci.yml'), 'static');
+	const at = (name) => { const i = st.indexOf(`- name: ${name}\n`); assert.ok(i >= 0, `${name}: no such step`); return i; };
+	const base = ["The base commit's scripts", 'Branch and commit names', 'Secret scan', 'Build record', 'Scrub', 'Word check', 'Project map', 'Rule map is fresh', 'Link scan', 'Build is fresh', 'Workflow lint', 'Rule changes carry a passing recall score'];
+	const own = ["Scrub, the PR's own copy", "Word check, the PR's own copy", "Build is fresh, the PR's own copy"];
+	const firstOwn = Math.min(...own.map(at));
+	for (const name of base) assert.ok(at(name) < firstOwn, `${name} runs before the first PR-copy step`);
+	assert.ok(at('Base-copy faults') > Math.max(...own.map(at)), 'the fault report comes after every PR-copy step');
+	assert.equal(st.lastIndexOf('\n      - name: '), st.indexOf('\n      - name: Base-copy faults\n'), 'the fault report is the last step of the job');
+	assert.match(step(st, 'Base-copy faults'), /if: \$\{\{ always\(\) \}\}/, 'the report runs even when a step failed');
+});
+
+// E-2 (build 1 U1): a PR that changes a workflow or the holds file needs the owner's label. The guard runs from the base
+// branch (pull_request_target), never checks out or runs the PR's code, and holds a read-only token.
+// why: guards rule:outward-acts (a PR edits the workflow that judges it, or the holds file, with no owner label)
+test('workflow-guard.yml judges workflow and holds changes from the base branch with the owner label only (E-2)', () => {
+	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
+	const g = read('.github/workflows/workflow-guard.yml');
+	assert.match(g, /^on:\n  pull_request_target:\n    branches: \[main\]\n    types: \[opened, synchronize, reopened, labeled, unlabeled\]$/m); // pin: 1 (GitHub reads these lines)
+	assert.match(g, /^permissions:\n  contents: read\n  pull-requests: read$/m, 'the token reads only');
+	assert.doesNotMatch(g, /actions\/checkout|setup-node|^\s+ref:|\bnpm /m, 'the PR\'s code is never checked out or run');
+	assert.ok(g.includes("grep -E '^(\\.github/workflows/|user/kit-hooks/holds\\.json$)'"), 'the protected paths are workflows and the holds file');
+	assert.ok(g.includes('[ "$ACTION" = "labeled" ] && [ "$LABEL" = "owner-approved" ]'), 'only the owner-approved label event passes');
+	assert.ok(g.includes('[ "$SENDER" = "$OWNER" ]'), 'the label must come from the repository owner');
+	assert.ok(g.includes('[ "$now" = "$HEAD" ]'), 'the label counts only for the head it was applied to');
+	assert.match(g, /exit 1\s*$/, 'any other event with a protected path changed fails');
+});
+
+// O2 (build 1 U1, owner-ratified): the model table is read by the base commit's copy at $RUNNER_TEMP/base, so a PR cannot
+// edit the table it is checked against; the hold check blocks with no `|| echo` to soften it; and kit-tests gates on the
+// test check and its all-slices job.
+// why: guards rule:outward-acts (a PR edits the model table it is checked against, or a failing hold check passes)
+test('ci.yml checks the model table from the base copy, blocks on the hold check, and gates kit-tests on test-check (O2)', () => {
+	const ci = read('.github/workflows/ci.yml');
+	const u = job(ci, 'unit-tests');
+	const model = step(u, 'Model table check');
+	assert.match(model, /M="\$RUNNER_TEMP\/base\/user\/kit-tools\/model-table\.mjs"/);
+	assert.match(model, /node "\$M" check \./, 'the base copy reads the PR\'s tree');
+	assert.match(model, /the base has no model-table\.mjs: this run's copy runs/); // pin: 1 (the step prints it)
+	assert.ok(u.indexOf("- name: The base commit's scripts\n") < u.indexOf('- name: Model table check\n'), 'the base is unpacked before the table check');
+	const hold = step(u, 'Hold check');
+	assert.match(hold, /H="\$RUNNER_TEMP\/base\/user\/kit-tools\/hold-check\.mjs"/);
+	assert.match(hold, /node "\$H" \./);
+	assert.doesNotMatch(hold, /\|\|\s*echo|continue-on-error/, 'a failing hold check fails the job');
+	const kt = job(ci, 'kit-tests');
+	const needs = /^    needs: \[([^\]]*)\]$/m.exec(kt)[1].split(',').map((s) => s.trim());
+	for (const n of ['test-check', 'test-check-all', 'static', 'test-integrity']) assert.ok(needs.includes(n), `kit-tests needs ${n}`);
+	assert.match(kt, /\(needs\.test-check\.result != 'success' && needs\.test-check\.result != 'skipped'\) \|\| \(needs\.test-check-all\.result != 'success' && needs\.test-check-all\.result != 'skipped'\)/); // pin: 1 (GitHub evaluates it)
+});
+
+// why: guard proof: it catches a PR that rewrites scripts/test-run.mjs, the runner CI runs from the PR tree, passing the guard unlabeled (sweep S2F1)
+test('workflow-guard fails a PR that changes scripts/test-run.mjs with no owner label event', async () => {
+	const { spawnSync } = await import('node:child_process');
+	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
+	const g = read('.github/workflows/workflow-guard.yml');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const script = lines.slice(at + 1).map((l) => l.slice(10)).join('\n');
+	const dir = kitTemp.makeTemp('guard-s2f1-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), script);
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F scripts/test-run.mjs', STUB_NOW: 'aaa' };
+	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	assert.equal(r.status, 1, `the runner is a protected path: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /scripts\/test-run\.mjs/, 'the protected path is named');
+	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F src/app.js' }, encoding: 'utf8' });
+	assert.equal(ok.status, 0, `a file outside the protected paths still passes: ${ok.stdout}${ok.stderr}`);
+});
+
+// why: guard proof: it catches a PR that rewrites project/.claude/kit-temp.cjs, which the runner imports from the PR tree, passing the guard unlabeled (sweep SE-C1)
+test('workflow-guard fails a PR that changes project/.claude/kit-temp.cjs with no owner label event', async () => {
+	const { spawnSync } = await import('node:child_process');
+	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
+	const g = read('.github/workflows/workflow-guard.yml');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = kitTemp.makeTemp('guard-sec1-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_ROWS: 'F project/.claude/kit-temp.cjs', STUB_NOW: 'aaa' };
+	const r = spawnSync('bash', ['run.sh'], { cwd: dir, env, encoding: 'utf8' });
+	assert.equal(r.status, 1, `the runner's temp module is a protected path: ${r.stdout}${r.stderr}`);
+	assert.match(r.stdout, /project\/\.claude\/kit-temp\.cjs/, 'the protected path is named');
+	const ok = spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...env, STUB_ROWS: 'F project/.claude/other.cjs' }, encoding: 'utf8' });
+	assert.equal(ok.status, 0, `a neighbouring file still passes: ${ok.stdout}${ok.stderr}`);
+});
+
+// why: pin: the shipped branch rule requires exactly the one gate check, not the workflow guard (sweep SE-C2)
+// planted: {"file":"project/.claude/kit/branch-protection.json","was":"\"contexts\": [\"<the CI gate check name, adapter A26>\"]","to":"\"contexts\": [\"<the CI gate check name, adapter A26>\", \"guard\"]"}
+test('the shipped branch-protection.json requires exactly the one gate check, not the workflow guard', () => {
+	const rule = JSON.parse(read('project/.claude/kit/branch-protection.json'));
+	assert.deepEqual(rule.required_status_checks.contexts, ['<the CI gate check name, adapter A26>']);
+});
+
+// why: pin: the guard job name is unique among all jobs, so no other check can satisfy it (sweep S2F3, SE-C3)
+test('the guard job has a unique name that no other job in .github/workflows carries', () => {
+	// Comments are dropped first, so a commented job or `jobs: # c` cannot hide a name; a name that is an expression
+	// cannot be compared, so it throws.
+	const jobNames = (file, text) => {
+		const body = text.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n').split(/^jobs:[ \t]*$/m)[1] || '';
+		const out = [];
+		for (const m of body.matchAll(/^  ([A-Za-z0-9_-]+):[ \t]*\n((?:    .*\n|\n)*)/gm)) {
+			const nm = /^    name:[ \t]*["']?([^"'\n]+?)["']?[ \t]*$/m.exec(m[2]);
+			if (nm && nm[1].includes('${{')) throw new Error(`${file}: job ${m[1]} has an expression name`);
+			out.push({ file, id: m[1], name: nm ? nm[1] : m[1] });
+		}
+		return out;
+	};
+	const dup = (t) => { const j = jobNames('x.yml', t); return j.length !== new Set(j.map((x) => x.name)).size; };
+	assert.equal(dup('jobs:\n  a:\n    name: Same\n  b:\n    name: Same\n'), true, 'a plain duplicate is caught');
+	assert.equal(dup('jobs:\n  a:\n    name: One\n  b:\n    name: Two\n'), false, 'distinct names pass');
+	assert.equal(dup('jobs: # c\n  a:\n    name: Same\n  b:\n    name: Same\n'), true, 'jobs: with a comment is read');
+	assert.equal(dup('jobs:\n  a:\n    name: Same # c\n  b:\n    name: Same\n'), true, 'a comment after a name is stripped');
+	assert.throws(() => jobNames('x.yml', 'jobs:\n  a:\n    name: ${{ matrix.n }}\n'), /expression name/, 'an expression name is refused');
+	const dir = path.resolve('.github/workflows');
+	const jobs = [];
+	for (const f of fs.readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) jobs.push(...jobNames(f, fs.readFileSync(path.join(dir, f), 'utf8')));
+	const guard = jobs.find((j) => j.file === 'workflow-guard.yml');
+	assert.ok(guard, 'the guard job is found');
+	assert.notEqual(guard.name, 'guard', 'the check name is not the bare id');
+	assert.notEqual(guard.name, guard.id, 'the guard job sets its own name');
+	const same = jobs.filter((j) => j.name === guard.name || j.id === guard.name);
+	assert.equal(same.length, 1, `only the guard carries ${guard.name}: ${JSON.stringify(same)}`);
+});
+
+// why: guard proof: it catches a PR that changes an unrelated script skipping the base build freshness check (sweep S2F4)
+test('Build is fresh skips only when scripts/kit.mjs or a module it imports changed', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const t = step(job(read('.github/workflows/ci.yml'), 'static'), 'Build is fresh');
+	const lines = t.split('\n');
+	const at = lines.findIndex((l) => /^\s+run: \|$/.test(l));
+	const indent = lines[at].match(/^\s*/)[0].length + 2;
+	const script = lines.slice(at + 1).map((l) => l.slice(indent)).join('\n');
+	const mk = (changed) => {
+		const dir = kitTemp.makeTemp('fresh-s2f4-');
+		const sh = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+		sh('init', '-q', '-b', 'main');
+		sh('config', 'user.email', 'a@b.c');
+		sh('config', 'user.name', 'n');
+		fs.mkdirSync(path.join(dir, 'scripts'));
+		fs.writeFileSync(path.join(dir, 'scripts/kit.mjs'), "import './helper.mjs';\nconsole.log('BUILD RAN');\n");
+		fs.writeFileSync(path.join(dir, 'scripts/helper.mjs'), 'export const a = 1;\n');
+		fs.writeFileSync(path.join(dir, 'scripts/other.mjs'), 'export const b = 1;\n');
+		sh('add', '-A');
+		sh('commit', '-q', '-m', 'base');
+		const base = sh('rev-parse', 'HEAD').stdout.trim();
+		fs.writeFileSync(path.join(dir, changed), 'export const c = 2;\n');
+		sh('add', '-A');
+		sh('commit', '-q', '-m', 'change');
+		return spawnSync('bash', ['-c', script], { cwd: dir, env: { ...process.env, BASE_SHA: base, RUNNER_TEMP: path.join(dir, 'tmp') }, encoding: 'utf8' });
+	};
+	const unrelated = mk('scripts/other.mjs');
+	assert.match(unrelated.stdout, /BUILD RAN/, `a script kit.mjs does not import leaves the base build check running: ${unrelated.stdout}${unrelated.stderr}`);
+	const imported = mk('scripts/helper.mjs');
+	assert.match(imported.stdout, /this PR changes scripts\//, `an imported module skips it: ${imported.stdout}${imported.stderr}`);
+	assert.doesNotMatch(imported.stdout, /BUILD RAN/);
+});
+
+// why: guard proof: it catches a guard-path test that only greps substrings, so a guard that exits 0 early or has a job-level permission passes (sweep S8F1)
+test('workflow-guard run block exits as the owner label rules say, under bash with a stub gh', async () => {
+	const { spawnSync } = await import('node:child_process');
+	assert.ok(fs.existsSync(path.resolve('.github/workflows/workflow-guard.yml')), 'workflow-guard.yml exists');
+	const g = read('.github/workflows/workflow-guard.yml');
+	assert.doesNotMatch(job(g, 'guard'), /^    permissions:/m, 'no job-level permissions widen the read-only token');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	const dir = kitTemp.makeTemp('guard-s8f1-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const base = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'labeled', LABEL: 'owner-approved', HEAD: 'aaa', SENDER: 'owner', OWNER: 'owner', STUB_ROWS: 'F .github/workflows/ci.yml', STUB_NOW: 'aaa' };
+	const code = (over) => spawnSync('bash', ['run.sh'], { cwd: dir, env: { ...base, ...over }, encoding: 'utf8' }).status;
+	assert.equal(code({}), 0, 'the owner label on the current head passes');
+	assert.equal(code({ SENDER: 'dev' }), 1, 'a label from a non-owner fails');
+	assert.equal(code({ STUB_NOW: 'bbb' }), 1, 'a head that moved since the label fails');
+	assert.equal(code({ STUB_ROWS: 'F src/app.js' }), 0, 'no protected path passes with no label');
+	assert.equal(code({ ACTION: 'synchronize' }), 1, 'a protected path on a non-label event fails');
+});
+
+// why: pin: the Hold check step ends no node line with || true, || exit 0, || : or set +e (sweep S8F2)
+test('the Hold check step has no || true, || exit 0, || : or set +e after its node lines', () => {
+	const unit = job(read('.github/workflows/ci.yml'), 'unit-tests');
+	assert.ok(unit.includes('- name: Hold check\n'), 'unit-tests has the Hold check step');
+	const hold = step(unit, 'Hold check');
+	assert.match(hold, /node "\$H" \./, 'the hold check still runs');
+	assert.doesNotMatch(hold, /\|\|\s*(true|exit\s+0|:)(\s|$)/, 'no softening || after the check');
+	assert.doesNotMatch(hold, /set\s+\+e/, 'errexit stays on');
 });

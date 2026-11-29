@@ -312,7 +312,7 @@ test('M2 a plan spelled with a comma, dash, dot or fragment is the same plan', (
 	}
 });
 
-// why: catches M3 a Role line naming the checker as a phrase escaping the round cap
+// why: guard proof: it catches M3 a Role line naming the checker as a phrase escaping the round cap
 test('M3 a Role line that names the checker as a word counts as a checker', () => {
 	const phrased = (role) => ({ subagent_type: 'general-purpose', prompt: `Plan: PLAN.md\nUnit: U17\nRole: ${role}\nCheck.` });
 	for (const role of ['the checker for U17', 'second checker']) {
@@ -320,7 +320,10 @@ test('M3 a Role line that names the checker as a word counts as a checker', () =
 		assert.ok(denied(third), `"Role: ${role}" is a checker and is the third round, got ${JSON.stringify(third)}`);
 	}
 	for (const role of ['the builder for U17', 'checkers-list', 'rechecker', "builder for the checker's findings", 'builder, hands its red commit to the tester']) {
-		const [, , other] = checkCalls(repo(), [checker('U17'), checker('U17'), phrased(role)]);
+		// A builder spawn waits for the worktree's file list, so this repo holds one: only the checker reading is under test.
+		const dir = repo();
+		fs.writeFileSync(git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']), 'tests/round-cap.test.mjs\n');
+		const [, , other] = checkCalls(dir, [checker('U17'), checker('U17'), phrased(role)]);
 		assert.equal(other, null, `"Role: ${role}" is no checker, got ${JSON.stringify(other)}`);
 	}
 });

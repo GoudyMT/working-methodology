@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './cli.mjs';
 import { repoOf } from './release-check.mjs';
 import { digest, gitDirs, ghRun, readCifix } from './ci-digest.mjs';
 
@@ -90,21 +90,37 @@ export async function ciWait({ commit, repo, every = 15, max = 60, settle = fals
 		const open = (runs || []).filter((x) => x.status !== 'completed');
 		const shape = runs && runs.length && !open.length ? runs.map((x) => `${x.databaseId}:${x.conclusion}`).sort().join(',') : null;
 		if (shape && shape === settled) {
-			const vs = runs.map((x) => verdict(x.conclusion));
+			// A run cancelled beside a failed one was replaced or stopped by hand: the failure is what counts (L2). A commit whose
+			// only reds are cancelled runs still fails.
+			const failedRuns = runs.filter((x) => verdict(x.conclusion) === 'red' && x.conclusion !== 'cancelled');
+			const counted = failedRuns.length ? runs.filter((x) => x.conclusion !== 'cancelled') : runs;
+			const vs = counted.map((x) => verdict(x.conclusion));
 			const red = vs.filter((v) => v === 'red').length;
 			const green = vs.filter((v) => v === 'green').length;
 			log(`CI done: ${red} red, ${green} green${vs.length - red - green ? `, ${vs.length - red - green} skipped` : ''}, for ${String(commit).slice(0, 12)}`);
-			const redRun = runs.find((x) => verdict(x.conclusion) === 'red') || runs[0];
+			const redRuns = counted.filter((x) => verdict(x.conclusion) === 'red');
+			const redRun = redRuns[0] || counted[0];
 			let failed = [];
 			// Unreadable jobs leave a provisional, unsettled entry: never a settled red with no items (F11).
 			let settledState = true;
 			if (red) {
-				const jobs = jobsOf(redRun.databaseId);
-				if (jobs) failed = digestOf(jobs, redRun.databaseId).items;
-				// Jobs that cannot be read, or that digest to no items, leave a provisional state (F11).
-				if (!jobs || failed.length === 0) {
+				// Every red run adds its items, so a second red run is never dropped; a sibling with no items or unreadable jobs
+				// leaves the state settled while another run gave items.
+				let unread = 0;
+				const keys = new Map();
+				for (const x of redRuns) {
+					const jobs = jobsOf(x.databaseId);
+					if (!jobs) { unread++; continue; }
+					for (const it of digestOf(jobs, x.databaseId).items) {
+						const k = (keys.get(it.key) || 0) + 1;
+						keys.set(it.key, k);
+						failed.push({ ...it, n: failed.length + 1, key: k === 1 ? it.key : `${it.key} #${k}` });
+					}
+				}
+				// Jobs that cannot be read, or that digest to no items at all, leave a provisional state (F11).
+				if (failed.length === 0) {
 					settledState = false;
-					log(jobs ? 'CI: the red run has no failing items yet: the state is provisional until it has' : 'CI: the jobs of the red run could not be read: the state is provisional until they are');
+					log(unread ? 'CI: the jobs of the red run could not be read: the state is provisional until they are' : 'CI: the red run has no failing items yet: the state is provisional until it has');
 				}
 			}
 			writeState({ sha: commit, run: redRun.databaseId, verdict: !settledState ? 'pending' : red ? 'red' : green ? 'green' : 'none', settled: settledState, ...(settledState ? {} : { provisional: true }), failed, at: new Date().toISOString() });
@@ -133,7 +149,7 @@ export async function ciWait({ commit, repo, every = 15, max = 60, settle = fals
 	}
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isMain(import.meta.url, process.argv[1])) {
 	const a = process.argv.slice(2);
 	const opt = (k, d) => { const i = a.indexOf(k); return i < 0 ? d : Number(a[i + 1]); };
 	const commit = a[0];

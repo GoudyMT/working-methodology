@@ -36,7 +36,8 @@ const TMP = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const SCRATCH_TAIL = /^\/kit-sweep-[0-9a-f]{8}\/role-\d+(\/|$)/;
 const SCRATCH = { test: (w) => {
 	const p = String(w).replace(/\\/g, '/');
-	if (!/^[\w/.:+@,=-]+$/.test(p) || p.split('/').includes('..')) return false;
+	// A colon only as the drive letter (p.txt:ads is a stream name), and no comma (PowerShell reads a,b as two paths).
+	if (!/^(?:[A-Za-z]:)?[\w/.+@=-]+$/.test(p) || p.split('/').includes('..')) return false;
 	const low = path.posix.normalize(p).toLowerCase();
 	return low.startsWith(TMP) && SCRATCH_TAIL.test(low.slice(TMP.length));
 } };
@@ -63,9 +64,48 @@ const INTERPRETERS = new Set(['node', 'bash', 'sh', 'python', 'python3', 'py']);
 const CODE_FLAG = /^--(eval|print|import|require|loader|experimental-loader|input-type)\b/i;
 const base = (w) => w.replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
 
+// A typographic quote is a quote to PowerShell and none to the split below; U+2028, U+2029 and U+0085 end a PowerShell line
+// where the split sees none. Either hides a second command from the fence, so a line holding one is refused whole.
+const HIDING = new RegExp(`[${['2018-201F', '0085', '2028', '2029', '000B', '000C'].map((h) => h.split('-').map((x) => String.fromCharCode(parseInt(x, 16))).join('-')).join('')}]`);
+
+// A single-quoted here-document (Bash) or here-string (PowerShell) is literal text that runs nothing, so only the command
+// around it is fenced. Returns { rest } (the command to fence, its body left out), { fault }, or null when the line is not
+// that form (the fence then reads it as it always did: a here-document is refused as unreadable). Only the first closing
+// line counts, and nothing but blank lines may follow it.
+function hereSplit(c, tool) {
+	if (tool === 'Bash') {
+		const nl = c.indexOf('\n');
+		const m = nl < 0 ? null : /^([^\n]*?)<<'([A-Za-z_]\w*)'(?:[ \t]*(>>?)[ \t]*(\S+))?[ \t]*$/.exec(c.slice(0, nl));
+		if (!m) return null;
+		// The line before the marker is plain cat, alone or with one redirect to scratch, before or after the marker: anything
+		// else (a comment, a quote, a backslash, a second command, <<<) could make the shell read the marker differently from this hook.
+		const head = /^[ \t]*cat(?:[ \t]+>[ \t]*(\S+))?[ \t]*$/.exec(m[1]);
+		if (!head || (head[1] !== undefined && !SCRATCH.test(head[1]))) return { fault: 'a here-document line the hook cannot read as plain cat' };
+		if (m[4] !== undefined && (head[1] !== undefined || !SCRATCH.test(m[4]))) return { fault: 'a here-document redirect the hook cannot place in your scratch folder' };
+		if (c.includes('\r')) return { fault: 'a carriage return in a here-document' };
+		const lines = c.slice(nl + 1).split('\n');
+		const end = lines.indexOf(m[2]);
+		if (end < 0) return { fault: 'a here-document with no closing marker line' };
+		if (lines.slice(end + 1).some((l) => l.trim() !== '')) return { fault: 'a command after the closing marker line of a here-document' };
+		return { rest: m[1] };
+	}
+	const start = /^[ \t]*@'\n/.exec(c);
+	if (!start) return null;
+	if (c.includes('\r')) return { fault: 'a carriage return in a here-string' };
+	const close = c.indexOf("\n'@", start[0].length - 1);
+	if (close < 0) return { fault: 'a here-string with no closing line' };
+	const after = c.slice(close + 3).split('\n');
+	if (after.slice(1).some((l) => l.trim() !== '')) return { fault: 'a command after the closing line of a here-string' };
+	if (!/^[ \t]*(\|.*)?$/.test(after[0])) return { fault: 'something other than a pipe after the closing of a here-string' };
+	return { rest: `'x'${after[0]}` };
+}
+
 // The reason a reviewer's command is refused, or '' when every command in it is a read or a scratch write.
 function fenceFault(command, tool) {
 	const c = String(command || '');
+	if (HIDING.test(c)) return 'a typographic quote or a Unicode line break, which the shell reads differently from the hook';
+	const here = hereSplit(c, tool);
+	if (here) return here.fault || fenceFault(here.rest, tool);
 	if (UNREADABLE.test(c)) return 'a part the hook cannot read the way the shell will (a substitution, an expansion, an eval, a here-doc)';
 	// Bash expands braces inside a word (a{,b}) and groups commands with them; the split below reads neither.
 	if (tool === 'Bash' && /[{}]/.test(c)) return 'a brace, which Bash expands or groups past what the hook reads';
@@ -137,9 +177,32 @@ const WATCH_SHARE = 0.75;
 const LEAD_STATE = path.join(__dirname, '..', 'kit-tools', 'lead-state.mjs');
 
 // The context a lead's transcript holds: the last call's input, cache read and cache creation tokens.
+// The last call is at the end of the file, so only its last 512 KB is read (a long session's transcript runs to hundreds of
+// MB and this runs on every lead call); a file unchanged in size since the last read here answers from memory.
+const TAIL_BYTES = 512 * 1024;
+const TOKENS_MEMO = new Map();
 function leadTokens(file) {
+	const size = fs.statSync(file).size;
+	const seen = TOKENS_MEMO.get(file);
+	if (seen && seen.size === size) return seen.tokens;
+	const tokens = leadTokensIn(readTail(file, size));
+	TOKENS_MEMO.set(file, { size, tokens });
+	return tokens;
+}
+
+function readTail(file, size) {
+	const from = Math.max(0, size - TAIL_BYTES);
+	const buf = Buffer.alloc(size - from);
+	const fd = fs.openSync(file, 'r');
+	try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
+	const lines = buf.toString('utf8').split('\n');
+	// A cut start leaves half a line, which is dropped.
+	return from > 0 ? lines.slice(1) : lines;
+}
+
+function leadTokensIn(lines) {
 	let last = null;
-	for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+	for (const line of lines) {
 		if (!line.trim()) continue;
 		let m;
 		try { m = JSON.parse(line).message; } catch { continue; }
@@ -352,7 +415,7 @@ function logOpen(input, e) {
 const safeCheck = (input) => {
 	try { return check(input) || null; } catch (e) {
 		if (!(input && input.agent_id)) { logOpen(input || {}, e); return null; }
-		try { return require('./hook-error.cjs').onError('call-cap', e, String(input.cwd || process.cwd())); } catch (helperError) {
+		try { return require('./hook-error.cjs').onError('call-cap', e, String(input.cwd || process.cwd()), input); } catch (helperError) {
 			logOpen(input, helperError);
 			return deny('hook error: lead review: hook-error.cjs is missing');
 		}

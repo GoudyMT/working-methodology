@@ -22,9 +22,9 @@ function mode(id) {
   }
 }
 
-// The tier of a hook: "security", "high" or "small", read from the hold's own entry. Only an exact spelling counts, so a
-// missing, unknown or damaged entry reads as high: a damaged list can only make a hook stricter, never looser.
-const TIERS = new Set(['security', 'high', 'small']);
+// The tier of a hook: "security", "high", "small" or "process", read from the hold's own entry. Only an exact spelling
+// counts, so a missing, unknown or damaged entry reads as high: a damaged list can only make a hook stricter, never looser.
+const TIERS = new Set(['security', 'high', 'small', 'process']);
 
 function tier(id) {
   try {

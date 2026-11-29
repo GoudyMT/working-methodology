@@ -7,11 +7,11 @@
 // family than its role file is refused; under log it runs as it would. Each logged row records the mode it read. The git
 // launch stays inline: the guard loads this file from the Claude folder, beside hold-mode.cjs.
 // Four more gates read the call, each with its own hold in holds.json, and each fails on its own terms:
-//  - the list gate (spawn-list, small tier): a tester or writer spawn waits for kit-unit-files.txt in its worktree. Any error,
+//  - the list gate (spawn-list, high tier): a tester or writer spawn waits for kit-unit-files.txt in its worktree. Any error,
 //    an unreadable worktree or a share path lets the call through and logs it (fail-open).
 //  - the round cap (round-cap, high tier): a third check round on a unit under one plan is refused. Any error on a checker
 //    spawn refuses with "hook error: lead review" and logs one row to kit-guard-open.log (fail-closed).
-//  - the warm hold (warm-agents, small tier): a fresh tester or builder spawn, or a SendMessage to an agent over the limit, is
+//  - the warm hold (warm-agents, process tier): a fresh tester or builder spawn, or a SendMessage to an agent over the limit, is
 //    held. Under log mode the would-be hold passes and is logged. Any error lets the call through and logs it (fail-open).
 //  - the closeout gate (closeout-spawn, high tier): in closeout a checker spawn, or a tester or writer spawn with no ticket, is
 //    refused. Any error inside it refuses with "hook error: lead review" and logs it (fail-closed).
@@ -167,11 +167,11 @@ function checkerWhy(prompt, cwd) {
 
 // The role a spawn runs as for the list gate: tester or writer, by its subagent_type (a plugin prefix dropped, any case) or,
 // for a general agent, by its brief's Role: line. Null for every other spawn.
-function listRole(type, prompt) {
+function listRole(type, prompt, roles = ['tester', 'writer']) {
 	const bare = String(type).split(':').pop().toLowerCase();
-	if (bare === 'tester' || bare === 'writer') return bare;
+	if (roles.includes(bare)) return bare;
 	if (bare !== 'general-purpose' && bare !== '') return null;
-	return roleNamed(prompt, ['tester', 'writer']);
+	return roleNamed(prompt, roles);
 }
 
 // The folder a spawn's brief names with its Worktree: line (resolved from the hook's cwd), else the hook's cwd.
@@ -205,13 +205,13 @@ function planKey(raw, cwd) {
 	return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
-// The canonical unit ids in a text: each match of /[A-Z]+\d+[a-z]?/i, upper-cased, so case, markup and trailing text cannot change an id.
+// The canonical unit ids in a text: each finding id (S1F10) or unit id (K431a), whole and upper-cased, so case, markup and trailing text cannot change an id.
 // A range of one prefix (U17-U19) names every id in it, so a range counts each unit it holds (K399 F1).
 const idsOf = (text) => (String(text).replace(/\b([A-Z]+)(\d+)-(?:\1)?(\d+)\b/gi, (m, p, a, b) => {
   const lo = Number(a);
   const hi = Number(b);
   return hi >= lo && hi - lo <= 100 ? Array.from({ length: hi - lo + 1 }, (_, i) => `${p}${lo + i}`).join(' ') : m;
-}).match(/[A-Z]+\d+[a-z]?/gi) || []).map((s) => s.toUpperCase().replace(/^([A-Z]+)0+(?=\d)/, '$1'));
+}).match(/\b(?:S\d+F\d+|[A-Z]+\d+[a-z]?)\b/gi) || []).map((s) => s.toUpperCase().replace(/^([A-Z]+)0+(?=\d)/, '$1'));
 
 // The unit ids on every Unit: (or Units:) line of a spawn; [] when there is no such line or it names no id.
 function unitsOf(prompt) {
@@ -340,7 +340,7 @@ function warmGate(cwd, input, decide) {
 			const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
 			logRow(cwd, { type: String(call.subagent_type == null ? '' : call.subagent_type), model: null, want: null, why: `warm-agents would hold: ${refusal.hookSpecificOutput.permissionDecisionReason}` }, hold);
 		}
-		return refusal && hold.mode === 'enforce' ? refusal : null;
+		return refusal && hold.mode === 'enforce' ? { ...refusal, kitHold: 'warm-agents' } : null;
 	} catch (err) {
 		openRow(cwd, String((err && err.message) || err));
 		return null;
@@ -517,10 +517,11 @@ function recordedSweep(cwd, common, branch) {
 
 // A commit id the decision's head may be: hex only, so no value can reach git as an option.
 const COMMIT_ID = /^[0-9a-f]{4,64}$/i;
-// True when commit head is HEAD or one of its ancestors. A head that is not a commit id, or that git does not know, is not.
+// True when commit head is HEAD or one of its ancestors. A head that is not a commit id is not. Only merge-base status 1 (a known
+// commit that is no ancestor) says no; any other status, such as 128 for a commit git no longer knows after a rebase, keeps the lock.
 function headAncestor(cwd, head) {
 	if (typeof head !== 'string' || !COMMIT_ID.test(head)) return false;
-	return gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status === 0;
+	return gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status !== 1;
 }
 
 // The canonical id of a finding id, as idsOf reads an id.
@@ -529,16 +530,53 @@ const canonId = (s) => idsOf(String(s))[0] || String(s).toUpperCase();
 // which this file cannot import (it loads alone from the Claude folder).
 const isTicketFinding = (f) => ['high', 'critical'].includes(f.severity) || f.security === true || f.owner === true;
 
-// The findings list of the closeout file in the working tree, named by HEAD's VERSION. Throws when git, the file or its list cannot be read.
+// The findings list of the closeout file named by HEAD's VERSION, read from HEAD so an uncommitted edit adds no ticket; the working
+// tree copy counts only when HEAD holds none. Throws when git, the file or its list cannot be read.
 function sweepFindings(cwd) {
 	const top = gitLine(cwd, ['--show-toplevel']);
 	if (top === null) throw new Error(`git cannot read the top folder of ${cwd}`);
 	const version = gitRun(cwd, ['show', 'HEAD:VERSION']);
 	if (version.status !== 0) throw new Error('VERSION in HEAD cannot be read');
-	const file = path.join(top, CLOSEOUT_DIR, `${version.stdout.trim()}.closeout.json`);
-	const co = JSON.parse(fs.readFileSync(file, 'utf8'));
+	const name = `${version.stdout.trim()}.closeout.json`;
+	const file = path.join(top, CLOSEOUT_DIR, name);
+	const committed = gitRun(cwd, ['show', `HEAD:${CLOSEOUT_DIR}/${name}`]);
+	const co = JSON.parse(committed.status === 0 ? committed.stdout : fs.readFileSync(file, 'utf8'));
 	if (!co || typeof co !== 'object' || !Array.isArray(co.findings)) throw new Error(`${file} has no findings list`);
 	return co.findings;
+}
+
+// The sweep lock for a SendMessage: once a sweep is recorded, a message to an open checker, reviewer or test-reviewer would run
+// the review the lock refuses to spawn, so it is refused; so is any open agent that is not a build role, and a target that names no
+// open agent (matched trimmed, lower-cased, without an agent- prefix). A tester, builder, writer or implementer target, or no
+// recorded sweep, passes. Fail-closed like sweepGate; after a sweep a call with no transcript_path is a hook error.
+function sweepMessage(cwd, input) {
+	let common = null;
+	try {
+		common = commonDir(cwd);
+		if (common === null) return null;
+		const branch = gitRun(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+		if (branch.status !== 0 && branch.status !== 1) throw new Error('git cannot read the branch');
+		if (recordedSweep(cwd, common, branch.status === 0 ? branch.stdout.trim() : null) === null) return null;
+		if (!input.transcript_path) throw new Error('a SendMessage after the sweep has no transcript_path to name its target');
+		const to = String((input.tool_input && input.tool_input.to) || '').trim().toLowerCase().replace(/^agent-/, '');
+		const dir = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents');
+		const agent = require('../kit-tools/warm.mjs').openAgents(dir).find((a) => a.id.toLowerCase() === to);
+		let why = null;
+		let bare = '';
+		if (!agent) {
+			why = `a message to "${to}" is refused after the sweep: it names no open agent, so start a fresh ticketed spawn instead`;
+		} else {
+			bare = String(agent.role || '').split(':').pop().trim().toLowerCase();
+			const role = sweepRoleOf(bare, '');
+			if (role !== null && role.kind === 'build') return null;
+			why = `a message to the open ${bare || 'role-less'} agent ${to} is refused after the sweep: only a tester, builder, writer or implementer continues; record the deferral with ${SWEEP_DEFER} or start a fresh ticketed spawn instead`;
+		}
+		const hold = holdMode('sweep-lock', true);
+		logRow(cwd, { type: 'SendMessage', role: bare || null, unit: null, session: String(input.session_id || ''), reason: why }, hold);
+		return hold.mode === 'enforce' ? deny(why) : null;
+	} catch (err) {
+		return hookError(cwd, common, err);
+	}
 }
 
 // The ticket uses of this repo's allowed spawns, read from kit-agent-model.log: "<id>|<role>" for each row with a ticket and no
@@ -722,7 +760,10 @@ function check(input) {
 			const lead = leadGate(cwd, input, type);
 			if (lead) return lead;
 		}
-		if (input && input.tool_name === 'SendMessage') return warmMessage(cwd, input);
+		if (input && input.tool_name === 'SendMessage') {
+			gate = 'sweep-lock';
+			return sweepMessage(cwd, input) || warmMessage(cwd, input);
+		}
 		const prompt = call.prompt == null ? '' : String(call.prompt);
 		// K399 (U20) runs before the other gates, so a refused review or check starts no later gate's log row.
 		if (input && (input.tool_name === 'Agent' || input.tool_name === 'Task')) {
@@ -750,9 +791,9 @@ function check(input) {
 			if (hold.mode === 'enforce') refuse = deny(`${why}: a role runs on its own model family. Call it with the role's model.`);
 		}
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
-		// The list gate: a tester or writer spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated spawns
-		// pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
-		const role = listRole(type, prompt);
+		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
+		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
+		const role = listRole(type, prompt, ['tester', 'writer', 'builder']);
 		if (role && call.isolation !== 'worktree') {
 			const wt = worktreeOf(prompt, cwd);
 			const gate = holdMode('spawn-list');
@@ -790,4 +831,14 @@ function check(input) {
 	return refuse;
 }
 
-module.exports = { check, GUARD_PATHS };
+// The guard calls this when the owner's yes lifted a warm-agents hold: the sweep's ticket row is written for the spawn it
+// let through, so the same ticket cannot spawn again. A ticket the sweep would refuse writes no row.
+function lifted(input) {
+	if (!input || (input.tool_name !== 'Agent' && input.tool_name !== 'Task')) return;
+	const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+	const pending = { row: null };
+	sweepGate(String(input.cwd || process.cwd()), input, call.subagent_type == null ? '' : String(call.subagent_type), call.prompt == null ? '' : String(call.prompt), pending);
+	if (pending.row) pending.row();
+}
+
+module.exports = { check, lifted, GUARD_PATHS, idsOf };

@@ -1,0 +1,8 @@
+{"kind":"reset","agent":"aa6ff071dcd442688","role":"tester","tokens":171476,"reason":"U1 test review fix round 1; agent over the warm limit","at":"2026-11-28T17:13:16.870Z"}
+{"kind":"reset","agent":"ad2009c9a8cd35b0d","role":"builder","tokens":302365,"reason":"U1 check fix round 1; agent over the warm limit","at":"2026-11-28T18:07:52.775Z"}
+{"kind":"reset","agent":"ad1188922d93adbeb","role":"builder","tokens":148315,"reason":"U1 fix round 2; agent at the warm limit","at":"2026-11-28T18:39:41.794Z"}
+{"kind":"reset","agent":"a09e51e0c6844f22c","role":"builder","tokens":166943,"reason":"U2 check fix round 1; agent over the warm limit","at":"2026-11-28T19:52:52.943Z"}
+{"kind":"reset","agent":"a357808b2b9ae200f","role":"tester","tokens":161846,"reason":"U2 tester over the warm limit after check round 1 tests","at":"2026-11-28T19:52:52.977Z"}
+{"unit":"U2","step":"warm reset builder a909a98f71adc202c","at":"2026-11-28T20:35:27Z","by":"lead"}
+{"kind":"reset","agent":"a909a98f71adc202c","role":"builder","tokens":150000,"reason":"U2 round 2 fail-closed SKIP_ACT, builder at warm limit","at":"2026-11-28T20:35:37.215Z"}
+{"kind":"reset","agent":"aa45b4776a51ddfda","role":"tester","tokens":154961,"reason":"U6 test review round 1 fixes; agent over the warm limit","at":"2026-11-28T21:04:19.153Z"}

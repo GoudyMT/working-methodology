@@ -666,3 +666,64 @@ test('a finding merged onto the role line is refused, not passed and dropped', (
 		assert.ok(atLine(m.errors, 1), `no refusal names line 1 for ${roleLine}: ${m.errors.join('; ')}`);
 	}
 });
+
+// why: catches commonDirFs where gitdir/gitdir does not point back (U1 null)
+test('commonDirFs returns null for a worktree whose gitdir file does not point back at its .git file', async () => {
+	// U1: commonDirFs of project/.claude/cli.mjs, reached by a dynamic import so this file loads before that module exists.
+	const CLI_MJS = path.resolve('project/.claude/cli.mjs');
+	assert.ok(fs.existsSync(CLI_MJS), 'project/.claude/cli.mjs exists');
+	const mod = await import((await import('node:url')).pathToFileURL(CLI_MJS).href);
+	assert.equal(typeof mod.commonDirFs, 'function', 'cli.mjs exports commonDirFs');
+	const commonDirFs = mod.commonDirFs;
+	// A main repo folder with a worktree whose .git file, gitdir, commondir and back pointer are all as git writes them.
+	const root = kitTemp.makeTemp('common-dir-');
+	const gd = path.join(root, 'main', '.git');
+	const wtGit = path.join(gd, 'worktrees', 'wt');
+	const wt = path.join(root, 'wt');
+	for (const [file, text] of [[path.join(gd, 'HEAD'), 'ref: refs/heads/main\n'], [path.join(wtGit, 'HEAD'), 'ref: refs/heads/wt\n'], [path.join(wtGit, 'commondir'), '../..\n'], [path.join(wtGit, 'gitdir'), `${path.join(wt, '.git')}\n`], [path.join(wt, '.git'), `gitdir: ${wtGit}\n`]]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	const L = { root, gd, wt, wtGit };
+	assert.equal(fs.realpathSync.native(commonDirFs(L.wt)), fs.realpathSync.native(L.gd), 'a layout git wrote names its common folder');
+	// A second, real worktree: its own .git file and gitdir folder. The first one's back pointer now names that real file, so only a check that the pointer names THIS worktree's .git file refuses it.
+	const wt2 = path.join(L.root, 'wt2');
+	const wt2Git = path.join(L.gd, 'worktrees', 'wt2');
+	for (const [file, text] of [[path.join(wt2Git, 'HEAD'), 'ref: refs/heads/wt2\n'], [path.join(wt2Git, 'commondir'), '../..\n'], [path.join(wt2Git, 'gitdir'), `${path.join(wt2, '.git')}\n`], [path.join(wt2, '.git'), `gitdir: ${wt2Git}\n`]]) {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, text);
+	}
+	assert.ok(fs.existsSync(path.join(wt2, '.git')), 'the second worktree has a real .git file');
+	fs.writeFileSync(path.join(L.wtGit, 'gitdir'), `${path.join(wt2, '.git')}\n`);
+	assert.equal(commonDirFs(L.wt), null);
+});
+
+// why: guard proof: it catches edit-fence letting a builder with no file list run shell calls (C5)
+test('edit-fence holds a builder with no unit list on a Bash or PowerShell call', () => {
+	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const repo = kitTemp.makeTemp('fence-shell-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const run = (tool, agent) => spawnSync(process.execPath, [FENCE], { encoding: 'utf8', input: JSON.stringify({ tool_name: tool, tool_input: { command: 'echo hi' }, agent_type: agent, cwd: repo }) });
+	for (const tool of ['Bash', 'PowerShell']) {
+		const held = run(tool, 'builder');
+		assert.equal(held.status, 2, `a builder with no list ran a ${tool} call: ${held.stdout}${held.stderr}`);
+		assert.equal(run(tool, '').status, 0, `no agent type is not held on ${tool}`);
+	}
+});
+
+// why: guard proof: it catches edit-fence holding every builder shell call, even with a unit list (R2-3)
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"if (gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;","to":"if (false) return 0;"}
+test('edit-fence lets a builder with a unit list run Bash and PowerShell calls', () => {
+	const FENCE = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const repo = kitTemp.makeTemp('fence-shell-list-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const where = spawnSync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'], { encoding: 'utf8' });
+	assert.equal(where.status, 0, where.stderr);
+	fs.writeFileSync(where.stdout.trim(), `# red ${'a'.repeat(40)}\nsrc/a.cjs\n`);
+	for (const tool of ['Bash', 'PowerShell']) {
+		const r = spawnSync(process.execPath, [FENCE], { encoding: 'utf8', input: JSON.stringify({ tool_name: tool, tool_input: { command: 'echo hi' }, agent_type: 'builder', cwd: repo }) });
+		assert.equal(r.status, 0, `a builder with a list was held on a ${tool} call: ${r.stdout}${r.stderr}`);
+	}
+});
