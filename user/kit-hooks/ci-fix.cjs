@@ -256,18 +256,27 @@ function cifixLines(root) {
 	return { version, lines };
 }
 
-// The branch's recorded sweep: {since} (the decision's time in ms) for a decision on this branch with an outcome that is
-// not noneRan (U20's rule, copied from agent-model.cjs recordedSweep); null when none. Throws on a line that is not a record.
-function sweepOf(common, branch) {
-	const text = readText(path.join(common, SWEEP_RECORD));
-	if (text === null || branch === null) return null;
+// True unless git says the commit is a known non-ancestor of HEAD (merge-base status 1): twin of headAncestor in agent-model.cjs.
+function headAncestor(repo, head) {
+	if (typeof head !== 'string' || !/^[0-9a-f]{4,64}$/i.test(head)) return false;
+	const r = spawnSync('git', ['-C', repo.root, '-c', 'core.fsmonitor=false', 'merge-base', '--is-ancestor', head, 'HEAD'], { cwd: path.dirname(process.execPath), timeout: 3000, windowsHide: true });
+	return r.status !== 1;
+}
+
+// The branch's recorded sweep: {since} (the decision's time in ms) for a decision with an outcome that is not noneRan, on this
+// branch or with its head at or behind HEAD, or any decision on a detached HEAD (twin of recordedSweep in agent-model.cjs, which
+// this file cannot import); null when none. Throws on a line that is not a record.
+function sweepOf(repo, branch) {
+	const text = readText(path.join(repo.common, SWEEP_RECORD));
+	if (text === null) return null;
 	const rows = text.split('\n').filter((l) => l.trim() !== '').map((l) => {
 		const o = JSON.parse(l);
 		if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`${SWEEP_RECORD} has a line that is not a record`);
 		return o;
 	});
-	const d = rows.find((x) => x.kind === 'decision' && x.branch === branch && typeof x.contract === 'string'
-		&& rows.some((o) => o.kind === 'outcome' && o.contract === x.contract && o.noneRan !== true));
+	const d = rows.find((x) => x.kind === 'decision' && typeof x.contract === 'string'
+		&& rows.some((o) => o.kind === 'outcome' && o.contract === x.contract && o.noneRan !== true)
+		&& (branch === null || x.branch === branch || headAncestor(repo, x.head)));
 	return d ? { since: Date.parse(String(d.time)) || 0 } : null;
 }
 
@@ -307,7 +316,7 @@ function infoOf(ctx, repo) {
 		earlier,
 		named: new Set(lines.filter((l) => l.run === runNo).flatMap((l) => (Array.isArray(l.files) ? l.files : [])).map((f) => String(f).toLowerCase())),
 		version: cifix.version,
-		sweep: sweepOf(repo.common, head.branch),
+		sweep: sweepOf(repo, head.branch),
 	};
 	ctx.infos.set(repo.root, info);
 	return info;
