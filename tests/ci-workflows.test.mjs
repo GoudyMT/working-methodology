@@ -261,7 +261,7 @@ test('the guard job has a unique name that no other job in .github/workflows car
 	assert.equal(same.length, 1, `only the guard carries ${guard.name}: ${JSON.stringify(same)}`);
 });
 
-// why: catches a PR that changes an unrelated script skipping the base build freshness check (sweep S2F4)
+// why: guard proof: it catches a PR that changes an unrelated script skipping the base build freshness check (sweep S2F4)
 test('Build is fresh skips only when scripts/kit.mjs or a module it imports changed', async () => {
 	const { spawnSync } = await import('node:child_process');
 	const t = step(job(read('.github/workflows/ci.yml'), 'static'), 'Build is fresh');

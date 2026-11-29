@@ -520,7 +520,7 @@ test('a hook with a process row and a high row and no kitHold counts no strike a
 	}
 });
 
-// why: catches the pause card and its open-log row dropping the hold's own reason, so the owner reads a card that names no cause (sweep S11F4)
+// why: pin: the pause card and its open-log row carry the hold's own reason text (sweep S11F4)
 test('the pause card and its open-log row carry the hold own reason', () => {
 	const root = kitTemp.makeTemp('valve-');
 	try {
@@ -727,7 +727,7 @@ test('a held pop-up with answers filled in has no act in its card and the card s
 	}
 });
 
-// why: catches the act digest shrinking back to 16 hex characters so two acts can collide (sweep SB-C4)
+// why: pin: the act digest in a held Agent card stays 32 hex characters (sweep SB-C4)
 test('the act digest in a held Agent card is 32 hex characters', () => {
 	const root = kitTemp.makeTemp('valve-');
 	try {
