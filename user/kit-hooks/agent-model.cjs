@@ -541,6 +541,32 @@ function sweepFindings(cwd) {
 	return co.findings;
 }
 
+// The sweep lock for a SendMessage: once a sweep is recorded, a message to an open checker, reviewer or test-reviewer would run
+// the review the lock refuses to spawn, so it is refused. A tester or builder target, or no recorded sweep, passes. Fail-closed
+// like sweepGate; a call with no transcript names no agent and passes.
+function sweepMessage(cwd, input) {
+	let common = null;
+	try {
+		if (!input.transcript_path) return null;
+		common = commonDir(cwd);
+		if (common === null) return null;
+		const branch = gitRun(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+		if (branch.status !== 0 && branch.status !== 1) throw new Error('git cannot read the branch');
+		if (recordedSweep(cwd, common, branch.status === 0 ? branch.stdout.trim() : null) === null) return null;
+		const to = String((input.tool_input && input.tool_input.to) || '');
+		const dir = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents');
+		const agent = require('../kit-tools/warm.mjs').openAgents(dir).find((a) => a.id === to);
+		const bare = agent ? String(agent.role).split(':').pop().trim().toLowerCase() : '';
+		if (!SWEEP_REVIEW.includes(bare)) return null;
+		const why = `a message to the open ${bare} ${to} is refused after the sweep: the sweep is recorded, so no review or check continues; record the deferral with ${SWEEP_DEFER} instead`;
+		const hold = holdMode('sweep-lock', true);
+		logRow(cwd, { type: 'SendMessage', role: bare, unit: null, session: String(input.session_id || ''), reason: why }, hold);
+		return hold.mode === 'enforce' ? deny(why) : null;
+	} catch (err) {
+		return hookError(cwd, common, err);
+	}
+}
+
 // The ticket uses of this repo's allowed spawns, read from kit-agent-model.log: "<id>|<role>" for each row with a ticket and no
 // reason, written at or after the sweep's decision. An id is used once per role. An unreadable log throws.
 function usedTickets(common, since) {
@@ -722,7 +748,10 @@ function check(input) {
 			const lead = leadGate(cwd, input, type);
 			if (lead) return lead;
 		}
-		if (input && input.tool_name === 'SendMessage') return warmMessage(cwd, input);
+		if (input && input.tool_name === 'SendMessage') {
+			gate = 'sweep-lock';
+			return sweepMessage(cwd, input) || warmMessage(cwd, input);
+		}
 		const prompt = call.prompt == null ? '' : String(call.prompt);
 		// K399 (U20) runs before the other gates, so a refused review or check starts no later gate's log row.
 		if (input && (input.tool_name === 'Agent' || input.tool_name === 'Task')) {
