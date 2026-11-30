@@ -1,0 +1,25 @@
+{
+  "version": "1.53.0",
+  "head": "4381fb5af360ced1223b2e13a6cfd2a338af13f4",
+  "findings": [
+    { "id": "S1", "severity": "critical", "security": true, "owner": false, "text": "bash escaped quotes inside commit message flags desync quote boundaries and hide outward commands" },
+    { "id": "S2", "severity": "critical", "security": true, "owner": false, "text": "runsGrantTool replaces quotes with spaces so quote-split grant.mjs calls self-mint grants" },
+    { "id": "S3", "severity": "high", "security": true, "owner": false, "text": "owner-proof leaves kit-agy, kit-watch, .grok hooks, npm pkg set and renamed kit root markers unheld" },
+    { "id": "S4", "severity": "high", "security": true, "owner": false, "text": "guard dispatch omits send_message Recipient mapping, nested content fields, swarm action case and plugin prefixes" },
+    { "id": "S5", "severity": "medium", "security": true, "owner": false, "text": "pushAct reads past shell separators, splits quoted push-option spaces, misreads force-if-includes and skips provider" },
+    { "id": "S6", "severity": "medium", "security": true, "owner": false, "text": "owner-grant lift skips provider binding and lacks edited conversationId and push-spent replay checks" },
+    { "id": "S7", "severity": "high", "security": true, "owner": false, "text": "adapter write_file, edit_file, manage_task and ask_question accept alias-hidden or conflicting fields" },
+    { "id": "S8", "severity": "high", "security": true, "owner": false, "text": "adapter sensitive read check misses hard links to .env, key and credential files, and PowerShell alias writes to holds" },
+    { "id": "S9", "severity": "high", "security": true, "owner": false, "text": "adapter rejects install-user upgrades, prints grant wording on child calls and leaves JSON quotes unescaped" },
+    { "id": "S10", "severity": "high", "security": true, "owner": false, "text": "guard-outward omits cloud and worker environment markers and skips brace holds behind quoted git names" },
+    { "id": "S11", "severity": "high", "security": true, "owner": false, "text": "plugin-launch allows decoy file_path, tilde reads, PowerShell provider paths and worker approve.mjs calls" },
+    { "id": "S12", "severity": "medium", "security": true, "owner": false, "text": "mergeOnGreen never reads cloud-push from project-adapter.md and drops platform in renderMergeOnGreen" },
+    { "id": "S13", "severity": "high", "security": true, "owner": false, "text": "approve.mjs --retry rejects crashed runs whose meta file was zeroed and lacks cloud --escape and replay checks" },
+    { "id": "S14", "severity": "high", "security": true, "owner": false, "text": "worker streamAudit lacks exit-0 deny, PowerShell and batch-close checks and misclassifies test globs as approve calls" },
+    { "id": "S15", "severity": "high", "security": true, "owner": false, "text": "test-scope misses trailing -p, subshell cd, escaped quotes, variable flags, node --run test, npm it and outside cwd" },
+    { "id": "S16", "severity": "high", "security": true, "owner": false, "text": "test-scope allows outside scratch files that import or hard-link repo tests, moved tags and nested tag clones" },
+    { "id": "S17", "severity": "medium", "security": true, "owner": false, "text": "ci-measure accepts mismatched sha or shard counts and test-run omits LOAD_GUARD_GPU_MAX" },
+    { "id": "S18", "severity": "medium", "security": true, "owner": false, "text": "cloud-skips suite never exercises real CLAUDE_CODE_REMOTE child skips when KIT_TEST_REMOTE is unset" }
+  ],
+  "tickets": ["S1","S2","S3","S4","S5","S6","S7","S8","S9","S10","S11","S12","S13","S14","S15","S16","S17","S18"]
+}
