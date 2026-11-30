@@ -1840,3 +1840,33 @@ test('nested brace words and a quoted PowerShell program path are held while pla
   wantHeld('quoted powershell unclosed quote', '"powershell" -Command \'git commit -m "hello\'');
   assert.deepEqual(faults, []);
 });
+
+// why: guards rule:outward-acts (K493: unquoted braces in a non-git command must not hold a plain git command beside it, while braces in the git command itself stay held)
+test('unquoted braces in a non-git command allow a plain git command beside it (K493)', () => {
+  const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+  const kitDir = path.resolve('.');
+  const faults = [];
+  const ask = (command) => {
+    try {
+      return check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+    } catch (e) {
+      return { hookSpecificOutput: { permissionDecision: 'crash', permissionDecisionReason: String(e && e.message || e) } };
+    }
+  };
+  const wantHeld = (label, command) => {
+    const out = ask(command);
+    const got = out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
+    if (got !== 'deny') faults.push(`${label}: ${got || 'pass'}`);
+  };
+  const wantPass = (label, command) => {
+    const out = ask(command);
+    if (out !== null) faults.push(`${label} did not pass: ${JSON.stringify(out).slice(0, 200)}`);
+  };
+  wantHeld('non-git braces beside braced git diff', 'ls "my "{A,b}pp; git diff --{ext-diff,}');
+  wantHeld('nested brace push', 'git --namespace {{},push} origin main');
+  wantHeld('brace-expanded git command name', '{git,ls} push');
+  wantPass('non-git braces beside plain git status', 'ls "my "{A,b}pp; git status');
+  wantPass('and-chained braces beside plain git diff', 'ls {a,b} && git diff');
+  wantPass('plain git status beside braced echo', 'git status; echo {1,2}');
+  assert.deepEqual(faults, []);
+});
