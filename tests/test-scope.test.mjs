@@ -540,7 +540,7 @@ test('test-scope blocks outside scratch importing or hard-linking repo tests, mo
 	assert.equal(spawnSync('git', ['clone', '-q', origin, partial], { encoding: 'utf8' }).status, 0);
 	const mirror = tempDir('s16-extra-');
 	const gm = gitIn(mirror);
-	gm('init', '-q', '--bare');
+	gm('init', '-q', '--bare', '-b', 'main');
 	const gp = gitIn(partial);
 	gp('remote', 'add', 'second', mirror);
 	gp('checkout', '-q', '--detach', 'v1.0.0');

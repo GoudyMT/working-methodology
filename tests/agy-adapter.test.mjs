@@ -404,7 +404,7 @@ test('a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F
 	const grants = require(path.resolve('user/kit-tools/owner-grant.cjs'));
 	const forced = 'git push --force origin main';
 	const faults = [];
-	const answer = (decision, why) => `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: '${decision}', permissionDecisionReason: ${JSON.stringify(why)} } });\n`;
+	const answer = (decision, why) => `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: ${JSON.stringify(decision)}, permissionDecisionReason: ${JSON.stringify(why)} } });\n`;
 	const held = (cid, proofText) => {
 		const dir = kitTemp.makeTemp('agy-multi-');
 		fs.mkdirSync(path.join(dir, '.claude'));
