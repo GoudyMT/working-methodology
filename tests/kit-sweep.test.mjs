@@ -1712,3 +1712,47 @@ test('R2-F1: an attested call with an off-repo or cross-repo contract leaves no 
 	}
 	assert.deepEqual(wrong, [], wrong.join('\n'));
 });
+
+// why: guards rule:sweep-auto-approval
+test('approve --retry accepts a crashed reviewer whose meta file was zeroed, and cloud refuses --escape and replays', async () => {
+	const s = crashedSweep();
+	const cfgSub = path.join(s.cfg, 'projects', 'C--repo', 'session-1', 'subagents');
+	const metaFile = path.join(cfgSub, 'agent-r1.meta.json');
+	assert.equal(sweepGuard(s.dir, { tool_use_id: 'toolu_lead_r1', tool_input: { subagent_type: 'reviewer', prompt: s.brief(1) } }).permissionDecision, 'allow');
+	assert.equal(sweepGuard(s.dir, { tool_use_id: 'toolu_lead_r2', tool_input: { subagent_type: 'reviewer', prompt: s.brief(2) } }).permissionDecision, 'allow');
+	fs.writeFileSync(metaFile, JSON.stringify({ agentType: 'builder', finished: false }));
+	const wrongType = s.retry(1, 'r1');
+	assert.equal(wrongType.status, 1, wrongType.stdout);
+	assert.match(wrongType.stdout, /not a reviewer/);
+	fs.writeFileSync(metaFile, Buffer.alloc(64));
+	const zeroed = s.retry(1, 'r1');
+	assert.equal(zeroed.status, 0, zeroed.stdout);
+	assert.equal(sweepGuard(s.dir, { tool_use_id: 'toolu_lead_r1b', tool_input: { subagent_type: 'reviewer', prompt: s.brief(1) } }).permissionDecision, 'allow');
+	transcripts({ r1b: [[0, 200, 0, 0]] }, {}, s.cfg);
+	setBrief(s.cfg, 'r1b', () => s.brief(1));
+	const done = logOutcome(s, ['r1b', 'r2'], s.cfg);
+	assert.equal(done.status, 0, done.stdout);
+	const outLine = approvalLog(s.dir).pop();
+	assert.equal(outLine.kind, 'outcome');
+	assert.equal(outLine.tokens, 3700);
+	const { buildPlugin } = await import('../scripts/kit.mjs');
+	const plugin = path.join(makeTemp('s13-plugin-'), 'kit');
+	buildPlugin({ kit: path.resolve('.'), out: plugin, release: { tag: 'v1.53.0', commit: 'a'.repeat(40) } });
+	const script = path.join(plugin, 'skills', 'pre-pr-sweep', 'approve.mjs');
+	const posix = (p) => p.split(path.sep).join('/');
+	const cdir = sweepRepo();
+	const cf = path.join(cdir, 'sweeps', 'contract.json');
+	fs.writeFileSync(cf, JSON.stringify(featureContract()));
+	const envCloud = { PATH: process.env.PATH, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: plugin, KIT_WORKER_JOB: '', KIT_WORKER_TREE: '' };
+	const attestedOut = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs')], {
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: 'toolu_s13_esc', tool_name: 'Bash', tool_input: { command: `node "${posix(script)}" "${posix(cf)}" --escape "cloud note"` }, cwd: cdir }),
+		encoding: 'utf8', env: { ...envCloud, SystemRoot: process.env.SystemRoot || '', CLAUDE_CONFIG_DIR: makeTemp('cfg-') },
+	});
+	assert.equal(attestedOut.status, 0, attestedOut.stderr);
+	const esc = spawnSync(process.execPath, [script, cf, '--escape', 'cloud note'], { encoding: 'utf8', cwd: cdir, env: envCloud });
+	assert.equal(esc.status, 1, esc.stdout);
+	assert.match(esc.stdout, /owner's acts/);
+	const replay = spawnSync(process.execPath, [script, cf], { encoding: 'utf8', cwd: cdir, env: envCloud });
+	assert.equal(replay.status, 1, replay.stdout);
+	assert.equal(fs.existsSync(path.join(cdir, '.git', 'kit-sweep-approvals.jsonl')), false);
+});

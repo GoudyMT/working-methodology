@@ -307,3 +307,34 @@ test('R2-F2 R2-F3: the stream audit counts every hook of a matcher, keeps each t
 	await stopped('NEW-N4b, node --import with -p', [bash('id1', 'node --import ./x.mjs -p "1"')]);
 	assert.deepEqual(wrong, [], wrong.join('\n'));
 });
+
+// why: guards rule:sweep-auto-approval
+test('worker streamAudit avoids test-glob and cross-command flag false positives while stopping exit-0 denies, PowerShell approve calls, and cross-turn leaks', async () => {
+	const plugin = builtPlugin();
+	const pluginPosix = plugin.split(path.sep).join('/');
+	const approveCmd = `node ${pluginPosix}/skills/pre-pr-sweep/approve.mjs c.json`;
+	const pre = (over = {}) => hookResponse('PreToolUse', { hook_name: 'PreToolUse:Bash', ...over });
+	const use = (name, input) => ({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'id1', name, input }] } });
+	const play = (middle, r = repo()) => runIt(r, [...started(plugin), ...middle, text, result]);
+
+	const testGlob = await play([bash('id1', 'node --test tests/*.test.mjs')]);
+	assert.equal(testGlob.code, 0, `node --test glob misclassified as approve.mjs: ${testGlob.out}`);
+	assert.match(testGlob.out, /^ran: /m);
+	const gitP = await play([bash('id1', 'node scripts/build.mjs && git log -p')]);
+	assert.equal(gitP.code, 0, `git log -p after node misclassified as node -p: ${gitP.out}`);
+	assert.match(gitP.out, /^ran: /m);
+
+	const exit0Deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'held' } });
+	const turnUser = { type: 'user', message: { role: 'user', content: [] } };
+	const faults = [];
+	for (const [name, middle] of [
+		['exit-0 JSON deny on approve call', [bash('id1', approveCmd), pre({ outcome: 'success', exit_code: 0, output: exit0Deny, stdout: exit0Deny })]],
+		['PowerShell CommandLine approve call without hook', [use('PowerShell', { CommandLine: approveCmd })]],
+		['user turn separates earlier PreToolUse from approve call', [bash('id1', 'git status'), pre(), turnUser, bash('id2', approveCmd)]],
+		['non-test wildcard script without hook', [bash('id1', 'node user/skills/*/*.mjs c.json')]],
+	]) {
+		const r = await play(middle);
+		if (r.code !== 1 || !/^stopped: /m.test(r.out)) faults.push(`${name}: expected stopped, got exit ${r.code}: ${r.out}`);
+	}
+	assert.deepEqual(faults, []);
+});
