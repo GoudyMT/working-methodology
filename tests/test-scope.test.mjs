@@ -472,3 +472,90 @@ test('F13: a redirection target is not read as a test file', () => {
 	const harmless = ['node --test tests/dirty1.test.mjs > out.txt'];
 	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
 });
+
+// why: guards rule:test-and-review-cadence (trailing flags, subshell cd, escaped quotes, variable flags, node --run, npm it, and outside cwd escapes)
+test('test-scope blocks trailing -p, subshell cd, escaped quotes, variable flags, node --run test, npm it, and outside cwd reaching the repo', () => {
+	const repo = fixRepo();
+	const outside = tempDir('s15-out-');
+	write(outside, 'probe.test.mjs', 'probe\n');
+	const r = slash(repo);
+	const o = slash(outside);
+	const held = [
+		'node tests/old.test.mjs -p x',
+		'node scripts/test-run.mjs -p',
+		`(cd "${o}"); node --test "${o}/probe.test.mjs"`,
+		`(cd "${o}" && echo ok) && node --test "${o}/probe.test.mjs"`,
+		'echo \\" && node --test',
+		'echo "a\\\\" && node --test',
+		'F=--test; node $F',
+		'node $UNSET_FLAG',
+		'node --run test',
+		'node --run=test:unit',
+		'npm it',
+		'npm cit',
+		'npm install-test',
+	];
+	assert.deepEqual(verdicts(repo, held), all(held, 'deny'));
+	const harmless = ['node scripts/helper.js -p out', 'node scripts/helper.js "$MSG"'];
+	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
+	assert.equal(verdict(ask(outside, `cd "${r}" && npm test`)), 'deny', 'outside cwd cd into repo npm test');
+	assert.equal(verdict(ask(outside, `node --test "${r}/tests/old.test.mjs"`)), 'deny', 'outside cwd targeting repo test');
+});
+
+// why: guards rule:test-and-review-cadence (outside scratch imports and hard links, moved or partial release tags, and nested branch repos)
+test('test-scope blocks outside scratch importing or hard-linking repo tests, moved tags, and nested branch repos inside a tag clone', () => {
+	const repo = fixRepo();
+	const r = slash(repo);
+	const outDir = tempDir('s16-out-');
+	const o = slash(outDir);
+	write(outDir, 'abs-imp.test.mjs', `import '${r}/tests/old.test.mjs';\n`);
+	const relToRepo = slash(path.relative(outDir, path.join(repo, 'tests', 'old.test.mjs')));
+	write(outDir, 'rel-imp.test.mjs', `const t = require('${relToRepo}');\n`);
+	fs.linkSync(path.join(repo, 'tests', 'old.test.mjs'), path.join(outDir, 'hard.test.mjs'));
+	write(outDir, 'clean.test.mjs', 'import { test } from "node:test";\ntest("c", () => {});\n');
+	assert.equal(verdict(ask(repo, `cd "${o}" && node --test clean.test.mjs`)), 'allow', 'control: clean outside scratch test passes');
+	for (const f of ['abs-imp.test.mjs', 'rel-imp.test.mjs', 'hard.test.mjs']) {
+		assert.equal(verdict(ask(repo, `cd "${o}" && node --test ${f}`)), 'deny', `outside scratch ${f} reaches repo test`);
+	}
+
+	// Moved tag & partial remote tag: annotated tag moved past origin/remote or second remote lacking tag.
+	const origin = tempDir('s16-origin-');
+	const go = gitIn(origin);
+	go('init', '-q', '-b', 'main');
+	write(origin, 'tests/a.test.mjs', 'a\n');
+	commit(go, 'v1');
+	go('tag', '-a', 'v1.0.0', '-m', 'release');
+	const localUp = path.join(tempDir('s16-up-'), 'up');
+	assert.equal(spawnSync('git', ['clone', '-q', origin, localUp], { encoding: 'utf8' }).status, 0);
+	const gl = gitIn(localUp);
+	write(localUp, 'tests/b.test.mjs', 'b\n');
+	commit(gl, 'unpushed');
+	gl('tag', '-af', 'v1.0.0', '-m', 'moved');
+	const movedClone = path.join(tempDir('s16-moved-'), 'clone');
+	assert.equal(spawnSync('git', ['clone', '-q', localUp, movedClone], { encoding: 'utf8' }).status, 0);
+	gitIn(movedClone)('checkout', '-q', '--detach', 'v1.0.0');
+	assert.equal(verdict(ask(movedClone, 'node --test')), 'deny', 'locally moved tag must not verify as release');
+
+	const partial = path.join(tempDir('s16-partial-'), 'clone');
+	assert.equal(spawnSync('git', ['clone', '-q', origin, partial], { encoding: 'utf8' }).status, 0);
+	const mirror = tempDir('s16-extra-');
+	const gm = gitIn(mirror);
+	gm('init', '-q', '--bare');
+	const gp = gitIn(partial);
+	gp('remote', 'add', 'second', mirror);
+	gp('checkout', '-q', '--detach', 'v1.0.0');
+	assert.equal(verdict(ask(partial, 'node --test')), 'deny', 'release tag absent from second remote must fail');
+
+	// Clean tag clone works; adding a nested branch repo inside it must deny.
+	const cleanTag = path.join(tempDir('s16-clean-'), 'clone');
+	assert.equal(spawnSync('git', ['clone', '-q', origin, cleanTag], { encoding: 'utf8' }).status, 0);
+	gitIn(cleanTag)('checkout', '-q', '--detach', 'v1.0.0');
+	assert.equal(verdict(ask(cleanTag, 'node --test')), 'allow', 'control: clean release-tag clone allows verify run');
+	const nested = path.join(cleanTag, 'nested');
+	const gn = gitIn(nested);
+	fs.mkdirSync(nested, { recursive: true });
+	gn('init', '-q', '-b', 'main');
+	write(nested, 'tests/n.test.mjs', 'n\n');
+	commit(gn, 'branch');
+	assert.equal(verdict(ask(cleanTag, 'node --test nested/tests/n.test.mjs')), 'deny', 'nested branch repo inside tag clone denied');
+});
