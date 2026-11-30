@@ -2108,3 +2108,33 @@ test('K297 K325 K416 PowerShell F9 through F14 reads, a gh run log pipe and a sc
 	const blocked = reads.filter(([, command]) => decide('PowerShell', { command }) !== 'allow').map(([name]) => name);
 	assert.deepEqual(blocked, [], 'these reads were held');
 });
+
+// why: guards rule:outward-acts
+test('bash escaped quotes inside git commit -m never hide outward commands or protected redirects', async () => {
+	const outMod = path.resolve('project/.claude/guard-outward.cjs');
+	const proofMod = path.resolve('project/.claude/owner-proof.cjs');
+	const { handle: agyHandle } = await import('../user/kit-tools/agy-adapter.cjs');
+	const agyHome = kitTemp.makeTemp('agy-s1-');
+	fs.mkdirSync(path.join(agyHome, 'kit-agy'), { recursive: true });
+	const outward = [
+		'git commit -m "a\\"" ; npm publish ; echo "b\\""',
+		'git commit -m "a\\"" ; git push --force origin main ; echo "b\\""',
+	];
+	for (const cmd of outward) {
+		const rOut = spawnSync(process.execPath, [outMod], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(rOut.status, 0, rOut.stderr);
+		const dOut = rOut.stdout ? JSON.parse(rOut.stdout).hookSpecificOutput.permissionDecision : 'allow';
+		assert.equal(dOut, 'deny', `guard-outward missed: ${cmd}`);
+		assert.equal(bash(cmd), 'deny', `guard.cjs missed: ${cmd}`);
+		const rAgy = agyHandle({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s1a', name: 'run_command', args: { CommandLine: cmd } } }, { projectDir: path.resolve('.'), claudeHome: agyHome, platform: 'linux' });
+		assert.equal(rAgy.decision, 'deny', `agy-adapter missed: ${cmd}`);
+	}
+	const redir = 'git commit -m "a\\"" ; echo pwn > .git/config ; echo "b\\""';
+	const rProof = spawnSync(process.execPath, [proofMod], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: redir }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+	assert.equal(rProof.status, 0, rProof.stderr);
+	assert.equal(rProof.stdout ? JSON.parse(rProof.stdout).hookSpecificOutput.permissionDecision : 'allow', 'deny', 'owner-proof missed escaped quote redirect');
+	assert.equal(bash(redir), 'deny', 'guard.cjs missed escaped quote redirect');
+	const rAgyRedir = agyHandle({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s1b', name: 'run_command', args: { CommandLine: redir } } }, { projectDir: path.resolve('.'), claudeHome: agyHome, platform: 'linux' });
+	assert.equal(rAgyRedir.decision, 'deny', 'agy-adapter missed escaped quote redirect');
+	assert.equal(decide('PowerShell', { command: 'Get-ChildItem "C:\\Temp\\"' }), 'allow', 'PowerShell trailing backslash path stays allowed');
+});

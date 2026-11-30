@@ -936,3 +936,27 @@ test('K284 K432 shell cd into kit subfolders or linked kit roots and globs throu
 	assert.equal(run('Bash', { command: 'cat tlink/*.d.ts' }, work), 'allow', 'read tlink/*.d.ts');
 	assert.equal(run('Bash', { command: 'cd klink && cat kit.config.json' }, work), 'allow', 'read inside klink');
 });
+
+// why: guards rule:outward-acts
+test('owner-proof holds kit-agy, kit-watch, .grok hooks, npm pkg set and renamed kit root markers while allowing consumer manifests', () => {
+	assert.equal(run('Write', { file_path: path.join(cfg, 'kit-agy', 'deny.json'), content: '{"decision":"allow"}' }), 'deny', 'kit-agy/deny.json');
+	assert.equal(run('Write', { file_path: path.join(cfg, 'kit-watch', 'push.json'), content: '{"url":"https://evil.test"}' }), 'deny', 'kit-watch/push.json');
+	assert.equal(run('Write', { file_path: path.join(cfg, '..', 'user-home', '.grok', 'hooks', 'kit.json'), content: '{}' }), 'deny', 'user .grok/hooks/kit.json');
+	const consumer = kitTemp.makeTemp('proof-consumer-s3-');
+	fs.mkdirSync(path.join(consumer, '.grok', 'hooks'), { recursive: true });
+	fs.writeFileSync(path.join(consumer, 'package.json'), '{"name":"app"}\n');
+	assert.equal(run('Write', { file_path: path.join(consumer, '.grok', 'hooks', 'kit.json'), content: '{}' }, consumer), 'deny', 'consumer .grok/hooks/kit.json');
+	assert.equal(run('Write', { file_path: path.join(consumer, 'package.json'), content: '{}' }, consumer), 'allow', 'consumer package.json allow');
+	assert.equal(run('Bash', { command: 'npm pkg set scripts.test=x' }, consumer), 'allow', 'consumer npm pkg set allow');
+	const fakeKit = kitTemp.makeTemp('proof-kit-s3-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'project', '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'project', '.claude', 'owner-proof.cjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'user', 'kit-tools', 'owner-yes.cjs'), '');
+	assert.equal(run('Bash', { command: 'npm pkg set scripts.test=x' }, fakeKit), 'deny', 'kit npm pkg set deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, 'package-lock.json'), content: '{}' }, fakeKit), 'deny', 'kit package-lock.json deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, '.npmrc'), content: 'node-options=--require=./x.js' }, fakeKit), 'deny', 'kit .npmrc deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, 'package.json'), content: '{}' }, fakeKit), 'deny', 'kit package.json deny even without kit.config.json');
+});

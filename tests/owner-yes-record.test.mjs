@@ -569,3 +569,20 @@ test('K176 the pre-push hooks run push-check and push-spend', () => {
 		assert.match(text, /node[^\n]*--push-spend/, file);
 	}
 });
+
+// why: guards rule:outward-acts
+test('pushAct stops at shell separators, keeps quoted push-option spaces out of refs, rejects --force-if-includes as force, and enforces provider binding', () => {
+	const FIXED = 1700000000000;
+	const lib = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	assert.equal(OWNER_YES.grantsRef('git push origin feat && git tag v1 && echo done', 'refs/tags/v1', '', 'origin'), false, 'shell separator cuts push destinations');
+	assert.equal(OWNER_YES.grantsRef('git push origin feat ; git push origin other', 'refs/heads/other', '', 'origin'), false, 'semicolon cuts push destinations');
+	assert.equal(OWNER_YES.grantsRef('git push origin --push-option="ok +refs/heads/main ok" feat/x', 'refs/heads/main', 'force', 'origin'), false, 'quoted push-option space does not leak force ref');
+	assert.equal(OWNER_YES.grantsRef('git push origin -o "ok +refs/tags/v1.53.0 ok" feat/x', 'refs/tags/v1.53.0', 'force', 'origin'), false, '-o quoted push-option space does not leak force tag');
+	assert.equal(OWNER_YES.grantsRef('git push origin -o "ok :main ok" feat/x', 'refs/heads/main', 'delete', 'origin'), false, '-o quoted push-option space does not leak delete');
+	assert.equal(OWNER_YES.grantsRef('git push --force-if-includes origin feat', 'refs/heads/feat', 'force', 'origin'), false, '--force-if-includes alone is not force');
+	assert.equal(OWNER_YES.grantsRef('git push --force-with-lease origin feat', 'refs/heads/feat', 'force', 'origin'), true, 'control: --force-with-lease is force');
+	const home = kitTemp.makeTemp('push-prov-s5-');
+	lib.writeGrant({ home, session: 'conv-12345678', conversationId: 'conv-12345678', provider: 'grok', tool: 'Bash', act: 'git push origin feat/x', card: 'cmsg_card1', now: FIXED });
+	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'antigravity', remote: 'origin', now: FIXED + 1000 }).ok, false, 'provider mismatch rejected by pushCheck');
+	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'grok', remote: 'origin', now: FIXED + 1000 }).ok, true, 'matching provider accepted by pushCheck');
+});
