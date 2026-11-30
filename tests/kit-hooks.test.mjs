@@ -1870,3 +1870,24 @@ test('unquoted braces in a non-git command allow a plain git command beside it (
   wantPass('plain git status beside braced echo', 'git status; echo {1,2}');
   assert.deepEqual(faults, []);
 });
+
+// why: guards rule:outward-acts
+test('guard-outward holds cloud and worker env marker overrides and quoted git names with unquoted brace options', () => {
+	const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+	const kitDir = path.resolve('.');
+	const ask = (command) => {
+		const out = check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+		return out && out.hookSpecificOutput ? out.hookSpecificOutput.permissionDecision : 'allow';
+	};
+	for (const cmd of [
+		'CLAUDE_CODE_REMOTE= node x.mjs',
+		'KIT_WORKER_JOB= node x.mjs',
+		'unset KIT_WORKER_TREE',
+		'"git" {push,} origin main',
+		"g''it push origin {+,}HEAD:feat/x",
+	]) {
+		assert.equal(ask(cmd), 'deny', `expected deny for ${cmd}`);
+	}
+	assert.equal(ask('grep CLAUDE_CODE_REMOTE README.md'), 'allow', 'plain read naming marker stays allowed');
+	assert.equal(ask('ls "my "{A,b}pp; git status'), 'allow', 'non-git braces beside plain git status stay allowed');
+});

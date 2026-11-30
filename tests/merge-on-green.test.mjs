@@ -176,3 +176,19 @@ test('the GitHub repo is read from the start of the remote URL only', async () =
 		assert.equal(slugOf(url), null, url);
 	}
 });
+
+// why: guards rule:standing-grants
+test('mergeOnGreen activates cloud-push from project-adapter.md when enabled and carries platform through to renderMergeOnGreen', () => {
+	const home = homeWith(null);
+	const dir = project({ onMain: true });
+	const adp = path.join(dir, 'standards', 'project-adapter.md');
+	fs.writeFileSync(adp, fs.readFileSync(adp, 'utf8') + '| A28 | Cloud push | K298 | cloud-push: enabled |\n');
+	const res = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(true, true), protection: () => 'protected', platform: 'linux' });
+	assert.ok(step(res, 'cloud-push'), 'cloud-push step activated from adapter row');
+	assert.equal(res.platform, 'linux', 'mergeOnGreen returns its resolved platform');
+	const rendered = renderMergeOnGreen(res).join('\n');
+	assert.doesNotMatch(rendered, /PowerShell:/, 'renderMergeOnGreen inherits posix platform from result');
+	const offDir = project({ onMain: true });
+	const offRes = mergeOnGreen({ home, projectDir: offDir, gh: repoAnswer(true, true), protection: () => 'protected', platform: 'linux' });
+	assert.equal(step(offRes, 'cloud-push'), undefined, 'control: cloud-push stays off when adapter omits it');
+});
