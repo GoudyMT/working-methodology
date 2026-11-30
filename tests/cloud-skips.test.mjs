@@ -63,3 +63,15 @@ test('test() keeps an explicit skip reason when a need would also skip', () => {
 	assert.match(r.stdout, /^ok \d+ - kept # SKIP kept reason$/m);
 	assert.equal(fs.existsSync(r.log), false);
 });
+
+// why: guards rule:test-and-review-cadence (CLAUDE_CODE_REMOTE skips a local-host test when KIT_TEST_REMOTE is unset)
+// planted: {"file":"tests/harness.mjs","was":"(process.env.CLAUDE_CODE_REMOTE || '')","to":"''"}
+test('test() skips a local-host need under real CLAUDE_CODE_REMOTE when KIT_TEST_REMOTE is unset', () => {
+	const remote = runFixture("test('local one', { needs: 'local-host' }, () => { fs.appendFileSync(log, 'local\\n'); });", { CLAUDE_CODE_REMOTE: 'true' });
+	assert.equal(remote.status, 0, remote.stdout + remote.stderr);
+	assert.match(remote.stdout, /^ok \d+ - local one # SKIP skipped: needs local-host$/m);
+	assert.equal(fs.existsSync(remote.log), false);
+	const local = runFixture("test('local one', { needs: 'local-host' }, () => { fs.appendFileSync(log, 'local\\n'); });", { CLAUDE_CODE_REMOTE: 'false' });
+	assert.equal(local.status, 0, local.stdout + local.stderr);
+	assert.equal(fs.existsSync(local.log) ? fs.readFileSync(local.log, 'utf8') : '', 'local\n');
+});
