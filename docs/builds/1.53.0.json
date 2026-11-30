@@ -216,9 +216,9 @@
     }
   ],
   "verification": [
-    "Each unit test failed on the base code or its planted fault and passes now across the 26-file Build 2 gate.",
-    "Retests: `retest: b3c4a44`, `retest: d54cec5`, `retest: 2b763e9`, `retest: 73067d5`.",
-    "More retests: `retest: b7145ef`, `retest: d0ca34e`; runners: `de64ca4`, `07dd010`, `98bee92`."
+    "Each unit's new tests failed on the base code or its planted fault first, and pass across the Build 2 suite.",
+    "`scripts/test-integrity.mjs` passes the whole branch and lists 7 retest commits for the merge yes.",
+    "CI runs the full suite on the PR; no full-suite run was made on the local machine."
   ],
   "decisions": [
     {
