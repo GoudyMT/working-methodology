@@ -160,10 +160,11 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   // The hook file: every event runs the adapter with the recorded node. A PreToolUse failure to launch is a deny.
   // sort reads a fixed deny file in both POSIX sh and Windows cmd.exe; the single-quoted echo backs up POSIX sh.
   const denyFile = path.join(claudeHome, 'kit-agy', 'deny.json');
-  writeSafe(denyFile, '{"decision":"deny","reason":"Held: hook launch failure."}\n');
+  const denyMsg = 'Held: hook launch failure. Run node scripts/kit-agy-install.mjs from the project.';
+  writeSafe(denyFile, `${JSON.stringify({ decision: 'deny', reason: denyMsg })}\n`);
   const denyPosix = posix(denyFile);
   const run = `"${nodePosix}" "${adapterPosix}"`;
-  const fallback = ` || sort "${denyPosix}" || echo '{"decision":"deny","reason":"Held: hook launch failure."}'`;
+  const fallback = ` || sort "${denyPosix}" || echo '${JSON.stringify({ decision: 'deny', reason: denyMsg })}'`;
   const hooks = {
     hooks: {
       SessionStart: [{ hooks: [{ type: 'command', command: run }] }],
@@ -188,7 +189,7 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   const kitHook = {
     name: 'kit',
     args: [
-      'node.exe',
+      /node\.exe$/i.test(nodePosix) ? nodePosix : 'node.exe',
       posix(path.join(claudeHome, 'kit-tools', 'kit-start.cjs')),
       posix(path.join(claudeHome, 'kit-tools', 'kit-launch.cjs')),
       posix(path.join(claudeHome, 'kit-hooks', 'kit-gate.cjs')),

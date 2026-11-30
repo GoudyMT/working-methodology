@@ -69,8 +69,8 @@ function writesPlugin(input, root = ROOT) {
 	const tool = String(input.tool_name || '');
 	const ti = input.tool_input || {};
 	const cwd = path.resolve(String(input.cwd || process.cwd()));
-	const target = ti.file_path || ti.notebook_path || ti.path;
-	if (FILE_WRITES.includes(tool) && typeof target === 'string' && roots.some((r) => within(path.resolve(cwd, target), r) || within(real(path.resolve(cwd, target)), r))) {
+	const targets = [ti.file_path, ti.notebook_path, ti.path].filter((v) => typeof v === 'string' && v.trim());
+	if (FILE_WRITES.includes(tool) && targets.some((target) => roots.some((r) => within(path.resolve(cwd, target), r) || within(real(path.resolve(cwd, target)), r)))) {
 		return 'Kit plugin: the plugin folder holds the guards; it is never edited in a session.';
 	}
 	if (!SHELLS.includes(tool)) return '';
@@ -301,6 +301,7 @@ const SHELL_PROGRAMS = /^(sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invo
 // colon or a parent step (--file=/outside, -I/x, -I..) does: its path is glued to the option, so no split can read it
 // reliably. Otherwise a path-like word, or a word naming a file that exists in `base`, is checked.
 function wordLeaves(w, base, inside) {
+	if (/::|^[A-Za-z]{2,}:/.test(w)) return true;
 	if (w.startsWith('-') && /[/\\:]|\.\./.test(w.slice(1))) return true;
 	return (w.includes('=') ? [w, w.slice(w.indexOf('=') + 1)] : [w]).some((part) => {
 		const named = /[/\\]/.test(part) || /^\.\.?$/.test(part) || fs.existsSync(path.resolve(base, part));
@@ -424,9 +425,15 @@ function confinedRead(input, root) {
 	const ti = input.tool_input || {};
 	const tool = String(input.tool_name || '');
 	if (['Read', 'Grep', 'Glob'].includes(tool)) {
-		const target = path.resolve(cwd, String(ti.file_path || ti.path || ti.notebook_path || cwd));
-		if (!inside(target)) return refuse;
-		return tool === 'Glob' && globLeaves(String(ti.pattern || ''), target, inside) ? refuse : '';
+		const rawTargets = [ti.file_path, ti.path, ti.notebook_path].filter((v) => typeof v === 'string' && v.trim());
+		if (!rawTargets.length) rawTargets.push(cwd);
+		for (const raw of rawTargets) {
+			if (raw.startsWith('~') || /^[A-Za-z][\w.-]*::/.test(raw)) return refuse;
+			const target = path.resolve(cwd, raw);
+			if (!inside(target)) return refuse;
+			if (tool === 'Glob' && globLeaves(String(ti.pattern || ''), target, inside)) return refuse;
+		}
+		return '';
 	}
 	if (!SHELLS.includes(tool)) return '';
 	if (!inside(cwd)) return refuse;
@@ -491,6 +498,10 @@ function preTool(input, root = ROOT) {
 	if (w) return deny(w);
 	const confined = confinedRead(input, root);
 	if (confined) return deny(confined);
+	if ((process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE) && SHELLS.includes(String(input.tool_name || ''))) {
+		const stripped = String((input.tool_input || {}).command ?? '').replace(/['"`\\^]/g, '');
+		if (/approve\.mjs\b|\bpre-pr-sweep\b/i.test(stripped)) return deny('Held: a cloud worker runs no sweep approval.');
+	}
 	// K206 P3, the PC launcher's own check, with the plugin root as this session's Claude folder.
 	const launch = require(path.join(root, 'kit-tools', 'kit-launch.cjs'));
 	const other = launch.otherHomeTool(input, root);

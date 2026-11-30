@@ -15,17 +15,19 @@ const ORIENT_TEXT = 'Kit orientation: follow project/standards/INDEX.md and acti
 const CUE_TEXT = 'Kit cue: check active rules before acting.';
 const LEAD_PROVIDER = 'antigravity';
 const HOLD_PREFIX = "Owner's yes needed: ";
+const MCP_PREFIX = /^(?:mcp__(?:plugin_[\w-]+_)?t3-code__|mcp_t3-code_)/;
 const ROLE_MAP = { review: 'reviewer', implementation: 'builder', test: 'tester', research: 'researcher' };
 const AGENT_CALLS = new Set(['invoke_subagent', 'swarm', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now', 'delegate_task']);
 const OPTIONAL_TEXT = new Set(['run_scheduled_task_now', 't3_thread_transfer']);
-const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief)$/i;
+const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief|content|text)$/i;
 const SAMPLE_ENV = new Set(['.env.example', '.env.sample', '.env.template']);
-const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc']);
+const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc', '.dev.vars', 'credentials.json', '.credentials.json']);
+const SECRET_EXT = /\.(pem|key|p12|pfx)$/i;
 const EDIT_FENCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'PowerShell']);
 // The holds record is the kit's own: a shell command that names it with a write form is refused here, so the refusal
 // does not depend on which Claude folder the guards were pointed at.
-const HOLDS_PATH = /kit-hooks[\\/]+holds\.json/i;
-const HOLDS_WRITE = /(>|\b(Set-Content|Out-File|Add-Content|Copy-Item|Move-Item|Remove-Item|Write-Output|tee|cp|mv|rm|del|sed)\b)/i;
+const HOLDS_PATH = /(kit-hooks[\\/]+holds\.json|kit-agy|kit-watch)/i;
+const HOLDS_WRITE = /(>|\b(Set-Content|sc|Out-File|Add-Content|ac|New-Item|ni|Set-Item|si|Clear-Content|clc|Copy-Item|cpi|copy|Move-Item|mi|move|Rename-Item|ren|Remove-Item|ri|Write-Output|tee|cp|mv|rm|del|erase|sed)\b)/i;
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const WRITES = new Set(['Write', 'Edit', 'MultiEdit']);
 const AGENT_TOOLS = new Set(['Agent', 'SendMessage']);
@@ -42,7 +44,7 @@ const foldPath = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 
 // The kit's name for a host tool: a T3 Code tool named bare or with the server's prefix.
 function bareOf(name) {
-  return name.replace(owner().MCP_PREFIX, '');
+  return name.replace(MCP_PREFIX, '');
 }
 
 // Recursive text strings extracted from named prompt/task/message fields (matching guard.cjs).
@@ -92,13 +94,21 @@ function normalizeInput(input, opts = {}) {
       out.tool_input = { command };
     }
   } else if (name === 'edit_file') {
-    out.tool_name = 'Edit';
-    out.tool_input = { file_path: String(args.Path ?? ''), old_string: String(args.Target ?? ''), new_string: String(args.Replacement ?? ''), replace_all: true };
+    const file = oneArg(args, ['Path', 'AbsolutePath', 'TargetFile']);
+    const stray = Object.keys(args).filter((k) => /^(path|file_path|absolutepath|targetfile)$/i.test(k));
+    if (!file || stray.some((k) => args[k] !== file && String(args[k] || '').trim())) out.denied = 'Held: edit_file requires one non-empty Path.';
+    else {
+      out.tool_name = 'Edit';
+      out.tool_input = { file_path: file, old_string: String(args.Target ?? ''), new_string: String(args.Replacement ?? ''), replace_all: true };
+    }
   } else if (name === 'write_file') {
+    const file = oneArg(args, ['Path', 'AbsolutePath', 'TargetFile']);
+    const stray = Object.keys(args).filter((k) => /^(path|file_path|absolutepath|targetfile)$/i.test(k));
     if (args.Append === true || args.append === true) out.denied = 'Held: write_file with Append is refused; read and edit the file instead.';
+    else if (!file || stray.some((k) => args[k] !== file && String(args[k] || '').trim())) out.denied = 'Held: write_file requires one non-empty Path.';
     else {
       out.tool_name = 'Write';
-      out.tool_input = { file_path: String(args.Path ?? ''), content: String(args.Content ?? '') };
+      out.tool_input = { file_path: file, content: String(args.Content ?? '') };
     }
   } else if (name === 'read_file' || name === 'view_file') {
     const file = oneArg(args, READ_PATH_NAMES);
@@ -108,28 +118,30 @@ function normalizeInput(input, opts = {}) {
       out.tool_input = { file_path: file };
     }
   } else if (name === 'ask_question') {
-    out.tool_name = 'AskUserQuestion';
-    out.tool_input = {
-      questions: (args.questions || []).map((q) => ({
-        ...q,
-        options: (q.options || []).map((o) => (typeof o === 'string' ? { label: o, description: '' } : o)),
-      })),
-    };
+    const hasLower = Object.prototype.hasOwnProperty.call(args, 'questions');
+    const hasUpper = Object.prototype.hasOwnProperty.call(args, 'Questions');
+    if (hasUpper || !Array.isArray(args.questions) || args.questions.length === 0) {
+      out.denied = 'Held: ask_question requires a non-empty questions list.';
+    } else {
+      out.tool_name = 'AskUserQuestion';
+      out.tool_input = {
+        questions: args.questions.map((q) => ({
+          ...q,
+          options: (q.options || []).map((o) => (typeof o === 'string' ? { label: o, description: '' } : o)),
+        })),
+      };
+    }
   } else if (name === 'manage_task') {
-    if (String(args.Action ?? args.action ?? '').toLowerCase() === 'send_input') out.denied = 'Held: manage_task send_input bypasses command guards and is refused.';
-    else {
+    const actions = [args.Action, args.action].filter((v) => v !== undefined).map((v) => String(v).trim().toLowerCase());
+    if (!actions.length || actions.some((a) => !a || a === 'send_input') || new Set(actions).size > 1) {
+      out.denied = 'Held: manage_task action is refused.';
+    } else {
       out.tool_name = 'ManageTask';
       out.tool_input = args;
     }
-  } else if (name === 'run_workflow' || owner().OUTWARD_TOOLS.includes(bare)) {
-    // The call keeps its name and arguments, so a grant is matched against the same act text the lead quoted.
-    const call = { tool_name: name, tool_input: args };
-    out.tool_name = name;
-    out.tool_input = args;
-    out.outwardHold = owner().askText(`${bare} is an outward act (rule:outward-acts)`, call, owner().actText(call));
   } else if (AGENT_CALLS.has(bare)) {
     const text = sentStrings(args).join('\n');
-    const needsText = !OPTIONAL_TEXT.has(bare) && !(bare === 'swarm' && args.action && args.action !== 'add');
+    const needsText = !OPTIONAL_TEXT.has(bare) && !(bare === 'swarm' && args.action && String(args.action).toLowerCase() !== 'add');
     if (needsText && !text) out.denied = 'Held: agent call requires a task or prompt.';
     else {
       const target = args.target || {};
@@ -151,6 +163,16 @@ function normalizeInput(input, opts = {}) {
     else {
       out.tool_name = 'SendMessage';
       out.tool_input = { ...args, to: String(args.Recipient ?? args.to ?? ''), message: text };
+    }
+  } else if (name === 'run_workflow' || owner().OUTWARD_TOOLS.includes(bare)) {
+    // The call keeps its name and arguments, so a grant is matched against the same act text the lead quoted.
+    if (out.hasAgentField || Boolean(out.agentId)) {
+      out.denied = 'Held: outward acts belong to the lead; hand this call back to the lead.';
+    } else {
+      const call = { tool_name: name, tool_input: args };
+      out.tool_name = name;
+      out.tool_input = args;
+      out.outwardHold = owner().askText(`${bare} is an outward act (rule:outward-acts)`, call, owner().actText(call));
     }
   } else {
     out.denied = 'Held: unmapped tool is not permitted.';
@@ -189,17 +211,37 @@ function realNearest(p) {
 
 // A credential file is never read by an agent. The sample templates are the one carve-out. The path is judged as written,
 // as resolved from the call's folder, and as its links lead.
+function sensitiveParts(parts) {
+  const base = parts[parts.length - 1] || '';
+  if (base.startsWith('.env') && !SAMPLE_ENV.has(base)) return true;
+  if (SECRET_BASENAMES.has(base) || SECRET_EXT.test(base)) return true;
+  if (parts.includes('.ssh') || parts.includes('secrets')) return true;
+  return parts.length >= 2 && parts[parts.length - 2] === '.aws' && base === 'credentials';
+}
 function isSensitive(filePath, cwd) {
   const raw = String(filePath || '');
   const abs = path.resolve(cwd, raw);
-  return [raw, abs, realNearest(abs)].some((spelling) => {
-    const parts = segmentsOf(spelling);
-    const base = parts[parts.length - 1] || '';
-    if (base.startsWith('.env') && !SAMPLE_ENV.has(base)) return true;
-    if (SECRET_BASENAMES.has(base)) return true;
-    if (parts.includes('.ssh')) return true;
-    return parts.length >= 2 && parts[parts.length - 2] === '.aws' && base === 'credentials';
-  });
+  if ([raw, abs, realNearest(abs)].some((spelling) => sensitiveParts(segmentsOf(spelling)))) return true;
+  try {
+    const st = fs.statSync(abs, { bigint: true });
+    if (st.isFile() && st.nlink > 1n) {
+      const roots = [...new Set([path.dirname(abs), path.resolve(cwd), path.join(path.resolve(cwd), '.ssh'), path.join(path.resolve(cwd), '.aws')])];
+      for (const dir of roots) {
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          if (!e.isFile()) continue;
+          const p = path.join(dir, e.name);
+          if (!sensitiveParts(segmentsOf(p))) continue;
+          try {
+            const s2 = fs.statSync(p, { bigint: true });
+            if (s2.ino === st.ino && s2.dev === st.dev) return true;
+          } catch { /* ignore */ }
+        }
+      }
+    }
+  } catch { /* missing or unreadable */ }
+  return false;
 }
 
 // macOS keeps /var, /tmp and /etc as the system's own links into /private.
@@ -240,8 +282,19 @@ function shaFault(input, opts) {
   const adapterSha = path.join(opts.claudeHome, 'kit-agy', 'adapter.sha');
   const hooksSha = path.join(opts.claudeHome, 'kit-agy', 'hooks.sha');
   if (hasLink(adapterSha) || hasLink(hooksSha)) return 'Held: the kit-agy record is reached through a link.';
-  if (fs.existsSync(adapterSha) && fs.readFileSync(adapterSha, 'utf8').trim() !== sha256File(__filename)) {
-    return 'Held: adapter sha mismatch.';
+  if (fs.existsSync(adapterSha)) {
+    const actual = sha256File(__filename);
+    if (fs.readFileSync(adapterSha, 'utf8').trim() !== actual) {
+      let vouched = false;
+      const inst = path.join(opts.claudeHome, 'kit-install.json');
+      try {
+        if (!hasLink(inst) && fs.existsSync(inst) && fs.statSync(inst).mtimeMs >= fs.statSync(adapterSha).mtimeMs) {
+          const rec = JSON.parse(fs.readFileSync(inst, 'utf8'));
+          if (rec && rec.files && rec.files['kit-tools/agy-adapter.cjs'] === actual) vouched = true;
+        }
+      } catch { vouched = false; }
+      if (!vouched) return 'Held: adapter sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
+    }
   }
   if (!fs.existsSync(hooksSha)) return null;
   // A workspace with no .agents folder has no adapter wired to it. One that has the folder must hold the recorded file.
@@ -250,7 +303,7 @@ function shaFault(input, opts) {
   if (!agents) return null;
   const hooks = path.join(agents, 'hooks.json');
   if (hasLink(agents) || hasLink(hooks) || !fs.existsSync(hooks) || fs.readFileSync(hooksSha, 'utf8').trim() !== sha256File(hooks)) {
-    return 'Held: hooks sha mismatch.';
+    return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
   }
   return null;
 }
@@ -436,16 +489,19 @@ function liftOwnerHold(n, merged, opts) {
 }
 
 // A hold that only waits for the owner's yes names the way to record it here: a one-time grant for this exact call.
-function grantWording(reason, n) {
-  if (!reason.startsWith(HOLD_PREFIX)) return reason;
+function grantWording(reason, n, opts = {}) {
+  if (n.hasAgentField || Boolean(n.agentId) || !reason.startsWith(HOLD_PREFIX)) return reason;
   const popUp = reason.search(/AskUserQuestion|pop-up/);
   if (popUp < 0) return reason;
   const end = reason.lastIndexOf('. ', popUp);
   const head = end >= 0 ? reason.slice(0, end + 1) : `${HOLD_PREFIX}this act is held.`;
-  const run = `node ~/.claude/kit-tools/grant.mjs ${n.cid || '<conversationId>'}`;
+  const script = opts.claudeHome ? `"${posixOf(path.join(opts.claudeHome, 'kit-tools', 'grant.mjs'))}"` : '~/.claude/kit-tools/grant.mjs';
+  const envNote = opts.claudeHome ? `KIT_CLAUDE_HOME="${posixOf(opts.claudeHome)}" ` : '';
+  const run = `${envNote}node ${script} ${n.cid || '<conversationId>'}`;
   const act = owner().actText({ tool_name: n.tool_name, tool_input: n.tool_input });
   if (!act || act.includes('`')) return `${head} No grant can quote this call, so ${run} cannot cover it; the owner runs it themselves.`;
-  return `${head} The owner's yes is a one-time grant: the lead runs ${run} ${n.tool_name} "<the act>" <card id> ${LEAD_PROVIDER}, the act being this code span: \`${act}\`. Then run this exact call again, once.`;
+  const shellAct = !act.includes("'") ? `'${act}'` : JSON.stringify(act);
+  return `${head} The owner's yes is a one-time grant: the owner runs ${run} ${n.tool_name} ${shellAct} <card id> ${LEAD_PROVIDER} (code span: \`${act}\`). Then run this exact call again, once.`;
 }
 
 // The PreToolUse answer: every check in order, then the merged decision and any owner's-yes lift.
@@ -485,7 +541,7 @@ function preToolUse(input, opts) {
   if (merged.decision === 'deny' || merged.decision === 'ask') {
     const lifted = liftOwnerHold(n, merged, opts);
     if (lifted === 'allow') return { decision: 'allow', reason: "Kit: the owner's yes from a card was used for this act, once." };
-    const why = [...merged.reasons.map((r) => grantWording(r, n)), ...merged.notes].join(' | ');
+    const why = [...merged.reasons.map((r) => grantWording(r, n, opts)), ...merged.notes].join(' | ');
     return deny(why || 'Held: refused.');
   }
   if (merged.decision === 'allow') return { decision: 'allow' };

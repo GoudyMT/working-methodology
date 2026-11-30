@@ -66,7 +66,12 @@ function checkName(projectDir) {
  * Returns:
  *     { steps: [{ id, title, state, lines }] }
  */
-export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, protection, platform = process.platform, cloudPush = false }) {
+function cloudPushEnabled(projectDir) {
+	try {
+		return /\bcloud[- ]push\s*:\s*(enabled|true|on)\b/i.test(fs.readFileSync(path.join(projectDir, 'standards', 'project-adapter.md'), 'utf8'));
+	} catch { return false; }
+}
+export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, protection, platform = process.platform, cloudPush }) {
 	const steps = [];
 	const allow = allowLines(home, userHome, platform);
 	// K338: only Windows runs the merge gate from PowerShell, so a POSIX install asks for the three Bash lines alone.
@@ -85,7 +90,7 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 	});
 	const gate = allow.bash[0].replace(/^Bash\((.*) arm \*\)$/, '$1');
 	const psGate = allow.powershell[0].replace(/^PowerShell\((.*) arm \*\)$/, '$1');
-	if (!projectDir) return { steps, gate, psGate };
+	if (!projectDir) return { steps, gate, psGate, platform };
 
 	const show = safeGit(projectDir, 'show', 'refs/remotes/origin/main:standards/project-adapter.md');
 	const branch = 'docs/grant-merge-on-green';
@@ -143,21 +148,23 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 			`gh api -X PUT repos/${slug}/branches/main/protection --input .kit/branch-protection.json`,
 		],
 	});
-	if (cloudPush === true && projectDir) {
+	const showCloudPush = cloudPush === undefined ? cloudPushEnabled(projectDir) : cloudPush === true;
+	if (showCloudPush && projectDir) {
 		steps.push({
 			id: 'cloud-push',
 			title: 'Turn on cloud push for this project if cloud workers push branches (K298, off by default):',
 			state: 'to do',
-			lines: ['In standards/project-adapter.md, record cloud push as enabled on main, then run kit-agy-install.mjs.'],
+			lines: ['In standards/project-adapter.md, record cloud push as enabled on main, then run node scripts/kit-agy-install.mjs.'],
 		});
 	}
-	return { steps, gate, psGate };
+	return { steps, gate, psGate, platform };
 }
 
 /**
  * The merge-on-green block install prints: a count, then each step with its lines unless it is done.
  */
-export function renderMergeOnGreen({ steps, gate = 'node ~/.claude/kit-tools/merge-gate.mjs', psGate = gate, platform = process.platform }) {
+export function renderMergeOnGreen(res) {
+	const { steps, gate = 'node ~/.claude/kit-tools/merge-gate.mjs', psGate = gate, platform = process.platform } = res;
 	const done = steps.filter((s) => s.state === 'done').length;
 	const out = [`Merge on green: ${done} of ${steps.length} step${steps.length === 1 ? '' : 's'} done (rule:standing-grants). Each step is yours to take.`];
 	steps.forEach((s, i) => {

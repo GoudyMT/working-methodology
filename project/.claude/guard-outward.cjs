@@ -64,7 +64,8 @@ function tokenizeKinds(text, ps = false) {
 			marked += ch;
 			if (ch === "'") quote = '';
 		} else if (ch === BACKSLASH && !ps && c + 1 < chars.length) {
-			marked += ch + mark(chars[++c]);
+			const nxt = chars[++c];
+			marked += quote === '"' && (nxt === '"' || nxt === BACKSLASH) ? ' ' : ch + mark(nxt);
 		} else {
 			marked += mark(ch);
 			if (quote) {
@@ -365,14 +366,14 @@ function markersCleared(flat) {
 	// An unset or env -u whose name is built at run time may name a marker (the 1.28.0 sweep): held.
 	if (/\b(unset|export\s+-n|declare\s+\+x|typeset\s+\+x|local\s+\+x)\b[^;|&\n]*[$`]|--unset[= ][^;|&\n\s]*[$`]|\benv(\.exe)?\s+([^;|&\n]*\s)?-u\s*[^;|&\n\s]*[$`]/i.test(flat)) return true;
 	const psClear = /(^|[^$\w])env:/i.test(flat) && /(^|[\s;|&(])(remove-item|ri|rm|del|erase|rd|rmdir|clear-item|cli)(\s|;|$)/i.test(flat);
-	return /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
+	return /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i.test(flat) || /\benv(\.exe)?\s+([^;|&\n]*\s)?(-i|--ignore-environment|-)(\s|$)/i.test(flat) || psClear || /\[(system\.)?environment\]::setenvironmentvariable/i.test(flat);
 }
 
 // K2 (the 1.27.0 sweep): a marker named only as a word a plain reader prints or searches for, or inside a commit
 // message, clears nothing. The exemption holds only for a command with no way to clear or run anything: no setting,
 // unsetting or env, no shell, eval or source, no Env: drive, and every command that names a marker a reader of it.
 // The session-id names are markers too: a shell that sets one makes the next call read as another session (K493 group).
-const MARKER = /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID)\b/i;
+const MARKER = /\b(CLAUDECODE|AI_AGENT|CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\b/i;
 const MARKER_READERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'echo', 'printf', 'cat', 'type', 'get-content', 'gc', 'head', 'tail', 'git']);
 function markerOnlyNamed(text, again = true) {
 	// Read with git or gh written by its bare name, so a folder on its path (Git/cmd/git.exe) is not read as a shell.
@@ -382,6 +383,7 @@ function markerOnlyNamed(text, again = true) {
 	// (a reader writing the marker's name into a file, a profile among them): the 1.28.0 sweep.
 	if (/(^|\s)-v\b|[<>]/.test(text) || markerOnlyNamed.strict(plainText(text, 'Bash').replace(/["']/g, ''))) return false;
 	if (/\b(CLAUDECODE|AI_AGENT)\s*\+?=|\b(unset|export|declare|typeset|local|readonly|set|setx|env|exec|eval|source|iex|invoke-expression|xargs|sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|start-process|saps|remove-item|ri|clear-item|cli|new-item|ni|set-item|si|set-content|sc|rv|remove-variable)(\.exe)?\b|env:|setenvironmentvariable|(^|[\s;|&(])\.\s|[`]|\$\(/i.test(text)) return false;
+	if (/\b(CLAUDE_CODE_SESSION_ID|ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|KIT_WORKER_JOB|KIT_WORKER_TREE|CLAUDE_CODE_REMOTE|CLAUDE_SESSION_INGRESS_TOKEN_FILE)\s*\+?=/i.test(unquotedText(text, false))) return false;
 	const segments = tokenize(joinContinuations(text));
 	for (let s = 0; s < segments.length; s++) {
 		const segment = segments[s];
@@ -451,7 +453,8 @@ function braceSpans(text) {
 // Split an unquoted command line at shell separators outside brace groups, so braces in an earlier non-git command
 // do not trigger K493 on a plain git command after a ;, |, & or newline.
 function unquotedCommands(text, ps) {
-	const u = unquotedText(joinContinuations(text), ps);
+	const joined = joinContinuations(text);
+	const u = unquotedText(joined, ps);
 	const esc = ps ? '`' : BACKSLASH;
 	const cmds = [];
 	let cur = '';
@@ -459,6 +462,34 @@ function unquotedCommands(text, ps) {
 	for (let c = 0; c < u.length; c++) {
 		const ch = u[c];
 		if (ch === esc) { cur += ch + (u[++c] ?? ''); continue; }
+		if (ch === '{') depth++;
+		else if (ch === '}' && depth > 0) depth--;
+		else if (depth === 0 && (ch === ';' || ch === '|' || ch === '&' || ch === LF)) { cmds.push(cur); cur = ''; continue; }
+		cur += ch;
+	}
+	cmds.push(cur);
+	return cmds;
+}
+function commandTexts(text, ps) {
+	const joined = joinContinuations(text);
+	if (/<<|\$'|@["']/.test(joined) || (ps && SMART_QUOTE.test(joined))) return [joined];
+	const cmds = [];
+	let cur = '';
+	let quote = '';
+	let depth = 0;
+	let comment = false;
+	for (let c = 0; c < joined.length; c++) {
+		const ch = joined[c];
+		const escapes = quote !== "'" && ch === (ps ? '`' : BACKSLASH);
+		if (comment) { cur += ch; comment = ch !== LF; continue; }
+		if (quote) {
+			if (escapes) cur += ch + (joined[++c] ?? '');
+			else { cur += ch; if (ch === quote) quote = ''; }
+			continue;
+		}
+		if (escapes) { cur += ch + (joined[++c] ?? ''); continue; }
+		if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+		if (ch === '#' && (c === 0 || /[\s;|&(<]/.test(joined[c - 1]))) { comment = true; cur += ch; continue; }
 		if (ch === '{') depth++;
 		else if (ch === '}' && depth > 0) depth--;
 		else if (depth === 0 && (ch === ';' || ch === '|' || ch === '&' || ch === LF)) { cmds.push(cur); cur = ''; continue; }
@@ -541,7 +572,10 @@ function findOutward(text, depth, tool = '', strict = true) {
 	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.
 	// A quoted brace is plain text to the shell; a quoted string another shell runs is read again below.
 	const psShell = tool === 'PowerShell';
-	if (unquotedCommands(text, psShell).some((cmd) => /\bgit\b/i.test(cmd) && braceSpans(cmd).some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)))) return 'git with an option word built at run time';
+	const uCmds = unquotedCommands(text, psShell);
+	const rawCmds = commandTexts(text, psShell);
+	const segRunsGit = (uCmd, rCmd) => /\bgit\b/i.test(uCmd) || (rCmd !== undefined && tokenize(rCmd).some((seg) => seg.some((w) => !w.redirect && /(?:^|[\\/])git(?:\.exe)?$/i.test(w.value))));
+	if (uCmds.some((cmd, idx) => braceSpans(cmd).some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)) && segRunsGit(cmd, rawCmds[idx]))) return 'git with an option word built at run time';
 	const kinds = tokenizeKinds(joinContinuations(text), psShell);
 	// K502: a PowerShell quote left open is a span the guard cannot place, so the command is held rather than read past.
 	if (psShell && strict && kinds.unclosed) return 'the guard could not read this command';
