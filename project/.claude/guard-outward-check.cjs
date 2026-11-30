@@ -346,6 +346,7 @@ const PASS = [
 	'git commit -m "CLAUDE_CODE_SESSION_ID=x"',
 	'git commit --no-edit -m "ok"',
 	'git commit --color=always -m "ok"',
+	'ls "my "{A,b}pp; git status',
 ];
 
 // Required by the install check (T15 D2), which sends these same commands through the installed launcher: the lists

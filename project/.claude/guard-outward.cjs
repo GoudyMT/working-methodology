@@ -448,6 +448,26 @@ function braceSpans(text) {
 	return spans;
 }
 
+// Split an unquoted command line at shell separators outside brace groups, so braces in an earlier non-git command
+// do not trigger K493 on a plain git command after a ;, |, & or newline.
+function unquotedCommands(text, ps) {
+	const u = unquotedText(joinContinuations(text), ps);
+	const esc = ps ? '`' : BACKSLASH;
+	const cmds = [];
+	let cur = '';
+	let depth = 0;
+	for (let c = 0; c < u.length; c++) {
+		const ch = u[c];
+		if (ch === esc) { cur += ch + (u[++c] ?? ''); continue; }
+		if (ch === '{') depth++;
+		else if (ch === '}' && depth > 0) depth--;
+		else if (depth === 0 && (ch === ';' || ch === '|' || ch === '&' || ch === LF)) { cmds.push(cur); cur = ''; continue; }
+		cur += ch;
+	}
+	cmds.push(cur);
+	return cmds;
+}
+
 // The shell that reads a quoted string, by the last shell named in the words before it: its tool name, or the caller's
 // when none is named. Only a string handed to PowerShell is one PowerShell must be able to read to its end.
 function readerOf(before, tool) {
@@ -521,8 +541,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 	// A numeric range ({1..2}, as in -{1..2}) expands to numbers only, so it is no option and is not held.
 	// A quoted brace is plain text to the shell; a quoted string another shell runs is read again below.
 	const psShell = tool === 'PowerShell';
-	const braceLists = braceSpans(unquotedText(text, psShell));
-	if (braceLists.some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)) && /\bgit\b/i.test(text)) return 'git with an option word built at run time';
+	if (unquotedCommands(text, psShell).some((cmd) => /\bgit\b/i.test(cmd) && braceSpans(cmd).some((b) => !/^\{-?\d+\.\.-?\d+\}$/.test(b)))) return 'git with an option word built at run time';
 	const kinds = tokenizeKinds(joinContinuations(text), psShell);
 	// K502: a PowerShell quote left open is a span the guard cannot place, so the command is held rather than read past.
 	if (psShell && strict && kinds.unclosed) return 'the guard could not read this command';
