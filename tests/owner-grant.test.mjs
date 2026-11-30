@@ -415,7 +415,7 @@ test('lift enforces provider binding, rejects edited conversationId hash, and de
 	const lib = grantLib();
 	const yesMod = require('../project/.claude/owner-yes.cjs');
 	const home = newHome();
-	lib.writeGrant({ home, session: 'conv-12345678', tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'conv-12345678' });
+	assert.doesNotThrow(() => lib.writeGrant({ home, session: 'conv-12345678', tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'conv-12345678' }));
 	const wrongProv = call({ session_id: 'conv-12345678', conversation_id: 'conv-12345678', provider: 'antigravity', tool_use_id: 'toolu_p1' });
 	assert.equal(decision(lib.lift(held(wrongProv), wrongProv, home, FIXED + 1000)), 'deny', 'antigravity cannot lift a grok grant');
 	const rightProv = call({ session_id: 'conv-12345678', conversation_id: 'conv-12345678', provider: 'grok', tool_use_id: 'toolu_p2' });
@@ -431,6 +431,8 @@ test('lift enforces provider binding, rejects edited conversationId hash, and de
 	const pushHome = newHome();
 	const pushAct = 'git push origin refs/heads/feat/x';
 	lib.writeGrant({ home: pushHome, session: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', now: FIXED, provider: 'claude', conversationId: SESSION });
+	assert.equal(typeof yesMod.pushCheck, 'function', 'owner-yes.cjs lacks pushCheck');
+	assert.equal(typeof yesMod.pushSpend, 'function', 'owner-yes.cjs lacks pushSpend');
 	const check = yesMod.pushCheck({ home: pushHome, refs: ['refs/heads/feat/x'], now: FIXED + 500, sessionId: SESSION, provider: 'claude', remote: 'origin' });
 	assert.equal(check.ok, true);
 	assert.equal(yesMod.pushSpend({ home: pushHome, ids: check.ids, now: FIXED + 500, sessionId: SESSION, provider: 'claude' }).ok, true);

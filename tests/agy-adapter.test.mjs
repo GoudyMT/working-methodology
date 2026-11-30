@@ -523,6 +523,7 @@ test('other read argument names and empty calls are denied, and an installed ada
 
 // why: guards rule:outward-acts
 test('write_file, edit_file, manage_task and ask_question refuse conflicting, empty or alias-hidden inputs', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
 	const home = kitTemp.makeTemp('agy-s7-home-');
 	const proj = kitTemp.makeTemp('agy-s7-proj-');
@@ -545,6 +546,7 @@ test('write_file, edit_file, manage_task and ask_question refuse conflicting, em
 
 // why: guards rule:security-standards
 test('isSensitive refuses hard links to .env, key and .credentials.json files, and holds PowerShell alias writes to holds.json', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
 	const home = kitTemp.makeTemp('agy-s8-home-');
 	const proj = kitTemp.makeTemp('agy-s8-proj-');
@@ -572,6 +574,7 @@ test('isSensitive refuses hard links to .env, key and .credentials.json files, a
 
 // why: guards rule:outward-acts
 test('install user kit-install.json vouches for an upgraded adapter, subagents never get grant wording, and outward grant commands quote JSON acts safely', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
 	const cliHome = kitTemp.makeTemp('agy-s9-home-');
 	const upProj = kitTemp.makeTemp('agy-s9-proj-');
