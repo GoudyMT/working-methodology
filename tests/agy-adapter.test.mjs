@@ -574,7 +574,7 @@ test('isSensitive refuses hard links to .env, key and .credentials.json files, a
 test('install user kit-install.json vouches for an upgraded adapter, subagents never get grant wording, and outward grant commands quote JSON acts safely', () => {
 	const { handle } = require(ADAPTER);
 	const cliHome = kitTemp.makeTemp('agy-s9-home-');
-	const cliProj = kitTemp.makeTemp('agy-s9-proj-');
+	const upProj = kitTemp.makeTemp('agy-s9-proj-');
 	fs.mkdirSync(path.join(cliHome, 'kit-tools'), { recursive: true });
 	fs.mkdirSync(path.join(cliHome, 'kit-agy'), { recursive: true });
 	const src = fs.readFileSync(ADAPTER, 'utf8');
@@ -588,25 +588,25 @@ test('install user kit-install.json vouches for an upgraded adapter, subagents n
 	const newTime = NOW / 1000;
 	fs.utimesSync(path.join(cliHome, 'kit-install.json'), newTime, newTime);
 	const spawned = spawnSync(process.execPath, [path.join(cliHome, 'kit-tools', 'agy-adapter.cjs')], {
-		cwd: cliProj, encoding: 'utf8', timeout: 20000,
-		input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9', name: 'read_file', args: { Path: 'README.md' } } }),
+		cwd: upProj, encoding: 'utf8', timeout: 20000,
+		input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: upProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9', name: 'read_file', args: { Path: 'README.md' } } }),
 	});
 	assert.equal(spawned.status, 0, spawned.stderr);
 	assert.equal(JSON.parse(spawned.stdout).decision, 'allow', 'newer kit-install.json vouches for upgraded adapter');
 	fs.writeFileSync(path.join(cliHome, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/agy-adapter.cjs': '1'.repeat(64) } }));
 	const bad = spawnSync(process.execPath, [path.join(cliHome, 'kit-tools', 'agy-adapter.cjs')], {
-		cwd: cliProj, encoding: 'utf8', timeout: 20000,
-		input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9b', name: 'read_file', args: { Path: 'README.md' } } }),
+		cwd: upProj, encoding: 'utf8', timeout: 20000,
+		input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: upProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9b', name: 'read_file', args: { Path: 'README.md' } } }),
 	});
 	const badOut = JSON.parse(bad.stdout);
 	assert.equal(badOut.decision, 'deny');
 	assert.match(badOut.reason, /kit-agy-install\.mjs/, 'adapter mismatch names recovery command');
 	const outwardHome = kitTemp.makeTemp('agy-s9-outward-');
-	const subOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', agentId: 'sub-9', toolCall: { id: 'toolu_s9c', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
+	const subOutward = handle({ hookEventName: 'PreToolUse', cwd: upProj, conversationId: 'conv-12345678', agentId: 'sub-9', toolCall: { id: 'toolu_s9c', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
 	assert.equal(subOutward.decision, 'deny');
 	assert.doesNotMatch(subOutward.reason, /grant\.mjs/, 'subagent outward hold never tells subagent to run grant.mjs');
 	assert.match(subOutward.reason, /lead/i);
-	const leadOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9d', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
+	const leadOutward = handle({ hookEventName: 'PreToolUse', cwd: upProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9d', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
 	assert.equal(leadOutward.decision, 'deny');
 	assert.match(leadOutward.reason, /owner/i);
 	assert.match(leadOutward.reason, /grant\.mjs/);
