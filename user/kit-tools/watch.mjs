@@ -88,12 +88,24 @@ function toast(text) {
 	execFileSync(program('powershell'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(SELF), 'watch-toast.ps1'), 'Kit watcher', text], { stdio: 'ignore', timeout: 30000, windowsHide: true });
 }
 
-// The phone push: nothing without a plain push.json naming an https URL. A push that fails says nothing, since the log
-// and the desktop alert stand; the timeout keeps a server that never answers from holding the process open.
+// Whether the folder or any folder above it is a link or a junction. macOS keeps /var, /tmp and /etc as the system's
+// own links into /private.
+function linkedPath(dir) {
+	for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
+		if (fs.lstatSync(cur).isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
+		if (path.dirname(cur) === cur) return false;
+	}
+}
+
+// The phone push: nothing without a plain push.json (no symlink or hard link, no linked folder above it) naming an
+// https URL. A push that fails says nothing, since the log and the desktop alert stand; the timeout keeps a server
+// that never answers from holding the process open.
 function phonePush(dir, text) {
 	try {
 		const file = path.join(dir, 'push.json');
-		if (!fs.lstatSync(file).isFile()) return;
+		if (linkedPath(dir)) return;
+		const st = fs.lstatSync(file);
+		if (!(st.isFile() && !st.isSymbolicLink() && st.nlink === 1)) return;
 		const { url } = JSON.parse(fs.readFileSync(file, 'utf8'));
 		if (typeof url !== 'string' || !url.startsWith('https://')) return;
 		const req = https.request(url, { method: 'POST', headers: { 'content-type': 'text/plain; charset=utf-8' } }, (res) => res.resume());
@@ -135,6 +147,8 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 		try { const st = fs.lstatSync(at); if (st.isSymbolicLink() || st.nlink > 1 || !st.isFile()) fs.rmSync(at, { force: true }); } catch { /* none yet */ }
 		fs.appendFileSync(at, JSON.stringify({ at: new Date(now()).toISOString(), ...o }) + '\n');
 	};
+	// A desktop alert that fails (a machine with no screen) must not stop the pass or the phone push.
+	const safeAlert = (t) => { try { alert(t); } catch { /* desktop toast failed; log and phone push stand */ } };
 	// What a hand-edited entry carries goes into the log cut short.
 	const shown = (v) => JSON.stringify(v ?? null).slice(0, 120);
 	const usage = () => { print(`usage: node ${posix(SELF)} add <owner/repo> <pr> [--hours <n>] | remove <owner/repo> <pr> | list | once | schedule | choice <act> --question <text> [--recommended <text>] [--non-undoable]`); return 2; };
@@ -190,7 +204,7 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 				log({ event: 'triage', repo: e.repo, pr: e.pr, fails: e.fails, why });
 				if (e.fails >= STOP_AFTER) {
 					e.stopped = true;
-					alert(`Kit watcher stopped watching PR ${e.pr} in ${e.repo} after ${STOP_AFTER} failed reads: ${why}`);
+					safeAlert(`Kit watcher stopped watching PR ${e.pr} in ${e.repo} after ${STOP_AFTER} failed reads: ${why}`);
 				}
 				keep.push(e);
 				continue;
@@ -199,7 +213,7 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 			const v = verdict(p || {});
 			if (v !== e.last) {
 				log({ event: 'change', repo: e.repo, pr: e.pr, was: e.last, now: v, head: String((p && p.headRefOid) || '').slice(0, 7) });
-				if (v !== 'pending') alert(`PR ${e.pr} in ${e.repo}: ${v}, ${SAYS[v] || 'its state changed'}`);
+				if (v !== 'pending') safeAlert(`PR ${e.pr} in ${e.repo}: ${v}, ${SAYS[v] || 'its state changed'}`);
 				if (v === 'green' || v === 'failed' || v === 'conflict') push(`Pull request ${e.pr} in ${e.repo} is ${v}: ${SAYS[v]}.`);
 				e.last = v;
 			} else log({ event: 'same', repo: e.repo, pr: e.pr, now: v });
@@ -220,7 +234,7 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 			? `This step cannot be undone, so work waits on hold for your answer to \`${act}\`. The question: ${question}${recommended ? ` The recommended option: ${recommended}.` : ''}`
 			: `A choice waits for your answer to \`${act}\`. The question: ${question} Work continues ${recommended ? `with the recommended option: ${recommended}.` : 'while it waits.'}`;
 		print(msg);
-		alert(msg);
+		safeAlert(msg);
 		push(msg);
 		return 0;
 	}

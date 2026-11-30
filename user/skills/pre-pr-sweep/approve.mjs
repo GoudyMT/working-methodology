@@ -287,33 +287,89 @@ function state() {
 // The last pause line after the line `from` and before the line `to`, or -1.
 const pauseBetween = (log, from, to) => log.reduce((a, e, i) => (i > from && i < to && e.kind === 'pause' ? i : a), -1);
 
-// Whether the resume line at r is the owner's: each break before it was already in the guard log when the owner
-// answered, and the pop-up record of the session its tap names holds that Yes, to this pause's act, given after them.
+// The resume store, in the owner's Claude folder: one file per repo, named by the real common git folder, so every
+// worktree and the main checkout read the same one. It keeps the folder keys a resume's Yes was read under, so removing
+// that worktree later does not put the record out of reach.
+const resumeStorePath = () => {
+	const real = fs.realpathSync.native(path.dirname(LOG));
+	return path.join(ownerHome(), 'kit-yes-spent', `sweep-resume-${fullSha256(process.platform === 'win32' ? real.toLowerCase() : real)}.jsonl`);
+};
+// The keys saved for one resume. A store that is there but is a link, cannot be read or is not JSON is a fault.
+function savedKeys(tap, act, at, rowOwnKeys, trustOwn) {
+	const own = [];
+	const wide = [];
+	const clean = (list) => (Array.isArray(list) ? list.filter((k) => typeof k === 'string' && /^[a-z0-9-]+$/i.test(k)) : []);
+	// A filesystem root's key is never a repo's own, so it can only revoke.
+	const nonRoot = (list) => clean(list).filter((k) => !/^(?:-|[a-z]--)$/i.test(k));
+	if (trustOwn && Array.isArray(rowOwnKeys)) own.push(...nonRoot(rowOwnKeys));
+	try {
+		const file = resumeStorePath();
+		if (!fs.existsSync(file)) return { own, wide };
+		if (hasLink(file)) throw new Error('it is a link');
+		for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+			const row = JSON.parse(line);
+			if (row.tap !== tap || row.act !== act || row.at !== at) continue;
+			if (trustOwn) own.push(...nonRoot(row.ownKeys));
+			wide.push(...clean(row.wideKeys));
+		}
+	} catch (e) { scopeFaults.push(`the resume store cannot be read (${e.code || e.message})`); }
+	return { own, wide };
+}
+// The session ids of every record kept under any of the keys.
+function sessionIdsUnder(keys) {
+	const root = path.join(ownerHome(), 'projects');
+	const ids = new Set();
+	const failed = (what, e) => { if (e.code !== 'ENOENT') scopeFaults.push(`${what} cannot be read (${e.code || 'error'})`); };
+	let dirs = [];
+	try { dirs = fs.readdirSync(root).filter((d) => keys.includes(d.toLowerCase())); } catch (e) { failed('the session records folder', e); }
+	for (const d of dirs) {
+		try { for (const f of fs.readdirSync(path.join(root, d))) if (f.endsWith('.jsonl') && SESSION_ID.test(f.slice(0, -6))) ids.add(f.slice(0, -6)); } catch (e) { failed('a session record folder', e); }
+	}
+	return [...ids];
+}
+const keysOf = (roots, wide) => [...new Set(roots.flatMap((r) => folderKeys(r, wide)))];
+
+// Whether the resume line at r is the owner's: each break since the resume before it was already in the guard log when
+// the owner answered, and the pop-up record of the session its tap names holds that Yes, to this pause's act, given
+// after them. The Yes must still stand: a later answer in any record in scope takes it back.
 function resumeHolds(log, lines, breaks, r, prevResume) {
 	const e = log[r];
 	const at = Date.parse(e.at);
 	if (e.proof !== 'popup' || typeof e.tap !== 'string' || !Number.isFinite(at)) return false;
-	const before = breaks.filter((b) => b < r);
+	const epoch = breaks.filter((x) => x > prevResume && x < r);
 	const rows = guardRows();
+	// The guard rows that can date this resume's breaks: those between its own resume row and the one before it. A
+	// resume with no row of its own reads only the rows since the last one.
+	const gIdx = rows.findIndex((x) => isResumeRow(x) && x.tap === e.tap && x.yesAt === e.at);
+	const prevG = rows.reduce((a, x, i) => (i < gIdx && isResumeRow(x) ? i : a), -1);
+	const windowRows = gIdx >= 0 ? rows.slice(prevG + 1, gIdx) : sinceResume(rows);
 	let since = 0;
-	for (const b of before) {
+	for (const b of epoch) {
 		const hash = fullSha256(lines[b]);
-		const seen = rows.filter((x) => x.hook === 'approve' && x.cause === brokenCause(b) && (!x.lineHash || x.lineHash === hash)).map((x) => Date.parse(x.at)).filter((t) => t <= at);
-		if (!seen.length) return false;
-		since = seen.reduce((a, t) => Math.max(a, t), since);
+		// A row with no line hash never vouches: it cannot say which text was seen.
+		const matched = windowRows.filter((x) => x.hook === 'approve' && x.cause === brokenCause(b) && typeof x.lineHash === 'string' && x.lineHash === hash).map((x) => Date.parse(x.at)).filter(Number.isFinite);
+		if (!matched.length || !matched.every((t) => t <= at)) return false;
+		since = Math.max(since, ...matched);
 	}
 	const pause = pauseBetween(log, prevResume, r);
 	if (pause >= 0) since = Math.max(since, Date.parse(log[pause].time));
 	if (!Number.isFinite(since) || at < since) return false;
-	const code = pause >= 0 ? sha(lines[pause]).slice(0, 6) : before.length ? sha(lines[before[before.length - 1]]).slice(0, 6) : '';
+	const code = pause >= 0 ? sha(lines[pause]).slice(0, 6) : epoch.length ? sha(lines[epoch[epoch.length - 1]]).slice(0, 6) : '';
 	const sid = e.tap.split(':')[0];
 	if (!code || !SESSION_ID.test(sid)) return false;
-	const faults = [];
-	const held = [...new Set([...repoRoots(), ...worktreeRoots()])].some((repo) => {
-		const found = sessionLatest(`sweep resume ${code}`, { sessionId: sid, repo, keys: folderKeys(repo), since, faults });
-		return Boolean(found && found.yes && found.single && found.tap === e.tap);
-	});
-	return held && !faults.length;
+	const act = `sweep resume ${code}`;
+	scopeFaults.length = 0;
+	const liveRoots = [...new Set([...repoRoots(), ...worktreeRoots()])];
+	const saved = savedKeys(e.tap, act, e.at, gIdx >= 0 ? rows[gIdx].ownKeys : null, gIdx >= 0);
+	const allWideKeys = [...new Set([...keysOf(liveRoots, true), ...saved.wide])];
+	const allOwnKeys = [...new Set([...keysOf(liveRoots, false), ...saved.own])];
+	const allSessionIds = sessionIdsUnder(allWideKeys);
+	if (scopeFaults.length) return false;
+	const readFaults = [];
+	const latest = newest(allSessionIds.map((sId) => sessionLatest(act, { since, sessionId: sId, keys: allWideKeys, faults: readFaults })));
+	const inOwn = sessionLatest(act, { since, sessionId: sid, keys: allOwnKeys, faults: readFaults });
+	const stands = (x) => Boolean(x && x.yes && x.single && x.tap === e.tap);
+	return !readFaults.length && stands(latest) && stands(inOwn);
 }
 
 // The lower of the branch's caps and the base's, so a branch cannot drop a limit the project set.
@@ -1796,21 +1852,23 @@ function spendAttestation(pluginRoot) {
 
 // Why this call may not run in the cloud, or ''. K283: either worker variable marks a cloud worker, whatever the
 // remote marker says; a plain CI environment is neither a worker nor a cloud session.
-function cloudRefusal() {
+function cloudRefusal(attested) {
 	const onPc = 'sweeps run on the owner\'s PC, where the hooks hold each reviewer. A cloud thread runs the worker jobs only (tests, builds, gate checks, research, read-only review). Nothing logged.';
 	if (process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE) return `Refused: a cloud worker runs no sweep: ${onPc}`;
 	if (process.env.CLAUDE_CODE_REMOTE !== 'true' && !(process.env.CLAUDE_SESSION_INGRESS_TOKEN_FILE || '').trim()) return '';
 	// E24 C: a cloud thread loads no repo hooks, so only the verified plugin's hook-attested call runs there.
-	const plugin = verifiedPlugin();
 	if (['--resume', '--owner-yes', '--escape'].some(has)) {
-		if (plugin) spendAttestation(plugin);
 		return `Refused: --resume, --owner-yes and --escape are the owner's acts, and ${onPc}`;
 	}
-	return plugin && spendAttestation(plugin) ? '' : `Refused: in the cloud only a verified kit plugin's approve.mjs runs, once for each call its hook attested; otherwise ${onPc}`;
+	return attested ? '' : `Refused: in the cloud only a verified kit plugin's approve.mjs runs, once for each call its hook attested; otherwise ${onPc}`;
 }
 
 function main() {
 	if (!LOG) { console.log('ASK THE OWNER - not inside a git repository, so there is no approval log.'); return 1; }
+	// Every attested call uses its attestation up first, whatever it goes on to do (a refusal and a read-only call too),
+	// so none is left for a later call no hook saw.
+	const attestedPlugin = verifiedPlugin();
+	const attested = attestedPlugin ? spendAttestation(attestedPlugin) : false;
 	if (has('--summary')) return summary();
 	// A read-only check the lead runs before it hands the owner a command: does this session hold the owner's Yes to the
 	// act? It logs nothing and uses no tap.
@@ -1823,7 +1881,7 @@ function main() {
 		console.log(`No Yes from the owner to \`${act}\` in this session.${unquotedNote(act, 0)} Nothing logged.`);
 		return 1;
 	}
-	const held = cloudRefusal();
+	const held = cloudRefusal(attested);
 	if (held) { console.log(held); return 1; }
 	if (has('--resume')) {
 		const s = state();
@@ -1831,16 +1889,26 @@ function main() {
 		// The owner's tap on this pause's act, after the pause.
 		const act = `sweep resume ${pauseCode(s)}`;
 		// No recorded pause point: no Yes can be read against it, so nothing resumes (logged).
-		if (!Number.isFinite(Date.parse(s.pausedAt))) { logOpen('--resume: the pause has no recorded time'); console.log(`Refused: the pause has no recorded time, so no Yes can be read against it. Nothing logged. ${popUpHow(act)[0].toUpperCase()}${popUpHow(act).slice(1)} after the pause is logged again.`); return 1; }
 		// A pause line written after a break's row is the later point: a Yes before it would write a resume that never holds.
 		const pause = pauseBetween(s.log, s.lastResume, s.log.length);
-		const since = Math.max(Date.parse(s.pausedAt), (pause >= 0 && Date.parse(s.log[pause].time)) || 0);
+		const pauseTime = pause >= 0 ? Date.parse(s.log[pause].time) : 0;
+		if (!Number.isFinite(Date.parse(s.pausedAt)) || !Number.isFinite(pauseTime)) { logOpen('--resume: the pause has no recorded time'); console.log(`Refused: the pause has no recorded time, so no Yes can be read against it. Nothing logged. ${popUpHow(act)[0].toUpperCase()}${popUpHow(act).slice(1)} after the pause is logged again.`); return 1; }
+		const since = Math.max(Date.parse(s.pausedAt), pauseTime);
 		const yes = sessionYesAny(act, { since });
 		if (!yes) { refusedBlind('--resume'); console.log(`Refused: this session holds no Yes from the owner to \`${act}\` since the pause.${unquotedNote(act, Date.parse(s.pausedAt))} Only the owner resumes: ${popUpHow(act)}; after their Yes, run this again. Nothing logged.`); return 1; }
 		if (tapUsed(s.log, yes.tap)) { console.log('Refused: that Yes already answered; one answer is for one pause. Nothing logged.'); return 1; }
 		const yesAt = new Date(yes.at).toISOString();
 		write({ kind: 'resume', proof: 'popup', tap: yes.tap, at: yesAt });
-		fs.appendFileSync(GUARD_LOG, JSON.stringify({ at: new Date().toISOString(), hook: 'approve', kind: 'resume', tap: yes.tap, yesAt }) + '\n');
+		const roots = [...new Set([...repoRoots(), ...worktreeRoots()])];
+		const ownKeys = keysOf(roots, false);
+		const wideKeys = keysOf(roots, true);
+		fs.appendFileSync(GUARD_LOG, JSON.stringify({ at: new Date().toISOString(), hook: 'approve', kind: 'resume', tap: yes.tap, yesAt, ownKeys }) + '\n');
+		const store = resumeStorePath();
+		if (hasLink(path.dirname(store)) || hasLink(store)) logOpen('--resume: the resume store is a link, so it was not written');
+		else {
+			fs.mkdirSync(path.dirname(store), { recursive: true });
+			fs.appendFileSync(store, JSON.stringify({ tap: yes.tap, act, at: yesAt, ownKeys, wideKeys }) + '\n');
+		}
 		console.log('Auto-approval resumed on the owner\'s Yes.');
 		return 0;
 	}

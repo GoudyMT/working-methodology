@@ -136,52 +136,119 @@ function hookText(e) {
 	return parts.join('\n');
 }
 
-// Why a hook's answer stops what it was asked about: it exited non-zero, errored, or answered block, stop or deny.
+// Why a hook's answer stops what it was asked about: it exited non-zero, did not finish with success (an error, a
+// cancel or a timeout), or answered block, stop, deny or ask (a worker has nobody to ask).
 function hookRefused(e) {
-	if ((e.exit_code !== undefined && e.exit_code !== null && e.exit_code !== 0) || e.outcome === 'error') return true;
+	if ((e.exit_code !== undefined && e.exit_code !== null && e.exit_code !== 0) || (e.outcome !== undefined && e.outcome !== 'success')) return true;
 	return [e.output, e.stdout].some((s) => {
 		try {
 			const j = JSON.parse(s);
-			return Boolean(j) && (j.decision === 'block' || j.continue === false || j.hookSpecificOutput?.permissionDecision === 'deny');
+			const pd = j?.hookSpecificOutput?.permissionDecision;
+			return Boolean(j) && (j.decision === 'block' || j.continue === false || pd === 'deny' || pd === 'ask');
 		} catch { return false; }
 	});
 }
 
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
+
+// A shell call that may run approve.mjs: it names the script or its skill folder (quotes and backslashes taken out, so
+// a split name still shows), or runs a wildcard or dynamic script/node command.
+function isApproveCall(c) {
+	if (!SHELL_TOOLS.has(c.name)) return false;
+	const raw = String(c.input?.command ?? c.input?.CommandLine ?? '');
+	const stripped = raw.replace(/['"`\\]/g, '');
+	return /approve\.mjs\b/i.test(stripped) || /\bpre-pr-sweep\b/i.test(stripped) || /[$%*?[\]`][^\s;|&]*\.mjs\b/i.test(raw) || (/\bnode(?:\.exe)?\b/i.test(stripped) && /[$%*?[\]`]/.test(raw));
+}
+
+// Snapshot the worktree's own PreToolUse matchers once at worker start, so mid-run edits cannot drop expected hooks;
+// a settings file that cannot be read or parsed fails closed.
+function snapshotPreHooks(tree) {
+	const matchers = [];
+	let broken = false;
+	for (const f of ['settings.json', 'settings.local.json']) {
+		let raw;
+		try { raw = fs.readFileSync(path.join(tree, '.claude', f), 'utf8'); } catch (e) { if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') broken = true; continue; }
+		let entries;
+		try { entries = JSON.parse(raw)?.hooks?.PreToolUse; } catch { broken = true; continue; }
+		for (const h of Array.isArray(entries) ? entries : []) matchers.push(h?.matcher);
+	}
+	return (toolName) => {
+		if (broken) return Infinity;
+		let count = 0;
+		for (const m of matchers) {
+			let matches = true;
+			// A matcher that is no pattern ("*") counts, so the audit expects more answers, never fewer.
+			try { matches = !m || new RegExp(m).test(toolName); } catch { /* counted */ }
+			if (matches) count++;
+		}
+		return count;
+	};
+}
+
 /**
  * K278 and K178: the stream audit beside the start check. A prompt hook that refused the brief stops the worker. So
- * does a shell call that names approve.mjs unless a passing PreToolUse hook answers before the next tool call or the
- * end; an answer that came for an earlier call never counts.
+ * does a shell call that may run approve.mjs unless passing PreToolUse answers cover every call of its batch. A hook
+ * answer need not name its call, so the calls streamed before the first answer are held as one batch and counted
+ * together. A tool result, the next calls after an answer, or the end closes the batch; an answer that came for an
+ * earlier batch never counts.
+ *
+ * Args:
+ *     tree: the worker's worktree, whose own hooks answer too
  *
  * Returns:
  *     { feed(event) -> null or why to stop, end() -> null or why the run does not count }
  */
-function streamAudit() {
-	const pending = [];
+function streamAudit({ tree }) {
+	const extraHooks = snapshotPreHooks(tree);
+	let batch = [];
+	let batchHooks = 0;
+	let byId = new Map();
+	let refusedInBatch = false;
 	const unseen = 'an approve.mjs call was not answered by a PreToolUse hook, so no hook saw that sweep approval';
+	const refused = 'the PreToolUse hook on an approve.mjs call refused it or failed';
+	const hasApprove = () => batch.some((x) => x.approve);
+	const checkBatch = () => {
+		if (!hasApprove()) return null;
+		if (refusedInBatch) return refused;
+		if (byId.size > 0 && batch.some((x) => x.approve && (byId.get(x.id) || 0) < x.needed)) return unseen;
+		return batchHooks < batch.reduce((s, x) => s + x.needed, 0) ? unseen : null;
+	};
+	const closeBatch = () => {
+		const why = checkBatch();
+		batch = [];
+		batchHooks = 0;
+		byId = new Map();
+		refusedInBatch = false;
+		return why;
+	};
 	return {
 		feed(e) {
 			if (!e || typeof e !== 'object') return null;
 			if (e.type === 'system' && e.subtype === 'hook_response') {
 				const event = String(e.hook_event || e.hook_name || '');
 				if (/^UserPromptSubmit\b/.test(event) && hookRefused(e)) return 'the worker did no work: a UserPromptSubmit hook refused its brief';
-				if (pending.length && /^PreToolUse\b/.test(event)) {
-					const kind = pending.shift();
-					if (hookRefused(e) && (kind === 'approve' || pending.includes('approve'))) return 'the PreToolUse hook on an approve.mjs call refused it or failed';
+				if (batch.length && /^PreToolUse\b/.test(event)) {
+					if (hookRefused(e)) {
+						refusedInBatch = true;
+						if (hasApprove()) return refused;
+					}
+					const m = /^PreToolUse:(.+)$/.exec(String(e.hook_name || e.hook_event || ''));
+					if (!m || batch.some((x) => x.name === m[1])) {
+						batchHooks++;
+						if (typeof e.tool_use_id === 'string' && e.tool_use_id) byId.set(e.tool_use_id, (byId.get(e.tool_use_id) || 0) + 1);
+					}
 				}
 				return null;
 			}
+			if (e.type === 'user') return closeBatch();
 			if (e.type !== 'assistant' || !Array.isArray(e.message?.content)) return null;
-			if (e.message.content.some((c) => c && c.type === 'tool_use')) {
-				if (pending.includes('approve')) return unseen;
-				pending.length = 0;
-				for (const c of e.message.content) {
-					if (!c || c.type !== 'tool_use') continue;
-					pending.push(['Bash', 'PowerShell'].includes(c.name) && /\bapprove\.mjs\b/.test(String(c.input?.command ?? '')) ? 'approve' : 'other');
-				}
-			}
-			return null;
+			const calls = e.message.content.filter((c) => c && c.type === 'tool_use');
+			if (!calls.length) return null;
+			const why = batchHooks > 0 ? closeBatch() : null;
+			for (const c of calls) batch.push({ id: c.id, name: c.name, approve: isApproveCall(c), needed: 1 + extraHooks(c.name) });
+			return why;
 		},
-		end: () => (pending.includes('approve') ? unseen : null),
+		end: () => checkBatch(),
 	};
 }
 
@@ -336,7 +403,7 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: workerEnv(env, config, { job: o.job, tree }), timeout, detached: process.platform !== 'win32' });
 	const out = fs.createWriteStream(log);
 	const check = startCheck({ plugin });
-	const audit = streamAudit();
+	const audit = streamAudit({ tree });
 	let stopWhy = null;
 	// The cloud sweep bench: a worker the prompt gate blocked did nothing and still exited 0. A run counts only when the
 	// worker answered and its result event says it succeeded.
