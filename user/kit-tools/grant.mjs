@@ -22,7 +22,7 @@ if (own.includes(session) || own.includes(conversationId)) {
 }
 try {
 	const g = writeGrant({ home: homeOf(), session, tool, act, card, provider, conversationId });
-	console.log(`Grant ${g.id} for ${g.tool} in session ${g.session}, from card ${g.card}, good until ${new Date(Date.parse(g.at) + FRESH_MS).toISOString()}, once: ${g.act}`);
+	console.log(`Grant ${g.id} for ${g.tool} in session ${g.session}, provider ${g.provider}, conversation ${g.conversationId}, from card ${g.card}, good until ${new Date(Date.parse(g.at) + FRESH_MS).toISOString()}, once: ${g.act}`);
 } catch (e) {
 	console.error(`Refused: ${e.message}. No grant written.`);
 	process.exit(1);

@@ -33,7 +33,7 @@ const YES_LABEL = /^yes(\s*\(recommended\))?$/i;
 // The tools of the T3 Code server whose call leaves the machine, or changes what the owner sees there: each waits for
 // the owner's yes (guard.cjs). A host names them bare or with the server's prefix.
 const OUTWARD_TOOLS = ['pull_request_create', 'pull_request_update', 'pull_request_review', 'pull_request_merge', 'pull_request_respond', 'ci_rerun', 'create_issue', 'comment_on_issue', 'set_issue_state', 't3_project_create', 't3_project_update', 't3_project_delete', 't3_project_clone', 't3_environment_preferences_update', 't3_theme_set', 'request_secret'];
-const MCP_PREFIX = /^(?:mcp__t3-code__|mcp_t3-code_)/;
+const MCP_PREFIX = /^(?:mcp__(?:plugin_[\w-]+_)?t3-code__|mcp_t3-code_)/;
 
 // The act as the pop-up must quote it. A write is bound to everything that decides what it writes: the place it
 // replaces and the text it puts there. A tool whose input is not one of these shapes gets no act, so no yes.
@@ -278,16 +278,38 @@ function above(dir) {
 }
 // The git push options whose next word is their value, never the remote or a ref.
 const PUSH_VALUED = new Set(['--push-option', '--repo', '--receive-pack', '--exec']);
+function pushWords(act) {
+	const cmds = [[]];
+	let cur = '';
+	let hasWord = false;
+	let q = '';
+	const end = () => { if (hasWord) cmds[cmds.length - 1].push(cur); cur = ''; hasWord = false; };
+	for (let i = 0; i < act.length; i++) {
+		const ch = act[i];
+		if (q) { if (ch === q) q = ''; else cur += ch; continue; }
+		if (ch === '"' || ch === "'") { q = ch; hasWord = true; continue; }
+		if (ch === ';' || ch === '\n' || ch === '|' || ch === '&') {
+			end();
+			if ((ch === '|' || ch === '&') && act[i + 1] === ch) i++;
+			cmds.push([]);
+			continue;
+		}
+		if (/\s/.test(ch)) { end(); continue; }
+		cur += ch;
+		hasWord = true;
+	}
+	end();
+	return cmds;
+}
 function pushAct(act) {
-	const w = act.split(/\s+/);
+	const w = pushWords(String(act || '')).find((c) => c.includes('git') && c.indexOf('push') > c.indexOf('git'));
+	if (!w) return null;
 	const at = w.indexOf('push');
-	if (at < 0 || !w.slice(0, at).includes('git')) return null;
 	const flags = [];
 	const words = [];
 	let options = true;
 	for (let i = at + 1; i < w.length; i++) {
-		// A word quoted whole reads as git gets it.
-		const x = w[i].replace(/^(["'])(.*)\1$/, '$2');
+		const x = w[i];
 		if (!options || !x.startsWith('-')) { words.push(x); continue; }
 		if (x === '--') { options = false; continue; }
 		flags.push(x);
@@ -308,7 +330,7 @@ function pushAct(act) {
 		// The build 23a sweep: the remote the yes names, so a yes to push one remote is no yes for another.
 		remote: words[0] || '',
 		dests: specs.map((s) => s.replace(/^\+/, '').split(':').pop()),
-		force: flags.some((f) => /^(-f|--force|--force-with-lease)/.test(f)) || specs.some((s) => s.startsWith('+')),
+		force: flags.some((f) => /^(-f|--force|--force-with-lease)$|^--force-with-lease=/.test(f) || (f.startsWith('-') && !f.startsWith('--') && f.includes('f'))) || specs.some((s) => s.startsWith('+')),
 		del: flags.includes('-d') || flags.includes('--delete') || specs.some((s) => s.startsWith(':')),
 	};
 }
@@ -641,7 +663,7 @@ const pushHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? path.join(os.user
 
 // Every grant a push by this session may still use: whole, unedited, this session's, a shell act, fresh, and spent by
 // no push. A tool call's own spend does not count here, since that call is the one pushing.
-function pushable(claude, sessionId, now) {
+function pushable(claude, sessionId, now, provider = '') {
 	if (!CONVERSATION_ID.test(String(sessionId || ''))) return [];
 	const dir = path.join(claude, 'kit-grants');
 	const out = [];
@@ -653,7 +675,7 @@ function pushable(claude, sessionId, now) {
 				if (!st.isFile() || st.size > 64 * 1024) continue;
 				const g = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
 				if (!g || g.id !== name.slice(0, -5) || g.hash !== grantHash(g) || typeof g.act !== 'string') continue;
-				if ((g.session !== sessionId && g.conversationId !== sessionId) || !['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(g.tool)) continue;
+				if ((g.session !== sessionId && g.conversationId !== sessionId) || (provider && g.provider && g.provider !== String(provider).toLowerCase()) || !['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(g.tool)) continue;
 				const at = Date.parse(g.at);
 				if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS || fs.existsSync(path.join(dir, `${g.hash}.push-spent`))) continue;
 				out.push(g);
@@ -676,11 +698,11 @@ function pushable(claude, sessionId, now) {
  * Returns:
  *     { ok, ids }: ok only when every ref is covered; ids are those grants' ids, sorted
  */
-function pushCheck({ home: claude = pushHome(), refs, now = Date.now(), sessionId, remote = '' } = {}) {
+function pushCheck({ home: claude = pushHome(), refs, now = Date.now(), sessionId, provider = '', remote = '' } = {}) {
 	const none = { ok: false, ids: [] };
 	const want = (Array.isArray(refs) ? refs : []).map((r) => (typeof r === 'string' ? { ref: r, kind: '' } : r));
 	if (!want.length || !want.every((r) => r && typeof r.ref === 'string' && r.ref)) return none;
-	const live = pushable(claude, sessionId, now);
+	const live = pushable(claude, sessionId, now, provider);
 	const ids = new Set();
 	for (const { ref, kind = '' } of want) {
 		const g = live.find((x) => grantsRef(x.act, ref, kind, remote));
@@ -702,8 +724,8 @@ function pushCheck({ home: claude = pushHome(), refs, now = Date.now(), sessionI
  * Returns:
  *     { ok }: false when any id is no live grant of this session, or another push spent it first
  */
-function pushSpend({ home: claude = pushHome(), ids, now = Date.now(), sessionId } = {}) {
-	const live = pushable(claude, sessionId, now);
+function pushSpend({ home: claude = pushHome(), ids, now = Date.now(), sessionId, provider = '' } = {}) {
+	const live = pushable(claude, sessionId, now, provider);
 	// Every id is checked before any is spent.
 	const found = [...new Set(Array.isArray(ids) ? ids : [])].map((id) => live.find((g) => g.id === id));
 	if (!found.length || !found.every(Boolean)) return { ok: false };
@@ -718,7 +740,7 @@ function pushSpend({ home: claude = pushHome(), ids, now = Date.now(), sessionId
 }
 
 // Each id the tool shell names itself by: the grant is bound to one of them.
-const shellSessions = () => ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID'].map((k) => process.env[k]).filter(Boolean);
+const shellSessions = () => [['CLAUDE_CODE_SESSION_ID', 'claude'], ['ANTIGRAVITY_CONVERSATION_ID', 'antigravity'], ['GROK_SESSION_ID', 'grok']].map(([k, provider]) => (process.env[k] ? { sessionId: process.env[k], provider } : null)).filter(Boolean);
 
 // The typed name, read from the terminal device and never from stdin: an agent's shell has piped stdin and no terminal.
 function typedAtTerminal(prompt) {
@@ -762,13 +784,13 @@ if (require.main === module && process.argv[2] === '--push-check') {
 		const m = /^(force|delete):(.*)$/.exec(a);
 		refs.push(m ? { ref: m[2], kind: m[1] } : { ref: a, kind: '' });
 	}
-	const found = shellSessions().map((sessionId) => pushCheck({ refs, sessionId, remote })).find((r) => r.ok);
+	const found = shellSessions().map(({ sessionId, provider }) => pushCheck({ refs, sessionId, provider, remote })).find((r) => r.ok);
 	if (found) process.stdout.write(`${found.ids.join('\n')}\n`);
 	process.exitCode = found ? 0 : 1;
 }
 if (require.main === module && process.argv[2] === '--push-spend') {
 	const ids = process.argv.slice(3);
-	process.exitCode = shellSessions().some((sessionId) => pushSpend({ ids, sessionId }).ok) ? 0 : 1;
+	process.exitCode = shellSessions().some(({ sessionId, provider }) => pushSpend({ ids, sessionId, provider }).ok) ? 0 : 1;
 }
 
 module.exports = { YES_RECORD, yesCanary, home, ownerYes, actText, howToAsk, askText, yesText, neverText, heldText, pushGrant, grantsRef, sessionYes, sessionAnswers, sessionLatest, sessionCut, unquotedYes, sessionGap, tailLines, FRESH_MS, recordOf, parseAct, recordYes, logOpen, OUTWARD_TOOLS, MCP_PREFIX, GRANT_FILE, CONVERSATION_ID, SKEW_MS, throughLink, pushCheck, pushSpend };

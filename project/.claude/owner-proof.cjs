@@ -15,7 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { plainText, joinContinuations, tokenize } = require('./guard-read.cjs');
+const { plainText, joinContinuations, tokenize, canonical } = require('./guard-read.cjs');
 const { ownerYes, askText } = require('./owner-yes.cjs');
 
 // install project fills this in, so a caller cannot move the protected folder with CLAUDE_CONFIG_DIR.
@@ -598,7 +598,7 @@ function guardShape(p) {
 		if (fits(p[i], '.ssh')) return true;
 		// K284: another agent host's hooks and settings in a project run code as the guards' wiring does.
 		if (fits(p[i], '.agents')) return true;
-		if (fits(p[i], '.grok') && (i === p.length - 1 || (i === p.length - 2 && fits(p[i + 1], 'config.toml')))) return true;
+		if (fits(p[i], '.grok')) return true;
 		// K284: kit-grants/ in the home folder itself is where a grant writer pointed there keeps them.
 		if (i > 0 && fits(p[i], 'kit-grants')) {
 			const user = parts(os.homedir());
@@ -618,7 +618,7 @@ function guardShape(p) {
 		// the owner's own scrub word list are the owner's to write, as the guard records are; so are the reports kit-report.mjs
 		// keeps (the commit security review: a report rewritten after the owner read it, or marked held again).
 		// K176: kit-grants/ holds the lead's one-time grants of the owner's card yes; a worker writing one would be its own yes.
-		const trusted = (r) => r.length > 0 && (fits(r[0], 'kit-guard') || fits(r[0], 'kit-install.json') || fits(r[0], 'kit-tools') || fits(r[0], 'kit-hooks') || fits(r[0], 'kit-report.json') || fits(r[0], 'kit-scrub-words.json') || fits(r[0], 'kit-reports') || fits(r[0], 'kit-grants'));
+		const trusted = (r) => r.length > 0 && (fits(r[0], 'kit-guard') || fits(r[0], 'kit-install.json') || fits(r[0], 'kit-tools') || fits(r[0], 'kit-hooks') || fits(r[0], 'kit-agy') || fits(r[0], 'kit-watch') || fits(r[0], 'kit-report.json') || fits(r[0], 'kit-scrub-words.json') || fits(r[0], 'kit-reports') || fits(r[0], 'kit-grants'));
 		if (h.length && p[i] === h[h.length - 1] && trusted(p.slice(i + 1))) return true;
 		// The Claude folder under a name of its own (CLAUDE_CONFIG_DIR), named as the place written to.
 		if (h.length && !fits(h[h.length - 1], '.claude') && i === p.length - 1 && p.length >= h.length && h.every((x, k) => p[p.length - h.length + k] === x)) return true;
@@ -627,7 +627,7 @@ function guardShape(p) {
 		if (rest.length === 0) return true;
 		if (rest[0] === 'worktrees' || rest[0] === 'projects') continue;
 		if (rest.length === 1 && (rest[0] === 'kit-hooks' || rest[0] === 'kit-tools')) return true;
-		if (fits(rest[0], 'kit-guard') || fits(rest[0], 'kit-install.json') || (rest.length === 1 && (fits(rest[0], 'kit-report.json') || fits(rest[0], 'kit-scrub-words.json'))) || fits(rest[0], 'kit-reports') || fits(rest[0], 'kit-grants')) return true;
+		if (fits(rest[0], 'kit-guard') || fits(rest[0], 'kit-install.json') || fits(rest[0], 'kit-agy') || fits(rest[0], 'kit-watch') || (rest.length === 1 && (fits(rest[0], 'kit-report.json') || fits(rest[0], 'kit-scrub-words.json'))) || fits(rest[0], 'kit-reports') || fits(rest[0], 'kit-grants')) return true;
 		const last = rest[rest.length - 1];
 		// A wildcard may name any guard the shell finds there (owner-pro* is owner-proof.cjs): it fails closed (S23-1, the
 		// mutation check showed only guard.cjs was matched).
@@ -677,13 +677,13 @@ function placed(word, cwd) {
 
 // K284: in the kit's own repository, the files that decide what its checks and the other agent hosts run are held as
 // the guards are. A consumer project keeps its own, so each is held only under a folder that is the kit's source.
-const KIT_LEAF = /^(package\.json|(ts|js)config(\..+)?\.json)$/;
+const KIT_LEAF = /^(package(-lock)?\.json|\.npmrc|(ts|js)config(\..+)?\.json)$/;
 const KIT_FOLDERS = ['.agents', '.grok'];
 const KIT_REASON = 'Never by a tool: in the kit\'s own repository package.json, the tsconfig and jsconfig files, types/, .agents/ and .grok/ decide what its checks and agent hosts run, so they are protected files. Read them; the owner changes them in their own editor.';
 const kitSeen = new Map();
 function kitRootAbove(abs) {
 	for (let d = abs; ; d = path.dirname(d)) {
-		if (!kitSeen.has(d)) kitSeen.set(d, fs.existsSync(path.join(d, 'kit.config.json')) && fs.existsSync(path.join(d, 'scripts', 'kit.mjs')));
+		if (!kitSeen.has(d)) kitSeen.set(d, (fs.existsSync(path.join(d, 'kit.config.json')) || fs.existsSync(path.join(d, 'project', '.claude', 'owner-proof.cjs'))) && (fs.existsSync(path.join(d, 'scripts', 'kit.mjs')) || fs.existsSync(path.join(d, 'user', 'kit-tools', 'owner-yes.cjs'))));
 		if (kitSeen.get(d)) return d;
 		if (path.dirname(d) === d) return null;
 	}
@@ -1922,13 +1922,23 @@ function answer(input) {
 		const [settingsRead] = asked(shapeNames(settingsShape), false);
 		const [kit, kitBeside] = asked(kitNames);
 		readingSet = [proof, proofBeside, inList, guard, guardBeside, list, listBeside, settingsRead, kit, kitBeside].filter(Boolean);
-		const run = (reading) => shellWrites(t.command, input.tool_name, cwd, reading);
+		const canonCmd = canonical(t.command, input.tool_name);
+		const run = (reading) => shellWrites(t.command, input.tool_name, cwd, reading) || (canonCmd !== t.command && shellWrites(canonCmd, input.tool_name, cwd, reading));
 		const heldBeside = (twin) => !run(twin);
 		if (run(proof)) return deny(heldBeside(proofBeside) ? BESIDE_REASON : REASON);
 		if (inList && run(inList)) return deny(FOLDERS_REASON);
 		if (run(guard)) return deny(heldBeside(guardBeside) ? BESIDE_REASON : GUARD_REASON);
 		if (run(list)) return deny(heldBeside(listBeside) ? BESIDE_REASON : LIST_REASON);
 		if (run(kit)) return deny(heldBeside(kitBeside) ? BESIDE_REASON : KIT_REASON);
+		if (kitRootAbove(real(String(cwd)))) {
+			for (const seg of tokenize(joinContinuations(String(t.command || '')))) {
+				const w = seg.filter((x) => !x.redirect).map((x) => x.value.toLowerCase());
+				while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
+				const p = path.basename(slash(w[0] || '')).replace(/\.(exe|cmd|bat)$/, '');
+				if ((p === 'npm' || p === 'pnpm' || p === 'yarn') && w.slice(1).some((a) => !a.startsWith('-') && /^(pkg|version|init|install|i|add|remove|uninstall|rm|set-script)$/.test(a))) return deny(KIT_REASON);
+				if (((p === 'tsc') || (p === 'npx' && w[1] === 'tsc')) && w.includes('--init')) return deny(KIT_REASON);
+			}
+		}
 		if (run(settingsRead)) return hooksOff(t.command) ? deny(HOOKS_OFF) : settings();
 		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
 	}

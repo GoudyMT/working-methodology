@@ -215,8 +215,11 @@ function tokenize(text) {
 //   - a variable added to (GIT_DIR+=x), or set through PowerShell's Env: drive, $env:, New-Item or the .NET setter:
 //     a plain NAME=value
 //   - every way of starting a program with the environment cleared or the markers unset: env -i
-function canonical(text) {
+function canonical(text, tool = '') {
 	let s = String(text);
+	if (!/powershell/i.test(String(tool))) {
+		s = s.replace(/"((?:[^"\\]|\\.)*)"/g, (m, inner) => (inner.includes('\\"') ? '"' + inner.replace(/\\(["\\])/g, (_, ch) => (ch === '"' ? "''" : '\\\\')) + '"' : m));
+	}
 	// A PowerShell script wrapper (gh.ps1) is the program too, with a path or bare (the 1.28.0 sweep, P17).
 	s = s.replace(/(["'])([^"'\n]*[\\/])?(git|gh)(\.(exe|cmd|bat|com|ps1))?[. ]*\1/gi, (m, q, dir, name, suffix) => (dir || suffix ? name : m));
 	s = s.replace(/(^|[\s;|&(])(?:[A-Za-z]:)?[^\s"';|&()]*[\\/](git|gh)(\.(exe|cmd|bat|com|ps1))?\.*(?=\s|$)/gi, '$1$2');

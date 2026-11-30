@@ -98,7 +98,7 @@ function lift(answer, input, home, now = Date.now()) {
 		for (const name of fs.readdirSync(dir).filter((n) => GRANT_FILE.test(n)).sort()) {
 			let g = null;
 			try { g = readGrant(dir, name); } catch { continue; }
-			if (!g || (g.session !== session && g.conversationId !== session) || g.tool !== tool || g.act !== act || !CARD.test(String(g.card))) continue;
+			if (!g || (g.session !== session && g.conversationId !== session) || (input.provider && g.provider && g.provider !== String(input.provider).toLowerCase()) || g.tool !== tool || g.act !== act || !CARD.test(String(g.card))) continue;
 			const at = Date.parse(g.at);
 			// Fresh for an hour from the tap; a grant dated further ahead of this clock than the skew is no grant.
 			if (!Number.isFinite(at) || now < at - SKEW_MS || now - at > FRESH_MS) continue;
@@ -123,8 +123,8 @@ function runsGrantTool(input) {
 	// The build 23b sweep: a run keyed on "node ... grant.mjs" missed its library (node -e require), a copy, a quoted
 	// node path and a pipe into node. Any command that starts a JavaScript runtime and names the grant code or its folder
 	// is held; naming the files with no runtime (git add, a read) is no run.
-	const flat = command.replace(/["'`\\]/g, ' ');
-	if (!/(^|[^A-Za-z0-9_])(node|nodejs|bun|deno)(\.exe)?([^A-Za-z0-9_]|$)/i.test(flat) || !/(^|[^A-Za-z0-9_.-])grant\.mjs\b|owner-grant\.cjs|writeGrant|kit-grants/i.test(flat)) return null;
+	const hitGrant = (flat) => /(^|[^A-Za-z0-9_])(node|nodejs|bun|deno)(\.exe)?([^A-Za-z0-9_]|$)/i.test(flat) && /(^|[^A-Za-z0-9_.-])grant\.mjs\b|owner-grant\.cjs|writeGrant|kit-grants/i.test(flat);
+	if (!hitGrant(command.replace(/["'`^]/g, '').replace(/\\/g, ' ')) && !hitGrant(command.replace(/["'`\\^]/g, ''))) return null;
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Never by a tool: grant.mjs records the owner\'s tap on a card, so only the lead thread runs it, never a session the kit guards. Hand the act back to the lead, quoted exactly.' } };
 }
 
