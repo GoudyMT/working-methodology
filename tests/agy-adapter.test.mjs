@@ -473,7 +473,7 @@ test('other read argument names and empty calls are denied, and an installed ada
     const out = call(name, args);
     if (!out || out.decision !== decision) faults.push(`${label} decided ${out && out.decision}: ${out && out.reason}`);
   };
-  want('view_file AbsolutePath secret', 'view_file', { AbsolutePath: 'C:/Users/Max/.env' }, 'deny');
+  want('view_file AbsolutePath secret', 'view_file', { AbsolutePath: 'C:/work/app/.env' }, 'deny');
   want('read_file lower case path secret', 'read_file', { path: '.env' }, 'deny');
   want('read_file with no path', 'read_file', {}, 'deny');
   want('run_command lower camel force push', 'run_command', { commandLine: 'git push --force origin main' }, 'deny');

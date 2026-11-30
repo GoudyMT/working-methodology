@@ -616,7 +616,7 @@ test('a read-only review job holds brace-split globs, spaceless nested shells an
   wantHeld('Glob brace dot climb', 'Glob', { pattern: '.{.,}/*' });
   wantHeld('Glob brace before a climb', 'Glob', { pattern: '{a,}../*' });
   wantHeld('Glob brace before a root path', 'Glob', { pattern: '{a,}/etc/passwd' });
-  wantHeld('Glob brace before a drive path', 'Glob', { pattern: '{a,}C:/Users/Max/.ssh/*' });
+  wantHeld('Glob brace before a drive path', 'Glob', { pattern: '{a,}C:/work/outside/.ssh/*' });
   wantHeld('spaceless nested cd then a home file', 'Bash', { command: "bash -c 'cd;cat<.ssh/id_rsa'" });
   wantHeld('nested escaped dot climb', 'Bash', { command: "bash -c 'cat<.\\./secret.txt'" });
   wantHeld('chdir then a home file', 'PowerShell', { command: 'chdir; Get-Content .ssh/id_rsa' });
