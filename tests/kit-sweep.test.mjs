@@ -1591,3 +1591,62 @@ test('K448: each new break of the same log line gets its own row with the line h
     last = resumeAt(rowAt + 5);
   }
 });
+
+// why: guards rule:sweep-auto-approval (an attestation left unspent by a refused or read-only call clears a later call no hook saw)
+test('F1 F2: in the cloud every attested approve.mjs call consumes its attestation, so no later unattested call runs on it', async () => {
+  const { buildPlugin } = await import('../scripts/kit.mjs');
+  const plugin = path.join(makeTemp('f1-plugin-'), 'kit');
+  buildPlugin({ kit: path.resolve('.'), out: plugin, release: { tag: 'v1.53.0', commit: 'a'.repeat(40) } });
+  const script = path.join(plugin, 'skills', 'pre-pr-sweep', 'approve.mjs');
+  const posix = (p) => p.split(path.sep).join('/');
+  const fresh = () => {
+    const dir = sweepRepo();
+    const f = path.join(dir, 'sweeps', 'contract.json');
+    fs.writeFileSync(f, JSON.stringify(featureContract()));
+    return { dir, f };
+  };
+  // The real launcher attests the exact command, with the words that follow the script.
+  const attest = (r, id, words) => {
+    const out = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs')], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: id, tool_name: 'Bash', tool_input: { command: `node "${posix(script)}" ${words}` }, cwd: r.dir }),
+      encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_CONFIG_DIR: makeTemp('cfg-') } });
+    assert.equal(out.status, 0, out.stderr);
+    assert.ok(fs.existsSync(path.join(r.dir, '.git', 'kit-plugin-attest', `${id}.json`)), `control: the launcher attested ${id}: ${out.stdout}`);
+  };
+  const run = (r, args, env = {}) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: r.dir,
+    env: { PATH: process.env.PATH, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: plugin, KIT_WORKER_JOB: '', KIT_WORKER_TREE: '', ...env } });
+  const logText = (r) => { const f = path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'); return fs.existsSync(f) ? read(f) : ''; };
+
+  // Control: one attested call from the verified plugin runs.
+  const c = fresh();
+  attest(c, 'toolu_f1control', `"${posix(c.f)}"`);
+  const once = run(c, [c.f]);
+  assert.equal(once.status, 0, once.stdout + once.stderr);
+
+  const wrong = [];
+  const unattested = (name, r) => {
+    const before = logText(r);
+    const out = run(r, [r.f]);
+    if (out.status !== 1) wrong.push(`${name}: the unattested call exited ${out.status}`);
+    if (logText(r) !== before) wrong.push(`${name}: the unattested call was logged`);
+  };
+
+  // F1: the attested call is refused as a worker's, and must still use its attestation up.
+  const a = fresh();
+  attest(a, 'toolu_f1worker', `"${posix(a.f)}"`);
+  const worker = run(a, [a.f], { KIT_WORKER_JOB: 'tests' });
+  assert.equal(worker.status, 1, `control: a worker is refused: ${worker.stdout}`);
+  unattested('A1, after a worker refusal', a);
+
+  // F2: a read-only call that was attested must use its attestation up too.
+  for (const [name, id, words, args] of [
+    ['A2a, after --summary', 'toolu_f2summary', '--summary', ['--summary']],
+    ['A2b, after --tap', 'toolu_f2tap', '--tap "sweep yes 000000"', ['--tap', 'sweep yes 000000']],
+  ]) {
+    const r = fresh();
+    attest(r, id, words);
+    run(r, args);
+    unattested(name, r);
+  }
+  assert.deepEqual(wrong, [], wrong.join('\n'));
+});

@@ -110,3 +110,59 @@ test('K421: a choice reaches the thread, desktop and phone, says if work goes on
 		assert.doesNotMatch(said, /\bwork (continues|is continuing|goes on)\b/i, `${where}: ${said}`);
 	}
 });
+
+// why: catches a throwing desktop alert blocking the phone push, or a hard-linked push config (K421)
+test('K421 F8: a desktop alert that throws still lets the phone push go, and a hard-linked push.json sends nothing', async () => {
+  const { main } = await import(pathToFileURL(path.resolve('user/kit-tools/watch.mjs')).href);
+  const NOW = 1800000000000;
+  const green = { state: 'OPEN', mergeStateStatus: 'CLEAN', headRefOid: 'abcdef1234', statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  const watching = (deps) => {
+    const dir = kitTemp.makeTemp('notify-fault-');
+    const all = { dir, read: () => green, now: () => NOW, print: () => {}, ...deps };
+    assert.equal(main(['add', 'someone/app', '1'], all), 0);
+    return { dir, all };
+  };
+  const choice = ['choice', 'sweep yes a1b2c3', '--question', 'Continue with the floor roles?'];
+  const attempt = (argv, deps) => { try { return `returned ${main(argv, deps)}`; } catch (e) { return `threw ${e.message}`; } };
+
+  // Control: with a working alert both commands return 0 and push once each.
+  const sound = [];
+  const ok = watching({ alert: () => {}, push: (t) => sound.push(t) });
+  assert.equal(attempt(['once'], ok.all), 'returned 0');
+  assert.equal(attempt(choice, ok.all), 'returned 0');
+  assert.equal(sound.length, 2);
+
+  const wrong = [];
+  // C2: the desktop alert fails on a machine with no screen.
+  const pushes = [];
+  const faulty = watching({ alert: () => { throw new Error('headless toast fault'); }, push: (t) => pushes.push(t) });
+  for (const [name, argv] of [['once', ['once']], ['choice', choice]]) {
+    const got = attempt(argv, faulty.all);
+    if (got !== 'returned 0') wrong.push(`C2, ${name}: ${got}`);
+  }
+  if (pushes.length !== 2) wrong.push(`C2: ${pushes.length} phone pushes, expected 2`);
+
+  // C3: the real phone push, with the network call replaced in this process.
+  const https = createRequire(import.meta.url)('node:https');
+  const request = https.request;
+  let called = 0;
+  https.request = () => { called += 1; return { on() {}, setTimeout() {}, end() {}, destroy() {} }; };
+  try {
+    const config = '{"url":"https://example.invalid/push"}';
+    const plain = watching({ alert: () => {} });
+    fs.writeFileSync(path.join(plain.dir, 'push.json'), config);
+    assert.equal(attempt(['once'], plain.all), 'returned 0');
+    assert.equal(called, 1, 'control: a regular push.json sends one push');
+    called = 0;
+    const linked = watching({ alert: () => {} });
+    const other = path.join(linked.dir, 'other.json');
+    fs.writeFileSync(other, config);
+    fs.linkSync(other, path.join(linked.dir, 'push.json'));
+    assert.ok(fs.lstatSync(path.join(linked.dir, 'push.json')).nlink > 1, 'control: push.json is a hard link');
+    assert.equal(attempt(['once'], linked.all), 'returned 0');
+    if (called !== 0) wrong.push(`C3: a hard-linked push.json made ${called} HTTPS requests`);
+  } finally {
+    https.request = request;
+  }
+  assert.deepEqual(wrong, [], wrong.join('\n'));
+});

@@ -527,3 +527,116 @@ test('K466 K180: a chain break anywhere before a resume, or a resume line with n
     heldWith(b.dir, b.f, `a forged resume of a broken log, ${name}`);
   }
 });
+
+// why: guards rule:sweep-auto-approval (F5 F6 F7: a revoked, stale or untimed Yes lifts a pause, or a real resume is lost with its worktree)
+test('F5 F6 F7: a resume line holds only on a standing Yes to this break, outlives its worktree, and is never claimed without a pause time', () => {
+  const HELD = /auto-approval is paused|changed by hand/i;
+  const logOf = (dir) => path.join(dir, '.git', 'kit-sweep-approvals.jsonl');
+  const guardOf = (dir) => path.join(dir, '.git', 'kit-guard-open.log');
+  const textOf = (dir) => fs.readFileSync(logOf(dir), 'utf8');
+  const guardRows = (dir) => (fs.existsSync(guardOf(dir)) ? fs.readFileSync(guardOf(dir), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const link = (line) => crypto.createHash('sha256').update(line).digest('hex').slice(0, 16);
+  const chain = (dir, entry) => {
+    const lines = textOf(dir).split('\n').filter(Boolean);
+    fs.appendFileSync(logOf(dir), `${JSON.stringify({ ...entry, prev: link(lines[lines.length - 1]) })}\n`);
+  };
+  // One recorded Yes, with the tap name a resume line would carry for it.
+  const tapped = (dir, act, at) => {
+    const cfg = makeTemp('cfg-');
+    ownerTaps(cfg, dir, act, { at: new Date(at).toISOString() });
+    const record = fs.readFileSync(path.join(cfg, 'projects', repoKey(dir), `${TAP_SID}.jsonl`), 'utf8');
+    return { cfg, tap: `${TAP_SID}:${record.match(/toolu_[0-9a-f]+/)[0]}`, at: new Date(at).toISOString() };
+  };
+  const forge = (dir, t, time) => chain(dir, { time: new Date(time).toISOString(), kind: 'resume', proof: 'popup', tap: t.tap, at: t.at });
+  const wrong = [];
+  const mustHold = (name, r, cfg) => {
+    const out = approveIn(r.dir, [r.f], noSid(cfg));
+    if (out.status !== 1 || !HELD.test(out.stdout)) wrong.push(`${name}: the hand-written resume lifted the pause, exit ${out.status}: ${out.stdout}`);
+  };
+
+  // Control: in the main checkout a real resume stays on.
+  const m = paused();
+  const mc = makeTemp('cfg-');
+  ownerTaps(mc, m.dir, `sweep resume ${m.code}`);
+  assert.equal(approveIn(m.dir, ['--resume'], noSid(mc)).status, 0);
+  assert.match(approveIn(m.dir, ['--summary'], noSid(mc)).stdout, /auto-approval: on/);
+
+  // F6 (E2): the Yes sits in a linked worktree's record, and that worktree is removed after the resume.
+  const w = paused();
+  const wt = path.join(makeTemp('wt-'), 'w');
+  g(w.dir, 'worktree', 'add', '-q', wt, '-b', 'wt-resume');
+  const wc = makeTemp('cfg-');
+  ownerTaps(wc, wt, `sweep resume ${w.code}`);
+  const fromTree = approveIn(wt, ['--resume'], noSid(wc));
+  assert.equal(fromTree.status, 0, `control: the resume from the linked worktree: ${fromTree.stdout}`);
+  g(w.dir, 'worktree', 'remove', '--force', wt);
+  const gone = approveIn(w.dir, ['--summary'], noSid(wc)).stdout;
+  if (!/auto-approval: on/.test(gone)) wrong.push(`E2: removing the worktree undid its resume: ${gone}`);
+
+  // F5 (A3, A3b): a later No takes the Yes back, from another session or from a folder above the repo.
+  for (const [name, folderOf] of [
+    ['A3, a later No in another session', () => undefined],
+    ['A3b, a later No under the folder above', (dir) => repoKey(path.dirname(fs.realpathSync.native(dir)))],
+  ]) {
+    const r = paused();
+    const act = `sweep resume ${r.code}`;
+    const yes = tapped(r.dir, act, Date.now() + 1000);
+    ownerTaps(yes.cfg, r.dir, act, { sid: OTHER_SID, answer: 'No', folder: folderOf(r.dir), at: new Date(Date.now() + 3000).toISOString() });
+    forge(r.dir, yes, Date.now() + 4000);
+    mustHold(name, r, yes.cfg);
+  }
+
+  // F5 (A4a): the same line is broken the same way again. The first break's row must not date the second.
+  const a = paused();
+  const act = `sweep resume ${a.code}`;
+  const whole = textOf(a.dir);
+  const breakIt = () => {
+    fs.writeFileSync(logOf(a.dir), `${whole}not json at all\n`);
+    const before = guardRows(a.dir).length;
+    assert.equal(approveIn(a.dir, [a.f], noSid(makeTemp('cfg-'))).status, 1, 'control: a broken log is held');
+    const row = guardRows(a.dir).slice(before).find((e) => e.lineHash);
+    assert.ok(row, 'control: the break has its guard row');
+    return Date.parse(row.at);
+  };
+  const g1 = breakIt();
+  const first = tapped(a.dir, act, g1 + 5);
+  const real = approveIn(a.dir, ['--resume'], noSid(first.cfg));
+  assert.equal(real.status, 0, `control: the real resume: ${real.stdout}`);
+  const resumedAt = Date.parse(JSON.parse(textOf(a.dir).trim().split('\n').pop()).time);
+  const stale = tapped(a.dir, act, resumedAt + 1);
+  const g2 = breakIt();
+  assert.ok(Date.parse(stale.at) < g2, 'control: the stale Yes sits before the second row');
+  forge(a.dir, stale, g2 + 1000);
+  mustHold('A4a, a stale Yes on a line broken again', a, stale.cfg);
+
+  // F5 (A4b): an old guard row with no line hash must not vouch for a break nobody has seen yet.
+  const b = paused();
+  const rowAt = Date.now();
+  const broken = textOf(b.dir).split('\n').filter(Boolean).length + 1;
+  fs.appendFileSync(guardOf(b.dir), `${JSON.stringify({ at: new Date(rowAt).toISOString(), hook: 'approve', cause: `the log was changed by hand at line ${broken}` })}\n`);
+  fs.appendFileSync(logOf(b.dir), 'not json at all\n');
+  const old = tapped(b.dir, `sweep resume ${b.code}`, rowAt + 1000);
+  forge(b.dir, old, rowAt + 2000);
+  mustHold('A4b, a legacy row with no line hash', b, old.cfg);
+
+  // F7 (A5): a pause line with no time, under a broken line. The control differs only in having the time.
+  const untimed = (withTime) => {
+    const r = approveRun(featureContract());
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(approveIn(r.dir, [r.f, '--outcome', '--none-ran']).status, 0, 'control: the approved sweep is closed');
+    chain(r.dir,{ ...(withTime ? { time: new Date().toISOString() } : {}), kind: 'pause', reason: 'held for the test' });
+    fs.appendFileSync(logOf(r.dir), 'not json\n');
+    const ask = approveIn(r.dir, [r.f], noSid(makeTemp('cfg-')));
+    const code = (ask.stdout.match(/`sweep resume ([0-9a-f]{6})`/) || [])[1];
+    assert.ok(code, ask.stdout);
+    const row = guardRows(r.dir).filter((e) => e.lineHash).pop();
+    assert.ok(row, 'control: the break has its guard row');
+    const yes = tapped(r.dir, `sweep resume ${code}`, Date.parse(row.at) + 500);
+    return approveIn(r.dir, ['--resume'], noSid(yes.cfg));
+  };
+  const timed = untimed(true);
+  assert.equal(timed.status, 0, `control: a timed pause resumes: ${timed.stdout}`);
+  const claimed = untimed(false);
+  if (claimed.status !== 1) wrong.push(`A5: --resume exited ${claimed.status} for a pause with no time: ${claimed.stdout}`);
+  assert.deepEqual(wrong, [], wrong.join('\n'));
+});

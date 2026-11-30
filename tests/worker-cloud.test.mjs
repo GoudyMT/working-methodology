@@ -200,3 +200,65 @@ test('K299 T12: on the env the runner gives a review worker, the plugin launcher
 	]) assert.equal(decide(tool, input), 'deny', name);
 	assert.notEqual(decide('Read', { file_path: path.join(tree, 'a.md') }), 'deny', 'control: a file inside the worktree is read');
 });
+
+// why: guards rule:sweep-auto-approval (F3 F4: a sweep approval no hook saw, or one a hook never passed, reported as ran)
+test('F3 F4: the stream audit counts hook answers per call, sees disguised approve calls, and reads an unfinished or asking hook as a refusal', async () => {
+  const plugin = builtPlugin();
+  const base = `node ${plugin.split(path.sep).join('/')}/skills/pre-pr-sweep`;
+  const approveCmd = `${base}/approve.mjs c.json`;
+  const pre = (over = {}) => hookResponse('PreToolUse', { hook_name: 'PreToolUse:Bash', ...over });
+  const prompt = (over) => hookResponse('UserPromptSubmit', over);
+  const play = (middle, r = repo()) => runIt(r, [...started(plugin), ...middle, text, result]);
+  const both = (...calls) => ({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: calls.flatMap((c) => c.message.content) } });
+  const use = (name, input) => ({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'id1', name, input }] } });
+
+  // Control: one approve call that its hook answered and passed is a run.
+  const control = await play([bash('id1', approveCmd), pre()]);
+  assert.equal(control.code, 0, control.out);
+  assert.match(control.out, /^ran: /m);
+
+  const wrong = [];
+  // W1d: two calls streamed as two messages, each answered, is a run too.
+  const split = await play([bash('id1', approveCmd), bash('id2', 'git status'), pre(), pre()]);
+  if (split.code !== 0 || !/^ran: /m.test(split.out)) wrong.push(`W1d, two answered streamed calls: expected ran, exit ${split.code}: ${split.out}`);
+
+  const stopped = async (name, middle, r) => {
+    const run = await play(middle, r);
+    if (run.code !== 1 || !/^stopped: /m.test(run.out)) wrong.push(`${name}: expected stopped, exit ${run.code}`);
+  };
+
+  // W1a: the branch has its own Bash hook, so each call draws two answers. Two passes cover only the first call.
+  const hooked = repo();
+  const git = (...a) => {
+    const done = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: hooked.dir, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  git('checkout', '-q', 'feat/add-login');
+  fs.mkdirSync(path.join(hooked.dir, '.claude'));
+  fs.writeFileSync(path.join(hooked.dir, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }] } }));
+  git('add', '.'); git('commit', '-qm', 'hooks'); git('checkout', '-q', 'trunk');
+  await stopped('W1a, a project hook answers beside the plugin hook', [bash('id1', 'git status'), bash('id2', approveCmd), pre(), pre()], hooked);
+  await stopped('W1b, one message, one answer of two failed', [both(bash('id1', approveCmd), bash('id2', 'git status')), pre(), pre({ exit_code: 2, outcome: 'error' })]);
+  await stopped('W1c, two streamed calls, one answer', [bash('id1', 'git status'), bash('id2', approveCmd), pre()]);
+
+  // W2: no PreToolUse event at all.
+  for (const [name, call] of [
+    ['quote split', bash('id1', `${base}/a""pprove.mjs c.json`)],
+    ['backslash', bash('id1', `${base}/appr\\ove.mjs c.json`)],
+    ['uppercase', bash('id1', `${base}/Approve.mjs c.json`)],
+    ['shell variable', bash('id1', `S=approve; ${base}/\${S}.mjs c.json`)],
+    ['underscore name', bash('id1', `${base}/my_approve.mjs c.json`)],
+    ['the Monitor tool', use('Monitor', { command: approveCmd })],
+    ['a terminal MCP tool', use('mcp__terminal__run_in_terminal', { command: approveCmd })],
+  ]) await stopped(`W2, ${name}`, [call]);
+
+  // W3: a hook that never finished, or that asks, passed nothing.
+  const ask = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } });
+  for (const [name, middle] of [
+    ['a cancelled prompt hook', [prompt({ outcome: 'cancelled', exit_code: null })]],
+    ['a timed out prompt hook', [prompt({ outcome: 'timeout', exit_code: undefined })]],
+    ['a cancelled hook on approve', [bash('id1', approveCmd), pre({ outcome: 'cancelled', exit_code: null })]],
+    ['a hook on approve that asks', [bash('id1', approveCmd), pre({ output: ask, stdout: ask })]],
+  ]) await stopped(`W3, ${name}`, middle);
+  assert.deepEqual(wrong, [], wrong.join('\n'));
+});
