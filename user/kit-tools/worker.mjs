@@ -152,34 +152,36 @@ function hookRefused(e) {
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
 
 // A shell call that may run approve.mjs: it names the script or its skill folder (quotes and backslashes taken out, so
-// a split name still shows), or runs a wildcard or dynamic script/node command.
+// a split name still shows; cmd's carets come out too), runs a wildcard or dynamic script/node command, or gives node
+// an eval, print, require or import flag.
 function isApproveCall(c) {
 	if (!SHELL_TOOLS.has(c.name)) return false;
 	const raw = String(c.input?.command ?? c.input?.CommandLine ?? '');
-	const stripped = raw.replace(/['"`\\]/g, '');
-	return /approve\.mjs\b/i.test(stripped) || /\bpre-pr-sweep\b/i.test(stripped) || /[$%*?[\]`][^\s;|&]*\.mjs\b/i.test(raw) || (/\bnode(?:\.exe)?\b/i.test(stripped) && /[$%*?[\]`]/.test(raw));
+	const stripped = raw.replace(/['"`\\^]/g, '');
+	return /approve\.mjs\b/i.test(stripped) || /\bpre-pr-sweep\b/i.test(stripped) || /[$%*?[\]`][^\s;|&]*\.mjs\b/i.test(raw) || (/\bnode(?:\.exe)?\b/i.test(stripped) && (/[$%*?[\]`]/.test(raw) || /(?:^|\s)(?:-[a-z]*[epr]|--(?:eval|print|require|import))\b/i.test(stripped)));
 }
 
 // Snapshot the worktree's own PreToolUse matchers once at worker start, so mid-run edits cannot drop expected hooks;
 // a settings file that cannot be read or parsed fails closed.
 function snapshotPreHooks(tree) {
-	const matchers = [];
+	const groups = [];
 	let broken = false;
 	for (const f of ['settings.json', 'settings.local.json']) {
 		let raw;
 		try { raw = fs.readFileSync(path.join(tree, '.claude', f), 'utf8'); } catch (e) { if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') broken = true; continue; }
 		let entries;
 		try { entries = JSON.parse(raw)?.hooks?.PreToolUse; } catch { broken = true; continue; }
-		for (const h of Array.isArray(entries) ? entries : []) matchers.push(h?.matcher);
+		// Every hook of a matcher group answers on its own; a group that lists none still counts as one.
+		for (const h of Array.isArray(entries) ? entries : []) groups.push({ matcher: h?.matcher, n: Array.isArray(h?.hooks) && h.hooks.length > 0 ? h.hooks.length : 1 });
 	}
 	return (toolName) => {
 		if (broken) return Infinity;
 		let count = 0;
-		for (const m of matchers) {
+		for (const { matcher: m, n } of groups) {
 			let matches = true;
 			// A matcher that is no pattern ("*") counts, so the audit expects more answers, never fewer.
 			try { matches = !m || new RegExp(m).test(toolName); } catch { /* counted */ }
-			if (matches) count++;
+			if (matches) count += n;
 		}
 		return count;
 	};
@@ -189,8 +191,9 @@ function snapshotPreHooks(tree) {
  * K278 and K178: the stream audit beside the start check. A prompt hook that refused the brief stops the worker. So
  * does a shell call that may run approve.mjs unless passing PreToolUse answers cover every call of its batch. A hook
  * answer need not name its call, so the calls streamed before the first answer are held as one batch and counted
- * together. A tool result, the next calls after an answer, or the end closes the batch; an answer that came for an
- * earlier batch never counts.
+ * together, tool by tool: an answer that names its tool covers only that tool's calls, and one that names none makes
+ * up one missing answer. A tool result, the next calls after an answer, or the end closes the batch; an answer that
+ * came for an earlier batch never counts.
  *
  * Args:
  *     tree: the worker's worktree, whose own hooks answer too
@@ -202,6 +205,8 @@ function streamAudit({ tree }) {
 	const extraHooks = snapshotPreHooks(tree);
 	let batch = [];
 	let batchHooks = 0;
+	let byName = new Map();
+	let untyped = 0;
 	let byId = new Map();
 	let refusedInBatch = false;
 	const unseen = 'an approve.mjs call was not answered by a PreToolUse hook, so no hook saw that sweep approval';
@@ -211,12 +216,18 @@ function streamAudit({ tree }) {
 		if (!hasApprove()) return null;
 		if (refusedInBatch) return refused;
 		if (byId.size > 0 && batch.some((x) => x.approve && (byId.get(x.id) || 0) < x.needed)) return unseen;
-		return batchHooks < batch.reduce((s, x) => s + x.needed, 0) ? unseen : null;
+		const needs = new Map();
+		for (const x of batch) needs.set(x.name, (needs.get(x.name) || 0) + x.needed);
+		// What each tool still misses after its own answers. Covering that sum also covers the batch's total.
+		const shortfall = [...needs].reduce((s, [name, need]) => s + Math.max(0, need - (byName.get(name) || 0)), 0);
+		return untyped < shortfall ? unseen : null;
 	};
 	const closeBatch = () => {
 		const why = checkBatch();
 		batch = [];
 		batchHooks = 0;
+		byName = new Map();
+		untyped = 0;
 		byId = new Map();
 		refusedInBatch = false;
 		return why;
@@ -235,6 +246,8 @@ function streamAudit({ tree }) {
 					const m = /^PreToolUse:(.+)$/.exec(String(e.hook_name || e.hook_event || ''));
 					if (!m || batch.some((x) => x.name === m[1])) {
 						batchHooks++;
+						if (m) byName.set(m[1], (byName.get(m[1]) || 0) + 1);
+						else untyped++;
 						if (typeof e.tool_use_id === 'string' && e.tool_use_id) byId.set(e.tool_use_id, (byId.get(e.tool_use_id) || 0) + 1);
 					}
 				}
@@ -400,10 +413,11 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	const timeout = Math.round(timeoutMin * 60000);
 	// POSIX: the worker leads its own process group, so a stop reaches every program it started (the build 23b sweep).
 	const effort = o.effort || roleEffort(plugin, JOB_ROLE[o.job]);
+	// Made before the start, so the worker cannot change the hooks the audit snapshots.
+	const audit = streamAudit({ tree });
 	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: workerEnv(env, config, { job: o.job, tree }), timeout, detached: process.platform !== 'win32' });
 	const out = fs.createWriteStream(log);
 	const check = startCheck({ plugin });
-	const audit = streamAudit({ tree });
 	let stopWhy = null;
 	// The cloud sweep bench: a worker the prompt gate blocked did nothing and still exited 0. A run counts only when the
 	// worker answered and its result event says it succeeded.

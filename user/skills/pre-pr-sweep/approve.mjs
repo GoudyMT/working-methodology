@@ -298,14 +298,15 @@ const resumeStorePath = () => {
 function savedKeys(tap, act, at, rowOwnKeys, trustOwn) {
 	const own = [];
 	const wide = [];
-	const clean = (list) => (Array.isArray(list) ? list.filter((k) => typeof k === 'string' && /^[a-z0-9-]+$/i.test(k)) : []);
+	const clean = (list) => (Array.isArray(list) ? list.filter((k) => typeof k === 'string' && /^[a-z0-9-]+$/i.test(k)).map((k) => k.toLowerCase()) : []);
 	// A filesystem root's key is never a repo's own, so it can only revoke.
 	const nonRoot = (list) => clean(list).filter((k) => !/^(?:-|[a-z]--)$/i.test(k));
 	if (trustOwn && Array.isArray(rowOwnKeys)) own.push(...nonRoot(rowOwnKeys));
 	try {
 		const file = resumeStorePath();
-		if (!fs.existsSync(file)) return { own, wide };
+		// Read before the missing-store return: a linked folder with no store in it, or a dangling link, is not "no store".
 		if (hasLink(file)) throw new Error('it is a link');
+		if (!fs.existsSync(file)) return { own, wide };
 		for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
 			const row = JSON.parse(line);
 			if (row.tap !== tap || row.act !== act || row.at !== at) continue;
@@ -1823,10 +1824,11 @@ function hasLink(p) {
 	}
 }
 
-// Spends one attestation the plugin's PreToolUse hook wrote for this plugin, by the wx write of <id>.spent. The
-// attestation stays in place, so the hook cannot write the same id again.
-function spendAttestation(pluginRoot) {
-	const dir = path.join(path.dirname(LOG), 'kit-plugin-attest');
+// Spends one attestation the plugin's PreToolUse hook wrote for this plugin in one git common folder, by the wx write
+// of <id>.spent. The attestation stays in place, so the hook cannot write the same id again.
+function spendAttestation(pluginRoot, commonDir = LOG ? path.dirname(LOG) : '') {
+	if (!commonDir) return false;
+	const dir = path.join(commonDir, 'kit-plugin-attest');
 	const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
 	let names = [];
 	try {
@@ -1864,10 +1866,17 @@ function cloudRefusal(attested) {
 }
 
 function main() {
+	const attestedPlugin = verifiedPlugin();
+	// The hook writes under the repo the call runs in, while LOG is the contract's repo. When they differ, or there is no
+	// LOG, the cwd's attestation is used up here and its answer dropped: it never attests this call.
+	if (attestedPlugin) {
+		const here = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+		const cwdCommon = here.status === 0 ? here.stdout.trim() : '';
+		if (cwdCommon && (!LOG || path.resolve(cwdCommon) !== path.resolve(path.dirname(LOG)))) spendAttestation(attestedPlugin, cwdCommon);
+	}
 	if (!LOG) { console.log('ASK THE OWNER - not inside a git repository, so there is no approval log.'); return 1; }
 	// Every attested call uses its attestation up first, whatever it goes on to do (a refusal and a read-only call too),
 	// so none is left for a later call no hook saw.
-	const attestedPlugin = verifiedPlugin();
 	const attested = attestedPlugin ? spendAttestation(attestedPlugin) : false;
 	if (has('--summary')) return summary();
 	// A read-only check the lead runs before it hands the owner a command: does this session hold the owner's Yes to the
@@ -1897,18 +1906,17 @@ function main() {
 		const yes = sessionYesAny(act, { since });
 		if (!yes) { refusedBlind('--resume'); console.log(`Refused: this session holds no Yes from the owner to \`${act}\` since the pause.${unquotedNote(act, Date.parse(s.pausedAt))} Only the owner resumes: ${popUpHow(act)}; after their Yes, run this again. Nothing logged.`); return 1; }
 		if (tapUsed(s.log, yes.tap)) { console.log('Refused: that Yes already answered; one answer is for one pause. Nothing logged.'); return 1; }
+		// A resume saved through a link would never hold, so neither log gets a resume line. The check walks every parent.
+		const store = resumeStorePath();
+		if (hasLink(store)) { logOpen('--resume: the resume store or a folder above it is a link'); console.log(`Refused: the resume store ${store}, or a folder above it, is a link, so the resume cannot be saved. Nothing resumed: remove the link, then run this again.`); return 1; }
 		const yesAt = new Date(yes.at).toISOString();
 		write({ kind: 'resume', proof: 'popup', tap: yes.tap, at: yesAt });
 		const roots = [...new Set([...repoRoots(), ...worktreeRoots()])];
 		const ownKeys = keysOf(roots, false);
 		const wideKeys = keysOf(roots, true);
 		fs.appendFileSync(GUARD_LOG, JSON.stringify({ at: new Date().toISOString(), hook: 'approve', kind: 'resume', tap: yes.tap, yesAt, ownKeys }) + '\n');
-		const store = resumeStorePath();
-		if (hasLink(path.dirname(store)) || hasLink(store)) logOpen('--resume: the resume store is a link, so it was not written');
-		else {
-			fs.mkdirSync(path.dirname(store), { recursive: true });
-			fs.appendFileSync(store, JSON.stringify({ tap: yes.tap, act, at: yesAt, ownKeys, wideKeys }) + '\n');
-		}
+		fs.mkdirSync(path.dirname(store), { recursive: true });
+		fs.appendFileSync(store, JSON.stringify({ tap: yes.tap, act, at: yesAt, ownKeys, wideKeys }) + '\n');
 		console.log('Auto-approval resumed on the owner\'s Yes.');
 		return 0;
 	}
