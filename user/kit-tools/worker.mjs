@@ -158,7 +158,20 @@ function isApproveCall(c) {
 	if (!SHELL_TOOLS.has(c.name)) return false;
 	const raw = String(c.input?.command ?? c.input?.CommandLine ?? '');
 	const stripped = raw.replace(/['"`\\^]/g, '');
-	return /approve\.mjs\b/i.test(stripped) || /\bpre-pr-sweep\b/i.test(stripped) || /[$%*?[\]`][^\s;|&]*\.mjs\b/i.test(raw) || (/\bnode(?:\.exe)?\b/i.test(stripped) && (/[$%*?[\]`]/.test(raw) || /(?:^|\s)(?:-[a-z]*[epr]|--(?:eval|print|require|import))\b/i.test(stripped)));
+	if (/approve\.mjs\b/i.test(stripped) || /\bpre-pr-sweep\b/i.test(stripped)) return true;
+	if (/\$\(|`/.test(raw) && /\bnode(?:\.exe)?\b/i.test(stripped)) return true;
+	const TEST_TOKEN = /^['"]?(?:tests[\\/][^\s'"]*|\S+\.(?:test|spec)\.[cm]?js)['"]?$/i;
+	for (const seg of raw.split(/(?:&&|\|\||[;|\n])/)) {
+		const segStripped = seg.replace(/['"`\\^]/g, '');
+		const tokens = seg.trim().split(/\s+/).filter(Boolean);
+		if (tokens.some((t) => /[$%*?[\]`][^\s;|&()]*\.mjs\b/i.test(t) && !/\.(?:test|spec)\.mjs['"]?$/i.test(t))) return true;
+		if (/\bnode(?:\.exe)?\b/i.test(segStripped)) {
+			if (/(?:^|\s)(?:-[a-z]*[epr]|--(?:eval|print|require|import))(?:=|\s|$)/i.test(segStripped)) return true;
+			const nonTest = tokens.filter((t) => !TEST_TOKEN.test(t));
+			if (nonTest.some((t) => /[$%*?[\]`]/.test(t))) return true;
+		}
+	}
+	return false;
 }
 
 // Snapshot the worktree's own PreToolUse matchers once at worker start, so mid-run edits cannot drop expected hooks;

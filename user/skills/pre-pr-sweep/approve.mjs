@@ -1378,12 +1378,22 @@ function spend(ids, since, hash, team, crashed = new Set(), guardStarts = null, 
 	}
 	const bad = [];
 	const toolIds = new Map();
+	const metaFallbacks = new Set();
 	const roles = ids.map((id) => {
 		const files = found.get(id);
 		if (files.length !== 1) { bad.push(`${id} (${files.length ? `${files.length} transcripts` : 'no transcript'})`); return null; }
 		let meta = {};
-		try { meta = JSON.parse(fs.readFileSync(files[0].replace(/\.jsonl$/, '.meta.json'), 'utf8')); } catch { /* checked below */ }
-		if (!/(^|:)reviewer$/i.test(String(meta.agentType || ''))) { bad.push(`${id} (not a reviewer: ${meta.agentType || 'no meta file'})`); return null; }
+		let metaCorrupt = false;
+		try {
+			const rawMeta = fs.readFileSync(files[0].replace(/\.jsonl$/, '.meta.json'), 'utf8').replace(/\0/g, '').trim();
+			if (!rawMeta) metaCorrupt = true;
+			else meta = JSON.parse(rawMeta);
+		} catch { metaCorrupt = true; }
+		if (!meta || typeof meta !== 'object' || Array.isArray(meta)) { meta = {}; metaCorrupt = true; }
+		if (meta.agentType ? !/(^|:)reviewer$/i.test(String(meta.agentType)) : !(crashed.has(id) && metaCorrupt)) {
+			bad.push(`${id} (not a reviewer: ${meta.agentType || 'no meta file'})`);
+			return null;
+		}
 		const parsed = fs.readFileSync(files[0], 'utf8').split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } });
 		const finished = meta.finished === true && parsed.length > 0 && parsed[parsed.length - 1] !== null;
 		if (!finished && !crashed.has(id)) { bad.push(`${id} (not finished: log the outcome once every reviewer has handed back; one that crashed: --retry <n> --crashed <id>)`); return null; }
@@ -1451,7 +1461,26 @@ function spend(ids, since, hash, team, crashed = new Set(), guardStarts = null, 
 		};
 		// Claude Code writes some closing messages under a <synthetic> model; the real model is the last other one.
 		const stamp = Date.parse(([...parsed].reverse().find((e) => e && e.timestamp) || {}).timestamp) || 0;
-		toolIds.set(id, String(meta.toolUseId || ''));
+		let toolId = String(meta.toolUseId || '');
+		if (!toolId && crashed.has(id) && metaCorrupt) {
+			metaFallbacks.add(id);
+			try {
+				const parentLog = path.join(path.dirname(path.dirname(files[0])) + '.jsonl');
+				if (fs.existsSync(parentLog)) {
+					for (const line of fs.readFileSync(parentLog, 'utf8').split('\n')) {
+						if (!line.trim()) continue;
+						try {
+							const ev = JSON.parse(line);
+							if (ev && ev.toolUseResult && ev.toolUseResult.agentId === id && ev.message && Array.isArray(ev.message.content)) {
+								const tr = ev.message.content.find((b) => b && b.type === 'tool_result' && b.tool_use_id);
+								if (tr) { toolId = String(tr.tool_use_id); break; }
+							}
+						} catch { /* ignore malformed parent line */ }
+					}
+				}
+			} catch { /* ignore unreadable parent log */ }
+		}
+		toolIds.set(id, toolId);
 		return { index, agent: id, model: [...seen.values()].map((m) => m.model).filter((m) => m && !/synthetic/i.test(m)).pop() || null, tokens, calls: seen.size, ...shape, finished, lastWrite: Math.max(fs.statSync(files[0]).mtimeMs, stamp), ledger: reportRows(parsed, { role: (want.roles || [])[index - 1], commit: want.head }) };
 	});
 	// A crash and its retry name one role by design.
@@ -1459,7 +1488,11 @@ function spend(ids, since, hash, team, crashed = new Set(), guardStarts = null, 
 	if (!bad.length) for (const x of own) if (own.filter((y) => y.index === x.index).length > 1) bad.push(`${x.agent} (role ${x.index} is named by more than one brief)`);
 	// A brief anyone can copy; the start is the guard's. Only the transcript of a start it recorded for its role counts.
 	// A sweep the owner decided outside the script had no clearing, so the guard started nothing to match.
-	if (!bad.length && guardStarts) for (const x of roles) if (!(guardStarts.get(x.index) || new Set()).has(toolIds.get(x.agent))) bad.push(`${x.agent} (not the reviewer the guard started for role ${x.index})`);
+	if (!bad.length && guardStarts) for (const x of roles) {
+		const starts = guardStarts.get(x.index) || new Set();
+		const tid = toolIds.get(x.agent);
+		if (tid ? !starts.has(tid) : !(metaFallbacks.has(x.agent) && starts.size > 0)) bad.push(`${x.agent} (not the reviewer the guard started for role ${x.index})`);
+	}
 	return bad.length ? { root, bad } : { root, roles: roles.sort((a, b) => a.index - b.index) };
 }
 
