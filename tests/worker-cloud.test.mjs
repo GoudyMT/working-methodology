@@ -262,3 +262,48 @@ test('F3 F4: the stream audit counts hook answers per call, sees disguised appro
   ]) await stopped(`W3, ${name}`, middle);
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
+
+// why: guards rule:sweep-auto-approval (R2-F2 R2-F3: too few hook answers for a call, answers of another tool, or a disguised or inline node call reported as ran)
+test('R2-F2 R2-F3: the stream audit counts every hook of a matcher, keeps each tool to its own answers, and sees caret and inline node calls', async () => {
+	const plugin = builtPlugin();
+	const pluginPosix = plugin.split(path.sep).join('/');
+	const approveCmd = `node ${pluginPosix}/skills/pre-pr-sweep/approve.mjs c.json`;
+	const pre = (over = {}) => hookResponse('PreToolUse', { hook_name: 'PreToolUse:Bash', ...over });
+	const readHook = () => hookResponse('PreToolUse', { hook_name: 'PreToolUse:Read' });
+	const both = (...calls) => ({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: calls.flatMap((c) => c.message.content) } });
+	const use = (name, input) => ({ type: 'assistant', session_id: 's1', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'id1', name, input }] } });
+	const play = (middle, r = repo()) => runIt(r, [...started(plugin), ...middle, text, result]);
+
+	// Control: a Read and an approve call, each answered by its own tool's hook, is a run.
+	const control = await play([use('Read', { file_path: 'a.md' }), bash('id2', approveCmd), readHook(), pre()]);
+	assert.equal(control.code, 0, control.out);
+	assert.match(control.out, /^ran: /m);
+
+	const wrong = [];
+	const stopped = async (name, middle, r) => {
+		const run = await play(middle, r);
+		if (run.code !== 1 || !/^stopped: /m.test(run.out)) wrong.push(`${name}: expected stopped, exit ${run.code}`);
+	};
+
+	// NEW-N2: one matcher group with three hooks, so each Bash call draws four answers. Four cover only the first call.
+	const hooked = repo();
+	const git = (...a) => {
+		const done = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: hooked.dir, encoding: 'utf8' });
+		assert.equal(done.status, 0, done.stderr);
+	};
+	git('checkout', '-q', 'feat/add-login');
+	fs.mkdirSync(path.join(hooked.dir, '.claude'));
+	const hook = { type: 'command', command: 'true' };
+	fs.writeFileSync(path.join(hooked.dir, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [hook, hook, hook] }] } }));
+	git('add', '.'); git('commit', '-qm', 'hooks'); git('checkout', '-q', 'trunk');
+	await stopped('NEW-N2, three hooks under one matcher', [bash('id1', 'git status'), bash('id2', approveCmd), pre(), pre(), pre(), pre()], hooked);
+
+	// NEW-N3: two Read answers and no Bash answer cover no approve call.
+	await stopped('NEW-N3, only Read answers for a Read and an approve call', [both(use('Read', { file_path: 'a.md' }), bash('id2', approveCmd)), readHook(), readHook()]);
+
+	// NEW-N4: calls no PreToolUse hook saw.
+	await stopped('NEW-N4a, a caret-escaped approve call', [bash('id1', `cmd /c node "${pluginPosix}/skills/pre-pr-s^weep/app^rove.mjs" c.json`)]);
+	await stopped('NEW-N4b, node -e', [bash('id1', 'node -e "1"')]);
+	await stopped('NEW-N4b, node --import with -p', [bash('id1', 'node --import ./x.mjs -p "1"')]);
+	assert.deepEqual(wrong, [], wrong.join('\n'));
+});

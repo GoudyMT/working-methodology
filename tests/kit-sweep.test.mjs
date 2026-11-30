@@ -1650,3 +1650,65 @@ test('F1 F2: in the cloud every attested approve.mjs call consumes its attestati
   }
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
+
+// why: guards rule:sweep-auto-approval (R2-F1: a call whose contract sits off the repo or in another repo must not leave the cwd's attestation for a call no hook saw)
+test('R2-F1: an attested call with an off-repo or cross-repo contract leaves no attestation in its cwd for an unattested call', async () => {
+	const { buildPlugin } = await import('../scripts/kit.mjs');
+	const plugin = path.join(makeTemp('r2f1-plugin-'), 'kit');
+	buildPlugin({ kit: path.resolve('.'), out: plugin, release: { tag: 'v1.53.0', commit: 'a'.repeat(40) } });
+	const script = path.join(plugin, 'skills', 'pre-pr-sweep', 'approve.mjs');
+	const posix = (p) => p.split(path.sep).join('/');
+	const fresh = () => {
+		const dir = sweepRepo();
+		const f = path.join(dir, 'sweeps', 'contract.json');
+		fs.writeFileSync(f, JSON.stringify(featureContract()));
+		return { dir, f };
+	};
+	// The real launcher, run in the cwd repo, attests the exact command for the named contract.
+	const attest = (r, id, contract) => {
+		const out = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs')], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_use_id: id, tool_name: 'Bash', tool_input: { command: `node "${posix(script)}" "${posix(contract)}"` }, cwd: r.dir }),
+			encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '', CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_CONFIG_DIR: makeTemp('cfg-') } });
+		assert.equal(out.status, 0, out.stderr);
+		assert.ok(fs.existsSync(path.join(r.dir, '.git', 'kit-plugin-attest', `${id}.json`)), `control: the launcher attested ${id}: ${out.stdout}`);
+	};
+	const run = (r, contract, env = {}) => spawnSync(process.execPath, [script, contract], { encoding: 'utf8', cwd: r.dir,
+		env: { PATH: process.env.PATH, CLAUDE_CODE_REMOTE: 'true', CLAUDE_PLUGIN_ROOT: plugin, KIT_WORKER_JOB: '', KIT_WORKER_TREE: '', ...env } });
+	const logText = (r) => { const f = path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'); return fs.existsSync(f) ? read(f) : ''; };
+
+	// Control: one attested call from the verified plugin, with its contract inside the cwd repo, runs.
+	const c = fresh();
+	attest(c, 'toolu_r2f1control', c.f);
+	const once = run(c, c.f);
+	assert.equal(once.status, 0, once.stdout + once.stderr);
+
+	const wrong = [];
+	const unattested = (name, a, others = []) => {
+		const out = run(a, a.f);
+		if (out.status !== 1) wrong.push(`${name}: the unattested call exited ${out.status}`);
+		for (const r of [a, ...others]) if (logText(r) !== '') wrong.push(`${name}: a line was logged in ${r === a ? 'the cwd repo' : 'the other repo'}`);
+	};
+
+	// NEW-N1: the attested contract sits outside any git repo.
+	const a = fresh();
+	const off = path.join(makeTemp('r2f1-off-'), 'c.json');
+	fs.writeFileSync(off, JSON.stringify(featureContract()));
+	attest(a, 'toolu_r2f1off', off);
+	const away = run(a, off);
+	assert.equal(away.status, 1, `control: the off-repo contract is refused: ${away.stdout}`);
+	assert.match(away.stdout, /not inside a git repository/);
+	unattested('NEW-N1, after an off-repo contract', a);
+
+	// NEW-N1b: the attested contract sits in another repo, run as a worker and as no worker.
+	for (const [name, id, job] of [
+		['NEW-N1b, after a cross-repo contract as a worker', 'toolu_r2f1crossjob', 'tests'],
+		['NEW-N1b, after a cross-repo contract', 'toolu_r2f1cross', ''],
+	]) {
+		const repoA = fresh();
+		const repoB = fresh();
+		attest(repoA, id, repoB.f);
+		run(repoA, repoB.f, { KIT_WORKER_JOB: job });
+		unattested(name, repoA, [repoB]);
+	}
+	assert.deepEqual(wrong, [], wrong.join('\n'));
+});

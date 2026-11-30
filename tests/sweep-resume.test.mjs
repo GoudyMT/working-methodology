@@ -640,3 +640,46 @@ test('F5 F6 F7: a resume line holds only on a standing Yes to this break, outliv
   if (claimed.status !== 1) wrong.push(`A5: --resume exited ${claimed.status} for a pause with no time: ${claimed.stdout}`);
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
+
+// why: guards rule:sweep-auto-approval (R2-F4: a kit-yes-spent folder that leads elsewhere is read as no resume store, so a resume holds through a link)
+test('R2-F4: a linked kit-yes-spent folder fails closed before any resume store file exists in it', () => {
+	// A directory junction on Windows needs no special right; elsewhere it is a directory link.
+	const linkSpent = (cfg) => {
+		const spent = path.join(cfg, 'kit-yes-spent');
+		const elsewhere = makeTemp('spent-away-');
+		fs.rmSync(spent, { recursive: true, force: true });
+		fs.symlinkSync(elsewhere, spent, process.platform === 'win32' ? 'junction' : 'dir');
+		assert.ok(fs.lstatSync(spent).isSymbolicLink(), 'control: kit-yes-spent is a link');
+		assert.deepEqual(fs.readdirSync(spent), [], 'control: the folder it leads to holds no resume store');
+	};
+	const tapped = (r) => {
+		const cfg = makeTemp('cfg-');
+		ownerTaps(cfg, r.dir, `sweep resume ${r.code}`);
+		return cfg;
+	};
+
+	// Control: in the main checkout a real resume succeeds and stays on.
+	const m = paused();
+	const mc = tapped(m);
+	const real = approveIn(m.dir, ['--resume'], noSid(mc));
+	assert.equal(real.status, 0, real.stdout);
+	assert.match(approveIn(m.dir, ['--summary'], noSid(mc)).stdout, /auto-approval: on/);
+
+	const wrong = [];
+	// NEW-N5c: the folder is a link when the resume runs.
+	const r = paused();
+	const cfg = tapped(r);
+	linkSpent(cfg);
+	const through = approveIn(r.dir, ['--resume'], noSid(cfg));
+	if (through.status !== 1) wrong.push(`NEW-N5c, --resume through a linked folder exited ${through.status}: ${through.stdout}`);
+
+	// NEW-N5c: the folder becomes a link after a real resume, with no resume store file behind it.
+	const r2 = paused();
+	const cfg2 = tapped(r2);
+	const first = approveIn(r2.dir, ['--resume'], noSid(cfg2));
+	assert.equal(first.status, 0, `control: the resume before the link: ${first.stdout}`);
+	linkSpent(cfg2);
+	const summary = approveIn(r2.dir, ['--summary'], noSid(cfg2)).stdout;
+	if (!/auto-approval: off/.test(summary)) wrong.push(`NEW-N5c, --summary through a linked folder did not report off: ${summary}`);
+	assert.deepEqual(wrong, [], wrong.join('\n'));
+});
