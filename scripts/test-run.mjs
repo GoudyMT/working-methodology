@@ -353,12 +353,15 @@ export async function main(argv) {
 		}
 		process.stdout.write('test-run: a local run past the changed tests, on the owner\'s yes.\n');
 	}
-	if (!o.pick && !process.env.CI && process.env.KIT_LOAD_GUARD_OFF !== '1') {
+	if (!o.pick && !process.env.CI && (process.env.KIT_LOAD_GUARD_OFF !== '1' || process.env.LOAD_GUARD_MAX !== undefined || process.env.LOAD_GUARD_GPU_MAX !== undefined)) {
 		const guard = createRequire(import.meta.url)(LOAD_GUARD);
 		const threshold = process.env.LOAD_GUARD_MAX !== undefined ? Number(process.env.LOAD_GUARD_MAX) : guard.DEFAULT_MAX;
+		const gpuThreshold = process.env.LOAD_GUARD_GPU_MAX !== undefined
+			? Number(process.env.LOAD_GUARD_GPU_MAX)
+			: process.env.LOAD_GUARD_MAX !== undefined ? Math.max(guard.DEFAULT_GPU_MAX, threshold) : guard.DEFAULT_GPU_MAX;
 		const busy = await guard.busyPercent();
 		const gpus = guard.gpuBusy();
-		const check = guard.checkLoad({ busy, threshold, top: busy > threshold ? guard.topProcesses() : [], gpus });
+		const check = guard.checkLoad({ busy, threshold, top: busy > threshold ? guard.topProcesses() : [], gpus, gpuThreshold });
 		if (!check.ok) {
 			process.stderr.write(`${check.message}\n`);
 			return 1;

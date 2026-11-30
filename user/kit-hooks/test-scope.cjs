@@ -6,6 +6,7 @@
 // busy machine (>40% CPU or >=50% GPU) is held until load drops or the guard is off.
 const fs = require('fs');
 const path = require('path');
+const { fileURLToPath } = require('url');
 const { spawnSync } = require('child_process');
 
 // The repo's own config may name a program git runs (fsmonitor), so git runs with that off and from node's own folder.
@@ -38,7 +39,7 @@ const REDIRECT = /^(?:\d*[<>]+|&>>?)$/;
 // Inline node code (-e, -p) that starts a test runner: a runner name, or a package manager running a test script.
 const INLINE_RUNNER = /--test\b|test-run\.mjs|\b(vitest|jest|mocha|pytest|node:test)\b|\b(npm|pnpm|yarn|bun|npx|pnpx|bunx|cargo|go)\b[^'"]*\btest\b|\.(test|spec)\.[cm]?[jt]sx?\b/i;
 // Node options whose value is the next word, so it is never read as the script.
-const NODE_VALUED = /^(-r|--require|--import|--loader|--experimental-loader|--mock-loader|--conditions|-C|--input-type|--redirect-warnings|--diagnostic-dir|--env-file|--env-file-if-exists|--watch-path|--title|--openssl-config|--icu-data-dir|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--test-name-pattern|--test-skip-pattern|--test-shard)$/;
+const NODE_VALUED = /^(-r|--require|--import|--loader|--experimental-loader|--mock-loader|--conditions|-C|--input-type|--redirect-warnings|--diagnostic-dir|--env-file|--env-file-if-exists|--watch-path|--title|--openssl-config|--icu-data-dir|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--test-name-pattern|--test-skip-pattern|--test-shard|--run)$/;
 // PowerShell's -EncodedCommand and -Command switches, by any unambiguous prefix, with a dash or a slash.
 const isPwshEncFlag = (w) => {
 	if (!/^[-/](?:e|ec|en[a-z]*)$/i.test(w)) return false;
@@ -80,20 +81,49 @@ function decodePwshEncoded(token) {
 	return /[\x20-\x7E]{3,}/.test(text) ? text : null;
 }
 
-// Whether HEAD is a version tag that some remote holds (or that has no remote to be checked against). Any other tag is no release.
+function remoteHasTagCommit(dir, remote, tag, head, depth = 0) {
+	const ls = git(dir, 'ls-remote', '--tags', remote, `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
+	if (ls.status !== 0) return false;
+	let direct = '';
+	let peeled = '';
+	for (const line of ls.stdout.split(/\r?\n/)) {
+		const m = /^([0-9a-f]{40,64})\s+(.+)$/i.exec(line.trim());
+		if (!m) continue;
+		if (m[2] === `refs/tags/${tag}^{}`) peeled = m[1];
+		else if (m[2] === `refs/tags/${tag}`) direct = m[1];
+	}
+	const target = peeled || direct;
+	if (target !== head) return false;
+	if (depth < 3) {
+		const u = git(dir, 'remote', 'get-url', remote);
+		if (u.status === 0) {
+			const rawUrl = u.stdout.trim();
+			let up = rawUrl;
+			if (/^file:\/\//i.test(rawUrl)) {
+				try { up = fileURLToPath(rawUrl); } catch { up = ''; }
+			}
+			if (up && fs.existsSync(up)) {
+				const upReal = safeReal(up) || path.resolve(up);
+				const upRem = git(upReal, 'remote');
+				const upRemotes = upRem.status === 0 ? upRem.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+				if (upRemotes.length && !upRemotes.every((ur) => remoteHasTagCommit(upReal, ur, tag, head, depth + 1))) return false;
+			}
+		}
+	}
+	return true;
+}
+
+// Whether HEAD is a version tag that every remote (and any local upstream clone's remotes) holds (or that has no remote to be checked against). Any other tag is no release.
 function isReleaseTag(dir) {
-	const desc = git(dir, 'describe', '--exact-match', '--tags', 'HEAD');
-	if (desc.status !== 0) return false;
-	const tag = desc.stdout.trim();
-	if (!/^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(tag)) return false;
+	const pts = git(dir, 'tag', '--points-at', 'HEAD');
+	if (pts.status !== 0) return false;
+	const tags = pts.stdout.split(/\r?\n/).map((s) => s.trim()).filter((t) => /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(t));
+	if (tags.length === 0) return false;
 	const rem = git(dir, 'remote');
 	const remotes = rem.status === 0 ? rem.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
 	if (remotes.length === 0) return true;
 	const head = git(dir, 'rev-parse', 'HEAD').stdout.trim();
-	return remotes.some((r) => {
-		const ls = git(dir, 'ls-remote', '--tags', r, `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
-		return ls.status === 0 && ls.stdout.split(/\r?\n/).some((line) => line.split(/\s+/)[0] === head);
-	});
+	return tags.some((tag) => remotes.every((r) => remoteHasTagCommit(dir, r, tag, head)));
 }
 
 /** The simple commands of a line, split at ; && || | & ( ) and new lines outside quotes, with substitutions and shells unwrapped. */
@@ -111,7 +141,7 @@ function commands(text, depth = 0) {
 			else word += ch;
 			continue;
 		}
-		if (q === '"' && ch === '\\' && (text[i + 1] === '"' || text[i + 1] === '$' || text[i + 1] === '`')) {
+		if (q === '"' && ch === '\\' && i + 1 < text.length && '"$`\\'.includes(text[i + 1])) {
 			word += text[++i];
 			continue;
 		}
@@ -144,6 +174,11 @@ function commands(text, depth = 0) {
 			continue;
 		}
 		if (q) { if (ch === q) q = null; else word += ch; continue; }
+		if (ch === '\\' && i + 1 < text.length && '"\'\\`$;|&\n '.includes(text[i + 1])) {
+			if (text[i + 1] === '\n') { i++; continue; }
+			word += text[++i];
+			continue;
+		}
 		if (ch === '"' || ch === "'") { q = ch; continue; }
 		if (ch === ' ' || ch === '\t' || ch === '\r') { end(); continue; }
 		if (ch === '>' && text[i + 1] === '&' && /\d/.test(text[i + 2] || '')) {
@@ -151,12 +186,20 @@ function commands(text, depth = 0) {
 			i += 2;
 			continue;
 		}
-		if (';&|\n()'.includes(ch)) { end(); if (out[out.length - 1].length) out.push([]); continue; }
+		if (ch === '(' || ch === ')') {
+			end();
+			if (out[out.length - 1].length) out.push([]);
+			out[out.length - 1].push(ch);
+			out.push([]);
+			continue;
+		}
+		if (';&|\n'.includes(ch)) { end(); if (out[out.length - 1].length) out.push([]); continue; }
 		word += ch;
 	}
 	end();
 
 	const unwrap = (raw) => {
+		if (raw.length === 1 && (raw[0] === '(' || raw[0] === ')')) return [raw];
 		const c = raw.slice();
 		while (c.length && /^(if|then|elif|else|while|until|do|!|\{)$/.test(c[0])) c.shift();
 		while (c.length && c[c.length - 1] === '}') c.pop();
@@ -296,25 +339,54 @@ function testRun(words, vars = null) {
 	}
 
 	const prog = path.basename(posix(w[0])).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
-	const args = w.slice(1);
+	const args = [];
+	for (const tok of w.slice(1)) {
+		const exp = /[$%!]/.test(tok) ? expandVarToken(tok, vars) : null;
+		if (exp !== null) {
+			const parts = exp.trim().split(/\s+/).filter(Boolean);
+			args.push(...(parts.length ? parts : [tok]));
+		} else {
+			args.push(tok);
+		}
+	}
 	// A powershell that reaches here still holds an encoded command the unwrap could not read: asked, never run.
 	if ((prog === 'powershell' || prog === 'pwsh') && args.some((a) => isPwshEncFlag(a))) return { what: `${prog} encoded command`, never: true };
 	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1])));
 	const finish = (r) => (r && r.files && r.files.some((f) => f.includes('{}')) ? { what: `${r.what} via find -exec`, never: true } : r);
 
 	if (prog === 'node') {
-		// Inline code (-e, -p) is what runs, so its text is read as code and never as a file name.
-		const inlineAt = args.findIndex((a) => /^(-e|--eval|-p|--print)$/.test(a) || /^--(eval|print)=/.test(a) || /^-[ep]./.test(a));
-		if (inlineAt >= 0) {
-			const at = args[inlineAt];
-			const code = /^--(eval|print)=/.test(at) ? at.slice(at.indexOf('=') + 1) : /^-[ep]./.test(at) ? at.slice(2) : (args[inlineAt + 1] || '');
-			return INLINE_RUNNER.test(code) ? { what: 'node -e spawning a test runner', never: true } : null;
+		let scriptAt = -1;
+		let inlineCode = null;
+		let hasTestFlag = false;
+		for (let k = 0; k < args.length; k++) {
+			const a = args[k];
+			if (a === '--run' || a.startsWith('--run=')) {
+				const rn = a === '--run' ? (args[k + 1] || '') : a.slice('--run='.length);
+				if (/^(test|t|tst)(:|$)/i.test(rn)) return finish({ what: `node --run ${rn}`, files: [] });
+				if (!rn || /[$`%!]/.test(rn)) return { what: 'node --run with unresolved script', never: true };
+				if (a === '--run') k++;
+				continue;
+			}
+			if (!hasTestFlag) {
+				if (/^--(eval|print)=/.test(a)) { inlineCode = a.slice(a.indexOf('=') + 1); break; }
+				if (/^-[ep]./.test(a)) { inlineCode = a.slice(2); break; }
+				if (/^(-e|--eval|-p|--print)$/.test(a)) { inlineCode = args[k + 1] || ''; break; }
+			}
+			if (a === '--test') { hasTestFlag = true; continue; }
+			if (NODE_VALUED.test(a)) { k++; continue; }
+			if (!a.startsWith('-')) { scriptAt = k; break; }
 		}
-		const scriptAt = nodeScriptAt(args);
+		if (inlineCode !== null) {
+			return INLINE_RUNNER.test(inlineCode) ? { what: 'node -e spawning a test runner', never: true } : null;
+		}
+		const nodeOpts = scriptAt >= 0 ? args.slice(0, scriptAt) : args;
+		if (nodeOpts.some((a, k) => !(k > 0 && /^--test-(?:name|skip)-pattern$/.test(nodeOpts[k - 1])) && /[$`%!]/.test(a)) || (scriptAt >= 0 && /[$`%!]/.test(args[scriptAt]))) {
+			return { what: 'node with unresolved variable', never: true };
+		}
 		const script = scriptAt >= 0 ? args[scriptAt] : null;
-		if (args.includes('--test')) {
-			const namedOne = args.some((a, k) =>
-				(a === '--test-name-pattern' && Boolean(args[k + 1]) && !args[k + 1].startsWith('-')) ||
+		if (hasTestFlag) {
+			const namedOne = nodeOpts.some((a, k) =>
+				(a === '--test-name-pattern' && Boolean(nodeOpts[k + 1]) && !nodeOpts[k + 1].startsWith('-')) ||
 				(a.startsWith('--test-name-pattern=') && a.slice('--test-name-pattern='.length).length > 0)
 			);
 			return finish({ what: 'node --test', files: files(args.filter((a) => a !== '--test')), namedOne });
@@ -330,7 +402,7 @@ function testRun(words, vars = null) {
 			return finish({ what: 'test-run.mjs', files: files(rest) });
 		}
 		// A test file run as a script, or preloaded with -r, --require or --import, is a test run too: each one counts.
-		const named = [script, ...preloadTargets(args), ...(script ? files(args.slice(scriptAt + 1)) : [])].filter((f) => f && TEST_FILE.test(posix(f)));
+		const named = [script, ...preloadTargets(nodeOpts), ...(script ? files(args.slice(scriptAt + 1)) : [])].filter((f) => f && TEST_FILE.test(posix(f)));
 		const testFiles = [...new Set(named)];
 		return testFiles.length ? finish({ what: 'node', files: testFiles }) : null;
 	}
@@ -342,16 +414,16 @@ function testRun(words, vars = null) {
 			if (args[k].startsWith('-')) { if (PM_VALUED.test(args[k])) k++; continue; }
 			plain.push(args[k]);
 		}
-		const at = /^(run|run-script|exec|x|dlx)$/.test(plain[0] || '') ? 1 : 0;
+		const at = /^(run|run-script|rum|urn|exec|x|dlx)$/.test(plain[0] || '') ? 1 : 0;
 		const sub = plain[at];
 		// An exec verb runs the program after it: the same run as that program started directly.
-		if (/^(exec|x|dlx)$/.test(plain[0] || '') && !/^(test|t|tst)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) {
+		if (/^(exec|x|dlx)$/.test(plain[0] || '') && !/^(test|t|tst|it|cit|install-test|clean-install-test)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) {
 			const inner = args.slice(args.indexOf(plain[0]) + 1);
 			const dash = inner.indexOf('--');
 			if (dash >= 0) inner.splice(dash, 1);
 			return testRun(inner, vars);
 		}
-		if (!/^(test|t|tst)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) return null;
+		if (!/^(test|t|tst|it|cit|install-test|clean-install-test)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) return null;
 		const dash = args.indexOf('--');
 		const rawRest = (dash < 0 ? plain.slice(at + 1) : args.slice(dash + 1)).filter((a) => !(sub === 'vitest' && a === 'run'));
 		return finish({ what: `${prog} ${sub}`, files: files(rawRest) });
@@ -384,32 +456,102 @@ function tagRootOf(dir, realRoot, rootBranch) {
 	return safeReal(root) || path.resolve(root);
 }
 
-function treeOutsideRepo(realTarget, realRoot) {
+function fileImports(filePath) {
+	let text = '';
+	try {
+		const fd = fs.openSync(filePath, 'r');
+		try {
+			const buf = Buffer.allocUnsafe(256 * 1024);
+			const n = fs.readSync(fd, buf, 0, buf.length, 0);
+			text = buf.slice(0, n).toString('utf8');
+		} finally { fs.closeSync(fd); }
+	} catch { return []; }
+	const specs = [];
+	for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)(?:['"]([^'"]+)['"]|`([^`$]+)`)/g)) {
+		specs.push(m[1] || m[2] || '');
+	}
+	const out = [];
+	for (const spec of specs) {
+		if (!spec) continue;
+		let raw = spec;
+		if (/^file:\/\//i.test(raw)) {
+			try { raw = fileURLToPath(raw); } catch { continue; }
+		} else if (!/^(?:\.\.?[\\/]|[\\/]|[A-Za-z]:[\\/])/.test(raw)) {
+			continue;
+		}
+		const base = path.isAbsolute(raw) ? raw : path.resolve(path.dirname(filePath), raw);
+		let added = false;
+		for (const cand of [base, `${base}.mjs`, `${base}.cjs`, `${base}.js`, path.join(base, 'index.mjs'), path.join(base, 'index.cjs'), path.join(base, 'index.js')]) {
+			const r = safeReal(cand);
+			if (r) { out.push(r); added = true; break; }
+		}
+		if (!added) out.push(path.resolve(base));
+	}
+	return out;
+}
+
+function hasNestedGit(dir, rootDir) {
+	let entries;
+	try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+	for (const e of entries) {
+		if (e.name === 'node_modules') continue;
+		if (e.name === '.git') {
+			if (normCase(dir) !== normCase(rootDir)) return true;
+			continue;
+		}
+		if (e.isDirectory() && hasNestedGit(path.join(dir, e.name), rootDir)) return true;
+	}
+	return false;
+}
+
+function treeOutsideRepo(realTarget, realRoot, getRepoInodes, seen = new Set()) {
 	if (!realTarget || overlaps(realTarget, realRoot)) return false;
+	const key = normCase(realTarget);
+	if (seen.has(key)) return true;
+	seen.add(key);
 	let st;
-	try { st = fs.statSync(realTarget); } catch { return false; }
-	if (!st.isDirectory()) return true;
+	try { st = fs.statSync(realTarget, { bigint: true }); } catch { return false; }
+	if (!st.isDirectory()) {
+		if (st.isFile() && st.nlink > 1n && getRepoInodes().has(`${st.dev}:${st.ino}`)) return false;
+		for (const imp of fileImports(realTarget)) {
+			if (!treeOutsideRepo(imp, realRoot, getRepoInodes, seen)) return false;
+		}
+		return true;
+	}
 	let entries;
 	try { entries = fs.readdirSync(realTarget, { withFileTypes: true }); } catch { return false; }
 	for (const e of entries) {
 		const childReal = safeReal(path.join(realTarget, e.name));
-		if (!treeOutsideRepo(childReal, realRoot)) return false;
+		if (!treeOutsideRepo(childReal, realRoot, getRepoInodes, seen)) return false;
 	}
 	return true;
 }
 
-function treeInsideTag(realTarget, tagRoot, projectRoot) {
+function treeInsideTag(realTarget, tagRoot, projectRoot, seen = new Set()) {
 	if (!realTarget || !isInsideOrEqual(realTarget, tagRoot)) return false;
 	if (normCase(tagRoot) !== normCase(projectRoot) && overlaps(realTarget, projectRoot)) return false;
+	const key = normCase(realTarget);
+	if (seen.has(key)) return true;
+	seen.add(key);
 	let st;
 	try { st = fs.statSync(realTarget); } catch { return false; }
-	if (!st.isDirectory()) return true;
+	const checkDir = st.isDirectory() ? realTarget : path.dirname(realTarget);
+	const top = git(checkDir, 'rev-parse', '--show-toplevel');
+	const topReal = top.status === 0 ? (safeReal(top.stdout.trim()) || path.resolve(top.stdout.trim())) : '';
+	if (!topReal || normCase(topReal) !== normCase(tagRoot)) return false;
+	if (!st.isDirectory()) {
+		for (const imp of fileImports(realTarget)) {
+			if (!treeInsideTag(imp, tagRoot, projectRoot, seen)) return false;
+		}
+		return true;
+	}
+	if (hasNestedGit(realTarget, tagRoot)) return false;
 	let entries;
 	try { entries = fs.readdirSync(realTarget, { withFileTypes: true }); } catch { return false; }
 	for (const e of entries) {
 		if (e.name === '.git' || e.name === 'node_modules') continue;
 		const childReal = safeReal(path.join(realTarget, e.name));
-		if (!treeInsideTag(childReal, tagRoot, projectRoot)) return false;
+		if (!treeInsideTag(childReal, tagRoot, projectRoot, seen)) return false;
 	}
 	return true;
 }
@@ -512,9 +654,12 @@ function check(input) {
 	if (typeof command !== 'string') return null;
 	const cwd = String(input.cwd || process.cwd());
 	let here = cwd;
+	const dirStack = [];
 	const vars = new Map();
 	const runs = [];
 	for (const words of commands(command)) {
+		if (words.length === 1 && words[0] === '(') { dirStack.push(here); continue; }
+		if (words.length === 1 && words[0] === ')') { if (dirStack.length) here = dirStack.pop(); continue; }
 		if (/^(cd|pushd|popd|Set-Location|sl)$/i.test(words[0])) {
 			here = nextFolder(here, words);
 			continue;
@@ -557,12 +702,50 @@ function check(input) {
 	if (!runs.length) return null;
 
 	try {
-		const top = git(cwd, 'rev-parse', '--show-toplevel');
+		let top = git(cwd, 'rev-parse', '--show-toplevel');
+		if (top.status !== 0) {
+			const probes = [];
+			for (const r of runs) {
+				if (r.from) probes.push(r.from);
+				for (const f of r.files) {
+					if (!r.from) continue;
+					const plainF = f.startsWith('dir:') ? f.slice(4) : f;
+					const abs = path.resolve(r.from, plainF);
+					probes.push(abs, path.dirname(abs));
+					if (fs.existsSync(abs)) {
+						try {
+							if (fs.statSync(abs).isFile()) for (const imp of fileImports(abs)) probes.push(imp, path.dirname(imp));
+						} catch { /* ignore */ }
+					}
+				}
+			}
+			for (const p of probes) {
+				if (!p || !fs.existsSync(p)) continue;
+				let d = p;
+				try { if (!fs.statSync(d).isDirectory()) d = path.dirname(d); } catch { continue; }
+				const res = git(d, 'rev-parse', '--show-toplevel');
+				if (res.status === 0) { top = res; break; }
+			}
+		}
 		if (top.status !== 0) return null;
 		const root = top.stdout.trim();
 		const realRoot = safeReal(root) || path.resolve(root);
 		const sym = git(realRoot, 'symbolic-ref', '-q', '--short', 'HEAD');
 		const rootBranch = sym.status === 0 ? sym.stdout.trim() : null;
+		let repoInodes = null;
+		const getRepoInodes = () => {
+			if (repoInodes) return repoInodes;
+			repoInodes = new Set();
+			const ls = git(realRoot, 'ls-files', '--cached', '--others', '--exclude-standard');
+			if (ls.status !== 0) return repoInodes;
+			for (const relPath of ls.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
+				try {
+					const sb = fs.statSync(path.join(realRoot, relPath), { bigint: true });
+					if (sb.isFile()) repoInodes.add(`${sb.dev}:${sb.ino}`);
+				} catch { /* missing */ }
+			}
+			return repoInodes;
+		};
 		const tagCache = new Map();
 		const getTagRoot = (dir) => {
 			const key = normCase(dir);
@@ -606,19 +789,20 @@ function check(input) {
 			const tagRoot = getTagRoot(realFrom);
 			if (tagRoot) {
 				if (r.files.length === 0) {
-					if (normCase(tagRoot) === normCase(realRoot) || !overlaps(tagRoot, realRoot)) continue;
-				} else {
-					const plainTag = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
-					const allInTag = plainTag.every((f) => !/[*?[\]]/.test(f) && treeInsideTag(safeReal(path.resolve(realFrom, f)), tagRoot, realRoot));
-					if (allInTag) continue;
+					if ((normCase(tagRoot) === normCase(realRoot) || !overlaps(tagRoot, realRoot)) && !hasNestedGit(tagRoot, tagRoot)) continue;
+					return denyScope(`${r.what} with a nested repo or outside the release-tag clone`, null);
 				}
+				const plainTag = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
+				const allInTag = plainTag.every((f) => !/[*?[\]]/.test(f) && treeInsideTag(safeReal(path.resolve(realFrom, f)), tagRoot, realRoot));
+				if (allInTag) continue;
+				return denyScope(`${r.what} reaches outside the release-tag clone or into a nested repo`, null);
 			}
 
 			// K414: an outside scratch folder passes only when its folder and every target resolve strictly outside the repo.
 			if (!overlaps(realFrom, realRoot)) {
 				if (!r.files.length) return denyScope(`${r.what} with no test file runs the whole suite`, getChanged());
 				const plainOut = r.files.map((f) => (f.startsWith('dir:') ? f.slice(4) : f));
-				const allOutside = plainOut.every((f) => !/[*?[\]]/.test(f) && treeOutsideRepo(safeReal(path.resolve(realFrom, f)), realRoot));
+				const allOutside = plainOut.every((f) => !/[*?[\]]/.test(f) && treeOutsideRepo(safeReal(path.resolve(realFrom, f)), realRoot, getRepoInodes));
 				if (allOutside) continue;
 				return denyScope(`${r.what} reaches into the repo or an unresolved path`, getChanged());
 			}
