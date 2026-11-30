@@ -582,10 +582,10 @@ test('install user kit-install.json vouches for an upgraded adapter, subagents n
 	fs.copyFileSync(ADAPTER, path.join(cliHome, 'kit-tools', 'agy-adapter.cjs'));
 	const shaFile = path.join(cliHome, 'kit-agy', 'adapter.sha');
 	fs.writeFileSync(shaFile, '0'.repeat(64));
-	const oldTime = new Date(NOW - 60000);
+	const oldTime = (NOW - 60000) / 1000;
 	fs.utimesSync(shaFile, oldTime, oldTime);
 	fs.writeFileSync(path.join(cliHome, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/agy-adapter.cjs': actualSha } }));
-	const newTime = new Date(NOW);
+	const newTime = NOW / 1000;
 	fs.utimesSync(path.join(cliHome, 'kit-install.json'), newTime, newTime);
 	const spawned = spawnSync(process.execPath, [path.join(cliHome, 'kit-tools', 'agy-adapter.cjs')], {
 		cwd: cliProj, encoding: 'utf8', timeout: 20000,
@@ -601,12 +601,15 @@ test('install user kit-install.json vouches for an upgraded adapter, subagents n
 	const badOut = JSON.parse(bad.stdout);
 	assert.equal(badOut.decision, 'deny');
 	assert.match(badOut.reason, /kit-agy-install\.mjs/, 'adapter mismatch names recovery command');
-	const subOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', agentId: 'sub-9', toolCall: { id: 'toolu_s9c', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: cliHome, now: NOW });
+	const outwardHome = kitTemp.makeTemp('agy-s9-outward-');
+	const subOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', agentId: 'sub-9', toolCall: { id: 'toolu_s9c', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
 	assert.equal(subOutward.decision, 'deny');
 	assert.doesNotMatch(subOutward.reason, /grant\.mjs/, 'subagent outward hold never tells subagent to run grant.mjs');
 	assert.match(subOutward.reason, /lead/i);
-	const leadOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9d', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: cliHome, now: NOW });
+	const leadOutward = handle({ hookEventName: 'PreToolUse', cwd: cliProj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s9d', name: 'pull_request_merge', args: { number: 42 } } }, { projectDir: KIT, claudeHome: outwardHome, now: NOW });
 	assert.equal(leadOutward.decision, 'deny');
 	assert.match(leadOutward.reason, /owner/i);
+	assert.match(leadOutward.reason, /grant\.mjs/);
+	assert.match(leadOutward.reason, /\bantigravity\b/);
 	assert.doesNotMatch(leadOutward.reason, /"pull_request_merge:\s*\{"number":42\}/, 'JSON act is not wrapped in conflicting double quotes');
 });

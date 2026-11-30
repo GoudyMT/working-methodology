@@ -635,6 +635,7 @@ test('plugin-launch blocks decoy file_path, tilde reads, PowerShell FileSystem p
 	const held = (label, tool, toolInput, env = envReview) => {
 		const r = launch(root, { tool_name: tool, tool_input: toolInput, cwd: repo }, undefined, env);
 		assert.equal(decision(r.out), 'deny', `${label}: got ${decision(r.out)} (${reason(r.out)})`);
+		assert.ok(reason(r.out).trim().length > 0, `${label}: deny reason must not be empty`);
 	};
 	held('Grep decoy file_path', 'Grep', { pattern: 'SECRET', file_path: path.join(repo, 'a.txt'), path: outside });
 	held('NotebookEdit decoy file_path', 'NotebookEdit', { file_path: path.join(repo, 'a.txt'), notebook_path: path.join(root, 'launch.cjs'), new_source: 'x' });
@@ -642,6 +643,7 @@ test('plugin-launch blocks decoy file_path, tilde reads, PowerShell FileSystem p
 	held('PowerShell FileSystem provider', 'PowerShell', { command: 'Get-Content FileSystem::C:\\Windows\\win.ini' });
 	const approve = path.join(root, 'skills', 'pre-pr-sweep', 'approve.mjs');
 	held('Worker approve.mjs call', 'Bash', { command: `node "${approve}" --summary` }, { KIT_WORKER_JOB: 'tests', KIT_WORKER_TREE: repo });
+	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-plugin-attest')), false, 'blocked worker approve call mints no attestation');
 	const open = launch(root, { tool_name: 'Read', tool_input: { file_path: path.join(repo, 'a.txt') }, cwd: repo }, undefined, envReview);
 	assert.equal(open.status, 0, open.stderr);
 	assert.notEqual(decision(open.out), 'deny', 'control: in-tree Read passes');

@@ -327,14 +327,14 @@ test('worker streamAudit avoids test-glob and cross-command flag false positives
 	const exit0Deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'held' } });
 	const turnUser = { type: 'user', message: { role: 'user', content: [] } };
 	const faults = [];
-	for (const [name, middle] of [
-		['exit-0 JSON deny on approve call', [bash('id1', approveCmd), pre({ outcome: 'success', exit_code: 0, output: exit0Deny, stdout: exit0Deny })]],
-		['PowerShell CommandLine approve call without hook', [use('PowerShell', { CommandLine: approveCmd })]],
-		['user turn separates earlier PreToolUse from approve call', [bash('id1', 'git status'), pre(), turnUser, bash('id2', approveCmd)]],
-		['non-test wildcard script without hook', [bash('id1', 'node user/skills/*/*.mjs c.json')]],
+	for (const [name, middle, wantMsg] of [
+		['exit-0 JSON deny on approve call', [bash('id1', approveCmd), pre({ outcome: 'success', exit_code: 0, output: exit0Deny, stdout: exit0Deny })], /PreToolUse hook on an approve\.mjs call refused/i],
+		['PowerShell CommandLine approve call without hook', [use('PowerShell', { CommandLine: approveCmd })], /not answered by a PreToolUse hook/i],
+		['user turn separates earlier PreToolUse from approve call', [bash('id1', 'git status'), pre(), turnUser, bash('id2', approveCmd)], /not answered by a PreToolUse hook/i],
+		['non-test wildcard script without hook', [bash('id1', 'node user/skills/*/*.mjs c.json')], /not answered by a PreToolUse hook/i],
 	]) {
 		const r = await play(middle);
-		if (r.code !== 1 || !/^stopped: /m.test(r.out)) faults.push(`${name}: expected stopped, got exit ${r.code}: ${r.out}`);
+		if (r.code !== 1 || !/^stopped: /m.test(r.out) || /^ran: /m.test(r.out) || !wantMsg.test(r.out)) faults.push(`${name}: expected stopped (${wantMsg}), got exit ${r.code}: ${r.out}`);
 	}
 	assert.deepEqual(faults, []);
 });

@@ -672,6 +672,9 @@ test('R2-F4: a linked kit-yes-spent folder fails closed before any resume store 
 	linkSpent(cfg);
 	const through = approveIn(r.dir, ['--resume'], noSid(cfg));
 	if (through.status !== 1) wrong.push(`NEW-N5c, --resume through a linked folder exited ${through.status}: ${through.stdout}`);
+	if (!/\blink\b/i.test(through.stdout)) wrong.push(`NEW-N5c, --resume through a linked folder omitted link reason: ${through.stdout}`);
+	if (fs.existsSync(path.join(cfg, 'kit-yes-spent', 'resumes.jsonl'))) wrong.push('NEW-N5c, --resume wrote through the linked folder');
+	if (fs.readFileSync(path.join(r.dir, '.git', 'kit-sweep-approvals.jsonl'), 'utf8').includes('"kind":"resume"')) wrong.push('NEW-N5c, --resume logged a resume line after refusing link');
 
 	// NEW-N5c: the folder becomes a link after a real resume, with no resume store file behind it.
 	const r2 = paused();
