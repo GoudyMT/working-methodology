@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.53.0 - 2026-11-30
+
+Grants bind to provider and conversation with separate tool and push spend, a multi-provider adapter and installer bring guard and file-fence parity, plugins confine review reads and attest worker runs, and test-scope, load-guard and ci-measure gate test runs.
+
+### Added
+- `worker.mjs` loads project settings with stream audit, `approve.mjs` checks the full chain and attested cloud runs, `guard-rows.mjs` binds log breaks by hash, and `watch.mjs` sends phone alerts.
+- `test-scope.cjs` closes shell wrapper and outside-scratch escapes, `load-guard.cjs` holds local runs on CPU or GPU load, and `ci-measure.mjs` merges CI shard verdicts and timings.
+- Verification notes record the WSL2 isolation check and the live pop-up tap proof.
+
+### Changed
+- `tests/harness.mjs` adds declarative need-based skips reporting `skipped: needs <name>` under remote and OS gates, proven by planted harness checks.
+- Retests align merge-on-green platform rendering, user install adapter staging, and project-only worker setting-sources.
+
+### Security
+- One-time grants bind to provider and conversation with separate tool and push spend; protected file holds cover kit manifests, state markers and tool dispatch while plain reads run cleanly.
+- `agy-adapter.cjs` and `kit-agy-install.mjs` bring guard, file-fence and grant parity; `plugin-launch.cjs` confines review reads and attests `approve.mjs`, and `guard-outward.cjs` closes option escapes.
+
 ## 1.52.0 - 2026-11-28
 
 Round zero and a workflow guard judge a tree before work, the guards and hooks close the holes the second security pass found, crashed hooks answer by tier, and a shell-free launcher ships beside the sh entry.
