@@ -7,7 +7,7 @@
 //
 // Usage (cloud only):
 //   node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>]
-//                       [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>]
+//                       [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>] [--effort <level>]
 // Prints "ran: ..." (exit code of the worker, once it answered and its result is a success) or "stopped: <why>" (exit 1); a refusal before the start exits 2.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,9 @@ export const KIT_LINE = 'Kit tools this session:';
 // T12: the fixed cloud jobs (rule:where-work-runs). Sweeps, installs and release verify run without the owner's
 // user-level guards in a cloud worker, so the runner starts nothing else.
 export const JOBS = ['tests', 'builds', 'gate checks', 'research', 'read-only review'];
+// K279: the role each job runs as, so a worker with no --effort starts at that role's effort in kit.config.json.
+const JOB_ROLE = { tests: 'builder', builds: 'builder', 'gate checks': 'builder', research: 'researcher', 'read-only review': 'reviewer' };
+const EFFORT = /^(low|medium|high|xhigh|max)$/;
 // Every child starts in node's own folder unless it is given the folder it works in.
 const SAFE_CWD = path.dirname(process.execPath);
 // git on the project repo runs no hook or program the repo's config could name, and fetches nothing.
@@ -64,19 +67,35 @@ function settingsFaults(text, file) {
 	return out;
 }
 
-/** The worker's env: only the allow-listed variables, its own config folder, and CLAUDE_CODE_REMOTE=true always. */
-export function workerEnv(env, configDir) {
+/**
+ * The worker's env: only the allow-listed variables, its own config folder, and CLAUDE_CODE_REMOTE=true always. K280:
+ * its job and worktree are named, so the plugin's hooks can tell what it is and hold it there.
+ */
+export function workerEnv(env, configDir, { job, tree } = {}) {
 	const out = Object.fromEntries(KEEP.filter((k) => env[k] != null && env[k] !== '').map((k) => [k, env[k]]));
 	out.CLAUDE_CONFIG_DIR = configDir;
 	out.CLAUDE_CODE_REMOTE = 'true';
+	if (job) out.KIT_WORKER_JOB = String(job);
+	if (tree) out.KIT_WORKER_TREE = String(tree);
 	return out;
 }
 
 /** The fixed flags every worker starts with; the brief goes in on stdin. */
-export function workerArgs({ plugin, model, budget }) {
-	return ['-p', '--plugin-dir', plugin, '--setting-sources', 'user,project', '--strict-mcp-config', '--permission-mode', 'default',
+export function workerArgs({ plugin, model, budget, effort }) {
+	return ['-p', '--plugin-dir', plugin, '--setting-sources', 'project', '--strict-mcp-config', '--permission-mode', 'default',
 		'--output-format', 'stream-json', '--verbose', '--include-hook-events', ...(model ? ['--model', model] : []),
-		...(budget ? ['--max-budget-usd', String(budget)] : [])];
+		...(budget ? ['--max-budget-usd', String(budget)] : []), ...(effort ? ['--effort', effort] : [])];
+}
+
+// A role's effort from the plugin's kit.config.json, else the one beside this runner; undefined when neither names one.
+function roleEffort(plugin, role) {
+	for (const f of [path.join(plugin, 'kit', 'kit.config.json'), path.resolve(path.dirname(SELF), '..', '..', 'kit.config.json')]) {
+		try {
+			const effort = JSON.parse(fs.readFileSync(f, 'utf8')).roles?.[role]?.effort;
+			if (EFFORT.test(effort)) return effort;
+		} catch { /* the next file */ }
+	}
+	return undefined;
 }
 
 const git = (run, repo, ...a) => run('git', ['-C', repo, ...NO_PROGRAMS, ...a]);
@@ -115,6 +134,55 @@ function hookText(e) {
 		} catch { /* plain text */ }
 	}
 	return parts.join('\n');
+}
+
+// Why a hook's answer stops what it was asked about: it exited non-zero, errored, or answered block, stop or deny.
+function hookRefused(e) {
+	if ((e.exit_code !== undefined && e.exit_code !== null && e.exit_code !== 0) || e.outcome === 'error') return true;
+	return [e.output, e.stdout].some((s) => {
+		try {
+			const j = JSON.parse(s);
+			return Boolean(j) && (j.decision === 'block' || j.continue === false || j.hookSpecificOutput?.permissionDecision === 'deny');
+		} catch { return false; }
+	});
+}
+
+/**
+ * K278 and K178: the stream audit beside the start check. A prompt hook that refused the brief stops the worker. So
+ * does a shell call that names approve.mjs unless a passing PreToolUse hook answers before the next tool call or the
+ * end; an answer that came for an earlier call never counts.
+ *
+ * Returns:
+ *     { feed(event) -> null or why to stop, end() -> null or why the run does not count }
+ */
+function streamAudit() {
+	const pending = [];
+	const unseen = 'an approve.mjs call was not answered by a PreToolUse hook, so no hook saw that sweep approval';
+	return {
+		feed(e) {
+			if (!e || typeof e !== 'object') return null;
+			if (e.type === 'system' && e.subtype === 'hook_response') {
+				const event = String(e.hook_event || e.hook_name || '');
+				if (/^UserPromptSubmit\b/.test(event) && hookRefused(e)) return 'the worker did no work: a UserPromptSubmit hook refused its brief';
+				if (pending.length && /^PreToolUse\b/.test(event)) {
+					const kind = pending.shift();
+					if (hookRefused(e) && (kind === 'approve' || pending.includes('approve'))) return 'the PreToolUse hook on an approve.mjs call refused it or failed';
+				}
+				return null;
+			}
+			if (e.type !== 'assistant' || !Array.isArray(e.message?.content)) return null;
+			if (e.message.content.some((c) => c && c.type === 'tool_use')) {
+				if (pending.includes('approve')) return unseen;
+				pending.length = 0;
+				for (const c of e.message.content) {
+					if (!c || c.type !== 'tool_use') continue;
+					pending.push(['Bash', 'PowerShell'].includes(c.name) && /\bapprove\.mjs\b/.test(String(c.input?.command ?? '')) ? 'approve' : 'other');
+				}
+			}
+			return null;
+		},
+		end: () => (pending.includes('approve') ? unseen : null),
+	};
 }
 
 /**
@@ -171,7 +239,7 @@ function parseArgs(argv) {
 	const [cmd, ...rest] = argv;
 	const o = { cmd };
 	const names = { '--plugin': 'plugin', '--branch': 'branch', '--brief': 'brief', '--model': 'model', '--repo': 'repo', '--from': 'from',
-		'--workdir': 'workdir', '--timeout-min': 'timeoutMin', '--budget-usd': 'budget', '--job': 'job' };
+		'--workdir': 'workdir', '--timeout-min': 'timeoutMin', '--budget-usd': 'budget', '--job': 'job', '--effort': 'effort' };
 	for (let i = 0; i < rest.length; i += 2) {
 		const k = names[rest[i]];
 		// A value that starts with a dash would reach git as an option (the build 23b sweep: --from -f).
@@ -181,7 +249,7 @@ function parseArgs(argv) {
 	return o;
 }
 
-const USAGE = 'Usage: node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>] [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>]';
+const USAGE = 'Usage: node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>] [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>] [--effort <low|medium|high|xhigh|max>]';
 
 /**
  * Start one worker and wait for it.
@@ -198,6 +266,7 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	if (o.error || o.cmd !== 'run' || !o.plugin || !o.branch || !o.brief) { print(o.error ? `${o.error}\n${USAGE}` : USAGE); return 2; }
 	const refuse = (why) => { print(`refused: ${why}`); return 2; };
 	if (!JOBS.includes(o.job)) return refuse(`job "${o.job || ''}" is not a cloud worker job; the jobs are: ${JOBS.join(', ')} (rule:where-work-runs). Anything else stays on the owner's PC`);
+	if (o.effort !== undefined && !EFFORT.test(o.effort)) return refuse(`--effort "${o.effort}" is not an effort level: low, medium, high, xhigh or max`);
 	// The cloud lane only: on the PC the owner's own session does the work, and the kit's cloud refusals key on the marker.
 	if (env.CLAUDE_CODE_REMOTE !== 'true') return refuse('the worker runner is for the cloud lane (CLAUDE_CODE_REMOTE=true); on the PC, work in the session itself');
 	const repo = path.resolve(o.repo || process.cwd());
@@ -263,9 +332,11 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 
 	const timeout = Math.round(timeoutMin * 60000);
 	// POSIX: the worker leads its own process group, so a stop reaches every program it started (the build 23b sweep).
-	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget }), { cwd: tree, env: workerEnv(env, config), timeout, detached: process.platform !== 'win32' });
+	const effort = o.effort || roleEffort(plugin, JOB_ROLE[o.job]);
+	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: workerEnv(env, config, { job: o.job, tree }), timeout, detached: process.platform !== 'win32' });
 	const out = fs.createWriteStream(log);
 	const check = startCheck({ plugin });
+	const audit = streamAudit();
 	let stopWhy = null;
 	// The cloud sweep bench: a worker the prompt gate blocked did nothing and still exited 0. A run counts only when the
 	// worker answered and its result event says it succeeded.
@@ -286,7 +357,7 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 			try { e = JSON.parse(line); } catch { continue; }
 			if (e && e.type === 'assistant') answered = true;
 			if (e && e.type === 'result') outcome = e;
-			const why = check.feed(e);
+			const why = check.feed(e) || audit.feed(e);
 			if (why) stop(why);
 		}
 	});
@@ -298,9 +369,10 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	});
 	clearTimeout(timer);
 	await new Promise((resolve) => out.end(resolve));
-	if (!stopWhy) { const why = check.end(); if (why) stopWhy = why; }
+	if (!stopWhy) stopWhy = check.end() || audit.end();
 	if (!stopWhy && !outcome) stopWhy = `the worker sent no result event (exit ${code ?? signal}), so it may not have finished`;
 	if (!stopWhy && (outcome.is_error !== false || outcome.subtype !== 'success')) stopWhy = `the worker ended in an error (${outcome.subtype || 'no subtype'})`;
+	if (!stopWhy && typeof outcome.num_turns === 'number' && outcome.num_turns <= 0) stopWhy = 'the worker took no turns, so it did no work (a hook may have blocked its brief)';
 	if (!stopWhy && !answered) stopWhy = 'the worker did no work: it never answered (a hook may have blocked its brief)';
 	if (stopWhy) { print(`stopped: ${stopWhy} (worktree ${tree}, log ${log})`); return 1; }
 	print(`ran: exit ${code ?? signal}, worktree ${tree}, log ${log}`);
