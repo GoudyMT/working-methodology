@@ -9,17 +9,35 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const MAP_FILE = 'tests/.map.json';
+const USAGE = 'map-merge: usage: node scripts/map-merge.mjs <part> [part...] [--out <file>]\n';
 
 export function main(args) {
-	if (args.length === 0) {
-		process.stderr.write('map-merge: usage: node scripts/map-merge.mjs <part> [part...]\n');
+	let outFile = null;
+	const files = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--out') {
+			const next = args[++i];
+			if (!next || next.startsWith('-') || outFile !== null) {
+				process.stderr.write(USAGE);
+				return 2;
+			}
+			outFile = next;
+		} else if (args[i].startsWith('-')) {
+			process.stderr.write(USAGE);
+			return 2;
+		} else {
+			files.push(args[i]);
+		}
+	}
+	if (files.length === 0) {
+		process.stderr.write(USAGE);
 		return 2;
 	}
 	const parts = [];
-	for (const file of args) {
+	for (const file of files) {
 		let part = null;
 		try { part = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* unreadable or not JSON: refused below */ }
-		if (!part || typeof part.sha !== 'string' || !part.tests || typeof part.tests !== 'object') {
+		if (!part || typeof part.sha !== 'string' || !part.sha || !part.tests || typeof part.tests !== 'object' || Array.isArray(part.tests)) {
 			process.stderr.write(`map-merge: ${file} is not a map part\n`);
 			return 2;
 		}
@@ -43,8 +61,9 @@ export function main(args) {
 			}
 		}
 	}
-	fs.writeFileSync(MAP_FILE, JSON.stringify({ sha, made: new Date().toISOString(), tests: Object.fromEntries(tests) }));
-	process.stdout.write(`map-merge: map of ${tests.size} test(s) at ${sha.slice(0, 12)} in ${MAP_FILE}\n`);
+	const target = outFile ?? MAP_FILE;
+	fs.writeFileSync(target, JSON.stringify({ sha, made: new Date().toISOString(), tests: Object.fromEntries(tests) }));
+	process.stdout.write(`map-merge: map of ${tests.size} test(s) at ${sha.slice(0, 12)} in ${target}\n`);
 	return 0;
 }
 

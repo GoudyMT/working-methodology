@@ -53,10 +53,27 @@ case "$scan_rc" in
   10) if printf '%s\n' "$held" | grep -Eq '^  [0-9a-f]{7} '; then retests=$held; else echo "Push blocked: the test-change scan gave no result, so the push is held." >&2; exit 1; fi ;;
   *) printf '%s\n' "${held:-Push blocked: the test-change scan did not finish (exit $scan_rc), so the push is held.}" >&2; exit 1 ;;
 esac
-if [ -n "$retests" ]; then
+# A worker has no pop-up: its yes is a grant for this push, read as project/.githooks/pre-push reads it. Every ref is
+# read here, spending nothing; the grant is spent at the end, once every other check has passed.
+yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
+grant_ids=""
+if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
+  specs=$(printf '%s\n' "$refs" | while read -r lref lsha rref rsha; do
+    [ -n "$rref" ] || continue
+    kind=""
+    case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
+    case "$rsha" in *[!0]*)
+      [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
+    esac
+    printf '%s%s\n' "${kind:+$kind:}" "$rref"
+  done)
+  # shellcheck disable=SC2086
+  grant_ids=$(node "$yes" --push-check --remote="$1" $specs) || grant_ids=""
+  grant_ids=$(printf '%s\n' "$grant_ids" | sort -u)
+fi
+if [ -n "$retests" ] && [ -z "$grant_ids" ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
   # read as project/.githooks/pre-push reads it: the same owner-yes.cjs, one check per ref, with the kind it reads.
-  yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
   common=$(git rev-parse --git-common-dir)
   owned=1
   if [ "$KIT_OWNER_PUSH" = "1" ]; then
@@ -102,5 +119,11 @@ if [ -f "$gatelog" ]; then
   done <<EOF
 $refs
 EOF
+fi
+# Spent once, now that nothing else holds the push: a grant another push spent first stops this one.
+# shellcheck disable=SC2086
+if [ -n "$grant_ids" ] && ! node "$yes" --push-spend $grant_ids; then
+  echo "Push blocked: the grant for this push could not be spent, so it may have been used already. Hand the act back to the lead." >&2
+  exit 1
 fi
 exit 0

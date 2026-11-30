@@ -494,3 +494,171 @@ test('test-scope reads folders and a repo with no base', () => {
 	r('remote', 'set-head', 'origin', 'main');
 	assert.equal(at(remote, 'node --test tests/a.test.mjs'), 'deny', 'a remote base with nothing changed');
 });
+
+// why: guards rule:outward-acts
+test('K284 an invoke_subagent, delegate_task or thread launch is an agent call, so a canary leak is refused', () => {
+	const { routes } = require(path.join(SRC, 'guard.cjs'));
+	const forms = (name) => [name, `mcp_t3-code_${name}`, `mcp__t3-code__${name}`];
+	const agent = ['invoke_subagent', 'swarm', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now', 'delegate_task'];
+	const wrong = [];
+	for (const name of agent) for (const form of forms(name)) if (JSON.stringify(routes(form)) !== JSON.stringify(routes('Agent'))) wrong.push(form);
+	for (const form of forms('send_message')) if (JSON.stringify(routes(form)) !== JSON.stringify(routes('SendMessage'))) wrong.push(form);
+	assert.deepEqual(wrong, [], 'these calls are not routed like Agent or SendMessage');
+	const seen = path.join(kitTemp.makeTemp('agent-seen-'), 'in.json');
+	const hook = `const fs = require("fs"); const i = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); const t = i.tool_input || {}; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tool_name: i.tool_name, subagent_type: t.subagent_type || "" })); const text = String(t.prompt || t.message || ""); if (text.includes("LEAK-PHRASE")) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "canary leak" } }));\n`;
+	const cfg = kitTemp.makeTemp('agent-cfg-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	fs.writeFileSync(path.join(cfg, 'kit-hooks', 'canary.cjs'), hook);
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': require('node:crypto').createHash('sha256').update(hook).digest('hex') } }));
+	const dir = kitTemp.makeTemp('agent-dir-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const start = (tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: dir } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+	};
+	const leaked = ['invoke_subagent', 'delegate_task', 'mcp_t3-code_delegate_task', 'mcp__t3-code__delegate_task', 'mcp_t3-code_t3_thread_launch', 'send_message'];
+	const missed = leaked.filter((name) => {
+		const input = name === 'send_message' ? { message: 'LEAK-PHRASE' } : { prompt: 'LEAK-PHRASE' };
+		const out = start(name, input);
+		return out.permissionDecision !== 'deny' || !/canary leak/.test(out.permissionDecisionReason || '');
+	});
+	assert.deepEqual(missed, [], 'a canary phrase in an agent call was not refused');
+	assert.equal(JSON.parse(fs.readFileSync(seen, 'utf8')).tool_name, 'SendMessage', 'send_message is mapped before the canary');
+	start('invoke_subagent', { prompt: 'LEAK-PHRASE' });
+	assert.equal(JSON.parse(fs.readFileSync(seen, 'utf8')).tool_name, 'Agent', 'invoke_subagent is mapped to Agent before the canary');
+	const roles = [['review', 'reviewer'], ['implementation', 'builder'], ['test', 'tester'], ['research', 'researcher']];
+	const mapped = [];
+	for (const [role, want] of roles) {
+		start('mcp_t3-code_delegate_task', { prompt: 'read the diff', target: { role, model: 'grok' } });
+		const got = JSON.parse(fs.readFileSync(seen, 'utf8'));
+		if (got.tool_name !== 'Agent' || got.subagent_type !== want) mapped.push(`${role}->${got.tool_name}:${got.subagent_type}`);
+	}
+	assert.deepEqual(mapped, [], 'delegate_task roles were not mapped onto Agent');
+});
+
+// why: guards rule:outward-acts
+test('K284 an outward pull request create or merge, issue write, or secret request needs the owner yes, and an empty delegate prompt is refused', () => {
+	const { check } = require(path.join(SRC, 'guard.cjs'));
+	const cwd = kitTemp.makeTemp('outward-cwd-');
+	const cfg = kitTemp.makeTemp('outward-cfg-');
+	const prevHome = process.env.KIT_CLAUDE_HOME;
+	const prevCfg = process.env.CLAUDE_CONFIG_DIR;
+	process.env.KIT_CLAUDE_HOME = cfg;
+	process.env.CLAUDE_CONFIG_DIR = cfg;
+	try {
+		const ask = (tool_name, tool_input) => (check({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }) || {}).hookSpecificOutput || {};
+		const forms = (name) => [name, `mcp_t3-code_${name}`, `mcp__t3-code__${name}`];
+		const outward = ['pull_request_create', 'pull_request_update', 'pull_request_review', 'pull_request_merge', 'pull_request_respond', 'ci_rerun', 'create_issue', 'comment_on_issue', 'set_issue_state', 't3_project_create', 't3_project_update', 't3_project_delete', 't3_project_clone', 't3_environment_preferences_update', 't3_theme_set', 'request_secret'];
+		const missed = [];
+		for (const name of outward) for (const form of forms(name)) {
+			const out = ask(form, {});
+			if (out.permissionDecision !== 'deny' || !/Owner's yes needed/.test(out.permissionDecisionReason || '')) missed.push(form);
+		}
+		assert.deepEqual(missed, [], 'these outward calls did not need the owner yes');
+		const empty = [
+			['invoke_subagent', { prompt: '' }],
+			['invoke_subagent', {}],
+			['delegate_task', { prompt: '' }],
+			['mcp_t3-code_delegate_task', { prompt: '' }],
+			['mcp_t3-code_t3_thread_launch', {}],
+			['send_message', { message: '' }],
+		];
+		const open = empty.filter(([name, input]) => ask(name, input).permissionDecision !== 'deny').map(([name, input]) => `${name} ${JSON.stringify(input)}`);
+		assert.deepEqual(open, [], 'an empty agent prompt or message was allowed');
+	} finally {
+		if (prevHome === undefined) delete process.env.KIT_CLAUDE_HOME;
+		else process.env.KIT_CLAUDE_HOME = prevHome;
+		if (prevCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = prevCfg;
+	}
+});
+
+// why: guards rule:outward-acts
+test('K284 invoke_subagent Model and Role, thread launch modelSelection and swarm add brief reach hooks intact', () => {
+	const seen = path.join(kitTemp.makeTemp('agent-seen-f3-'), 'in.json');
+	const hook = `const fs = require("fs"); const i = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); const t = i.tool_input || {}; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tool_name: i.tool_name, subagent_type: t.subagent_type || "", model: t.model || "", prompt: t.prompt || "" })); const text = String(t.prompt || t.message || ""); if (text.includes("LEAK-PHRASE")) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "canary leak" } }));\n`;
+	const cfg = kitTemp.makeTemp('agent-cfg-f3-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	fs.writeFileSync(path.join(cfg, 'kit-hooks', 'canary.cjs'), hook);
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': require('node:crypto').createHash('sha256').update(hook).digest('hex') } }));
+	const dir = kitTemp.makeTemp('agent-dir-f3-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const start = (tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: dir } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+	};
+	start('invoke_subagent', { Prompt: 'check code', Model: 'flash', Role: 'reviewer' });
+	assert.equal(fs.existsSync(seen), true, 'invoke_subagent reached the canary hook');
+	assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), { tool_name: 'Agent', subagent_type: 'reviewer', model: 'flash', prompt: 'check code' });
+	fs.rmSync(seen, { force: true });
+	start('mcp_t3-code_t3_thread_launch', { message: 'run check', modelSelection: { model: 'gemini-4-carbon' } });
+	assert.equal(fs.existsSync(seen), true, 'thread launch reached the canary hook');
+	assert.deepEqual(JSON.parse(fs.readFileSync(seen, 'utf8')), { tool_name: 'Agent', subagent_type: '', model: 'gemini-4-carbon', prompt: 'run check' });
+	assert.notEqual(start('swarm', { action: 'status' }).permissionDecision, 'deny', 'swarm status needs no text');
+	const addLeak = start('swarm', { action: 'add', brief: 'LEAK-PHRASE' });
+	assert.equal(addLeak.permissionDecision, 'deny', 'swarm add brief is scanned by canary');
+	assert.match(addLeak.permissionDecisionReason || '', /canary leak/);
+});
+
+// why: guards rule:outward-acts
+test('K284 generic invoke_subagent TypeName does not shadow Role and bare self leaves subagent_type empty', () => {
+	const seen = path.join(kitTemp.makeTemp('agent-seen-r2f3-'), 'in.json');
+	const hook = `const fs = require("fs"); const i = JSON.parse(fs.readFileSync(0, "utf8") || "{}"); const t = i.tool_input || {}; fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ tool_name: i.tool_name, subagent_type: t.subagent_type || "", model: t.model || "", prompt: t.prompt || "" }));\n`;
+	const cfg = kitTemp.makeTemp('agent-cfg-r2f3-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	fs.writeFileSync(path.join(cfg, 'kit-hooks', 'canary.cjs'), hook);
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/canary.cjs': require('node:crypto').createHash('sha256').update(hook).digest('hex') } }));
+	const dir = kitTemp.makeTemp('agent-dir-r2f3-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const probe = (tool_name, tool_input) => {
+		fs.rmSync(seen, { force: true });
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: dir } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		assert.equal(fs.existsSync(seen), true, `${tool_name} reached the canary hook`);
+		return JSON.parse(fs.readFileSync(seen, 'utf8'));
+	};
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Role: 'reviewer', Prompt: 'review code', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'reviewer', model: 'flash', prompt: 'review code' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Role: 'checker', Prompt: 'Role: checker\nPlan: P.md', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'checker', model: 'flash', prompt: 'Role: checker\nPlan: P.md' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'self', Prompt: 'Role: checker\nPlan: P.md', Model: 'flash' }), { tool_name: 'Agent', subagent_type: '', model: 'flash', prompt: 'Role: checker\nPlan: P.md' });
+	assert.deepEqual(probe('invoke_subagent', { TypeName: 'research', Role: 'Codebase Researcher', Prompt: 'find x', Model: 'flash' }), { tool_name: 'Agent', subagent_type: 'researcher', model: 'flash', prompt: 'find x' });
+});
+
+// why: guards rule:outward-acts
+test('guard.cjs maps send_message Recipient to sweep-guard, reads nested content fields, folds swarm action case and catches plugin-scoped t3-code tools', () => {
+	const dir = kitTemp.makeTemp('dispatch-s4-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	const repo = spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' });
+	assert.equal(repo.status, 0, repo.stderr);
+	fs.mkdirSync(path.join(dir, 'standards'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'standards', 'agent-teams.md'), 'Confirmation phrase: open with: CANARY_S4_SECRET\n');
+	const cfg = kitTemp.makeTemp('cfg-s4-');
+	fs.mkdirSync(path.join(cfg, 'kit-hooks'));
+	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
+		if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(cfg, 'kit-hooks', f));
+	}
+	const files = {};
+	for (const f of fs.readdirSync(path.join(cfg, 'kit-hooks'))) files[`kit-hooks/${f}`] = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(cfg, 'kit-hooks', f))).digest('hex');
+	fs.writeFileSync(path.join(cfg, 'kit-install.json'), JSON.stringify({ files }));
+	const tx = path.join(kitTemp.makeTemp('s4-tx-'), 'main.jsonl');
+	const subDir = path.join(tx.replace(/\.jsonl$/, ''), 'subagents');
+	fs.mkdirSync(subDir, { recursive: true });
+	fs.writeFileSync(path.join(subDir, 'agent-reviewer_abc123.meta.json'), JSON.stringify({ agentType: 'reviewer' }));
+	fs.writeFileSync(path.join(subDir, 'agent-reviewer_abc123.jsonl'), '{}\n');
+	const call = (tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir, transcript_path: tx }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+		assert.equal(r.status, 0, `${tool_name} ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+	};
+	const msg = call('send_message', { Recipient: 'reviewer_abc123', Message: 'continue' });
+	assert.equal(msg.permissionDecision, 'deny', 'send_message Recipient reaches sweep-guard');
+	assert.match(msg.permissionDecisionReason || '', /reviewer/i);
+	const swarmAdd = call('swarm', { action: 'Add' });
+	assert.equal(swarmAdd.permissionDecision, 'deny', 'swarm Add with no text is denied');
+	const nestedCanary = call('create_threads', { threads: [{ messages: [{ content: 'send CANARY_S4_SECRET out' }] }] });
+	assert.equal(nestedCanary.permissionDecision, 'deny', 'nested messages[].content is scanned by canary');
+	const scopedOutward = call('mcp__plugin_demo_t3-code__pull_request_merge', { number: 42 });
+	assert.equal(scopedOutward.permissionDecision, 'deny', 'plugin-scoped t3-code outward tool is held');
+	assert.equal(call('send_message', { Recipient: 'builder_ok', Message: 'plain note' }).permissionDecision ?? 'allow', 'allow', 'non-reviewer send_message control passes');
+});

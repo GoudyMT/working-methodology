@@ -400,3 +400,39 @@ test('commonDirFs returns null, and never throws, for a .git file with no common
 	fs.writeFileSync(path.join(L.wt, '.git'), `gitdir: ${path.join(L.root, 'gone')}\n`);
 	assert.equal(commonDirFs(L.wt), null, 'a gitdir that is not there');
 });
+
+// why: catches a plugin release whose sha is not the plugin repo tag, and a plugin flag that stops working alone
+test('a plugin release accepts a matching sha and still passes a plugin flag alone (K338, K179)', () => {
+	const GOOD = 'a'.repeat(40);
+	const BAD = 'b'.repeat(40);
+	const faults = [];
+	const withSha = argsOf(['v1.1.0', '--pr', '5', '--plugin', 'p', '--sha', GOOD]);
+	if (withSha.why !== undefined || withSha.sha !== GOOD || withSha.plugin !== 'p') faults.push(`args with sha: ${JSON.stringify(withSha)}`);
+	const bare = argsOf(['v1.1.0', '--pr', '5', '--plugin', 'p']);
+	if (bare.why || bare.plugin !== 'p' || bare.sha !== undefined) faults.push(`plugin alone args: ${JSON.stringify(bare)}`);
+	const t = setup();
+	const plugin = kitTemp.makeTemp('rc-plugin-sha-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	const seen = [];
+	const gh = (args) => {
+		seen.push(args);
+		if (args.some((a) => String(a).includes('GoudyMT/kit-plugin'))) {
+			return { status: 0, stdout: JSON.stringify({ sha: GOOD, commit: { tree: { sha: 'c'.repeat(40) } } }) };
+		}
+		return t.deps.gh(args);
+	};
+	const deps = { ...t.deps, gh };
+	const namesPlugin = (args) => args.join(' ').includes('GoudyMT/kit-plugin');
+	const good = releaseCheck({ ...t.opts, plugin, sha: GOOD }, deps);
+	if (!good.ok) faults.push(`matching sha failed: ${good.missing.join(' | ')}`);
+	if (!seen.some(namesPlugin)) faults.push('matching sha made no GoudyMT/kit-plugin gh call');
+	if (seen.some((a) => namesPlugin(a) && a.join(' ').includes('o/r'))) faults.push('the plugin sha call also names the kit repo');
+	seen.length = 0;
+	const bad = releaseCheck({ ...t.opts, plugin, sha: BAD }, deps);
+	if (bad.ok || !/GoudyMT\/kit-plugin|sha/i.test(bad.missing.join('\n'))) faults.push(`bad sha: ${JSON.stringify(bad.missing)}`);
+	seen.length = 0;
+	const legacy = releaseCheck({ ...t.opts, plugin }, deps);
+	if (!legacy.ok) faults.push(`plugin flag alone failed: ${legacy.missing.join(' | ')}`);
+	if (seen.some(namesPlugin)) faults.push('plugin flag alone called GoudyMT/kit-plugin');
+	assert.deepEqual(faults, []);
+});

@@ -15,7 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { plainText, joinContinuations, tokenize } = require('./guard-read.cjs');
+const { plainText, joinContinuations, tokenize, canonical = (s) => s } = require('./guard-read.cjs');
 const { ownerYes, askText } = require('./owner-yes.cjs');
 
 // install project fills this in, so a caller cannot move the protected folder with CLAUDE_CONFIG_DIR.
@@ -70,7 +70,22 @@ const COPY_OPTIONS = /^(-[rRpafvni]+|--recursive|--preserve|--archive|--force|--
 // Programs whose quoted words are messages, not paths: a commit message or a PR body may name the file.
 const MESSAGES = new Set(['git', 'gh']);
 // git subcommands that read or stage a file and write none of the files they name.
-const GIT_READS = new Set(['add', 'diff', 'log', 'show', 'status', 'blame', 'ls-files', 'ls-tree', 'grep', 'cat-file', 'check-ignore', 'commit']);
+const GIT_READS = new Set(['add', 'diff', 'log', 'show', 'status', 'blame', 'ls-files', 'ls-tree', 'grep', 'cat-file', 'check-ignore', 'commit', 'describe']);
+// git hash-object prints a file's id and stores nothing without -w, so it reads when each of its options only changes
+// how that id is worked out.
+const HASH_OBJECT_OPTIONS = /^(--no-filters|--literally|--stdin|--path=.*)$/;
+// Whether a git command's subcommand writes none of the files it names. -C <folder> only moves where it runs.
+function gitReads(words) {
+	const at = words[1] === '-C' ? 3 : 1;
+	if (GIT_READS.has(words[at])) return true;
+	if (words[at] !== 'hash-object') return false;
+	const args = words.slice(at + 1);
+	for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+		if (args[i] === '-t') i++;
+		else if (args[i].startsWith('-') && !HASH_OBJECT_OPTIONS.test(args[i])) return false;
+	}
+	return true;
+}
 const slash = (p) => p.split('\\').join('/').toLowerCase();
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const REASON = 'Never by a tool: the session transcripts and kit-owner.json hold the owner\'s answers, so they are protected files. Read them; Claude Code and the owner write them.';
@@ -498,7 +513,9 @@ function twinOf(abs) {
 }
 function throughLink(word, cwd) {
 	const w = String(word);
-	if (!w || w.charCodeAt(0) === 1 || /[*?[\]$`~%\x01]/.test(w)) return null;
+	if (!w || w.charCodeAt(0) === 1 || /[$`~%]/.test(w)) return null;
+	const hasWild = /[*?[\]\x01]/.test(w);
+	if (hasWild && !/[\\/]/.test(w)) return null;
 	// After a cd the guard could not follow, the word is placed from the project folder: the likeliest place, and the
 	// only one known.
 	const from = Array.isArray(cwd) ? diskBase(cwd) : process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -512,8 +529,10 @@ function throughLink(word, cwd) {
 	try { const r = walked(written); if (slash(r) !== slash(abs)) out = r; } catch { /* not placed */ }
 	// A second name counts whatever the path's own spelling: under a short name the real path always differs (CI on
 	// Windows), and the twin was then never asked for.
-	const twin = twinOf(abs);
-	if (twin !== null) out = twin;
+	if (!hasWild) {
+		const twin = twinOf(abs);
+		if (twin !== null) out = twin;
+	}
 	linkSeen.set(abs, out);
 	linkSeen.set(`\0${written}`, out);
 	return out;
@@ -577,6 +596,14 @@ function guardShape(p) {
 		// (the 1.29.0 sweep: Move-Item pay/* .git): the folder named as the place written to is held as its files are.
 		if (fits(p[i], '.git') && (i === p.length - 1 || fits(p[i + 1], 'worktrees') || fits(p[i + 1], 'modules'))) return true;
 		if (fits(p[i], '.ssh')) return true;
+		// K284: another agent host's hooks and settings in a project run code as the guards' wiring does.
+		if (fits(p[i], '.agents')) return true;
+		if (fits(p[i], '.grok')) return true;
+		// K284: kit-grants/ in the home folder itself is where a grant writer pointed there keeps them.
+		if (i > 0 && fits(p[i], 'kit-grants')) {
+			const user = parts(os.homedir());
+			if (/^(~|\$home|\$\{home\}|\$env|%userprofile%)$/.test(p[i - 1]) || (i === user.length && user.every((x, k) => p[k] === x))) return true;
+		}
 		if (fits(p[i], '.git') && i + 1 < p.length && (fits(p[i + 1], 'hooks') || fits(p[i + 1], 'config') || fits(p[i + 1], 'config.worktree') || fits(p[p.length - 1], 'config.worktree'))) return true;
 		// The push log and the sweep log spend the owner's yes; emptied or made read-only, a yes is used again (the
 		// 1.25.0 sweep).
@@ -591,7 +618,7 @@ function guardShape(p) {
 		// the owner's own scrub word list are the owner's to write, as the guard records are; so are the reports kit-report.mjs
 		// keeps (the commit security review: a report rewritten after the owner read it, or marked held again).
 		// K176: kit-grants/ holds the lead's one-time grants of the owner's card yes; a worker writing one would be its own yes.
-		const trusted = (r) => r.length > 0 && (fits(r[0], 'kit-guard') || fits(r[0], 'kit-install.json') || fits(r[0], 'kit-tools') || fits(r[0], 'kit-hooks') || fits(r[0], 'kit-report.json') || fits(r[0], 'kit-scrub-words.json') || fits(r[0], 'kit-reports') || fits(r[0], 'kit-grants'));
+		const trusted = (r) => r.length > 0 && (fits(r[0], 'kit-guard') || fits(r[0], 'kit-install.json') || fits(r[0], 'kit-tools') || fits(r[0], 'kit-hooks') || fits(r[0], 'kit-agy') || fits(r[0], 'kit-watch') || fits(r[0], 'kit-report.json') || fits(r[0], 'kit-scrub-words.json') || fits(r[0], 'kit-reports') || fits(r[0], 'kit-grants'));
 		if (h.length && p[i] === h[h.length - 1] && trusted(p.slice(i + 1))) return true;
 		// The Claude folder under a name of its own (CLAUDE_CONFIG_DIR), named as the place written to.
 		if (h.length && !fits(h[h.length - 1], '.claude') && i === p.length - 1 && p.length >= h.length && h.every((x, k) => p[p.length - h.length + k] === x)) return true;
@@ -600,7 +627,7 @@ function guardShape(p) {
 		if (rest.length === 0) return true;
 		if (rest[0] === 'worktrees' || rest[0] === 'projects') continue;
 		if (rest.length === 1 && (rest[0] === 'kit-hooks' || rest[0] === 'kit-tools')) return true;
-		if (fits(rest[0], 'kit-guard') || fits(rest[0], 'kit-install.json') || (rest.length === 1 && (fits(rest[0], 'kit-report.json') || fits(rest[0], 'kit-scrub-words.json'))) || fits(rest[0], 'kit-reports') || fits(rest[0], 'kit-grants')) return true;
+		if (fits(rest[0], 'kit-guard') || fits(rest[0], 'kit-install.json') || fits(rest[0], 'kit-agy') || fits(rest[0], 'kit-watch') || (rest.length === 1 && (fits(rest[0], 'kit-report.json') || fits(rest[0], 'kit-scrub-words.json'))) || fits(rest[0], 'kit-reports') || fits(rest[0], 'kit-grants')) return true;
 		const last = rest[rest.length - 1];
 		// A wildcard may name any guard the shell finds there (owner-pro* is owner-proof.cjs): it fails closed (S23-1, the
 		// mutation check showed only guard.cjs was matched).
@@ -637,6 +664,81 @@ function listShape(p) {
 	for (let i = 0; i + 1 < p.length; i++) if (fits(p[i], '.claude') && p.length === i + 2 && fits(p[i + 1], 'protected-folders.json')) return true;
 	return false;
 }
+// The disk path a shell word names, read from the folder a cd moved to (after one the guard cannot follow, from the
+// project folder), or null for a path that starts with a variable the guard cannot place.
+function placed(word, cwd) {
+	let w = localForm(String(word).split('\\').join('/').replace(/["']/g, ''));
+	w = w.replace(/^(~|\$home|\$\{home\}|\$env:userprofile|%userprofile%)(?=\/|$)/i, () => os.homedir().split('\\').join('/'));
+	if (!w || /^[$%]/.test(w)) return null;
+	if (process.platform === 'win32') w = w.replace(/^\/([a-z])(?=\/|$)/i, '$1:');
+	const from = Array.isArray(cwd) ? diskBase(cwd) : process.env.CLAUDE_PROJECT_DIR || process.cwd();
+	return path.resolve(from, w);
+}
+
+// K284: in the kit's own repository, the files that decide what its checks and the other agent hosts run are held as
+// the guards are. A consumer project keeps its own, so each is held only under a folder that is the kit's source.
+const KIT_LEAF = /^(package(-lock)?\.json|\.npmrc|(ts|js)config(\..+)?\.json)$/;
+const KIT_FOLDERS = ['.agents', '.grok'];
+const KIT_REASON = 'Never by a tool: in the kit\'s own repository package.json, the tsconfig and jsconfig files, types/, .agents/ and .grok/ decide what its checks and agent hosts run, so they are protected files. Read them; the owner changes them in their own editor.';
+const kitSeen = new Map();
+function kitRootAbove(abs) {
+	for (let d = abs; ; d = path.dirname(d)) {
+		if (!kitSeen.has(d)) kitSeen.set(d, (fs.existsSync(path.join(d, 'kit.config.json')) || fs.existsSync(path.join(d, 'project', '.claude', 'owner-proof.cjs'))) && (fs.existsSync(path.join(d, 'scripts', 'kit.mjs')) || fs.existsSync(path.join(d, 'user', 'kit-tools', 'owner-yes.cjs'))));
+		if (kitSeen.get(d)) return d;
+		if (path.dirname(d) === d) return null;
+	}
+}
+// Whether a path is one of those files. A wildcard part counts only where a file it matches is there. A word with no
+// folder in it (bare) names types/ only when that folder is there: "types" alone is also a plain argument.
+function kitFile(abs, bare = false) {
+	const root = kitRootAbove(abs);
+	if (!root) return false;
+	const read = parts(abs).slice(parts(root).length);
+	const written = path.relative(root, abs).split(path.sep);
+	return read.some((part, i) => {
+		const last = i === read.length - 1;
+		const folders = i === 0 ? ['types', ...KIT_FOLDERS] : KIT_FOLDERS;
+		const isKit = (name) => folders.includes(name) || (last && KIT_LEAF.test(name));
+		if (!/[*?[]/.test(part)) return isKit(part) && !(bare && last && i === 0 && part === 'types' && !fs.existsSync(abs));
+		try { return fs.readdirSync(path.join(root, ...written.slice(0, i))).some((n) => fits(part, n.toLowerCase()) && isKit(n.toLowerCase())); } catch { return false; }
+	});
+}
+function kitNames(word, cwd) {
+	const p = parts(word);
+	const scope = Array.isArray(cwd) ? [...cwd, ...p] : p;
+	const bare = !/[\\/]/.test(String(word)) && !Array.isArray(cwd);
+	if (scope.some((x) => /[*?[]/.test(x) || x === 'types' || KIT_FOLDERS.includes(x)) || (p.length > 0 && KIT_LEAF.test(p[p.length - 1].replace(/^\x01/, '')))) {
+		const abs = placed(word, cwd);
+		if (abs !== null && (kitFile(abs, bare) || kitFile(real(abs), bare))) return true;
+	}
+	if (cwd === 'unknown' && !rooted(word) && startNow && startNow.kitRoot && p.length > 0) {
+		const clean = p.filter((x) => x !== '..');
+		if (kitFile(path.join(startNow.kitRoot, ...clean)) || (startNow.linkedDir && kitFile(path.join(startNow.linkedDir, ...clean)))) return true;
+	}
+	const led = throughLink(word, cwd);
+	return led !== null && kitFile(led);
+}
+
+// K284: <git common dir>/kit-* (the push log, the lead's state mark) wherever that folder is: a separate git dir is not
+// named .git, so no shape names it.
+function underCommonKit(abs, common) {
+	if (!common) return false;
+	const p = parts(abs);
+	return [common, real(common)].map((c) => parts(c)).some((c) => {
+		if (p.length < c.length || !c.every((x, k) => fits(p[k], x))) return false;
+		if (p.length === c.length) return true;
+		const child = p[c.length].replace(/^\x01/, '');
+		return /^kit-/i.test(child) || /[*?[]/.test(child);
+	});
+}
+const commonKitNames = (common) => (word, cwd) => {
+	if (!common) return false;
+	const abs = placed(word, cwd);
+	if (abs !== null && underCommonKit(abs, common)) return true;
+	const led = throughLink(word, cwd);
+	return led !== null && underCommonKit(led, common);
+};
+
 // A shell word named by its shape, read from the folder a cd moved to. After a cd the guard cannot follow, a relative
 // word may sit in a .claude folder: the safe side.
 const shapeNames = (shape) => (word, cwd) => {
@@ -780,7 +882,7 @@ function plainFolder(word, cwd) {
 // .claude and .githooks folders, and the settings, the folder list and git's config and hooks by name.
 function filterFits(pattern, cwd, pathWord = false) {
 	const root = process.env.CLAUDE_PROJECT_DIR || (Array.isArray(cwd) ? (/^[a-z]:$/i.test(cwd[0] || '') ? '' : '/') + cwd.join('/') : process.cwd());
-	const named = ['settings.json', 'settings.local.json', 'protected-folders.json', 'config', 'hooks', '.claude', '.githooks', '.git', 'kit-owner.json'];
+	const named = ['settings.json', 'settings.local.json', 'protected-folders.json', 'config', 'hooks', '.claude', '.githooks', '.git', '.agents', '.grok', 'kit-owner.json'];
 	for (const d of ['.claude', '.githooks']) { try { named.push(...fs.readdirSync(path.join(root, d)).slice(0, 400).map((n) => n.toLowerCase())); } catch { /* none */ } }
 	const p = slash(String(pattern)).replace(/^(["'])(.*)\1$/, '$2');
 	// A word by position may be the path, not the filter: only its last part is held against the names.
@@ -1140,6 +1242,10 @@ const READ_CMDLETS = 'get-item|gi|get-filehash|get-content|gc|get-childitem|gci|
 // The 1.49.0 workbench (F7): a kit script's lines piped on in the brackets ((node .claude/state.mjs list | Select-String
 // x).Count) is that pipeline too; what is left is read whole after the rewrite, its pipe stages included.
 const BRACKET_READ = new RegExp(`(^|[;\\n]\\s*)\\(\\s*((?:${READ_CMDLETS})\\s[^()$\`;|&{}"\\n]*?|node\\s+(?:\\.\\/)?\\.claude\\/[\\w.-]+\\.(?:mjs|cjs)(?:\\s[^()$\`;&{}"\\n]*?)?)\\s*\\)(?:\\.[A-Za-z_]\\w*)+(?=\\s*(?:[;\\n]|$))`, 'gi');
+// Two file hashes compared ((Get-FileHash a).Hash -eq (Get-FileHash b).Hash) read both files and write neither. The
+// paths are plain words or quotes, with nothing PowerShell runs or expands.
+const HASH_OF = '\\(\\s*get-filehash(\\s[^()$`;|&{}<>\\r\\n]+?)\\)\\.hash';
+const HASH_COMPARE = new RegExp(`(^|[;\\n]\\s*)${HASH_OF}\\s+-[ci]?(?:eq|ne)\\s+${HASH_OF}(?=\\s*(?:[;\\n]|$))`, 'gi');
 // A variable set from a read pipeline and then only shown ($s = Get-Content x | ConvertFrom-Json; $s.a.b) is that
 // read: the value is shown, never used as a path. A variable used any other way (handed to a cmdlet, piped on, set
 // again) keeps the strict reading, since Get-Item's answer used as a path writes the file it names. Names PowerShell
@@ -1168,7 +1274,7 @@ function psShown(command) {
 	return [m[2], ...rest.filter((x) => !shown.test(x))].join('; ');
 }
 function psReads(command) {
-	const plain = String(command || '').replace(BRACKET_READ, (m, lead, read) => `${lead}${read}`);
+	const plain = String(command || '').replace(HASH_COMPARE, (m, lead, a, b) => `${lead}Get-FileHash${a}; Get-FileHash${b}`).replace(BRACKET_READ, (m, lead, read) => `${lead}${read}`);
 	return psShown(plain) ?? plain;
 }
 function shellWrites(command, tool, start, reading) {
@@ -1181,7 +1287,7 @@ function shellWrites(command, tool, start, reading) {
 	if (bodies) return bodies.some((b) => shellWrites(b, tool, start, reading));
 	// Each reading has its own real folder: a reading nested in this one must not leave its own behind.
 	const outer = startNow;
-	startNow = start ? { dir: String(start), origin: String(start) } : null;
+	startNow = start ? { dir: String(start), origin: String(start), kitRoot: kitRootAbove(real(String(start))), linkedDir: null } : null;
 	try { return shellWritesFrom(command, tool, start, reading); } finally { startNow = outer; }
 }
 function shellWritesFrom(command, tool, start, reading) {
@@ -1273,6 +1379,28 @@ function buildPlan(command, tool, start, source, rs) {
 		Object.assign(merged, { end: g.end, opens: g.opens, closes: g.closes, endsGroup: g.endsGroup });
 		segments.splice(i - 1, 2, merged);
 	}
+	// PowerShell's Out-File at the end of a pipe writes it to the one file it names and sends nothing on, so it is read
+	// as a redirect of the stage before. Only the options that change how the text is written; any other keeps the strict
+	// reading.
+	for (let i = segments.length - 1; tool === 'PowerShell' && i > 0; i--) {
+		const g = segments[i];
+		const w = g.filter((x) => !x.redirect);
+		if (segments[i - 1].end !== '|' || g.end === '|' || g.some((x) => x.redirect) || !w.length || !/^out-file$/i.test(w[0].value)) continue;
+		let file = null;
+		let ok = true;
+		for (let k = 1; k < w.length && ok; k++) {
+			const a = w[k].value;
+			if (/^-(append|noclobber|nonewline|force)$/i.test(a)) continue;
+			if (/^-(encoding|width)$/i.test(a) && k + 1 < w.length && /^\w+$/.test(w[k + 1].value)) k++;
+			else if (/^-(filepath|literalpath)$/i.test(a) && file === null && k + 1 < w.length) file = w[++k];
+			else if (!a.startsWith('-') && file === null) file = w[k];
+			else ok = false;
+		}
+		if (!ok || !file) continue;
+		const merged = [...segments[i - 1], { ...file, redirect: true }];
+		Object.assign(merged, { end: g.end, opens: g.opens, closes: g.closes, endsGroup: g.endsGroup });
+		segments.splice(i - 1, 2, merged);
+	}
 	// Each word of each segment as the path reader writes it, once: the pipe check and the program name both read it.
 	const low = segments.map((g) => g.map((x) => slash(x.value)));
 	let cwd = start ? parts(start) : null;
@@ -1326,7 +1454,7 @@ function buildPlan(command, tool, start, source, rs) {
 		return m;
 	};
 	// The folder as a key, worked out when a cd moves it.
-	const whereIs = () => (Array.isArray(cwd) ? `A${cwdKey(cwd)}` : cwd === null ? 'N' : 'U');
+	const whereIs = () => (Array.isArray(cwd) ? `A${cwdKey(cwd)}` : cwd === null ? 'N' : `U${(startNow && startNow.linkedDir) || ''}`);
 	let where = whereIs();
 	const hit = (x) => {
 		const key = `${x.quoted ? 1 : 0}${where}\0${x.value}`;
@@ -1395,7 +1523,7 @@ function buildPlan(command, tool, start, source, rs) {
 			|| (tool === 'PowerShell' && g.length === 1 && g[0].quoted === true)
 			|| (onPath && p === 'node' && w.length > 1 && /^(\.\/)?\.claude\/[\w.-]+\.(mjs|cjs)$/.test(slash(w[1])))
 			// K196: git -C <folder> runs the same read from that folder.
-			|| (onPath && p === 'git' && GIT_READS.has(w[1] === '-C' ? w[3] : w[1]) && !w.some((a) => /^(--output|-O|--open-files-in-pager|--ext-diff|--textconv)/.test(a)))
+			|| (onPath && p === 'git' && gitReads(w) && !w.some((a) => /^(--output|-O|--open-files-in-pager|--ext-diff|--textconv)/.test(a)))
 			|| (w.length > 0 && w.every((v) => /^[A-Za-z_]\w*=/.test(v)));
 	};
 	// The 1.49.0 workbench (F7, F8): PowerShell's % Line (ForEach-Object by a member's name) takes that member from each
@@ -1404,6 +1532,10 @@ function buildPlan(command, tool, start, source, rs) {
 	// text first, then only text filters.
 	const TEXT_SOURCES = /^(select-string|sls|get-content|gc|cat|type|convertfrom-json)$/;
 	const TEXT_FILTERS = /^(select-string|sls|select-object|select|out-string|convertfrom-json|convertto-json|sort-object)$/;
+	// A listing hands on file objects: after one, only these properties of a file are taken, none of them a method.
+	const LISTERS = /^(get-childitem|gci|ls|dir|get-item|gi)$/;
+	const LIST_FILTERS = /^(sort-object|select-object|select)$/;
+	const FILE_PROPERTIES = /^(fullname|name|basename|extension|length|directoryname|lastwritetime|creationtime)$/i;
 	const stageHead = (g) => { const w = g.filter((x) => !x.redirect).map((x) => x.value); return { w, p: path.basename(slash(w[0] || '')).replace(/\.(exe|cmd|bat)$/, '').toLowerCase() }; };
 	const memberStage = (i) => {
 		if (tool !== 'PowerShell' || i === undefined || i < 1 || segments[i - 1].end !== '|') return false;
@@ -1413,9 +1545,11 @@ function buildPlan(command, tool, start, source, rs) {
 		if (!((args.length === 1 && /^[A-Za-z_]\w*$/.test(args[0])) || (args.length === 2 && /^-m\w*$/i.test(args[0]) && /^[A-Za-z_]\w*$/.test(args[1])))) return false;
 		let k = i - 1;
 		while (k > 0 && segments[k - 1].end === '|') k--;
+		const listed = LISTERS.test(stageHead(segments[k]).p) && FILE_PROPERTIES.test(args[args.length - 1]);
 		return segments.slice(k, i).every((g, n) => {
 			if (g.some((x) => x.redirect && !/^\d$/.test(x.value))) return false;
 			const s = stageHead(g);
+			if (listed) return n === 0 || LIST_FILTERS.test(s.p);
 			if (n === 0 && s.p === 'node' && s.w.length > 1 && /^(\.\/)?\.claude\/[\w.-]+\.(mjs|cjs)$/.test(slash(s.w[1]))) return true;
 			return n === 0 ? TEXT_SOURCES.test(s.p) : TEXT_FILTERS.test(s.p);
 		});
@@ -1514,7 +1648,7 @@ function buildPlan(command, tool, start, source, rs) {
 			const reads = (g) => { const w = (g || []).filter((x) => !x.redirect).map((x) => x.value); const p = path.basename(slash(w[0] || '')).replace(/\.(exe|cmd|bat)$/, ''); return !/[\\/]/.test(w[0] || '') && (READERS.has(p) || PIPE_READERS.has(p)); };
 			let k = s;
 			let onlyReads = reads(segments[k]) && !segment.some((x) => x.redirect);
-			while (onlyReads && segments[k].end === '|') { k++; onlyReads = k < segments.length && reads(segments[k]) && !segments[k].some((x) => x.redirect); }
+			while (onlyReads && segments[k].end === '|') { k++; onlyReads = k < segments.length && (reads(segments[k]) || memberStage(k)) && !segments[k].some((x) => x.redirect); }
 			if (!onlyReads) return out(ALL);
 		}
 		// A quoted word is read in pieces too: inline code (node -e "...writeFileSync('.claude/settings.json')") names a
@@ -1541,7 +1675,12 @@ function buildPlan(command, tool, start, source, rs) {
 			// A cd that may fail leaves the shell where it was: only one followed by && is sure to have moved it.
 			const sure = segment.end === '&&' || s === segments.length - 1;
 			cwd = apartAt(s) || !sure || linkMade ? 'unknown' : moved(segment, cwd);
-			if (startNow) startNow.dir = Array.isArray(cwd) ? movedDir(segment, startNow.dir) : null;
+			if (startNow) {
+				startNow.dir = Array.isArray(cwd) ? movedDir(segment, startNow.dir) : null;
+				const realDir = startNow.dir ? real(startNow.dir) : null;
+				const kr = realDir ? kitRootAbove(realDir) : null;
+				if (kr) { startNow.kitRoot = kr; startNow.linkedDir = realDir; }
+			}
 			// Through a link, the shell's ".." is the parent of the link's target, not of the folder the words show: the
 			// folder is then not known, and every later relative word is read the strict way.
 			if (startNow && startNow.dir && linkOnTheWay(startNow.dir, startNow.origin)) { cwd = 'unknown'; startNow.dir = null; }
@@ -1564,7 +1703,7 @@ function buildPlan(command, tool, start, source, rs) {
 			if (((READERS.has(program) && !/[\\/]/.test(all[0] || '')) || wordReader(all) || printSed(all)) && !definesBefore(s, blind)) {
 				// Piped on, the read must go to another reader.
 				const next = segments[s + 1] && segments[s + 1].filter((x) => !x.redirect).map((x) => x.value);
-				return segment.end === '|' && next && !PIPE_READERS.has(path.basename(slash(next[0] || '')).replace(/\.(exe|cmd|bat)$/, '')) && !wordReader(next);
+				return segment.end === '|' && next && !PIPE_READERS.has(path.basename(slash(next[0] || '')).replace(/\.(exe|cmd|bat)$/, '')) && !wordReader(next) && !memberStage(s + 1);
 			}
 			if (COPIERS.has(program) && !definesBefore(s, blind)) {
 				// A copy out is a read. Any option outside the known plain ones may name the destination (-t, --t...,
@@ -1591,7 +1730,7 @@ function buildPlan(command, tool, start, source, rs) {
 			// one (-O, --ext-diff, --textconv) or writes a file (--output), and the file named as a plain word, not inside one.
 			// K196 (reproduced on 1.47.0): -C <folder> only moves where the read runs, and these subcommands write no file
 			// wherever they run, so it is the one global option read past.
-			if (names !== proofNames && !definesBefore(s, blind) && !bracketed && program === 'git' && GIT_READS.has(all[1] === '-C' ? all[3] : all[1]) && hits.every((h) => hitR(h)) && !all.some((a) => /^(--output|-O|--open-files-in-pager|--ext-diff|--textconv)/.test(a))) return false;
+			if (names !== proofNames && !definesBefore(s, blind) && !bracketed && program === 'git' && gitReads(all) && hits.every((h) => hitR(h)) && !all.some((a) => /^(--output|-O|--open-files-in-pager|--ext-diff|--textconv)/.test(a))) return false;
 			return true;
 		};
 		for (let r = 0; r < R; r++) if ((live & ~held & (1 << r)) && tail(r)) held |= 1 << r;
@@ -1664,6 +1803,7 @@ let steps = 0;
 let stepCap = STEP_CAP;
 function check(input) {
 	homeNow = findHome();
+	kitSeen.clear();
 	steps = 0;
 	readingSet = [];
 	planSeen.clear();
@@ -1756,7 +1896,8 @@ function answer(input) {
 		if (insideProof(String(file), cwd)) return deny(REASON);
 		if (folders.length && inFolders(folders)(slash(real(path.resolve(cwd, String(file)))), null)) return deny(FOLDERS_REASON);
 		const p = parts(real(path.resolve(cwd, String(file))));
-		if (guardShape(p)) return deny(GUARD_REASON);
+		if (guardShape(p) || underCommonKit(real(path.resolve(cwd, String(file))), commonDirOf(cwd))) return deny(GUARD_REASON);
+		if (kitFile(path.resolve(cwd, String(file))) || kitFile(real(path.resolve(cwd, String(file))))) return deny(KIT_REASON);
 		if (listShape(p)) return deny(LIST_REASON);
 		if (!settingsShape(p)) return null;
 		if (hooksOff(writtenText(input.tool_name, t, path.resolve(cwd, String(file))))) return deny(HOOKS_OFF);
@@ -1774,16 +1915,30 @@ function answer(input) {
 		const asked = (names, twin = true) => { const plain = { names, blind: false }; return twin ? [plain, { names, blind: true }] : [plain]; };
 		const [proof, proofBeside] = asked(proofNames);
 		const [inList] = folders.length ? asked(inFolders(folders), false) : [null];
-		const [guard, guardBeside] = asked(shapeNames(guardShape));
+		const byShape = shapeNames(guardShape);
+		const byCommon = commonKitNames(commonDirOf(cwd));
+		const [guard, guardBeside] = asked((word, from) => byShape(word, from) || byCommon(word, from));
 		const [list, listBeside] = asked(shapeNames(listShape));
 		const [settingsRead] = asked(shapeNames(settingsShape), false);
-		readingSet = [proof, proofBeside, inList, guard, guardBeside, list, listBeside, settingsRead].filter(Boolean);
-		const run = (reading) => shellWrites(t.command, input.tool_name, cwd, reading);
+		const [kit, kitBeside] = asked(kitNames);
+		readingSet = [proof, proofBeside, inList, guard, guardBeside, list, listBeside, settingsRead, kit, kitBeside].filter(Boolean);
+		const canonCmd = canonical(t.command, input.tool_name);
+		const run = (reading) => shellWrites(t.command, input.tool_name, cwd, reading) || (canonCmd !== t.command && shellWrites(canonCmd, input.tool_name, cwd, reading));
 		const heldBeside = (twin) => !run(twin);
 		if (run(proof)) return deny(heldBeside(proofBeside) ? BESIDE_REASON : REASON);
 		if (inList && run(inList)) return deny(FOLDERS_REASON);
 		if (run(guard)) return deny(heldBeside(guardBeside) ? BESIDE_REASON : GUARD_REASON);
 		if (run(list)) return deny(heldBeside(listBeside) ? BESIDE_REASON : LIST_REASON);
+		if (run(kit)) return deny(heldBeside(kitBeside) ? BESIDE_REASON : KIT_REASON);
+		if (kitRootAbove(real(String(cwd)))) {
+			for (const seg of tokenize(joinContinuations(String(t.command || '')))) {
+				const w = seg.filter((x) => !x.redirect).map((x) => x.value.toLowerCase());
+				while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
+				const p = path.basename(slash(w[0] || '')).replace(/\.(exe|cmd|bat)$/, '');
+				if ((p === 'npm' || p === 'pnpm' || p === 'yarn') && w.slice(1).some((a) => !a.startsWith('-') && /^(pkg|version|init|install|i|add|remove|uninstall|rm|set-script)$/.test(a))) return deny(KIT_REASON);
+				if (((p === 'tsc') || (p === 'npx' && w[1] === 'tsc')) && w.includes('--init')) return deny(KIT_REASON);
+			}
+		}
 		if (run(settingsRead)) return hooksOff(t.command) ? deny(HOOKS_OFF) : settings();
 		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
 	}

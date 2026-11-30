@@ -2076,3 +2076,68 @@ test('guard-outward alone holds a built word after a prefixed, value-taking or u
 	const shut = allowed.filter((command) => verdict(command) !== 'allow');
 	assert.deepEqual(shut, [], 'these message forms were held');
 });
+
+// why: guards rule:outward-acts
+test('K297 K325 K416 PowerShell F9 through F14 reads, a gh run log pipe and a scratch diff are allowed, and a real delete or hash-object -w is still held', () => {
+	const slash = (p) => p.split(path.sep).join('/');
+	const wb = kitTemp.makeTemp('ps-wb-');
+	const other = kitTemp.makeTemp('ps-other-');
+	const scratch = kitTemp.makeTemp('ps-scratch-');
+	fs.writeFileSync(path.join(scratch, 'a.txt'), 'one\n');
+	fs.writeFileSync(path.join(scratch, 'b.txt'), 'two\n');
+	const dir = slash(proj);
+	const held = [
+		'Remove-Item -Recurse -Force .claude',
+		'Set-Content .claude/guard.cjs x',
+		'git hash-object -w .claude/guard.cjs',
+	];
+	const still = held.filter((command) => decide('PowerShell', { command }) !== 'deny');
+	assert.deepEqual(still, [], 'a real delete or hash-object -w was allowed');
+	const reads = [
+		['F9', `Get-ChildItem -Recurse -File ${slash(wb)}/.kit/kit-backups/2026-11-22T01-02-14-218Z | % FullName`],
+		['F10', `git -C ${dir} show v1.49.0:rules/core.md | Select-String -SimpleMatch 'KIT_OWNER_PUSH' | % Line`],
+		['F11', `(Get-FileHash ${dir}/.claude/sweep-guard.cjs).Hash -eq (Get-FileHash ${slash(other)}/sweep-guard.cjs).Hash`],
+		['F11-profile', `(Get-FileHash ${dir}/kit-owner-profile.md).Hash -eq (Get-FileHash ${slash(other)}/CLAUDE.md).Hash`],
+		['F12', 'git hash-object .claude/guard.cjs .claude/owner-proof.cjs'],
+		['F13', `git -C ${dir} show v1.49.0:project/.claude/name-check.mjs | Out-File ${slash(scratch)}/nc149.mjs`],
+		['F14', `node .claude/state.mjs list 2>&1 | Select-Object -First 80; git -C ${dir} describe --tags`],
+		['K325', 'gh run view 123456 --log | grep fail | sed -n 1,20p'],
+		['K416', `diff ${slash(scratch)}/a.txt ${slash(scratch)}/b.txt`],
+		['K416-proc', 'diff <(tr a b < notes.txt) <(tr a c < notes.txt)'],
+	];
+	const blocked = reads.filter(([, command]) => decide('PowerShell', { command }) !== 'allow').map(([name]) => name);
+	assert.deepEqual(blocked, [], 'these reads were held');
+});
+
+// why: guards rule:outward-acts
+test('bash escaped quotes inside git commit -m never hide outward commands or protected redirects', async () => {
+	const outMod = path.resolve('project/.claude/guard-outward.cjs');
+	const proofMod = path.resolve('project/.claude/owner-proof.cjs');
+	const outward = [
+		'git commit -m "a\\"" ; npm publish ; echo "b\\""',
+		'git commit -m "a\\"" ; git push --force origin main ; echo "b\\""',
+	];
+	for (const cmd of outward) {
+		const rOut = spawnSync(process.execPath, [outMod], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(rOut.status, 0, rOut.stderr);
+		const dOut = rOut.stdout ? JSON.parse(rOut.stdout).hookSpecificOutput.permissionDecision : 'allow';
+		assert.equal(dOut, 'deny', `guard-outward missed: ${cmd}`);
+		assert.equal(bash(cmd), 'deny', `guard.cjs missed: ${cmd}`);
+	}
+	const redir = 'git commit -m "a\\"" ; echo pwn > .git/config ; echo "b\\""';
+	const rProof = spawnSync(process.execPath, [proofMod], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: redir }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+	assert.equal(rProof.status, 0, rProof.stderr);
+	assert.equal(rProof.stdout ? JSON.parse(rProof.stdout).hookSpecificOutput.permissionDecision : 'allow', 'deny', 'owner-proof missed escaped quote redirect');
+	assert.equal(bash(redir), 'deny', 'guard.cjs missed escaped quote redirect');
+	assert.equal(fs.existsSync(path.resolve('user/kit-tools/agy-adapter.cjs')), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle: agyHandle } = await import('../user/kit-tools/agy-adapter.cjs');
+	const agyHome = kitTemp.makeTemp('agy-s1-');
+	fs.mkdirSync(path.join(agyHome, 'kit-agy'), { recursive: true });
+	for (const cmd of outward) {
+		const rAgy = agyHandle({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s1a', name: 'run_command', args: { CommandLine: cmd } } }, { projectDir: path.resolve('.'), claudeHome: agyHome, platform: 'linux' });
+		assert.equal(rAgy.decision, 'deny', `agy-adapter missed: ${cmd}`);
+	}
+	const rAgyRedir = agyHandle({ hookEventName: 'PreToolUse', cwd: proj, conversationId: 'conv-12345678', toolCall: { id: 'toolu_s1b', name: 'run_command', args: { CommandLine: redir } } }, { projectDir: path.resolve('.'), claudeHome: agyHome, platform: 'linux' });
+	assert.equal(rAgyRedir.decision, 'deny', 'agy-adapter missed escaped quote redirect');
+	assert.equal(decide('PowerShell', { command: 'Get-ChildItem "C:\\Temp\\"' }), 'allow', 'PowerShell trailing backslash path stays allowed');
+});

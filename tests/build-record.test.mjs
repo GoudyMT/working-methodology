@@ -516,3 +516,21 @@ test('the repo check names an open word-form high or medium row under "Accepted 
 	fs.writeFileSync(next, `${row('1.2.0 sweep medium S1F2: a medium finding left open')}\n`);
 	assert.match(checkRepo(dir).problems.join('\n'), /1\.2\.0\.next\.jsonl/, 'an open word-form medium row');
 });
+
+// why: guards rule:tdd (a guarded grant, plugin, worker, measure, or antigravity path whose fix can ship with no test)
+test('GUARDED names the grant plugin worker measure and antigravity adapter paths', async () => {
+	const { GUARDED } = await import('../scripts/build-record.mjs');
+	const yes = [
+		'user/kit-tools/owner-grant.cjs',
+		'user/kit-tools/grant.mjs',
+		'user/kit-tools/plugin-launch.cjs',
+		'user/kit-tools/worker.mjs',
+		'user/kit-tools/ci-measure.mjs',
+		'user/kit-tools/agy-adapter.cjs',
+		'scripts/kit-agy-install.mjs',
+	];
+	const faults = [];
+	for (const rel of yes) if (GUARDED.test(rel) !== true) faults.push(`${rel} is not guarded`);
+	if (GUARDED.test('user/kit-tools/owner-grant.cjs.bak') !== false) faults.push('a trailing suffix still matched');
+	assert.deepEqual(faults, []);
+});

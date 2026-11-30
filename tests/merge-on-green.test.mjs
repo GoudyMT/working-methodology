@@ -62,10 +62,10 @@ test('the six allow lines name the gate by the spelling each shell runs, and onl
 // why: guards rule:standing-grants
 test('install user shows the allow step to do until all six lines are in the settings, then done', () => {
 	const home = homeWith(null);
-	const todo = mergeOnGreen({ home });
+	const todo = mergeOnGreen({ home, platform: 'win32' });
 	assert.deepEqual(todo.steps.map((s) => s.id), ['allow']);
 	assert.equal(step(todo, 'allow').state, 'to do');
-	const text = renderMergeOnGreen(todo).join('\n');
+	const text = renderMergeOnGreen({ ...todo, platform: 'win32' }).join('\n');
 	for (const l of [...allowLines(home).bash, ...allowLines(home).powershell]) assert.ok(text.includes(`"${l}"`), l);
 	assert.match(text, /settings\.json/);
 	// The whole block to paste, as it sits in the file (the K61 sweep: six bare lines left where they go to a guess).
@@ -75,10 +75,26 @@ test('install user shows the allow step to do until all six lines are in the set
 		fs.writeFileSync(path.join(h, 'settings.json'), JSON.stringify({ permissions: { allow: l } }));
 		return h;
 	};
-	assert.equal(step(mergeOnGreen({ home: own(homeWith(null), 5) }), 'allow').state, 'to do', 'five of six is not done');
+	assert.equal(step(mergeOnGreen({ home: own(homeWith(null), 5), platform: 'win32' }), 'allow').state, 'to do', 'five of six is not done');
 	const done = own(homeWith(null));
-	assert.equal(step(mergeOnGreen({ home: done }), 'allow').state, 'done');
-	assert.doesNotMatch(renderMergeOnGreen(mergeOnGreen({ home: done })).join('\n'), /Bash\(/, 'a done step prints no lines');
+	assert.equal(step(mergeOnGreen({ home: done, platform: 'win32' }), 'allow').state, 'done');
+	assert.doesNotMatch(renderMergeOnGreen({ ...mergeOnGreen({ home: done, platform: 'win32' }), platform: 'win32' }).join('\n'), /Bash\(/, 'a done step prints no lines');
+	// K338: POSIX installs require only the three Bash allow lines, never PowerShell.
+	const posixHome = homeWith(null);
+	const posixTodo = mergeOnGreen({ home: posixHome, platform: 'linux' });
+	const posixText = renderMergeOnGreen({ ...posixTodo, platform: 'linux' }).join('\n');
+	for (const l of allowLines(posixHome).bash) assert.ok(posixText.includes(`"${l}"`), l);
+	assert.match(posixText, /three lines/);
+	assert.doesNotMatch(posixText, /PowerShell\(/);
+	const ownPosix = (h, n = 3) => {
+		const l = allowLines(h).bash.slice(0, n);
+		fs.writeFileSync(path.join(h, 'settings.json'), JSON.stringify({ permissions: { allow: l } }));
+		return h;
+	};
+	assert.equal(step(mergeOnGreen({ home: ownPosix(homeWith(null), 2), platform: 'linux' }), 'allow').state, 'to do', 'two of three is not done');
+	for (const p of ['linux', 'darwin']) {
+		assert.equal(step(mergeOnGreen({ home: ownPosix(homeWith(null)), platform: p }), 'allow').state, 'done', p);
+	}
 });
 
 // why: guards rule:standing-grants (live on the probe repo: the kit's files stay out of git, so a grant only in the
@@ -105,10 +121,10 @@ test('install project shows the grant as done only once row A27 grants merge on 
 test('install project names the real repo in the repo and protect steps, and marks each from GitHub', () => {
 	const home = homeWith(null);
 	const dir = project({ a26: 'kit-tests; solo' });
-	const off = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(false, true), protection: () => 'unprotected' });
+	const off = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(false, true), protection: () => 'unprotected', platform: 'win32' });
 	assert.equal(step(off, 'repo').state, 'to do');
 	assert.equal(step(off, 'protect').state, 'to do');
-	const text = renderMergeOnGreen(off).join('\n');
+	const text = renderMergeOnGreen({ ...off, platform: 'win32' }).join('\n');
 	// pin: 1 (the owner pastes these commands as printed, and gh reads them)
 	assert.ok(text.includes('gh api -X PATCH repos/pat/app -F allow_auto_merge=true -F delete_branch_on_merge=true'), text);
 	assert.ok(text.includes('gh api -X PUT repos/pat/app/branches/main/protection --input .kit/branch-protection.json'), text);
@@ -120,6 +136,16 @@ test('install project names the real repo in the repo and protect steps, and mar
 	for (const l of ['cp .claude/kit/branch-protection.json .kit/branch-protection.json', 'Copy-Item .claude/kit/branch-protection.json .kit/branch-protection.json']) assert.ok(text.includes(l), l);
 	assert.match(text, /project folder/);
 	assert.match(text, /has run/, 'a required check must have run once');
+	const offLinux = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(false, true), protection: () => 'unprotected', platform: 'linux' });
+	const linuxText = renderMergeOnGreen({ ...offLinux, platform: 'linux' }).join('\n');
+	assert.match(linuxText, /Bash:\s+node .*check <PR>/);
+	assert.doesNotMatch(linuxText, /PowerShell:\s+node |PowerShell\(/);
+	assert.equal(step(off, 'cloud-push'), undefined, 'cloudPush is off by default');
+	const withCloud = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(true, true), protection: () => 'protected', cloudPush: true, platform: 'linux' });
+	assert.equal(step(withCloud, 'cloud-push').state, 'to do');
+	const cloudText = renderMergeOnGreen({ ...withCloud, platform: 'linux' }).join('\n');
+	assert.match(cloudText, /K298/);
+	assert.match(cloudText, /kit-agy-install\.mjs/);
 	const on = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(true, true), protection: () => 'protected' });
 	assert.equal(step(on, 'repo').state, 'done');
 	assert.equal(step(on, 'protect').state, 'done');
@@ -149,4 +175,20 @@ test('the GitHub repo is read from the start of the remote URL only', async () =
 	for (const url of ['https://evil.example/github.com/pat/app', 'https://github.com.evil.example/pat/app', 'https://github.com/../app', 'https://github.com/pat/..', 'file:///c/github.com/pat/app', '']) {
 		assert.equal(slugOf(url), null, url);
 	}
+});
+
+// why: guards rule:standing-grants
+test('mergeOnGreen activates cloud-push from project-adapter.md when enabled and carries platform through to renderMergeOnGreen', () => {
+	const home = homeWith(null);
+	const dir = project({ onMain: true });
+	const adp = path.join(dir, 'standards', 'project-adapter.md');
+	fs.writeFileSync(adp, fs.readFileSync(adp, 'utf8') + '| A28 | Cloud push | K298 | cloud-push: enabled |\n');
+	const res = mergeOnGreen({ home, projectDir: dir, gh: repoAnswer(true, true), protection: () => 'protected', platform: 'linux' });
+	assert.ok(step(res, 'cloud-push'), 'cloud-push step activated from adapter row');
+	assert.equal(res.platform, 'linux', 'mergeOnGreen returns its resolved platform');
+	const rendered = renderMergeOnGreen(res).join('\n');
+	assert.doesNotMatch(rendered, /PowerShell:/, 'renderMergeOnGreen inherits posix platform from result');
+	const offDir = project({ onMain: true });
+	const offRes = mergeOnGreen({ home, projectDir: offDir, gh: repoAnswer(true, true), protection: () => 'protected', platform: 'linux' });
+	assert.equal(step(offRes, 'cloud-push'), undefined, 'control: cloud-push stays off when adapter omits it');
 });

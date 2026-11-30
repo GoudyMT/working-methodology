@@ -1,0 +1,636 @@
+'use strict';
+// The Antigravity adapter (Build 2). Antigravity sends each tool call as its own hook input; this file turns that call
+// into the shape the kit guards already read, runs the same guards, and answers in Antigravity's hook shape. A host that
+// names a tool of its own is mapped to the kit's name first, so one guard set holds every host.
+// The adapter fails closed: an unmapped tool, a missing guard file or a broken check is a deny, never a silent allow.
+// Usage: stdin JSON -> stdout JSON (the launcher in .agents/hooks.json runs this file with the recorded node binary).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
+const ORIENT_TEXT = 'Kit orientation: follow project/standards/INDEX.md and active unit locks.';
+const CUE_TEXT = 'Kit cue: check active rules before acting.';
+const LEAD_PROVIDER = 'antigravity';
+const HOLD_PREFIX = "Owner's yes needed: ";
+const MCP_PREFIX = /^(?:mcp__(?:plugin_[\w-]+_)?t3-code__|mcp_t3-code_)/;
+const ROLE_MAP = { review: 'reviewer', implementation: 'builder', test: 'tester', research: 'researcher' };
+const AGENT_CALLS = new Set(['invoke_subagent', 'swarm', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now', 'delegate_task']);
+const OPTIONAL_TEXT = new Set(['run_scheduled_task_now', 't3_thread_transfer']);
+const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief|content|text)$/i;
+const SAMPLE_ENV = new Set(['.env.example', '.env.sample', '.env.template']);
+const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc', '.dev.vars', 'credentials.json', '.credentials.json']);
+const SECRET_EXT = /\.(pem|key|p12|pfx)$/i;
+const EDIT_FENCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'PowerShell']);
+// The holds record is the kit's own: a shell command that names it with a write form is refused here, so the refusal
+// does not depend on which Claude folder the guards were pointed at.
+const HOLDS_PATH = /(kit-hooks[\\/]+holds\.json|kit-agy|kit-watch)/i;
+const HOLDS_WRITE = /(>|\b(Set-Content|sc|Out-File|Add-Content|ac|New-Item|ni|Set-Item|si|Clear-Content|clc|Copy-Item|cpi|copy|Move-Item|mi|move|Rename-Item|ren|Remove-Item|ri|Write-Output|tee|cp|mv|rm|del|erase|sed)\b)/i;
+const SHELLS = new Set(['Bash', 'PowerShell']);
+const WRITES = new Set(['Write', 'Edit', 'MultiEdit']);
+const AGENT_TOOLS = new Set(['Agent', 'SendMessage']);
+const CLEAN_ALLOW = new Set(['Read', 'AskUserQuestion', 'ManageTask']);
+const RANK = { deny: 3, ask: 2, allow: 1 };
+const leads = new Set();
+
+const owner = () => require('./owner-yes.cjs');
+const deny = (reason) => ({ decision: 'deny', reason });
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+const sha256File = (file) => sha256(fs.readFileSync(file));
+const posixOf = (p) => String(p).split('\\').join('/');
+const foldPath = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+
+// The kit's name for a host tool: a T3 Code tool named bare or with the server's prefix.
+function bareOf(name) {
+  return name.replace(MCP_PREFIX, '');
+}
+
+// Recursive text strings extracted from named prompt/task/message fields (matching guard.cjs).
+function sentStrings(value, field = '', depth = 0) {
+  if (typeof value === 'string') return TEXT_FIELD.test(field) && value.trim() ? [value] : [];
+  if (!value || typeof value !== 'object' || depth > 8) return [];
+  return Object.entries(value).flatMap(([key, v]) => sentStrings(v, Array.isArray(value) ? field : key, depth + 1));
+}
+
+// The names a host may give one argument.
+const READ_PATH_NAMES = ['AbsolutePath', 'Path', 'path', 'file_path', 'TargetFile'];
+const COMMAND_NAMES = ['CommandLine', 'commandLine', 'command', 'cmd'];
+
+// The one non-empty text those names hold; '' when there is none, or when two differ and the host's pick is unknown.
+function oneArg(args, names) {
+  const found = new Set(names.map((k) => args[k]).filter((v) => typeof v === 'string' && v.trim()));
+  return found.size === 1 ? [...found][0] : '';
+}
+
+/**
+ * Maps one Antigravity tool call to the kit's tool shape.
+ *
+ * Args:
+ *     input: the hook input (toolCall, cwd, conversationId and agent fields)
+ *     opts: { platform } to choose the shell name (defaults to this machine)
+ *
+ * Returns:
+ *     { tool_name, tool_input, cwd, cid, agentId, agentRole, tool_use_id, outwardHold, denied }
+ */
+function normalizeInput(input, opts = {}) {
+  const tc = input.toolCall || {};
+  const name = String(tc.name || input.tool_name || '');
+  const args = tc.args || input.tool_input || {};
+  const cwd = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
+  const cid = String(input.conversationId || input.session_id || '');
+  // A call that carries an agent field at all is not read as the lead's, and an empty one never hides the other.
+  const hasAgentField = Object.prototype.hasOwnProperty.call(input, 'agentId') || Object.prototype.hasOwnProperty.call(input, 'agent_id');
+  const agentId = String(input.agentId || input.agent_id || '');
+  const agentRole = process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || '';
+  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
+  const bare = bareOf(name);
+  if (name === 'run_command') {
+    const command = oneArg(args, COMMAND_NAMES);
+    if (!command) out.denied = 'Held: run_command requires one non-empty command.';
+    else {
+      out.tool_name = (opts.platform || process.platform) === 'win32' ? 'PowerShell' : 'Bash';
+      out.tool_input = { command };
+    }
+  } else if (name === 'edit_file') {
+    const file = oneArg(args, ['Path', 'AbsolutePath', 'TargetFile']);
+    const stray = Object.keys(args).filter((k) => /^(path|file_path|absolutepath|targetfile)$/i.test(k));
+    if (!file || stray.some((k) => args[k] !== file && String(args[k] || '').trim())) out.denied = 'Held: edit_file requires one non-empty Path.';
+    else {
+      out.tool_name = 'Edit';
+      out.tool_input = { file_path: file, old_string: String(args.Target ?? ''), new_string: String(args.Replacement ?? ''), replace_all: true };
+    }
+  } else if (name === 'write_file') {
+    const file = oneArg(args, ['Path', 'AbsolutePath', 'TargetFile']);
+    const stray = Object.keys(args).filter((k) => /^(path|file_path|absolutepath|targetfile)$/i.test(k));
+    if (args.Append === true || args.append === true) out.denied = 'Held: write_file with Append is refused; read and edit the file instead.';
+    else if (!file || stray.some((k) => args[k] !== file && String(args[k] || '').trim())) out.denied = 'Held: write_file requires one non-empty Path.';
+    else {
+      out.tool_name = 'Write';
+      out.tool_input = { file_path: file, content: String(args.Content ?? '') };
+    }
+  } else if (name === 'read_file' || name === 'view_file') {
+    const file = oneArg(args, READ_PATH_NAMES);
+    if (!file) out.denied = 'Held: a read call requires one non-empty path.';
+    else {
+      out.tool_name = 'Read';
+      out.tool_input = { file_path: file };
+    }
+  } else if (name === 'ask_question') {
+    const hasLower = Object.prototype.hasOwnProperty.call(args, 'questions');
+    const hasUpper = Object.prototype.hasOwnProperty.call(args, 'Questions');
+    if (hasUpper || !Array.isArray(args.questions) || args.questions.length === 0) {
+      out.denied = 'Held: ask_question requires a non-empty questions list.';
+    } else {
+      out.tool_name = 'AskUserQuestion';
+      out.tool_input = {
+        questions: args.questions.map((q) => ({
+          ...q,
+          options: (q.options || []).map((o) => (typeof o === 'string' ? { label: o, description: '' } : o)),
+        })),
+      };
+    }
+  } else if (name === 'manage_task') {
+    const actions = [args.Action, args.action].filter((v) => v !== undefined).map((v) => String(v).trim().toLowerCase());
+    if (!actions.length || actions.some((a) => !a || a === 'send_input') || new Set(actions).size > 1) {
+      out.denied = 'Held: manage_task action is refused.';
+    } else {
+      out.tool_name = 'ManageTask';
+      out.tool_input = args;
+    }
+  } else if (AGENT_CALLS.has(bare)) {
+    const text = sentStrings(args).join('\n');
+    const needsText = !OPTIONAL_TEXT.has(bare) && !(bare === 'swarm' && args.action && String(args.action).toLowerCase() !== 'add');
+    if (needsText && !text) out.denied = 'Held: agent call requires a task or prompt.';
+    else {
+      const target = args.target || {};
+      const role = ROLE_MAP[args.role || target.role];
+      out.tool_name = 'Agent';
+      out.tool_input = { ...args, prompt: text };
+      if (bare === 'delegate_task' && role) out.tool_input.subagent_type = role;
+      if (bare === 'invoke_subagent' && !out.tool_input.subagent_type) {
+        const namedType = args.TypeName && !/^(self|general|general-purpose)$/i.test(String(args.TypeName)) ? String(args.TypeName) : '';
+        const sub = namedType || (args.Role ? String(args.Role) : '');
+        if (sub) out.tool_input.subagent_type = ROLE_MAP[sub.toLowerCase()] || sub;
+      }
+      const model = args.model || args.Model || target.model || (args.modelSelection && args.modelSelection.model);
+      if (model) out.tool_input.model = model;
+    }
+  } else if (bare === 'send_message') {
+    const text = sentStrings(args).join('\n');
+    if (!text) out.denied = 'Held: agent call requires a task or prompt.';
+    else {
+      out.tool_name = 'SendMessage';
+      out.tool_input = { ...args, to: String(args.Recipient ?? args.to ?? ''), message: text };
+    }
+  } else if (name === 'run_workflow' || owner().OUTWARD_TOOLS.includes(bare)) {
+    // The call keeps its name and arguments, so a grant is matched against the same act text the lead quoted.
+    if (out.hasAgentField || Boolean(out.agentId)) {
+      out.denied = 'Held: outward acts belong to the lead; hand this call back to the lead.';
+    } else {
+      const call = { tool_name: name, tool_input: args };
+      out.tool_name = name;
+      out.tool_input = args;
+      out.outwardHold = owner().askText(`${bare} is an outward act (rule:outward-acts)`, call, owner().actText(call));
+    }
+  } else {
+    out.denied = 'Held: unmapped tool is not permitted.';
+  }
+  return out;
+}
+
+// A path's segments as a file system may read them: . and .. walked, and for each name its NTFS stream suffix, its
+// trailing dots and spaces and its letter case dropped.
+function segmentsOf(filePath) {
+  const out = [];
+  for (const [i, raw] of String(filePath).split(/[\\/]+/).entries()) {
+    if (raw === '..') out.pop();
+    else if (raw && raw !== '.') {
+      const name = i === 0 && /^[A-Za-z]:$/.test(raw) ? raw : raw.replace(/:.*$/, '').replace(/[. ]+$/, '');
+      if (name) out.push(name.toLowerCase());
+    }
+  }
+  return out;
+}
+
+// The nearest existing folder of a path, resolved through its links, with the part that does not exist yet re-added.
+function realNearest(p) {
+  let cur = path.resolve(p);
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = up;
+  }
+  let base = cur;
+  try { base = fs.realpathSync.native(cur); } catch { /* keep the spelled folder */ }
+  return path.join(base, ...tail);
+}
+
+// A credential file is never read by an agent. The sample templates are the one carve-out. The path is judged as written,
+// as resolved from the call's folder, and as its links lead.
+function sensitiveParts(parts) {
+  const base = parts[parts.length - 1] || '';
+  if (base.startsWith('.env') && !SAMPLE_ENV.has(base)) return true;
+  if (SECRET_BASENAMES.has(base) || SECRET_EXT.test(base)) return true;
+  if (parts.includes('.ssh') || parts.includes('secrets')) return true;
+  return parts.length >= 2 && parts[parts.length - 2] === '.aws' && base === 'credentials';
+}
+function isSensitive(filePath, cwd) {
+  const raw = String(filePath || '');
+  const abs = path.resolve(cwd, raw);
+  if ([raw, abs, realNearest(abs)].some((spelling) => sensitiveParts(segmentsOf(spelling)))) return true;
+  try {
+    const st = fs.statSync(abs, { bigint: true });
+    if (st.isFile() && st.nlink > 1n) {
+      const roots = [...new Set([path.dirname(abs), path.resolve(cwd), path.join(path.resolve(cwd), '.ssh'), path.join(path.resolve(cwd), '.aws')])];
+      for (const dir of roots) {
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        for (const e of entries) {
+          if (!e.isFile()) continue;
+          const p = path.join(dir, e.name);
+          if (!sensitiveParts(segmentsOf(p))) continue;
+          try {
+            const s2 = fs.statSync(p, { bigint: true });
+            if (s2.ino === st.ino && s2.dev === st.dev) return true;
+          } catch { /* ignore */ }
+        }
+      }
+    }
+  } catch { /* missing or unreadable */ }
+  return false;
+}
+
+// macOS keeps /var, /tmp and /etc as the system's own links into /private.
+const systemLink = (p) => process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(p);
+
+// Whether any existing part of a path is a link or a junction, a dangling one included. A part that cannot be read
+// counts as one.
+function hasLink(p) {
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink() && !systemLink(cur)) return true;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
+    }
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+
+// The .agents folder of the workspace a call runs in: the nearest one at or above its folder, or ''. The home folder's
+// own .agents holds a user's tools, not a workspace, so it counts only for a call made in the home folder itself.
+function agentsDirOf(wsBase) {
+  const start = path.resolve(wsBase);
+  const home = foldPath(path.resolve(os.homedir()));
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (dir !== start && foldPath(dir) === home) return '';
+    const agents = path.join(dir, '.agents');
+    if (fs.lstatSync(agents, { throwIfNoEntry: false })) return agents;
+    if (path.dirname(dir) === dir) return '';
+  }
+}
+
+// The SHA check: a changed adapter or a changed hooks file is refused before any guard runs.
+function shaFault(input, opts) {
+  if (!opts.claudeHome) return null;
+  const adapterSha = path.join(opts.claudeHome, 'kit-agy', 'adapter.sha');
+  const hooksSha = path.join(opts.claudeHome, 'kit-agy', 'hooks.sha');
+  if (hasLink(adapterSha) || hasLink(hooksSha)) return 'Held: the kit-agy record is reached through a link.';
+  if (fs.existsSync(adapterSha)) {
+    const actual = sha256File(__filename);
+    if (fs.readFileSync(adapterSha, 'utf8').trim() !== actual) {
+      let vouched = false;
+      const inst = path.join(opts.claudeHome, 'kit-install.json');
+      try {
+        if (!hasLink(inst) && fs.existsSync(inst) && fs.statSync(inst).mtimeMs >= fs.statSync(adapterSha).mtimeMs) {
+          const rec = JSON.parse(fs.readFileSync(inst, 'utf8'));
+          if (rec && rec.files && rec.files['kit-tools/agy-adapter.cjs'] === actual) vouched = true;
+        }
+      } catch { vouched = false; }
+      if (!vouched) return 'Held: adapter sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
+    }
+  }
+  if (!fs.existsSync(hooksSha)) return null;
+  // A workspace with no .agents folder has no adapter wired to it. One that has the folder must hold the recorded file.
+  const wsBase = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || opts.projectDir || process.cwd();
+  const agents = agentsDirOf(wsBase);
+  if (!agents) return null;
+  const hooks = path.join(agents, 'hooks.json');
+  if (hasLink(agents) || hasLink(hooks) || !fs.existsSync(hooks) || fs.readFileSync(hooksSha, 'utf8').trim() !== sha256File(hooks)) {
+    return 'Held: hooks sha mismatch. Run node scripts/kit-agy-install.mjs from the project.';
+  }
+  return null;
+}
+
+// The lead check: a session that SessionStart registered (in memory, or by its marker file from an earlier process).
+function isLead(cid, opts) {
+  if (leads.has(cid)) return true;
+  if (!opts.claudeHome || !CONVERSATION_ID.test(cid)) return false;
+  const marker = path.join(opts.claudeHome, 'kit-agy', 'leads', cid);
+  return !hasLink(marker) && fs.existsSync(marker);
+}
+
+// The kit's guard files: the project's .claude folder, or the kit repo's project folder.
+function guardDirOf(projDir) {
+  return fs.existsSync(path.join(projDir, '.claude', 'owner-proof.cjs')) ? path.join(projDir, '.claude') : path.join(projDir, 'project', '.claude');
+}
+
+// A guard file the call needs: a missing one is a deny (the project guards hold the owner's acts, so they fail closed).
+function requireGuard(dir, name) {
+  const file = path.join(dir, name);
+  if (!fs.existsSync(file)) throw new Error(`guard ${name} is missing`);
+  return require(file);
+}
+
+// A project the launcher holds a record for is checked against it, as the launcher checks it, from the call's project
+// and the call's own folder: any difference holds the call. Returns the guard files those records vouch for, or null
+// when no record covers the call.
+function recordedGuards(folders, claudeHome) {
+  if (!claudeHome) return null;
+  const launcher = path.join(claudeHome, 'kit-tools', 'kit-launch.cjs');
+  if (!fs.existsSync(launcher)) return null;
+  const launch = require(launcher);
+  const vouched = new Set();
+  const checked = new Set();
+  for (const start of folders.filter(Boolean).flatMap((f) => [path.resolve(f), realNearest(f)])) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      const file = path.join(claudeHome, 'kit-guard', launch.recordName(dir), 'record.json');
+      if (fs.existsSync(file)) {
+        if (!checked.has(file)) {
+          checked.add(file);
+          // A record that cannot be read throws, so the call is held.
+          const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const at = rec.projectDir ? path.resolve(rec.projectDir) : dir;
+          const v = launch.verify(at, rec, [dir]);
+          const faults = [...v.changed, ...(v.hooksPath ? ['core.hooksPath'] : []), ...v.settings.map((s) => posixOf(s.file))];
+          if (faults.length) throw new Error(`install record mismatch: ${faults.join(', ')}`);
+          for (const key of Object.keys(rec.files || {})) vouched.add(foldPath(realNearest(path.join(at, key))));
+        }
+        break;
+      }
+      if (path.dirname(dir) === dir) break;
+    }
+  }
+  return checked.size ? vouched : null;
+}
+
+// A user-layer hook that install user recorded runs only with the recorded bytes: a changed or missing one is a fault.
+function hookFault(claudeHome, name) {
+  if (!claudeHome) return '';
+  const record = path.join(claudeHome, 'kit-install.json');
+  if (!fs.existsSync(record)) return '';
+  const want = (JSON.parse(fs.readFileSync(record, 'utf8')).files || {})[`kit-hooks/${name}`];
+  if (!want) return '';
+  const file = path.join(claudeHome, 'kit-hooks', name);
+  return fs.existsSync(file) && sha256File(file) === want ? '' : `kit-hooks/${name} differs from kit-install.json`;
+}
+
+// A user-layer hook: skipped when it is not installed, or when it exports no check (an older shape the launcher runs).
+function userCheck(hooksDir, name, claudeInput, claudeHome) {
+  const fault = hookFault(claudeHome, name);
+  if (fault) throw new Error(fault);
+  const file = path.join(hooksDir, name);
+  if (!fs.existsSync(file)) return null;
+  if (!/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(fs.readFileSync(file, 'utf8'))) return null;
+  try {
+    return require(file).check(claudeInput);
+  } catch (err) {
+    try {
+      return require(path.join(hooksDir, 'hook-error.cjs')).onError(name.replace(/\.cjs$/, ''), err, claudeInput.cwd);
+    } catch {
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'hook error: lead review: hook-error.cjs is missing' } };
+    }
+  }
+}
+
+// Runs every guard that reads this call, and returns [answers] with each guard's own answer.
+function runGuards(n, opts) {
+  const projDir = opts.projectDir || n.cwd;
+  const dir = guardDirOf(projDir);
+  const hooksDir = opts.claudeHome ? path.join(opts.claudeHome, 'kit-hooks') : path.resolve(__dirname, '..', 'kit-hooks');
+  const claudeInput = {
+    hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
+    session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id,
+    agent_id: n.agentId || undefined, agentId: n.agentId || undefined, agent_type: n.agentRole,
+  };
+  const tool = n.tool_name;
+  const answers = [];
+  const command = SHELLS.has(tool) && typeof n.tool_input.command === 'string' ? n.tool_input.command : null;
+  const vouched = recordedGuards([projDir, n.cwd], opts.claudeHome);
+  // Under a record, a guard file the record does not name is never run.
+  const guard = (name) => {
+    if (vouched && !vouched.has(foldPath(realNearest(path.join(dir, name))))) throw new Error(`guard ${name} is not in the install record`);
+    return requireGuard(dir, name);
+  };
+  const user = (name) => userCheck(hooksDir, name, claudeInput, opts.claudeHome);
+
+  // The shared reader's second reading: the command with each spelling written one way (guard-read canonical).
+  let second = null;
+  if (command !== null) {
+    const canon = guard('guard-read.cjs').canonical(command);
+    if (canon !== command) second = { ...claudeInput, tool_input: { ...n.tool_input, command: canon } };
+  }
+  const project = [
+    ['owner-proof.cjs', WRITES.has(tool) || SHELLS.has(tool)],
+    ['guard-delete.cjs', SHELLS.has(tool)],
+    ['guard-outward.cjs', SHELLS.has(tool)],
+  ];
+  for (const [file, reads] of project) {
+    if (!reads) continue;
+    const mod = guard(file);
+    const first = mod.check(claudeInput);
+    answers.push(first && first.hookSpecificOutput);
+    if (second && file !== 'guard-outward.cjs') {
+      const h2 = (mod.check(second) || {}).hookSpecificOutput;
+      const held = h2 && (h2.permissionDecision === 'deny' || h2.permissionDecision === 'ask');
+      if (held && !(first && first.hookSpecificOutput && first.hookSpecificOutput.permissionDecision === 'allow')) answers.push(h2);
+    }
+  }
+  if (SHELLS.has(tool)) {
+    const grant = require(path.resolve(__dirname, 'owner-grant.cjs')).runsGrantTool(claudeInput);
+    if (grant) answers.push(grant.hookSpecificOutput);
+    const scoped = user('test-scope.cjs');
+    if (scoped) answers.push(scoped.hookSpecificOutput);
+  }
+  if (WRITES.has(tool) || SHELLS.has(tool)) {
+    const ci = user('ci-fix.cjs');
+    if (ci) answers.push(ci.hookSpecificOutput);
+  }
+  if (AGENT_TOOLS.has(tool)) {
+    for (const name of ['canary.cjs', 'sweep-guard.cjs', 'agent-model.cjs']) {
+      const out = user(name);
+      if (out) answers.push(out.hookSpecificOutput);
+      // A start the canary refuses never happens, so no later hook may count it.
+      if (name === 'canary.cjs' && out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny') break;
+    }
+  }
+  if (tool === 'AskUserQuestion') {
+    const out = user('grounding.cjs');
+    if (out) answers.push(out.hookSpecificOutput);
+  }
+  return answers.filter(Boolean);
+}
+
+// The merged answer: the strictest decision, with the reason of every check that holds the call, and how many hold it.
+function mergeAnswers(list) {
+  let decision = '';
+  for (const o of list) {
+    if (o.permissionDecision && (RANK[o.permissionDecision] || 0) > (RANK[decision] || 0)) decision = o.permissionDecision;
+  }
+  const holds = list.filter((o) => (RANK[o.permissionDecision] || 0) >= 2);
+  const reasons = holds.map((o) => o.permissionDecisionReason).filter(Boolean);
+  const notes = list.map((o) => o.additionalContext).filter(Boolean);
+  return { decision, reasons, notes, holdCount: holds.length };
+}
+
+// The owner's yes: a deny that only holds for it may be lifted by a matching grant, for the lead alone (never a
+// subagent), and only when it is the one check that holds the call.
+function liftOwnerHold(n, merged, opts) {
+  if (n.hasAgentField || Boolean(n.agentId)) return null;
+  const reasons = merged.reasons;
+  if (merged.holdCount !== 1 || reasons.length !== 1 || !reasons[0].startsWith(HOLD_PREFIX)) return null;
+  if (!isLead(n.cid, opts)) return null;
+  const lifted = require(path.resolve(__dirname, 'owner-grant.cjs')).lift(
+    { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reasons[0] } },
+    {
+      hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
+      session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id, provider: LEAD_PROVIDER,
+    },
+    opts.grantHome || opts.claudeHome,
+    opts.now,
+  );
+  return lifted && lifted.hookSpecificOutput && lifted.hookSpecificOutput.permissionDecision === 'allow' ? 'allow' : null;
+}
+
+// A hold that only waits for the owner's yes names the way to record it here: a one-time grant for this exact call.
+function grantWording(reason, n, opts = {}) {
+  if (n.hasAgentField || Boolean(n.agentId) || !reason.startsWith(HOLD_PREFIX)) return reason;
+  const popUp = reason.search(/AskUserQuestion|pop-up/);
+  if (popUp < 0) return reason;
+  const end = reason.lastIndexOf('. ', popUp);
+  const head = end >= 0 ? reason.slice(0, end + 1) : `${HOLD_PREFIX}this act is held.`;
+  const script = opts.claudeHome ? `"${posixOf(path.join(opts.claudeHome, 'kit-tools', 'grant.mjs'))}"` : '~/.claude/kit-tools/grant.mjs';
+  const envNote = opts.claudeHome ? `KIT_CLAUDE_HOME="${posixOf(opts.claudeHome)}" ` : '';
+  const run = `${envNote}node ${script} ${n.cid || '<conversationId>'}`;
+  const act = owner().actText({ tool_name: n.tool_name, tool_input: n.tool_input });
+  if (!act || act.includes('`')) return `${head} No grant can quote this call, so ${run} cannot cover it; the owner runs it themselves.`;
+  const shellAct = !act.includes("'") ? `'${act}'` : JSON.stringify(act);
+  return `${head} The owner's yes is a one-time grant: the owner runs ${run} ${n.tool_name} ${shellAct} <card id> ${LEAD_PROVIDER} (code span: \`${act}\`). Then run this exact call again, once.`;
+}
+
+// The PreToolUse answer: every check in order, then the merged decision and any owner's-yes lift.
+function preToolUse(input, opts) {
+  const fault = shaFault(input, opts);
+  if (fault) return deny(fault);
+  const n = normalizeInput(input, opts);
+  if (n.denied) return deny(n.denied);
+  const shellText = SHELLS.has(n.tool_name) ? String(n.tool_input.command || '') : '';
+  if (HOLDS_PATH.test(shellText) && HOLDS_WRITE.test(shellText)) return deny('Held: the holds record is the kit\'s own; no session writes it.');
+  if (n.tool_name === 'Read' && isSensitive(n.tool_input.file_path, n.cwd)) return deny('Held: sensitive credential read refused.');
+  if (EDIT_FENCE_TOOLS.has(n.tool_name)) {
+    let changed;
+    try { changed = hookFault(opts.claudeHome, 'edit-fence.cjs'); } catch { changed = 'kit-install.json could not be read'; }
+    if (changed) return deny(`Held: ${changed}. The owner reinstalls the kit.`);
+    const fencePath = opts.claudeHome && fs.existsSync(path.join(opts.claudeHome, 'kit-hooks', 'edit-fence.cjs'))
+      ? path.join(opts.claudeHome, 'kit-hooks', 'edit-fence.cjs')
+      : path.resolve(__dirname, '..', 'kit-hooks', 'edit-fence.cjs');
+    const r = spawnSync(process.execPath, [fencePath], {
+      cwd: path.dirname(process.execPath),
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd, agent_type: n.agentRole }),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (r.status !== 0) return deny(String(r.stderr || r.stdout || 'Blocked by edit-fence.').trim());
+  }
+  let list;
+  if (n.outwardHold) list = [{ permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];
+  else {
+    try {
+      list = runGuards(n, opts);
+    } catch (e) {
+      return deny(`Held: the kit guard could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
+    }
+  }
+  const merged = mergeAnswers(list);
+  if (merged.decision === 'deny' || merged.decision === 'ask') {
+    const lifted = liftOwnerHold(n, merged, opts);
+    if (lifted === 'allow') return { decision: 'allow', reason: "Kit: the owner's yes from a card was used for this act, once." };
+    const why = [...merged.reasons.map((r) => grantWording(r, n, opts)), ...merged.notes].join(' | ');
+    return deny(why || 'Held: refused.');
+  }
+  if (merged.decision === 'allow') return { decision: 'allow' };
+  return { decision: CLEAN_ALLOW.has(n.tool_name) ? 'allow' : 'ask' };
+}
+
+// The cue: injected once per conversation and input (a repeat is not new), and never deduped without a valid id.
+function preInvocation(input, opts) {
+  const inject = { injectSteps: [{ systemMessage: { systemMessage: CUE_TEXT } }] };
+  const cid = String(input.conversationId || input.session_id || '');
+  if (!CONVERSATION_ID.test(cid)) return inject;
+  const stateDir = opts.stateDir || (opts.claudeHome ? path.join(opts.claudeHome, 'kit-agy', 'cues') : '');
+  if (!stateDir) return inject;
+  // The state folder is checked before it is made and again before its mode is set, so neither goes through a link.
+  if (hasLink(stateDir)) return inject;
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  if (hasLink(stateDir)) return inject;
+  if (process.platform !== 'win32') fs.chmodSync(stateDir, 0o700);
+  const key = sha256(`${cid}\0${String(input.lastUserInput ?? '')}`);
+  const cue = path.join(stateDir, `${key}.cue`);
+  if (hasLink(cue)) return inject;
+  try {
+    fs.writeFileSync(cue, '', { flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return {};
+    throw e;
+  }
+  return inject;
+}
+
+// A lead's marker: one file per registered conversation, never written through a link.
+function writeLeadMarker(cid, opts) {
+  if (!opts.claudeHome) return;
+  const dir = path.join(opts.claudeHome, 'kit-agy', 'leads');
+  const marker = path.join(dir, cid);
+  if (hasLink(dir)) throw new Error('Refused: lead folder is reached through a link');
+  fs.mkdirSync(dir, { recursive: true });
+  if (hasLink(marker)) throw new Error('Refused: lead marker is reached through a link');
+  fs.writeFileSync(marker, '', { flag: 'w' });
+}
+
+function sessionStart(input, opts) {
+  const cid = String(input.conversationId || input.session_id || '');
+  if (CONVERSATION_ID.test(cid)) {
+    writeLeadMarker(cid, opts);
+    leads.add(cid);
+  }
+  return { injectSteps: [{ systemMessage: { systemMessage: ORIENT_TEXT } }] };
+}
+
+/**
+ * The hook entry point: one Antigravity hook input in, one answer out.
+ *
+ * Args:
+ *     input: the hook input (hookEventName and the fields above)
+ *     opts: { projectDir, claudeHome, grantHome, stateDir, platform, now }
+ *
+ * Returns:
+ *     the hook answer for that event
+ */
+function handle(input, opts = {}) {
+  const event = String(input.hookEventName || '');
+  if (event === 'SessionStart') return sessionStart(input, opts);
+  if (event === 'PreInvocation') return preInvocation(input, opts);
+  if (event === 'PreToolUse') return preToolUse(input, opts);
+  return {};
+}
+
+module.exports = { handle, normalizeInput };
+
+if (require.main === module) {
+  let out;
+  try {
+    const raw = fs.readFileSync(0, 'utf8');
+    const input = JSON.parse(raw || '{}');
+    // An installed copy reads only the folder it sits in, so no environment value points it at another record. The
+    // environment is read when the kit's own source copy is run.
+    const installed = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) !== 'user';
+    const claudeHome = installed
+      ? path.dirname(__dirname)
+      : process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    const projectDir = input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
+    out = handle(input, { claudeHome, projectDir });
+  } catch (e) {
+    out = inputFault(e);
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+
+function inputFault(e) {
+  return { decision: 'deny', reason: `Held: adapter could not read this call (${String((e && e.message) || e).slice(0, 120)}).` };
+}

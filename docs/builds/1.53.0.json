@@ -1,0 +1,450 @@
+{
+  "version": "1.53.0",
+  "date": "2026-11-30",
+  "level": "minor",
+  "area": "Kit tooling",
+  "title": "feat: build 2 adapter, cloud workers and scoped test checks",
+  "headline": "Grants bind to provider and conversation with separate tool and push spend, a multi-provider adapter and installer bring guard and file-fence parity, plugins confine review reads and attest worker runs, and test-scope, load-guard and ci-measure gate test runs.",
+  "alignment": "v1.53.0 is Build 2 of the Kit 2.0 plan: units U1 to U7b.",
+  "mustCoverIds": [
+    "K176",
+    "K284",
+    "K432",
+    "K297",
+    "K325",
+    "K416",
+    "K286",
+    "K338",
+    "K298",
+    "K179",
+    "K280",
+    "K463",
+    "K476",
+    "K493",
+    "K501",
+    "K502",
+    "K503",
+    "K504",
+    "K508",
+    "K509",
+    "K178",
+    "K180",
+    "K466",
+    "K278",
+    "K279",
+    "K283",
+    "K448",
+    "K421",
+    "K299",
+    "K355",
+    "K356",
+    "K264",
+    "K291",
+    "K414",
+    "K274",
+    "T12"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "security",
+      "reach": "projects",
+      "text": "One-time grants bind to provider and conversation with separate tool and push spend; protected file holds cover kit manifests, state markers and tool dispatch while plain reads run cleanly.",
+      "evidence": "user/kit-tools/owner-grant.cjs, user/kit-tools/grant.mjs, project/.claude/owner-yes.cjs, project/.claude/owner-proof.cjs, project/.claude/guard.cjs, project/.claude/guard-read.cjs",
+      "where": "One-time grants and protected files",
+      "before": "Grants lacked provider binding or separate push spend, and PowerShell read pipes hit false holds",
+      "after": "Grants bind provider and conversation, spend at lift and push, hold manifests and dispatch tools",
+      "tests": [
+        "tests/owner-grant.test.mjs::K176 a missing or invalid tool_use_id is refused, toolu_1 is accepted once, and the tool-spent mark blocks a replay",
+        "tests/owner-grant.test.mjs::K176 a grant keeps g.session and the hash tail, and an antigravity grant is not a grok grant",
+        "tests/owner-grant.test.mjs::K176 a junction on the grant path is refused and an 8.3 short path still lifts",
+        "tests/owner-grant.test.mjs::K176 a grant dated 20 seconds ahead is fresh and one dated 31 seconds ahead is not",
+        "tests/owner-grant.test.mjs::K176 grant.mjs refuses a grok or antigravity self grant and still grants a different session",
+        "tests/owner-yes-record.test.mjs::K176 push-check reads a fresh grant without spending it and push-spend makes the next check fail",
+        "tests/owner-yes-record.test.mjs::K176 a dry-run push act and a wrong ref are not a grant, and a quoted refspec still matches",
+        "tests/owner-yes-record.test.mjs::K176 a push-check with no matching grant exits non-zero",
+        "tests/owner-yes-record.test.mjs::K176 the pre-push hooks run push-check and push-spend",
+        "tests/owner-proof.test.mjs::K284 K432 a kit repo write to package.json, tsconfig, jsconfig, types, agents or grok config is refused, a consumer package.json is not, and kit-lead-state-ok is refused",
+        "tests/owner-proof.test.mjs::K284 K432 shell writes through links to kit files and wildcards or links to separate-git kit-lead-state-ok are refused",
+        "tests/owner-proof.test.mjs::K284 K432 shell cd into kit subfolders or linked kit roots and globs through links are held while reads run",
+        "tests/guard-dispatch.test.mjs::K284 an invoke_subagent, delegate_task or thread launch is an agent call, so a canary leak is refused",
+        "tests/guard-dispatch.test.mjs::K284 an outward pull request create or merge, issue write, or secret request needs the owner yes, and an empty delegate prompt is refused",
+        "tests/guard-dispatch.test.mjs::K284 invoke_subagent Model and Role, thread launch modelSelection and swarm add brief reach hooks intact",
+        "tests/guard-dispatch.test.mjs::K284 generic invoke_subagent TypeName does not shadow Role and bare self leaves subagent_type empty",
+        "tests/guards-hold.test.mjs::K297 K325 K416 PowerShell F9 through F14 reads, a gh run log pipe and a scratch diff are allowed, and a real delete or hash-object -w is still held"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "`agy-adapter.cjs` and `kit-agy-install.mjs` bring guard, file-fence and grant parity; `plugin-launch.cjs` confines review reads and attests `approve.mjs`, and `guard-outward.cjs` closes option escapes.",
+      "evidence": "user/kit-tools/agy-adapter.cjs, scripts/kit-agy-install.mjs, user/kit-tools/plugin-launch.cjs, scripts/merge-on-green.mjs, project/.claude/guard-outward.cjs, user/kit-tools/kit-launch.cjs",
+      "where": "Multi-provider hook adapter and plugin confinement",
+      "before": "No multi-provider adapter shipped, and review plugins lacked read confinement and sweep attestation",
+      "after": "Adapter and installer hold guard and fence parity; plugins confine reads and attest approve calls",
+      "tests": [
+        "tests/agy-adapter.test.mjs::win32 run_command is PowerShell and blocks a holds file write, and POSIX run_command is Bash (K284)",
+        "tests/agy-adapter.test.mjs::guard-read canonical blocks git.ps1 clean -fdx on the second reading",
+        "tests/agy-adapter.test.mjs::edit-fence holds a builder tester or writer to the unit file list and the why rule",
+        "tests/agy-adapter.test.mjs::bypass: a guard ask is denied, a sensitive read is denied, and a clean write asks",
+        "tests/agy-adapter.test.mjs::fail-closed: a corrupt hooks sha is denied, and repeat: a spent grant or a second cue does not lift (K179)",
+        "tests/agy-adapter.test.mjs::a tampered recorded guard and a wrong installed adapter sha are denied (F1)",
+        "tests/agy-adapter.test.mjs::an empty agentId never hides a subagent, and a granted outward call is lifted for the lead (F3)",
+        "tests/agy-adapter.test.mjs::a linked kit-agy folder is never written through and workspace hooks are verified (F4)",
+        "tests/agy-adapter.test.mjs::a credential read is denied in any case, stream, dot or linked spelling (F2)",
+        "tests/agy-adapter.test.mjs::a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F3)",
+        "tests/agy-adapter.test.mjs::lower case argument names are held and send_message keeps its recipient (F10)",
+        "tests/agy-adapter.test.mjs::other read argument names and empty calls are denied, and an installed adapter checks the workspace guards (F1, F2)",
+        "tests/build-record.test.mjs::GUARDED names the grant plugin worker measure and antigravity adapter paths",
+        "tests/kit-agy-install.test.mjs::antigravity install copies real skills, skips rule packs, and rejects a linked or metacharacter path (K298)",
+        "tests/kit-agy-install.test.mjs::antigravity install merges the grok config once and writes a shell-free kit hook (K298)",
+        "tests/kit-hooks.test.mjs::session id spoofing and brace options and PowerShell git text are held (K493, K501, K502)",
+        "tests/kit-hooks.test.mjs::a built git config word, an equals-only color flag, and an ambiguous no prefix are held (K503, K508, K509)",
+        "tests/kit-hooks.test.mjs::a missing gate helper or an unreadable holds tier lets the prompt through, and a retried clean-tree stop does too (K463, K476)",
+        "tests/kit-hooks.test.mjs::nested PowerShell git text and a short no-v are held while quoted braces pass (F8)",
+        "tests/kit-hooks.test.mjs::nested brace words and a quoted PowerShell program path are held while plain git passes (K493, K501, K502)",
+        "tests/kit-hooks.test.mjs::unquoted braces in a non-git command allow a plain git command beside it (K493)",
+        "tests/kit-plugin.test.mjs::plugin writes refuse a tilde user path, an unresolved cd, and a later expansion sentinel (K284)",
+        "tests/kit-plugin.test.mjs::a read-only review job confines Read Grep Glob and shell reads to the worktree (K280)",
+        "tests/kit-plugin.test.mjs::repeat: a verified plugin approve call writes one attestation and the same id does not mint another (K178)",
+        "tests/kit-plugin.test.mjs::Windows plugin PreToolUse still starts through the shell wrapper and blocks on failure (K286)",
+        "tests/kit-plugin.test.mjs::a read-only review job holds a climbing glob, a bare cd and empty-quote dots (K280)",
+        "tests/kit-plugin.test.mjs::another node, a process substitution and a linked git folder mint no attestation (K178)",
+        "tests/kit-plugin.test.mjs::a read-only review job holds brace-split globs, spaceless nested shells and chdir (K280)",
+        "tests/launcher-verify.test.mjs::a grant lift does not run a sibling hook and does not follow a linked git dir (K504)",
+        "tests/launcher-verify.test.mjs::a grant lift stays out of a linked gitdir parent and the lone real hook lifts cleanly (K504)",
+        "tests/launcher-verify.test.mjs::a grant lift writes no log through a linked gitdir into the folder its commondir names (K504)",
+        "tests/release-check.test.mjs::a plugin release accepts a matching sha and still passes a plugin flag alone (K338, K179)"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "added",
+      "reach": "kit",
+      "text": "`worker.mjs` loads project settings with stream audit, `approve.mjs` checks the full chain and attested cloud runs, `guard-rows.mjs` binds log breaks by hash, and `watch.mjs` sends phone alerts.",
+      "evidence": "user/kit-tools/worker.mjs, user/skills/pre-pr-sweep/approve.mjs, user/kit-tools/guard-rows.mjs, user/kit-tools/watch.mjs",
+      "where": "Cloud worker runs and sweep pause checks",
+      "before": "Workers loaded extra sources without stream checks, and sweep resume missed earlier chain breaks",
+      "after": "Workers load project settings with stream audit; resume checks chain and hash; watch sends phone alerts",
+      "tests": [
+        "tests/worker-cloud.test.mjs::K280: the worker loads project settings only and its env names its job and worktree",
+        "tests/worker-cloud.test.mjs::K279: --effort is checked, forwarded, and defaults to the role effort in kit.config.json for each job",
+        "tests/worker-cloud.test.mjs::K278: zero turns or a blocked brief exits 1 with stopped, even when an assistant message is in the stream",
+        "tests/worker-cloud.test.mjs::K178: a worker stream with an approve.mjs call that no passing PreToolUse hook answered is stopped",
+        "tests/worker-cloud.test.mjs::K299 T12: on the env the runner gives a review worker, the plugin launcher holds it to its worktree",
+        "tests/worker-cloud.test.mjs::F3 F4: the stream audit counts hook answers per call, sees disguised approve calls, and reads an unfinished or asking hook as a refusal",
+        "tests/worker-cloud.test.mjs::R2-F2 R2-F3: the stream audit counts every hook of a matcher, keeps each tool to its own answers, and sees caret and inline node calls",
+        "tests/kit-sweep.test.mjs::K283: with no CLAUDE_CODE_REMOTE, each cloud worker signal still refuses a sweep, and a plain CI env does not",
+        "tests/kit-sweep.test.mjs::K178: in the cloud a verified plugin approve.mjs runs once per PreToolUse attestation, and nothing else does",
+        "tests/kit-sweep.test.mjs::K448: each new break of the same log line gets its own row with the line hash, and only a Yes after it resumes",
+        "tests/kit-sweep.test.mjs::F1 F2: in the cloud every attested approve.mjs call consumes its attestation, so no later unattested call runs on it",
+        "tests/kit-sweep.test.mjs::R2-F1: an attested call with an off-repo or cross-repo contract leaves no attestation in its cwd for an unattested call",
+        "tests/sweep-resume.test.mjs::K466 K180: a chain break anywhere before a resume, or a resume line with no real owner tap, leaves it paused",
+        "tests/sweep-resume.test.mjs::F5 F6 F7: a resume line holds only on a standing Yes to this break, outlives its worktree, and is never claimed without a pause time",
+        "tests/sweep-resume.test.mjs::R2-F4: a linked kit-yes-spent folder fails closed before any resume store file exists in it",
+        "tests/notify.test.mjs::K421: a PR that turns green, failed or conflicting sends a plain phone push beside the desktop alert",
+        "tests/notify.test.mjs::K421: a choice reaches the thread, desktop and phone, says if work goes on or waits, and is logged",
+        "tests/notify.test.mjs::K421 F8: a desktop alert that throws still lets the phone push go, and a hard-linked push.json sends nothing"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "added",
+      "reach": "kit",
+      "text": "`test-scope.cjs` closes shell wrapper and outside-scratch escapes, `load-guard.cjs` holds local runs on CPU or GPU load, and `ci-measure.mjs` merges CI shard verdicts and timings.",
+      "evidence": "user/kit-hooks/test-scope.cjs, project/.claude/load-guard.cjs, scripts/test-run.mjs, scripts/map-merge.mjs, user/kit-tools/ci-measure.mjs, user/kit-tools/plan-check.mjs",
+      "where": "Scoped local test runs and CI shard merges",
+      "before": "Shell wrappers bypassed test-scope, and local load checks ignored GPU pressure",
+      "after": "test-scope stops wrapper and scratch escapes; load-guard checks CPU and GPU; ci-measure merges timings",
+      "tests": [
+        "tests/test-scope.test.mjs::K355 bypass: ten spellings of a whole-suite or over-cap run wait for the owner",
+        "tests/test-scope.test.mjs::K355 repeat: per-fix scope holds at most 2 test files of the current fix, the same on every call",
+        "tests/test-scope.test.mjs::K355 fail-closed: a run through a variable program or a path that cannot be resolved is held",
+        "tests/test-scope.test.mjs::K414: a run is outside scratch only when its folder and every target resolve outside the repo",
+        "tests/test-scope.test.mjs::K264: a verify run in a clone at a release tag needs no yes, from the project or from the clone",
+        "tests/test-scope.test.mjs::K291: the load guard holds above 40% CPU or at 50% GPU or more, and passes a machine with no GPU",
+        "tests/test-scope.test.mjs::K291: test-run starts no test on a busy machine, unless the guard is off, in CI or only picking",
+        "tests/test-scope.test.mjs::K291: the test-scope hook holds an allowed local run while the machine is busy",
+        "tests/test-scope.test.mjs::F1: an encoded PowerShell command that runs the whole suite is held",
+        "tests/test-scope.test.mjs::F2: a cmd switch glued to its quoted command is still read",
+        "tests/test-scope.test.mjs::F3: node --test started through a package manager exec verb is held",
+        "tests/test-scope.test.mjs::F4: eval of an exported variable that holds a test run is held",
+        "tests/test-scope.test.mjs::F5: eval or a shell -c of an unresolved substitution is held",
+        "tests/test-scope.test.mjs::F6: a run through a cmd variable, expanded or unresolved, is held",
+        "tests/test-scope.test.mjs::F7: inline node code that starts a test runner is held",
+        "tests/test-scope.test.mjs::F8: a test file run by node without --test counts against the fix scope and cap",
+        "tests/test-scope.test.mjs::F9: a detached HEAD on a tag no remote holds is no verify run",
+        "tests/test-scope.test.mjs::F13: a redirection target is not read as a test file",
+        "tests/ci-measure.test.mjs::K356: ci-measure merges the shard files into one, keeping every verdict and time",
+        "tests/ci-measure.test.mjs::K356 fail-closed: ci-measure writes nothing for mixed commits, a split verdict, a broken part or no part",
+        "tests/ci-size.test.mjs::K356: map-merge --out writes the merged CI parts to the named file, which ci-size then sizes",
+        "tests/plan-check.test.mjs::K356: a unit that measures the whole branch must name CI as its source, and is not locked without it",
+        "tests/plan-check.test.mjs::F10: a local map run that only mentions CI is not locked",
+        "tests/plan-check.test.mjs::F11: a whole-branch measure split by a line break in its cell is not locked"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "`tests/harness.mjs` adds declarative need-based skips reporting `skipped: needs <name>` under remote and OS gates, proven by planted harness checks.",
+      "evidence": "tests/harness.mjs, tests/harness.test.mjs, tests/cloud-skips.test.mjs",
+      "tests": [
+        "tests/cloud-skips.test.mjs::K274 a missing need skips with skipped: needs that need and a met need runs",
+        "tests/cloud-skips.test.mjs::test() reports a posix need as skipped and does not run the body",
+        "tests/cloud-skips.test.mjs::test() runs a posix need when the machine is not Windows",
+        "tests/cloud-skips.test.mjs::test() keeps an explicit skip reason when a need would also skip"
+      ]
+    },
+    {
+      "id": "U6",
+      "kind": "added",
+      "reach": "kit",
+      "text": "Verification notes record the WSL2 isolation check and the live pop-up tap proof.",
+      "evidence": "results/t12/RESULT.md, results/k180/RESULT.md"
+    },
+    {
+      "id": "U7a",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "Retests align merge-on-green platform rendering, user install adapter staging, and project-only worker setting-sources.",
+      "evidence": "tests/merge-on-green.test.mjs, tests/kit-install.test.mjs, tests/worker.test.mjs",
+      "tests": [
+        "tests/kit-install.test.mjs::K338 K298: install user lands agy-adapter and merge-on-green filters platform lines with cloudPush off by default"
+      ]
+    }
+  ],
+  "verification": [
+    "Each unit's new tests failed on the base code or its planted fault first, and pass across the Build 2 suite.",
+    "`scripts/test-integrity.mjs` passes the whole branch and lists 7 retest commits for the merge yes.",
+    "CI runs the full suite on the PR; no full-suite run was made on the local machine."
+  ],
+  "decisions": [
+    {
+      "decision": "Graded rule and kit.mjs switches wait for Build 5",
+      "why": "Zero graded or workflow files change here; pluginHooks and kit.mjs load-guard callers land in Build 5."
+    },
+    {
+      "decision": "Adapter turns guard ask into deny and clean writes into ask",
+      "why": "Unlifted holds never surface as host prompts; only one lead hold with a fresh external grant lifts."
+    },
+    {
+      "decision": "Cloud sweep approval pairs PreToolUse attestation with stream audit",
+      "why": "plugin-launch.cjs writes single-use attestations for approve.mjs and worker.mjs audits hook events after each run."
+    },
+    {
+      "decision": "scripts/test-run.mjs load-guard check uses the owner PR label",
+      "why": "workflow-guard gates test-run.mjs on the owner-approved label while workflow YAML stays untouched."
+    }
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project, and run `node scripts/kit-agy-install.mjs` where Antigravity or Grok hooks are used. Apply the `owner-approved` label on the Build 2 PR for `scripts/test-run.mjs`.",
+  "limits": "Switching `pluginHooks` from `kit-start.sh` to `kit-start.cjs` and wiring `load-guard.cjs` into `kit.mjs` and `recall.mjs` wait for Build 5; uploading per-test verdict artifacts in `ci.yml` waits for Build 6.",
+  "tests": {
+    "before": 2448,
+    "after": 2562,
+    "flips": "declared tests at main and on this branch; the PR run gives the final count"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "4381fb5af360ced1223b2e13a6cfd2a338af13f4",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Linked .env, key and credential reads held (S8) and home paths removed from tests (2b763e9); zero personal text"
+      },
+      {
+        "name": "Supply chain",
+        "result": "Not touched: zero dependencies or action pins added"
+      },
+      {
+        "name": "Legal",
+        "result": "Not touched: zero copied content"
+      },
+      {
+        "name": "Code security",
+        "result": "Six contract security roles plus two cold-context sweeps: 2 criticals and 11 highs, all fixed test-first"
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Five medium tickets fixed test-first plus retest tightenings; 14 of 16 contract roles and two sweeps logged"
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 2,
+      "high": 11,
+      "medium": 9,
+      "low": 6
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": [
+      {
+        "id": "fix-S1",
+        "finding": "S1",
+        "severity": "critical",
+        "security": true,
+        "text": "escaped quotes inside bash commit flags track backslashes cleanly",
+        "commit": "a804649e",
+        "test": "tests/guards-hold.test.mjs::bash escaped quotes inside git commit -m never hide outward commands or protected redirects"
+      },
+      {
+        "id": "fix-S2",
+        "finding": "S2",
+        "severity": "critical",
+        "security": true,
+        "text": "runsGrantTool blocks quote-split, backslash-split and caret-split grant calls",
+        "commit": "a804649e",
+        "test": "tests/owner-grant.test.mjs::runsGrantTool denies quote-split, backslash-split and caret-split grant.mjs invocations"
+      },
+      {
+        "id": "fix-S3",
+        "finding": "S3",
+        "severity": "high",
+        "security": true,
+        "text": "owner-proof holds kit-agy, kit-watch, grok hooks and renamed kit markers",
+        "commit": "a804649e",
+        "test": "tests/owner-proof.test.mjs::owner-proof holds kit-agy, kit-watch, .grok hooks, npm pkg set and renamed kit root markers while allowing consumer manifests"
+      },
+      {
+        "id": "fix-S4",
+        "finding": "S4",
+        "severity": "high",
+        "security": true,
+        "text": "guard dispatch maps send_message Recipient, nested fields and plugin prefixes",
+        "commit": "a804649e",
+        "test": "tests/guard-dispatch.test.mjs::guard.cjs maps send_message Recipient to sweep-guard, reads nested content fields, folds swarm action case and catches plugin-scoped t3-code tools"
+      },
+      {
+        "id": "fix-S5",
+        "finding": "S5",
+        "severity": "medium",
+        "security": true,
+        "text": "pushAct stops at separators, quotes push-option spaces and binds provider",
+        "commit": "a804649e",
+        "test": "tests/owner-yes-record.test.mjs::pushAct stops at shell separators, keeps quoted push-option spaces out of refs, rejects --force-if-includes as force, and enforces provider binding"
+      },
+      {
+        "id": "fix-S6",
+        "finding": "S6",
+        "severity": "medium",
+        "security": true,
+        "text": "grant lift binds provider, rejects edited id hashes and blocks push replay",
+        "commit": "a804649e",
+        "test": "tests/owner-grant.test.mjs::lift enforces provider binding, rejects edited conversationId hash, and denies a grant already spent by pushSpend"
+      },
+      {
+        "id": "fix-S7",
+        "finding": "S7",
+        "severity": "high",
+        "security": true,
+        "text": "adapter rejects conflicting, lowercase-alias or unsafe task fields",
+        "commit": "2f3683fe",
+        "test": "tests/agy-adapter.test.mjs::write_file, edit_file, manage_task and ask_question refuse conflicting, empty or alias-hidden inputs"
+      },
+      {
+        "id": "fix-S8",
+        "finding": "S8",
+        "severity": "high",
+        "security": true,
+        "text": "adapter blocks hard links to secret files and PowerShell alias writes",
+        "commit": "2f3683fe",
+        "test": "tests/agy-adapter.test.mjs::isSensitive refuses hard links to .env, key and .credentials.json files, and holds PowerShell alias writes to holds.json"
+      },
+      {
+        "id": "fix-S9",
+        "finding": "S9",
+        "severity": "high",
+        "security": true,
+        "text": "adapter trusts install records, omits child grants and quotes JSON acts safely",
+        "commit": "2f3683fe",
+        "test": "tests/agy-adapter.test.mjs::install user kit-install.json vouches for an upgraded adapter, subagents never get grant wording, and outward grant commands quote JSON acts safely"
+      },
+      {
+        "id": "fix-S10",
+        "finding": "S10",
+        "severity": "high",
+        "security": true,
+        "text": "guard-outward holds cloud env markers and brace flags past quoted git names",
+        "commit": "2f3683fe",
+        "test": "tests/kit-hooks.test.mjs::guard-outward holds cloud and worker env marker overrides and quoted git names with unquoted brace options"
+      },
+      {
+        "id": "fix-S11",
+        "finding": "S11",
+        "severity": "high",
+        "security": true,
+        "text": "plugin-launch holds decoy paths, tilde reads, provider paths and worker approve calls",
+        "commit": "2f3683fe",
+        "test": "tests/kit-plugin.test.mjs::plugin-launch blocks decoy file_path, tilde reads, PowerShell FileSystem provider paths, and worker approve.mjs calls"
+      },
+      {
+        "id": "fix-S12",
+        "finding": "S12",
+        "severity": "medium",
+        "security": true,
+        "text": "mergeOnGreen activates cloud-push when enabled and carries platform flags",
+        "commit": "2f3683fe",
+        "test": "tests/merge-on-green.test.mjs::mergeOnGreen activates cloud-push from project-adapter.md when enabled and carries platform through to renderMergeOnGreen"
+      },
+      {
+        "id": "fix-S13",
+        "finding": "S13",
+        "severity": "high",
+        "security": true,
+        "text": "approve retries zeroed crash meta files and blocks unattested cloud replays",
+        "commit": "b2e06a2c",
+        "test": "tests/kit-sweep.test.mjs::approve --retry accepts a crashed reviewer whose meta file was zeroed, and cloud refuses --escape and replays"
+      },
+      {
+        "id": "fix-S14",
+        "finding": "S14",
+        "severity": "high",
+        "security": true,
+        "text": "streamAudit stops exit-0 denies, PowerShell approve calls and cross-turn leaks",
+        "commit": "b2e06a2c",
+        "test": "tests/worker-cloud.test.mjs::worker streamAudit avoids test-glob and cross-command flag false positives while stopping exit-0 denies, PowerShell approve calls, and cross-turn leaks"
+      },
+      {
+        "id": "fix-S15",
+        "finding": "S15",
+        "severity": "high",
+        "security": true,
+        "text": "test-scope blocks trailing `-p`, subshell cd, escaped quotes and node test runs",
+        "commit": "07dd0107",
+        "test": "tests/test-scope.test.mjs::test-scope blocks trailing -p, subshell cd, escaped quotes, variable flags, node --run test, npm it, and outside cwd reaching the repo"
+      },
+      {
+        "id": "fix-S16",
+        "finding": "S16",
+        "severity": "high",
+        "security": true,
+        "text": "test-scope blocks outside scratch repo imports, moved tags and nested branch clones",
+        "commit": "07dd0107",
+        "test": "tests/test-scope.test.mjs::test-scope blocks outside scratch importing or hard-linking repo tests, moved tags, and nested branch repos inside a tag clone"
+      },
+      {
+        "id": "fix-S17",
+        "finding": "S17",
+        "severity": "medium",
+        "security": true,
+        "text": "ci-measure checks sha and shard counts and test-run honors LOAD_GUARD_GPU_MAX",
+        "commit": "07dd0107",
+        "test": "tests/ci-measure.test.mjs::ci-measure validates --sha and --shards counts, and test-run honors LOAD_GUARD_GPU_MAX"
+      },
+      {
+        "id": "fix-S18",
+        "finding": "S18",
+        "severity": "medium",
+        "security": true,
+        "text": "cloud-skips suite verifies local-host skips in a real remote child process",
+        "commit": "8cc98f16",
+        "test": "tests/cloud-skips.test.mjs::test() skips a local-host need under real CLAUDE_CODE_REMOTE when KIT_TEST_REMOTE is unset"
+      }
+    ]
+  }
+}

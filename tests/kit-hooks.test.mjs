@@ -1651,3 +1651,243 @@ test('I3: call-cap lets a reviewer write a scratch probe by a single-quoted here
   assert.equal(ps(`@'\nx\n'@ | Set-Content ${scratch}/x.mjs:ads`), 'deny', 'a here-string with a non-drive colon');
   assert.equal(ps(`@'\nx\n'@, 'y' | Set-Content ${scratch}/x.mjs`), 'deny', 'a here-string with a comma operator');
 });
+
+// why: catches a session id assignment, a brace-expanded git option, or a PowerShell git message that still runs
+test('session id spoofing and brace options and PowerShell git text are held (K493, K501, K502)', () => {
+  const faults = [];
+  const outward = (command, tool = 'Bash') => {
+    const r = runHook('project/.claude/guard-outward.cjs', { hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } });
+    if (r.status !== 0) return { decision: `exit ${r.status}`, reason: String(r.stderr || '') };
+    const raw = String(r.stdout || '').trim();
+    if (!raw) return { decision: 'pass', reason: '' };
+    try {
+      const h = JSON.parse(raw).hookSpecificOutput || {};
+      return { decision: h.permissionDecision || 'pass', reason: String(h.permissionDecisionReason || '') };
+    } catch (e) {
+      return { decision: 'crash', reason: String(e && e.message || e) };
+    }
+  };
+  const want = (label, command, decision, tool = 'Bash') => {
+    const got = outward(command, tool);
+    if (got.decision !== decision) faults.push(`${label}: ${got.decision} ${got.reason.slice(0, 140)}`);
+  };
+  want('claude session', 'CLAUDE_CODE_SESSION_ID=abc git status', 'deny');
+  want('grok append', 'GROK_SESSION_ID+=x git status', 'deny');
+  want('antigravity session', 'ANTIGRAVITY_CONVERSATION_ID=abc git status', 'deny');
+  want('powershell claude', "$env:CLAUDE_CODE_SESSION_ID='abc'; git status", 'deny', 'PowerShell');
+  want('powershell antigravity append', "$env:ANTIGRAVITY_CONVERSATION_ID+='abc'; git status", 'deny', 'PowerShell');
+  want('powershell grok item', 'Set-Item Env:GROK_SESSION_ID abc; git status', 'deny', 'PowerShell');
+  want('grep mention', 'grep CLAUDE_CODE_SESSION_ID file', 'pass');
+  want('commit message mention', 'git commit -m "CLAUDE_CODE_SESSION_ID=x"', 'pass');
+  want('plain status', 'git status', 'pass');
+  want('powershell brace option', 'git diff --{ext-diff,}', 'deny', 'PowerShell');
+  want('plain diff', 'git diff', 'pass');
+  want('powershell dollar message', 'git commit -m "cost is $n"', 'deny', 'PowerShell');
+  want('bash dollar message', 'git commit -m "cost is $n"', 'pass');
+  const bs = String.fromCharCode(92);
+  want('powershell bash backslash', `git commit -m "hello ${bs}$name"`, 'deny', 'PowerShell');
+  want('powershell mismatched quote', 'git commit -m "hello', 'deny', 'PowerShell');
+  assert.deepEqual(faults, []);
+});
+
+// why: catches a built git config word, a color flag that takes a message, or an ambiguous no prefix that still runs
+test('a built git config word, an equals-only color flag, and an ambiguous no prefix are held (K503, K508, K509)', () => {
+  const faults = [];
+  const outward = (command, tool = 'Bash') => {
+    const r = runHook('project/.claude/guard-outward.cjs', { hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } });
+    if (r.status !== 0) return { decision: `exit ${r.status}`, reason: String(r.stderr || '') };
+    const raw = String(r.stdout || '').trim();
+    if (!raw) return { decision: 'pass', reason: '' };
+    try {
+      const h = JSON.parse(raw).hookSpecificOutput || {};
+      return { decision: h.permissionDecision || 'pass', reason: String(h.permissionDecisionReason || '') };
+    } catch (e) {
+      return { decision: 'crash', reason: String(e && e.message || e) };
+    }
+  };
+  const want = (label, command, decision, tool = 'Bash') => {
+    const got = outward(command, tool);
+    if (got.decision !== decision) faults.push(`${label}: ${got.decision} ${got.reason.slice(0, 140)}`);
+  };
+  want('bash built config', 'git -c "$X" status', 'deny');
+  want('powershell built config', 'git -c "$X" status', 'deny', 'PowerShell');
+  want('bash color flag', 'git commit --color -m "hello $name"', 'pass');
+  want('bash color equals', 'git commit --color=always -m "hello $name"', 'pass');
+  want('bash color value', 'git commit --color $X', 'deny');
+  want('powershell color flag still holds the dollar message', 'git commit --color -m "hello $name"', 'deny', 'PowerShell');
+  want('ambiguous no prefix', 'git commit --no- -m "ok"', 'deny');
+  want('no-verify still held', 'git commit --no-verify -m "ok"', 'deny');
+  assert.deepEqual(faults, []);
+});
+
+// why: catches a missing gate helper or an unreadable holds file that blocks every prompt, and a retried clean-tree stop that stays blocked
+test('a missing gate helper or an unreadable holds tier lets the prompt through, and a retried clean-tree stop does too (K463, K476)', () => {
+  const repo = kitTemp.makeTemp('u2-gate-');
+  spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+  const home = kitTemp.makeTemp('u2-gate-home-');
+  const writePreload = (name, body) => {
+    const file = path.join(kitTemp.makeTemp(`u2-${name}-`), `${name}.cjs`);
+    fs.writeFileSync(file, body);
+    return file;
+  };
+  const missingPreload = writePreload('missing', [
+    "const fs = require('fs');",
+    "const Module = require('module');",
+    'const origRead = fs.readFileSync;',
+    'fs.readFileSync = function (p, ...rest) {',
+    '  const out = origRead.call(fs, p, ...rest);',
+    "  if (String(p).replace(/\\\\/g, '/').endsWith('holds.json')) {",
+    '    const j = JSON.parse(String(out));',
+    "    return JSON.stringify({ holds: j.holds.map((h) => (h.id === 'kit-gate' ? { ...h, tier: 'small' } : h)) });",
+    '  }',
+    '  return out;',
+    '};',
+    'const orig = Module._load;',
+    'Module._load = function (request, parent, isMain) {',
+    "  const name = String(request).replace(/\\\\/g, '/');",
+    "  if (name === './hook-error.cjs' || name.endsWith('hook-error.cjs')) throw new Error('planted missing helper');",
+    '  return orig.apply(this, arguments);',
+    '};',
+    '',
+  ].join('\n'));
+  const holdsPreload = writePreload('holds', [
+    "const fs = require('fs');",
+    'const orig = fs.readFileSync;',
+    'fs.readFileSync = function (p, ...rest) {',
+    "  if (String(p).replace(/\\\\/g, '/').endsWith('holds.json')) throw new Error('holds unreadable');",
+    '  return orig.call(fs, p, ...rest);',
+    '};',
+    '',
+  ].join('\n'));
+  const spawnPreload = writePreload('spawn', [
+    "const Module = require('module');",
+    'const orig = Module._load;',
+    'Module._load = function (request, parent, isMain) {',
+    "  const name = String(request).replace(/\\\\/g, '/');",
+    "  if (name === './safe-spawn.cjs' || name.endsWith('safe-spawn.cjs')) throw new Error('planted missing spawn');",
+    '  return orig.apply(this, arguments);',
+    '};',
+    '',
+  ].join('\n'));
+  const run = (script, input, preload) => spawnSync(process.execPath, [...(preload ? ['-r', preload] : []), path.resolve(script)], {
+    cwd: repo,
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+    encoding: 'utf8',
+    env: { ...process.env, KIT_CLAUDE_HOME: home },
+  });
+  const faults = [];
+  const missing = run('user/kit-hooks/kit-gate.cjs', '{', missingPreload);
+  if (missing.status !== 0) faults.push(`missing helper exit ${missing.status}: ${String(missing.stderr || '').slice(0, 160)}`);
+  const holds = run('user/kit-hooks/kit-gate.cjs', '{', holdsPreload);
+  if (holds.status !== 0) faults.push(`unreadable holds exit ${holds.status}: ${String(holds.stderr || '').slice(0, 160)}`);
+  const control = run('user/kit-hooks/kit-gate.cjs', '{');
+  if (control.status !== 2) faults.push(`readable high-tier crash exit ${control.status}`);
+  const retry = run('user/kit-hooks/clean-tree.cjs', { hook_event_name: 'Stop', stop_hook_active: true, cwd: repo }, spawnPreload);
+  if (retry.status !== 0) faults.push(`retried clean-tree exit ${retry.status}: ${String(retry.stderr || '').slice(0, 160)}`);
+  const first = run('user/kit-hooks/clean-tree.cjs', { hook_event_name: 'Stop', stop_hook_active: false, cwd: repo }, spawnPreload);
+  if (first.status !== 2) faults.push(`first clean-tree crash exit ${first.status}: ${String(first.stderr || '').slice(0, 160)}`);
+  assert.deepEqual(faults, []);
+});
+
+// why: catches nested shell git text that runs, or quoted braces that are wrongly held
+test('nested PowerShell git text and a short no-v are held while quoted braces pass (F8)', () => {
+  const faults = [];
+  const want = (label, command, decision) => {
+    const r = runHook('project/.claude/guard-outward.cjs', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+    const raw = String(r.stdout || '').trim();
+    const h = raw ? JSON.parse(raw).hookSpecificOutput || {} : {};
+    const got = r.status !== 0 ? `exit ${r.status}` : h.permissionDecision || 'pass';
+    if (got !== decision) faults.push(`${label}: ${got} ${String(h.permissionDecisionReason || '').slice(0, 140)}`);
+  };
+  want('nested powershell dollar message', 'powershell -Command \'git commit -m "cost is $n"\'', 'deny');
+  want('nested powershell unclosed quote', 'powershell -Command \'git commit -m "hello\'', 'deny');
+  want('quoted braces in commit message', 'git commit -m "fix: handle {a, b}"', 'pass');
+  want('quoted quantifier in git grep', "git grep -E 'foo{1,3}'", 'pass');
+  want('git am --no-v', 'git am --no-v x.patch', 'deny');
+  assert.deepEqual(faults, []);
+});
+
+// why: guards rule:outward-acts (nested brace expansion or a quoted PowerShell path bypassing outward git holds)
+test('nested brace words and a quoted PowerShell program path are held while plain git passes (K493, K501, K502)', () => {
+  const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+  const kitDir = path.resolve('.');
+  const faults = [];
+  const ask = (command) => {
+    try {
+      return check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+    } catch (e) {
+      return { hookSpecificOutput: { permissionDecision: 'crash', permissionDecisionReason: String(e && e.message || e) } };
+    }
+  };
+  const wantHeld = (label, command) => {
+    const out = ask(command);
+    const got = out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
+    if (got !== 'deny') faults.push(`${label}: ${got || 'pass'}`);
+  };
+  const wantPass = (label, command) => {
+    const out = ask(command);
+    if (out !== null) faults.push(`${label} did not pass: ${JSON.stringify(out).slice(0, 200)}`);
+  };
+  wantHeld('nested brace push', 'git --namespace {{},push} origin main');
+  wantHeld('nested brace no-verify', 'git commit -m {{},--no-verify}');
+  wantHeld('nested brace ext-diff', 'git diff -G {{},--ext-diff}');
+  wantPass('control: brace range', 'git log --oneline -{1..2}');
+  wantPass('control: quoted braces', 'git commit -m "fix: handle {a, b}"');
+  wantPass('control: status', 'git status');
+  wantPass('control: upstream rev syntax', 'git rev-parse @{u}');
+  wantHeld('quoted pwsh path dollar message', '"C:/Program Files/PowerShell/7/pwsh.exe" -Command \'git commit -m "cost is $n"\'');
+  wantHeld('quoted powershell dollar message', '"powershell" -Command \'git commit -m "cost is $n"\'');
+  wantHeld('quoted powershell unclosed quote', '"powershell" -Command \'git commit -m "hello\'');
+  assert.deepEqual(faults, []);
+});
+
+// why: guards rule:outward-acts (K493: unquoted braces in a non-git command must not hold a plain git command beside it, while braces in the git command itself stay held)
+test('unquoted braces in a non-git command allow a plain git command beside it (K493)', () => {
+  const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+  const kitDir = path.resolve('.');
+  const faults = [];
+  const ask = (command) => {
+    try {
+      return check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+    } catch (e) {
+      return { hookSpecificOutput: { permissionDecision: 'crash', permissionDecisionReason: String(e && e.message || e) } };
+    }
+  };
+  const wantHeld = (label, command) => {
+    const out = ask(command);
+    const got = out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
+    if (got !== 'deny') faults.push(`${label}: ${got || 'pass'}`);
+  };
+  const wantPass = (label, command) => {
+    const out = ask(command);
+    if (out !== null) faults.push(`${label} did not pass: ${JSON.stringify(out).slice(0, 200)}`);
+  };
+  wantHeld('non-git braces beside braced git diff', 'ls "my "{A,b}pp; git diff --{ext-diff,}');
+  wantHeld('nested brace push', 'git --namespace {{},push} origin main');
+  wantHeld('brace-expanded git command name', '{git,ls} push');
+  wantPass('non-git braces beside plain git status', 'ls "my "{A,b}pp; git status');
+  wantPass('and-chained braces beside plain git diff', 'ls {a,b} && git diff');
+  wantPass('plain git status beside braced echo', 'git status; echo {1,2}');
+  assert.deepEqual(faults, []);
+});
+
+// why: guards rule:outward-acts
+test('guard-outward holds cloud and worker env marker overrides and quoted git names with unquoted brace options', () => {
+	const { check } = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+	const kitDir = path.resolve('.');
+	const ask = (command) => {
+		const out = check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitDir });
+		return out && out.hookSpecificOutput ? out.hookSpecificOutput.permissionDecision : 'allow';
+	};
+	for (const cmd of [
+		'CLAUDE_CODE_REMOTE= node x.mjs',
+		'KIT_WORKER_JOB= node x.mjs',
+		'unset KIT_WORKER_TREE',
+		'"git" {push,} origin main',
+		"g''it push origin {+,}HEAD:feat/x",
+	]) {
+		assert.equal(ask(cmd), 'deny', `expected deny for ${cmd}`);
+	}
+	assert.equal(ask('grep CLAUDE_CODE_REMOTE README.md'), 'allow', 'plain read naming marker stays allowed');
+	assert.equal(ask('ls "my "{A,b}pp; git status'), 'allow', 'non-git braces beside plain git status stay allowed');
+});

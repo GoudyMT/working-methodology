@@ -83,10 +83,7 @@ function trees(cwd) {
 	return out;
 }
 
-function main() {
-	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-	where = input.cwd || where;
-	stopRetry = input.hook_event_name !== 'PreToolUse' && input.stop_hook_active === true;
+function main(input) {
 	const cwd = input.cwd || process.cwd();
 	// Keyed by agent too: checkers started by one session share its session_id.
 	const key = `${input.session_id || 'none'}-${input.agent_id || 'main'}`.replace(/[^\w-]/g, '');
@@ -119,8 +116,12 @@ function main() {
 
 // A crash obeys the tier: under high a deny is exit 2 with its reason on stderr, a stop blocked once as the check does.
 try {
+	// K476: the input and the retry flag are read before the spawn helper loads, so a load crash on a retry still lets it go.
+	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+	where = input.cwd || where;
+	stopRetry = input.hook_event_name !== 'PreToolUse' && input.stop_hook_active === true;
 	safeSpawn = require('./safe-spawn.cjs');
-	process.exitCode = main();
+	process.exitCode = main(input);
 } catch (error) {
 	const reason = failed(error);
 	if (reason && !stopRetry) {

@@ -97,7 +97,7 @@ function recordComplete(dir, tag) {
  * Returns:
  *     { ok, missing: [plain lines] }
  */
-export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin }, deps = {}) {
+export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin, sha }, deps = {}) {
 	const gh = deps.gh || ((args) => run('gh', args, GH_BUFFER));
 	const g = deps.git || git;
 	const log = deps.log || ((l) => process.stdout.write(`${l}\n`));
@@ -127,7 +127,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	// release; a project with no record is not asked.
 	const ver = String(tag).replace(/^v/, '');
 	const recRoot = [copy, project].find((d) => d && fs.existsSync(path.join(d, 'docs', 'builds', `${ver}.json`)));
-	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0);
+	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0);
 	const missing = [];
 	let n = 0;
 	const step = (title, why) => {
@@ -217,7 +217,17 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 			: rec.tag !== tag ? `the plugin build records ${one(rec.tag)}, not ${tag}`
 				: !atTag ? (big.has(`refs/tags/${tag}`) ? TOO_BIG : `no tag ${tag} on GitHub to compare`)
 					: rec.commit !== atTag.sha ? `the plugin build records commit ${one(rec.commit).slice(0, 12)}, not ${tag}'s ${atTag.sha.slice(0, 12)}: rebuild it from the release copy` : null);
-		// The build 23b sweep: the record is two fields; the files are held to a build of the release copy, manifest for
+		// K338 (build 25): with the sha the owner gave, the plugin repo's own tag must hold it. Its call names no repo flag, so the
+			// kit repo is never read for it, and a plugin flag alone makes no call to the plugin repo.
+			if (plugin && sha) {
+				const resp = gh(['api', `repos/GoudyMT/kit-plugin/commits/refs/tags/${tag}`]);
+				let got = null;
+				try { got = resp && resp.status === 0 ? JSON.parse(resp.stdout).sha : null; } catch { got = null; }
+				step(`GoudyMT/kit-plugin tag ${tag} holds sha ${String(sha).slice(0, 12)}`, got === sha ? null
+					: got ? `GoudyMT/kit-plugin tag ${tag} is at ${String(got).slice(0, 12)}, not sha ${String(sha).slice(0, 12)}`
+						: `GoudyMT/kit-plugin tag ${tag} could not be read from GitHub`);
+			}
+			// The build 23b sweep: the record is two fields; the files are held to a build of the release copy, manifest for
 		// manifest (the manifest hashes every file a hook loads).
 		// The commit security review: the copy's own build script runs only when the copy is the tag, with nothing changed.
 		if (copy && !copyOnTag) step('plugin files match a build of the release copy', 'the release copy is not the clean tag, so it was not built');
@@ -258,7 +268,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 /** The arguments, or a reason they are not usable: a flag with no value, or one the check does not know, is refused. */
 export function argsOf(argv) {
 	const o = { tag: argv[0] };
-	const FLAGS = ['--pr', '--repo', '--copy', '--installed', '--result', '--plugin'];
+	const FLAGS = ['--pr', '--repo', '--copy', '--installed', '--result', '--plugin', '--sha'];
 	for (let i = 1; i < argv.length; i++) {
 		if (!FLAGS.includes(argv[i])) return { why: `unknown argument ${one(argv[i])}` };
 		const v = argv[i + 1];
@@ -276,7 +286,7 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>]\n`);
 		process.exitCode = 2;
 	} else {
-		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin) });
+		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha });
 		process.exitCode = r.ok ? 0 : 1;
 	}
 }

@@ -34,7 +34,8 @@ export function homeSpelling(home, userHome = os.homedir()) {
 	return { full, tilde: path.resolve(home).toLowerCase() === path.resolve(userHome, '.claude').toLowerCase() ? '~/.claude' : full };
 }
 
-export function allowLines(home, userHome = os.homedir()) {
+// The lines are the same on every platform; mergeOnGreen decides which ones a POSIX install asks for.
+export function allowLines(home, userHome = os.homedir(), platform = process.platform) {
 	const { full, tilde } = homeSpelling(home, userHome);
 	return {
 		bash: ACTS.map((a) => `Bash(node ${tilde}/kit-tools/merge-gate.mjs ${a} *)`),
@@ -65,10 +66,17 @@ function checkName(projectDir) {
  * Returns:
  *     { steps: [{ id, title, state, lines }] }
  */
-export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, protection }) {
+function cloudPushEnabled(projectDir) {
+	try {
+		return /\bcloud[- ]push\s*:\s*(enabled|true|on)\b/i.test(fs.readFileSync(path.join(projectDir, 'standards', 'project-adapter.md'), 'utf8'));
+	} catch { return false; }
+}
+export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, protection, platform = process.platform, cloudPush }) {
 	const steps = [];
-	const allow = allowLines(home, userHome);
-	const wanted = [...allow.bash, ...allow.powershell];
+	const allow = allowLines(home, userHome, platform);
+	// K338: only Windows runs the merge gate from PowerShell, so a POSIX install asks for the three Bash lines alone.
+	const wanted = platform === 'win32' ? [...allow.bash, ...allow.powershell] : [...allow.bash];
+	const count = wanted.length === 6 ? 'six' : 'three';
 	let have = null;
 	try {
 		const s = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
@@ -76,13 +84,13 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 	} catch { have = []; }
 	steps.push({
 		id: 'allow',
-		title: `Let Claude run the merge gate's arm, disarm and autofix without asking, once per PC: in ${posix(path.join(home, 'settings.json'))}, add these six lines to the "allow" list (paste the whole block if the file has none). Claude never writes them.`,
+		title: `Let Claude run the merge gate's arm, disarm and autofix without asking, once per PC: in ${posix(path.join(home, 'settings.json'))}, add these ${count} lines to the "allow" list (paste the whole block if the file has none). Claude never writes them.`,
 		state: wanted.every((l) => have.includes(l)) ? 'done' : 'to do',
 		lines: ['"permissions": {', '  "allow": [', ...wanted.map((l, i) => `    "${l}"${i < wanted.length - 1 ? ',' : ''}`), '  ]', '}'],
 	});
 	const gate = allow.bash[0].replace(/^Bash\((.*) arm \*\)$/, '$1');
 	const psGate = allow.powershell[0].replace(/^PowerShell\((.*) arm \*\)$/, '$1');
-	if (!projectDir) return { steps, gate, psGate };
+	if (!projectDir) return { steps, gate, psGate, platform };
 
 	const show = safeGit(projectDir, 'show', 'refs/remotes/origin/main:standards/project-adapter.md');
 	const branch = 'docs/grant-merge-on-green';
@@ -140,13 +148,23 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 			`gh api -X PUT repos/${slug}/branches/main/protection --input .kit/branch-protection.json`,
 		],
 	});
-	return { steps, gate, psGate };
+	const showCloudPush = cloudPush === undefined ? cloudPushEnabled(projectDir) : cloudPush === true;
+	if (showCloudPush && projectDir) {
+		steps.push({
+			id: 'cloud-push',
+			title: 'Turn on cloud push for this project if cloud workers push branches (K298, off by default):',
+			state: 'to do',
+			lines: ['In standards/project-adapter.md, record cloud push as enabled on main, then run node scripts/kit-agy-install.mjs.'],
+		});
+	}
+	return { steps, gate, psGate, platform };
 }
 
 /**
  * The merge-on-green block install prints: a count, then each step with its lines unless it is done.
  */
-export function renderMergeOnGreen({ steps, gate = 'node ~/.claude/kit-tools/merge-gate.mjs', psGate = gate }) {
+export function renderMergeOnGreen(res) {
+	const { steps, gate = 'node ~/.claude/kit-tools/merge-gate.mjs', psGate = gate, platform = process.platform } = res;
 	const done = steps.filter((s) => s.state === 'done').length;
 	const out = [`Merge on green: ${done} of ${steps.length} step${steps.length === 1 ? '' : 's'} done (rule:standing-grants). Each step is yours to take.`];
 	steps.forEach((s, i) => {
@@ -155,6 +173,9 @@ export function renderMergeOnGreen({ steps, gate = 'node ~/.claude/kit-tools/mer
 		if (s.state !== 'done') for (const l of s.lines) out.push(`        ${l}`);
 	});
 	if (steps.length === 1) out.push('    The project steps print at install project.');
-	else out.push('    Then, on a PR whose gates passed, this says GO:', `        Bash:       ${gate} check <PR>`, `        PowerShell: ${psGate} check <PR>`);
+	else {
+		out.push('    Then, on a PR whose gates passed, this says GO:', `        Bash:       ${gate} check <PR>`);
+		if (platform === 'win32') out.push(`        PowerShell: ${psGate} check <PR>`);
+	}
 	return out;
 }

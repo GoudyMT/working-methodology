@@ -1639,3 +1639,24 @@ test('kit-prompt.mjs promptCheckReport gives the same banner and the same notice
   const env = { CLAUDE_PLUGIN_ROOT: '/x' };
   assert.equal(a.promptCheckReport({ kit, projectDir: proj, env }), b.promptCheckReport({ kit, projectDir: proj2, env }));
 });
+
+// why: guards rule:standing-grants (K338, K298: install user lands agy-adapter, platform-filters merge-on-green allow lines, and defaults cloudPush off)
+test('K338 K298: install user lands agy-adapter and merge-on-green filters platform lines with cloudPush off by default', async () => {
+  const toolsHome = makeTemp('agy-tools-home-');
+  install({ kit: path.resolve('.'), home: toolsHome, target: 'user' });
+  assert.ok(fs.existsSync(path.join(toolsHome, 'kit-tools', 'agy-adapter.cjs')));
+  assert.equal(read(path.join(toolsHome, 'kit-tools', 'agy-adapter.cjs')), read(path.resolve('user/kit-tools/agy-adapter.cjs')));
+  const { home, proj, cli } = releaseKit();
+  const u = cli('install', 'user');
+  assert.equal(u.status, 0, u.stderr);
+  if (process.platform === 'win32') assert.ok(u.stdout.includes('PowerShell(node '), u.stdout);
+  else assert.ok(!u.stdout.includes('PowerShell(node '), u.stdout);
+  const p = cli('install', 'project', proj);
+  assert.equal(p.status, 0, p.stderr);
+  assert.match(p.stdout, /Merge on green: 0 of 4 steps done/);
+  assert.doesNotMatch(p.stdout, /Turn on cloud push/);
+  const { mergeOnGreen, renderMergeOnGreen } = await import('../scripts/merge-on-green.mjs');
+  const posixText = renderMergeOnGreen({ ...mergeOnGreen({ home, platform: 'linux' }), platform: 'linux' }).join('\n');
+  assert.ok(!posixText.includes('PowerShell('), posixText);
+  assert.ok(mergeOnGreen({ home, projectDir: proj, cloudPush: true }).steps.map((s) => s.id).includes('cloud-push'));
+});

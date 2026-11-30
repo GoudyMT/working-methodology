@@ -274,3 +274,169 @@ test('K176 the launcher lifts nothing when another check refuses the same call b
 	assert.equal(decision(out), 'deny', JSON.stringify(out));
 	assert.match(out.hookSpecificOutput.permissionDecisionReason, /^Owner's yes needed/, 'the guard\'s hold is the answer kept');
 });
+
+// why: guards rule:outward-acts
+test('K176 a missing or invalid tool_use_id is refused, toolu_1 is accepted once, and the tool-spent mark blocks a replay', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const bad = ['', '..', 'a:b', '.spent', 'ab', 'abc'];
+	const accepted = [];
+	for (const id of bad) {
+		const one = newHome();
+		lib.writeGrant({ home: one, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+		const input = call({ tool_use_id: id });
+		const marks = () => fs.readdirSync(path.join(one, 'kit-grants')).filter((n) => n.endsWith('.spent') || n.endsWith('.tool-spent'));
+		if (decision(lib.lift(held(input), input, one, FIXED)) !== 'deny') accepted.push(JSON.stringify(id));
+		if (marks().length) accepted.push(`${JSON.stringify(id)} spent`);
+	}
+	assert.deepEqual(accepted, [], 'invalid tool_use_id values were lifted');
+	const home = newHome();
+	const g = lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+	const dir = path.join(home, 'kit-grants');
+	const four = newHome();
+	lib.writeGrant({ home: four, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+	const min = call({ tool_use_id: 'abcd' });
+	assert.equal(decision(lib.lift(held(min), min, four, FIXED)), 'allow', 'a 4 character tool_use_id is the minimum that binds');
+	const once = call({ tool_use_id: 'toolu_1' });
+	assert.equal(decision(lib.lift(held(once), once, home, FIXED)), 'allow', 'toolu_1');
+	assert.equal(fs.existsSync(path.join(dir, `${g.hash}.tool-spent`)), true, 'the lift writes <hash>.tool-spent');
+	const replay = call({ tool_use_id: 'toolu_2' });
+	assert.equal(decision(lib.lift(held(replay), replay, home, FIXED)), 'deny', 'a spent grant is refused on replay');
+});
+
+// why: guards rule:outward-acts
+test('K176 a grant keeps g.session and the hash tail, and an antigravity grant is not a grok grant', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const src = fs.readFileSync(GRANT_LIB, 'utf8');
+	assert.match(src, /g\.act, g\.card, g\.at\]/, 'v2 hashOf keeps the planted tail');
+	const made = (provider, conversationId, home = newHome()) => lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider, conversationId });
+	const g = made('antigravity', 'convAnt01');
+	assert.equal(g.provider, 'antigravity');
+	assert.equal(g.conversationId, 'convAnt01');
+	assert.equal(g.session, SESSION);
+	const home = newHome();
+	const grant = made('antigravity', 'convAnt01', home);
+	const names = fs.readdirSync(path.join(home, 'kit-grants')).filter((n) => n.endsWith('.json'));
+	assert.equal(names.length, 1);
+	assert.match(names[0], /^[a-f0-9]{64}\.json$/, 'a provider grant is named by its sha256');
+	assert.equal(grant.id, names[0].slice(0, -5));
+	assert.equal(decision(lib.lift(held(), call(), home, FIXED)), 'allow', 'the provider grant lifts before anyone edits it');
+	const tamperHome = newHome();
+	const tampered = made('antigravity', 'convAnt01', tamperHome);
+	const tamperFile = path.join(tamperHome, 'kit-grants', `${tampered.id}.json`);
+	const body = JSON.parse(fs.readFileSync(tamperFile, 'utf8'));
+	body.provider = 'grok';
+	fs.writeFileSync(tamperFile, JSON.stringify(body));
+	assert.equal(decision(lib.lift(held(), call(), tamperHome, FIXED)), 'deny', 'changing provider without the hash is refused');
+	const rejected = [];
+	for (const [provider, conversationId] of [['other', 'convAnt01'], ['grok', '--push'], ['grok', 'short'], ['grok', 'sevench'], ['grok', 'grok:sess1']]) {
+		try { made(provider, conversationId); rejected.push(`${provider}/${conversationId}`); } catch { /* refused */ }
+	}
+	assert.deepEqual(rejected, [], 'a bad provider or conversation id was written');
+	const ok = made('grok', 'grokSess1');
+	assert.equal(ok.provider, 'grok');
+	assert.equal(ok.conversationId, 'grokSess1');
+	const edge = made('claude', 'sevenchr');
+	assert.equal(edge.provider, 'claude');
+	assert.equal(edge.conversationId, 'sevenchr');
+	assert.equal(typeof lib.hashOf, 'function', 'hashOf stays callable so a caller can see that providers differ');
+	const base = { id: g.id, session: g.session, tool: g.tool, act: g.act, card: g.card, at: g.at, conversationId: 'convAnt01' };
+	assert.notEqual(lib.hashOf({ ...base, provider: 'antigravity' }), lib.hashOf({ ...base, provider: 'grok' }));
+});
+
+// why: guards rule:outward-acts
+test('K176 a junction on the grant path is refused and an 8.3 short path still lifts', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const real = newHome();
+	lib.writeGrant({ home: real, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+	const link = path.join(kitTemp.makeTemp('grant-link-'), 'home');
+	fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+	const dir = path.join(real, 'kit-grants');
+	const marks = () => fs.readdirSync(dir).filter((n) => n.endsWith('.spent') || n.endsWith('.tool-spent') || n.endsWith('.push-spent'));
+	assert.equal(decision(lib.lift(held(), call(), link, FIXED)), 'deny', 'a junction segment on the grant path');
+	assert.deepEqual(marks(), [], 'the junction lift spends nothing');
+	assert.equal(decision(lib.lift(held(), call(), real, FIXED)), 'allow', 'the real path still lifts once');
+	if (process.platform === 'win32') {
+		const again = newHome();
+		lib.writeGrant({ home: again, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED });
+		const listed = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${again}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true });
+		const short = String(listed.stdout || '').trim();
+		if (short && short.toLowerCase() !== again.toLowerCase()) assert.equal(decision(lib.lift(held(), call(), short, FIXED)), 'allow', 'an 8.3 short path is not a junction');
+	}
+});
+
+// why: guards rule:outward-acts
+test('K176 a grant dated 20 seconds ahead is fresh and one dated 31 seconds ahead is not', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const soon = newHome();
+	lib.writeGrant({ home: soon, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED + 20000 });
+	assert.equal(decision(lib.lift(held(), call(), soon, FIXED)), 'allow', '20 seconds ahead is inside the 30 second skew');
+	const late = newHome();
+	lib.writeGrant({ home: late, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED + 31000 });
+	assert.equal(decision(lib.lift(held(), call(), late, FIXED)), 'deny', '31 seconds ahead is outside the skew');
+	const old = newHome();
+	lib.writeGrant({ home: old, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED - (lib.FRESH_MS + 1) });
+	assert.equal(decision(lib.lift(held(), call(), old, FIXED)), 'deny', 'older than the fresh window');
+});
+
+// why: guards rule:outward-acts
+test('K176 grant.mjs refuses a grok or antigravity self grant and still grants a different session', () => {
+	for (const key of ['GROK_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_SESSION_ID']) {
+		const refused = grant(newHome(), { env: { [key]: SESSION } });
+		assert.equal(refused.status, 1, `${key} ${refused.stderr}${refused.stdout}`);
+		assert.match(refused.stderr, /cannot grant itself/, key);
+	}
+	const other = grant(newHome(), { env: { GROK_SESSION_ID: OTHER } });
+	assert.equal(other.status, 0, other.stderr + other.stdout);
+});
+
+// why: guards rule:outward-acts
+test('runsGrantTool denies quote-split, backslash-split and caret-split grant.mjs invocations', () => {
+	const lib = grantLib();
+	for (const tool of ['Bash', 'PowerShell']) {
+		for (const cmd of [
+			'node ~/.claude/kit-tools/gr""ant.mjs conv-12345678 Bash "node --test" card_self antigravity',
+			'node ~/.claude/kit-tools/gr\\ant.mjs conv-12345678 Bash "node --test" card_self antigravity',
+			'node ~/.claude/kit-tools/gr^ant.mjs conv-12345678 Bash "node --test" card_self antigravity',
+		]) {
+			const res = lib.runsGrantTool({ tool_name: tool, tool_input: { command: cmd } });
+			assert.equal(decision(res), 'deny', `${tool}: ${cmd}`);
+		}
+		assert.equal(lib.runsGrantTool({ tool_name: tool, tool_input: { command: 'git status grant.mjs' } }), null, `control allow ${tool}`);
+	}
+});
+
+// why: guards rule:outward-acts
+test('lift enforces provider binding, rejects edited conversationId hash, and denies a grant already spent by pushSpend', () => {
+	const FIXED = 1700000000000;
+	const lib = grantLib();
+	const yesMod = require('../project/.claude/owner-yes.cjs');
+	const home = newHome();
+	assert.doesNotThrow(() => lib.writeGrant({ home, session: 'conv-12345678', tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'conv-12345678' }));
+	const wrongProv = call({ session_id: 'conv-12345678', conversation_id: 'conv-12345678', provider: 'antigravity', tool_use_id: 'toolu_p1' });
+	assert.equal(decision(lib.lift(held(wrongProv), wrongProv, home, FIXED + 1000)), 'deny', 'antigravity cannot lift a grok grant');
+	const rightProv = call({ session_id: 'conv-12345678', conversation_id: 'conv-12345678', provider: 'grok', tool_use_id: 'toolu_p2' });
+	assert.equal(decision(lib.lift(held(rightProv), rightProv, home, FIXED + 1000)), 'allow', 'matching grok provider lifts');
+	const editHome = newHome();
+	const edited = lib.writeGrant({ home: editHome, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider: 'antigravity', conversationId: 'convAnt01' });
+	const editPath = path.join(editHome, 'kit-grants', `${edited.id}.json`);
+	const editObj = JSON.parse(fs.readFileSync(editPath, 'utf8'));
+	editObj.conversationId = 'convHijack';
+	fs.writeFileSync(editPath, JSON.stringify(editObj));
+	const hijackCall = call({ session_id: 'convHijack', conversation_id: 'convHijack', provider: 'antigravity', tool_use_id: 'toolu_p3' });
+	assert.equal(decision(lib.lift(held(hijackCall), hijackCall, editHome, FIXED + 1000)), 'deny', 'tampered conversationId hash is refused');
+	const pushHome = newHome();
+	const pushAct = 'git push origin refs/heads/feat/x';
+	lib.writeGrant({ home: pushHome, session: SESSION, tool: 'Bash', act: pushAct, card: 'cmsg_card1', now: FIXED, provider: 'claude', conversationId: SESSION });
+	assert.equal(typeof yesMod.pushCheck, 'function', 'owner-yes.cjs lacks pushCheck');
+	assert.equal(typeof yesMod.pushSpend, 'function', 'owner-yes.cjs lacks pushSpend');
+	const check = yesMod.pushCheck({ home: pushHome, refs: ['refs/heads/feat/x'], now: FIXED + 500, sessionId: SESSION, provider: 'claude', remote: 'origin' });
+	assert.equal(check.ok, true);
+	assert.equal(yesMod.pushSpend({ home: pushHome, ids: check.ids, now: FIXED + 500, sessionId: SESSION, provider: 'claude' }).ok, true);
+	const afterPush = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: pushAct }, session_id: SESSION, provider: 'claude', tool_use_id: 'toolu_p4' };
+	const afterHeld = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: askText('outside push bound', afterPush, pushAct) } };
+	assert.equal(decision(lib.lift(afterHeld, afterPush, pushHome, FIXED + 1000)), 'deny', 'push-spent grant cannot lift a tool call');
+});

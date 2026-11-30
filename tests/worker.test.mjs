@@ -118,7 +118,7 @@ test('the worker starts claude -p with every fixed flag and the pinned plugin', 
 	const a = workerArgs({ plugin: '/p/kit', model: 'claude-haiku-5-5' });
 	const has = (flag, value) => { const i = a.indexOf(flag); assert.ok(i >= 0, `${flag} missing: ${a.join(' ')}`); if (value !== undefined) assert.equal(a[i + 1], value, flag); };
 	assert.equal(a[0], '-p');
-	has('--plugin-dir', '/p/kit'); has('--setting-sources', 'user,project'); has('--strict-mcp-config'); has('--permission-mode', 'default');
+	has('--plugin-dir', '/p/kit'); has('--setting-sources', 'project'); has('--strict-mcp-config'); has('--permission-mode', 'default');
 	has('--output-format', 'stream-json'); has('--verbose'); has('--include-hook-events'); has('--model', 'claude-haiku-5-5');
 	assert.equal(workerArgs({ plugin: '/p/kit' }).includes('--model'), false);
 });

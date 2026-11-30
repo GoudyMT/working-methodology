@@ -9,6 +9,11 @@
 //   node watch.mjs remove <owner/repo> <pr> | list
 //   node watch.mjs once                                   one pass: what the schedule runs
 //   node watch.mjs schedule                               prints the Task Scheduler lines; the owner runs them
+//   node watch.mjs choice <act> --question <text> [--recommended <text>] [--non-undoable]
+//                                                         tells the owner a choice waits for their answer
+//
+// Phone push (K421): when the watch folder holds push.json ({ "url": "https://..." }), each ready, failed or
+// conflicting PR and each choice is also POSTed there as plain text, best effort.
 //
 // Bounds (lock A): at most 20 entries; each expires; three failed reads in a row stop an entry with a triage line and
 // one alert; a file named watch-off in the watch folder stops every pass before any read. The schedule is registered
@@ -18,6 +23,7 @@
 // Folder: <Claude folder>/kit-watch (watch.json, watch.log, watch-off). Exit 0 done, 1 refused, 2 a usage error.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +33,7 @@ const MAX_ENTRIES = 20;
 const MAX_HOURS = 336;
 const STOP_AFTER = 3;
 const HOUR = 3600 * 1000;
+const PUSH_TIMEOUT_MS = 10000;
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
 const SELF = fileURLToPath(import.meta.url);
 const posix = (p) => p.split(path.sep).join('/');
@@ -81,6 +88,33 @@ function toast(text) {
 	execFileSync(program('powershell'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(SELF), 'watch-toast.ps1'), 'Kit watcher', text], { stdio: 'ignore', timeout: 30000, windowsHide: true });
 }
 
+// Whether the folder or any folder above it is a link or a junction. macOS keeps /var, /tmp and /etc as the system's
+// own links into /private.
+function linkedPath(dir) {
+	for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
+		if (fs.lstatSync(cur).isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
+		if (path.dirname(cur) === cur) return false;
+	}
+}
+
+// The phone push: nothing without a plain push.json (no symlink or hard link, no linked folder above it) naming an
+// https URL. A push that fails says nothing, since the log and the desktop alert stand; the timeout keeps a server
+// that never answers from holding the process open.
+function phonePush(dir, text) {
+	try {
+		const file = path.join(dir, 'push.json');
+		if (linkedPath(dir)) return;
+		const st = fs.lstatSync(file);
+		if (!(st.isFile() && !st.isSymbolicLink() && st.nlink === 1)) return;
+		const { url } = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (typeof url !== 'string' || !url.startsWith('https://')) return;
+		const req = https.request(url, { method: 'POST', headers: { 'content-type': 'text/plain; charset=utf-8' } }, (res) => res.resume());
+		req.on('error', () => {});
+		req.setTimeout(PUSH_TIMEOUT_MS, () => req.destroy());
+		req.end(text);
+	} catch { /* no push.json, or one that cannot be read or used */ }
+}
+
 // A relative CLAUDE_CONFIG_DIR would put the watch folder wherever the command runs (the build 13 sweep).
 function home() {
 	const set = process.env.CLAUDE_CONFIG_DIR;
@@ -99,8 +133,8 @@ export function scheduleLines(node, script, configDir = process.env.CLAUDE_CONFI
 	return { ok: true, text: lines.join('\n') };
 }
 
-/** The command line, with the read, the alert, the clock and the folder injectable for tests. */
-export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead, alert = toast, now = Date.now, print = (s) => process.stdout.write(`${s}\n`) } = {}) {
+/** The command line, with the read, the alert, the phone push, the clock and the folder injectable for tests. */
+export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead, alert = toast, push = (t) => phonePush(dir, t), now = Date.now, print = (s) => process.stdout.write(`${s}\n`) } = {}) {
 	const [cmd, ...rest] = argv;
 	const file = path.join(dir, 'watch.json');
 	const load = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(j.entries) ? j.entries : []; } catch { return []; } };
@@ -113,9 +147,11 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 		try { const st = fs.lstatSync(at); if (st.isSymbolicLink() || st.nlink > 1 || !st.isFile()) fs.rmSync(at, { force: true }); } catch { /* none yet */ }
 		fs.appendFileSync(at, JSON.stringify({ at: new Date(now()).toISOString(), ...o }) + '\n');
 	};
+	// A desktop alert that fails (a machine with no screen) must not stop the pass or the phone push.
+	const safeAlert = (t) => { try { alert(t); } catch { /* desktop toast failed; log and phone push stand */ } };
 	// What a hand-edited entry carries goes into the log cut short.
 	const shown = (v) => JSON.stringify(v ?? null).slice(0, 120);
-	const usage = () => { print(`usage: node ${posix(SELF)} add <owner/repo> <pr> [--hours <n>] | remove <owner/repo> <pr> | list | once | schedule`); return 2; };
+	const usage = () => { print(`usage: node ${posix(SELF)} add <owner/repo> <pr> [--hours <n>] | remove <owner/repo> <pr> | list | once | schedule | choice <act> --question <text> [--recommended <text>] [--non-undoable]`); return 2; };
 	const target = () => {
 		const [repo, n] = rest;
 		const pr = /^\d+$/.test(String(n)) ? Number(n) : NaN;
@@ -168,7 +204,7 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 				log({ event: 'triage', repo: e.repo, pr: e.pr, fails: e.fails, why });
 				if (e.fails >= STOP_AFTER) {
 					e.stopped = true;
-					alert(`Kit watcher stopped watching PR ${e.pr} in ${e.repo} after ${STOP_AFTER} failed reads: ${why}`);
+					safeAlert(`Kit watcher stopped watching PR ${e.pr} in ${e.repo} after ${STOP_AFTER} failed reads: ${why}`);
 				}
 				keep.push(e);
 				continue;
@@ -177,12 +213,29 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 			const v = verdict(p || {});
 			if (v !== e.last) {
 				log({ event: 'change', repo: e.repo, pr: e.pr, was: e.last, now: v, head: String((p && p.headRefOid) || '').slice(0, 7) });
-				if (v !== 'pending') alert(`PR ${e.pr} in ${e.repo}: ${v}, ${SAYS[v] || 'its state changed'}`);
+				if (v !== 'pending') safeAlert(`PR ${e.pr} in ${e.repo}: ${v}, ${SAYS[v] || 'its state changed'}`);
+				if (v === 'green' || v === 'failed' || v === 'conflict') push(`Pull request ${e.pr} in ${e.repo} is ${v}: ${SAYS[v]}.`);
 				e.last = v;
 			} else log({ event: 'same', repo: e.repo, pr: e.pr, now: v });
 			if (v !== 'merged' && v !== 'closed') keep.push(e);
 		}
 		save(keep);
+		return 0;
+	}
+	if (cmd === 'choice') {
+		const [act] = rest;
+		const valueOf = (flag) => { const i = rest.indexOf(flag, 1); const v = i >= 0 ? rest[i + 1] : undefined; return v && !v.startsWith('--') ? v : ''; };
+		const question = valueOf('--question');
+		if (!act || act.startsWith('--') || !question) return usage();
+		const recommended = valueOf('--recommended');
+		const nonUndoable = rest.includes('--non-undoable');
+		log({ event: 'choice', act, question, recommended: recommended || null, nonUndoable });
+		const msg = nonUndoable
+			? `This step cannot be undone, so work waits on hold for your answer to \`${act}\`. The question: ${question}${recommended ? ` The recommended option: ${recommended}.` : ''}`
+			: `A choice waits for your answer to \`${act}\`. The question: ${question} Work continues ${recommended ? `with the recommended option: ${recommended}.` : 'while it waits.'}`;
+		print(msg);
+		safeAlert(msg);
+		push(msg);
 		return 0;
 	}
 	if (cmd === 'schedule') {

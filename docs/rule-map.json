@@ -32,7 +32,10 @@
     "user/kit-tools/worker.mjs"
    ],
    "tests": [
+    "tests/kit-plugin.test.mjs",
     "tests/kit-rules.test.mjs",
+    "tests/kit-sweep.test.mjs",
+    "tests/worker-cloud.test.mjs",
     "tests/worker.test.mjs"
    ],
    "workflows": []
@@ -182,12 +185,15 @@
    "guards": [
     "project/.claude/guard-delete.cjs",
     "project/.claude/guard-outward.cjs",
+    "project/.claude/guard.cjs",
     "project/.githooks/pre-push"
    ],
    "scripts": [
-    "project/.claude/test-push-scan.mjs"
+    "project/.claude/test-push-scan.mjs",
+    "user/kit-tools/agy-adapter.cjs"
    ],
    "tests": [
+    "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/escape-valve.test.mjs",
     "tests/git-hooks.test.mjs",
@@ -208,6 +214,7 @@
     "tests/launcher-verify.test.mjs",
     "tests/owner-grant.test.mjs",
     "tests/owner-proof.test.mjs",
+    "tests/owner-yes-record.test.mjs",
     "tests/push-text.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/release-verify.test.mjs",
@@ -698,7 +705,9 @@
     "tests/kit-sweep-budget.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/kit-sweep.test.mjs",
-    "tests/lane-state.test.mjs"
+    "tests/lane-state.test.mjs",
+    "tests/sweep-resume.test.mjs",
+    "tests/worker-cloud.test.mjs"
    ],
    "workflows": []
   },
@@ -749,6 +758,7 @@
    "guards": [],
    "scripts": [],
    "tests": [
+    "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
     "tests/guards-hold.test.mjs",
     "tests/guards-outside.test.mjs",
@@ -778,6 +788,7 @@
    "guards": [],
    "scripts": [],
    "tests": [
+    "tests/build-record.test.mjs",
     "tests/model-scripts.test.mjs"
    ],
    "workflows": []
@@ -817,8 +828,11 @@
     "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
+    "tests/ci-measure.test.mjs",
+    "tests/cloud-skips.test.mjs",
     "tests/harness.test.mjs",
-    "tests/test-lock.test.mjs"
+    "tests/test-lock.test.mjs",
+    "tests/test-scope.test.mjs"
    ],
    "workflows": []
   },

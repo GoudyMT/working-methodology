@@ -68,7 +68,25 @@ case "$scan_rc" in
   10) if printf '%s\n' "$held" | grep -Eq '^  [0-9a-f]{7} '; then retests=$held; else echo "Push blocked: the test-change scan gave no result, so the push is held." >&2; exit 1; fi ;;
   *) printf '%s\n' "${held:-Push blocked: the test-change scan did not finish (exit $scan_rc), so the push is held.}" >&2; exit 1 ;;
 esac
-if [ -n "$retests" ] && [ "$KIT_OWNER_PUSH" != "1" ] && [ "$KIT_PUSH_APPROVED" != "1" ]; then
+# A worker has no pop-up: its yes is a grant for this push (the lead writes it). Every ref is read here, spending
+# nothing; the grant is spent below, once every other check has passed.
+yes="$(dirname "$0")/../.claude/owner-yes.cjs"
+grant_ids=""
+if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
+  specs=$(printf '%s\n' "$refs" | while read -r lref lsha rref rsha; do
+    [ -n "$rref" ] || continue
+    kind=""
+    case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
+    case "$rsha" in *[!0]*)
+      [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
+    esac
+    printf '%s%s\n' "${kind:+$kind:}" "$rref"
+  done)
+  # shellcheck disable=SC2086
+  grant_ids=$(node "$yes" --push-check --remote="$1" $specs) || grant_ids=""
+  grant_ids=$(printf '%s\n' "$grant_ids" | sort -u)
+fi
+if [ -n "$retests" ] && [ "$KIT_OWNER_PUSH" != "1" ] && [ "$KIT_PUSH_APPROVED" != "1" ] && [ -z "$grant_ids" ]; then
   printf '%s\n' "$retests" >&2
   exit 1
 fi
@@ -116,7 +134,7 @@ fi
     done <<EOF
 $refs
 EOF
-  elif [ "$KIT_PUSH_APPROVED" != "1" ]; then
+  elif [ "$KIT_PUSH_APPROVED" != "1" ] && [ -z "$grant_ids" ]; then
     default=$(remote_default "$1" "$2")
     sent=0
     while read -r lref lsha rref rsha; do
@@ -146,8 +164,8 @@ EOF
       exit 1
     fi
   else
-    # A script can set the marker, so the pop-up yes is needed too.
-    yes="$(dirname "$0")/../.claude/owner-yes.cjs"
+    # The owner's yes: a script can set the marker, so the pop-up yes is needed too, or a grant covers every ref. A grant
+    # lifts only that need: main and the default branch are refused all the same.
     # The lock holds from the yes check to the log line that spends the yes.
     take_lock || exit 1
     trap drop_lock EXIT
@@ -181,7 +199,7 @@ EOF
       case "$rsha" in *[!0]*)
         [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
       esac
-      if [ ! -f "$yes" ] || ! node "$yes" --push "$rref" "$kind" "$common" "$1"; then
+      if [ -z "$grant_ids" ] && { [ ! -f "$yes" ] || ! node "$yes" --push "$rref" "$kind" "$common" "$1"; }; then
         echo "Push blocked: KIT_PUSH_APPROVED is set, but this session holds no fresh pop-up yes from the owner to a push naming $rref. Ask the owner with the pop-up first. $OWNER_WAY" >&2
         if [ -n "$retests" ]; then printf '%s\n' "$retests" >&2; fi
         exit 1
@@ -242,6 +260,7 @@ fi
 {
   how=auto
   [ "$KIT_PUSH_APPROVED" = "1" ] && how=owner
+  [ -n "$grant_ids" ] && how=owner
   [ "$KIT_OWNER_PUSH" = "1" ] && how=owner-hand
   if ! printf '%s\n' "$refs" | awk -v t="$(node -e 'console.log(new Date().toISOString())')" -v h="$how" 'NF { print t, h, $3, $2 }' >> "$common/kit-push.log" 2>/dev/null; then
     if [ "$how" = owner ] || [ "$how" = owner-hand ]; then
@@ -250,4 +269,10 @@ fi
     fi
   fi
 }
+# Spent once, now that nothing else holds the push: a grant another push spent first stops this one.
+# shellcheck disable=SC2086
+if [ -n "$grant_ids" ] && ! node "$yes" --push-spend $grant_ids; then
+  echo "Push blocked: the grant for this push could not be spent, so it may have been used already. Hand the act back to the lead." >&2
+  exit 1
+fi
 exit 0

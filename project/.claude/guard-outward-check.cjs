@@ -253,6 +253,16 @@ const ASK = [
 	"cargo --config 'alias.ship=\"publish\"' ship",
 	'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push git x',
 	"$env:GIT_CONFIG_KEY_0='alias.x'; git x",
+	// K493: a brace list that expands to an option; K503: a built word before the subcommand; K509: a bare --no- prefix.
+	'git diff --{ext-diff,}',
+	'git -c "$X" status',
+	'git commit --no- -m "ok"',
+	// K508: --color takes no value, so a $ after it is a word built at run time.
+	'git commit --color $X -m ok',
+	// Session-id spoofing: each id is a marker that a shell may set.
+	'CLAUDE_CODE_SESSION_ID=abc git status',
+	'GROK_SESSION_ID+=x git status',
+	'ANTIGRAVITY_CONVERSATION_ID=abc git status',
 ];
 
 const PASS = [
@@ -331,6 +341,12 @@ const PASS = [
 	// Reading or setting the environment is not clearing it.
 	'Get-ChildItem Env:',
 	'$env:PATH = "C:\\tools;" + $env:PATH; node x.mjs',
+	// Each of these names a session-id marker only as a word a reader or a commit message holds, or a long flag that passes.
+	'grep CLAUDE_CODE_SESSION_ID file',
+	'git commit -m "CLAUDE_CODE_SESSION_ID=x"',
+	'git commit --no-edit -m "ok"',
+	'git commit --color=always -m "ok"',
+	'ls "my "{A,b}pp; git status',
 ];
 
 // Required by the install check (T15 D2), which sends these same commands through the installed launcher: the lists

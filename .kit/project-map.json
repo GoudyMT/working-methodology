@@ -6,12 +6,12 @@
     "Every check that can be a script is a script or hook, not text",
     "What loads before the first message stays under its cap (kit.mjs measure --real)"
   ],
-  "updated": "2026-11-05",
+  "updated": "2026-11-30",
   "parts": [
     { "id": "rules", "name": "Rules", "does": "one source for every rule", "files": ["rules"] },
     { "id": "build", "name": "Build", "does": "writes each tool's files", "files": ["scripts/kit.mjs"] },
     { "id": "project", "name": "Project files", "does": "AGENTS.md, modules, scripts", "files": ["project/AGENTS.md", "project/standards", "project/.claude"] },
-    { "id": "user", "name": "User files", "does": "skills, hooks, agent roles", "files": ["user/skills", "user/kit-hooks"] },
+    { "id": "user", "name": "User files", "does": "skills, hooks, tools, role files", "files": ["user/skills", "user/kit-hooks", "user/kit-tools"] },
     { "id": "hooks", "name": "Hooks", "does": "kit check, gate, sweep guard, call cap", "files": ["project/.claude/kit-hook.cjs", "user/kit-hooks/kit-gate.cjs", "user/kit-hooks/call-cap.cjs", "user/kit-hooks/sweep-guard.cjs"] },
     { "id": "audits", "name": "Audits", "does": "PR body, report, push checks, merge gate", "files": ["project/.claude/pr-body-audit.mjs", "project/.claude/improvement-report.mjs", "project/.claude/first-push-check.mjs", "user/kit-tools/merge-gate.mjs"] },
     { "id": "vendor", "name": "Vendor backups", "does": "index of the credited third-party backups (private repo)", "files": ["vendor-index.json"] },
@@ -34,7 +34,9 @@
     { "item": "Missing kit is a full stop", "state": "done", "evidence": "1.10.0-1.11.0" },
     { "item": "Standby plugins, real start load, craft floor", "state": "done", "evidence": "1.12.0" },
     { "item": "Recall gate in CI on one ruler, with a pass bar", "state": "done", "evidence": "1.18.0-1.20.0; recall-scores.md" },
-    { "item": "Merge gate: auto-merge only when fixed checks pass", "state": "doing", "evidence": "1.21.0 branch, tests/merge-gate.test.mjs" },
+    { "item": "Merge gate: auto-merge only when fixed checks pass", "state": "done", "evidence": "1.21.0; tests/merge-gate.test.mjs" },
+    { "item": "Judge-before-work checks and shell-free launcher", "state": "done", "evidence": "1.52.0; tests/round-zero.test.mjs, tests/launcher-verify.test.mjs" },
+    { "item": "Multi-provider adapter, cloud workers and scoped checks", "state": "done", "evidence": "1.53.0; tests/agy-adapter.test.mjs, tests/worker-cloud.test.mjs, tests/test-scope.test.mjs" },
     { "item": "Consolidation: one detailed home per task", "state": "next" }
   ]
 }

@@ -493,3 +493,96 @@ test('a merge spelled gh.exe and chained after another act needs the head pin', 
 	assert.equal(popUpYes(`${RELEASE} && gh.exe pr merge 12 -R owner/repo`, 1), 'deny', 'a Yes to the whole chain with gh.exe and no head pin');
 	assert.equal(popUpYes(`${RELEASE}; GH.EXE pr merge 12 -R owner/repo`, 2), 'deny', 'the same in capitals');
 });
+
+// why: guards rule:outward-acts
+test('K176 push-check reads a fresh grant without spending it and push-spend makes the next check fail', () => {
+	const FIXED = 1700000000000;
+	const lib = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	const ACT = 'git push origin refs/heads/feat/a refs/heads/feat/b';
+	const home = kitTemp.makeTemp('push-grant-');
+	const g = lib.writeGrant({ home, session: SESSION, tool: 'Bash', act: ACT, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'grokSess1' });
+	assert.equal(typeof OWNER_YES.pushCheck, 'function');
+	assert.equal(typeof OWNER_YES.pushSpend, 'function');
+	const refs = ['refs/heads/feat/a', 'refs/heads/feat/b'];
+	const check = (sessionId, want) => OWNER_YES.pushCheck({ home, refs: want, now: FIXED, sessionId });
+	const first = check('grokSess1', refs);
+	assert.equal(first.ok, true, JSON.stringify(first));
+	assert.ok(Array.isArray(first.ids) && first.ids.length === 1, JSON.stringify(first));
+	assert.deepEqual(first.ids, [...first.ids].sort(), 'grant ids come back sorted');
+	assert.ok(first.ids[0] === g.id || first.ids[0] === g.hash, first.ids[0]);
+	const dir = path.join(home, 'kit-grants');
+	const pushMarks = () => fs.readdirSync(dir).filter((n) => n.endsWith('.push-spent'));
+	assert.deepEqual(pushMarks(), [], 'push-check does not spend');
+	const second = check('grokSess1', refs);
+	assert.equal(second.ok, true, 'a second read before the spend still passes');
+	assert.equal(check(SESSION, ['refs/heads/feat/a']).ok, true, 'the worker session id matches g.session');
+	assert.equal(check('otherSess1', refs).ok, false, 'another conversation is not this grant');
+	assert.equal(check('grokSess1', ['refs/heads/main']).ok, false, 'a ref the act does not name');
+	assert.equal(check('grokSess1', ['refs/heads/feat/a', 'refs/heads/main']).ok, false, 'one uncovered ref fails the whole check');
+	const spent = OWNER_YES.pushSpend({ home, ids: first.ids, now: FIXED, sessionId: 'grokSess1' });
+	assert.equal(spent.ok, true, JSON.stringify(spent));
+	assert.equal(pushMarks().length, 1, 'push-spend writes one push-spent mark');
+	assert.equal(check('grokSess1', refs).ok, false, 'the spent grant does not check again');
+	assert.equal(OWNER_YES.pushSpend({ home, ids: first.ids, now: FIXED, sessionId: 'grokSess1' }).ok, false, 'a second spend fails');
+	const home2 = kitTemp.makeTemp('push-grant-');
+	const act2 = 'git push origin refs/heads/feat/a';
+	const g2 = lib.writeGrant({ home: home2, session: SESSION, tool: 'Bash', act: act2, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'grokSess1' });
+	const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: act2 }, session_id: SESSION, tool_use_id: 'toolu_1' };
+	const answer = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: OWNER_YES.askText('a push is outside the push bound', input, act2) } };
+	assert.equal(lib.lift(answer, input, home2, FIXED).hookSpecificOutput.permissionDecision, 'allow', 'the tool lift spends the tool mark');
+	assert.equal(OWNER_YES.pushCheck({ home: home2, refs: ['refs/heads/feat/a'], now: FIXED, sessionId: 'grokSess1' }).ok, true, 'a tool-spent grant still covers the push');
+	assert.equal(g2.session, SESSION);
+});
+
+// why: guards rule:outward-acts
+test('K176 a dry-run push act and a wrong ref are not a grant, and a quoted refspec still matches', () => {
+	const FIXED = 1700000000000;
+	const lib = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	assert.equal(typeof OWNER_YES.pushCheck, 'function');
+	const cover = (act) => {
+		const home = kitTemp.makeTemp('push-act-');
+		lib.writeGrant({ home, session: SESSION, tool: 'Bash', act, card: 'cmsg_card1', now: FIXED, provider: 'grok', conversationId: 'grokSess1' });
+		return OWNER_YES.pushCheck({ home, refs: ['refs/heads/feat/a'], now: FIXED, sessionId: 'grokSess1' }).ok;
+	};
+	assert.equal(cover('git push --dry-run origin refs/heads/feat/a'), false, 'dry-run');
+	assert.equal(cover('git push -n origin refs/heads/feat/a'), false, 'short dry-run');
+	assert.equal(cover('git push -nf origin refs/heads/feat/a'), false, 'dry-run clustered with force');
+	assert.equal(cover('git push -o recv.sideband origin refs/heads/feat/a'), true, 'a push-option value is not the remote');
+	assert.equal(cover("git push origin 'refs/heads/feat/a'"), true, 'a quoted refspec still names the ref');
+});
+
+// why: guards rule:outward-acts
+test('K176 a push-check with no matching grant exits non-zero', () => {
+	const env = { ...ENV };
+	delete env.GROK_SESSION_ID;
+	delete env.ANTIGRAVITY_CONVERSATION_ID;
+	delete env.CLAUDE_CODE_SESSION_ID;
+	const cli = spawnSync(process.execPath, [WRITER, '--push-check', 'refs/heads/missing'], { encoding: 'utf8', env });
+	assert.notEqual(cli.status, 0, `stdout=${cli.stdout} stderr=${cli.stderr}`);
+});
+
+// why: guards rule:outward-acts
+test('K176 the pre-push hooks run push-check and push-spend', () => {
+	for (const file of [path.resolve('.githooks/pre-push'), path.resolve('project/.githooks/pre-push')]) {
+		const text = fs.readFileSync(file, 'utf8');
+		assert.match(text, /node[^\n]*--push-check/, file);
+		assert.match(text, /node[^\n]*--push-spend/, file);
+	}
+});
+
+// why: guards rule:outward-acts
+test('pushAct stops at shell separators, keeps quoted push-option spaces out of refs, rejects --force-if-includes as force, and enforces provider binding', () => {
+	const FIXED = 1700000000000;
+	const lib = require(path.resolve('user/kit-tools/owner-grant.cjs'));
+	assert.equal(OWNER_YES.grantsRef('git push origin feat && git tag v1 && echo done', 'refs/tags/v1', '', 'origin'), false, 'shell separator cuts push destinations');
+	assert.equal(OWNER_YES.grantsRef('git push origin feat ; git push origin other', 'refs/heads/other', '', 'origin'), false, 'semicolon cuts push destinations');
+	assert.equal(OWNER_YES.grantsRef('git push origin --push-option="ok +refs/heads/main ok" feat/x', 'refs/heads/main', 'force', 'origin'), false, 'quoted push-option space does not leak force ref');
+	assert.equal(OWNER_YES.grantsRef('git push origin -o "ok +refs/tags/v1.53.0 ok" feat/x', 'refs/tags/v1.53.0', 'force', 'origin'), false, '-o quoted push-option space does not leak force tag');
+	assert.equal(OWNER_YES.grantsRef('git push origin -o "ok :main ok" feat/x', 'refs/heads/main', 'delete', 'origin'), false, '-o quoted push-option space does not leak delete');
+	assert.equal(OWNER_YES.grantsRef('git push --force-if-includes origin feat', 'refs/heads/feat', 'force', 'origin'), false, '--force-if-includes alone is not force');
+	assert.equal(OWNER_YES.grantsRef('git push --force-with-lease origin feat', 'refs/heads/feat', 'force', 'origin'), true, 'control: --force-with-lease is force');
+	const home = kitTemp.makeTemp('push-prov-s5-');
+	lib.writeGrant({ home, session: 'conv-12345678', conversationId: 'conv-12345678', provider: 'grok', tool: 'Bash', act: 'git push origin feat/x', card: 'cmsg_card1', now: FIXED });
+	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'antigravity', remote: 'origin', now: FIXED + 1000 }).ok, false, 'provider mismatch rejected by pushCheck');
+	assert.equal(OWNER_YES.pushCheck({ home, refs: [{ ref: 'refs/heads/feat/x', kind: '' }], sessionId: 'conv-12345678', provider: 'grok', remote: 'origin', now: FIXED + 1000 }).ok, true, 'matching provider accepted by pushCheck');
+});

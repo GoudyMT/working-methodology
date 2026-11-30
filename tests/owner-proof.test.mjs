@@ -818,3 +818,145 @@ test('git bisect run with a quoted claude payload is held; bisect run of a plain
 	assert.deepEqual(open, [], 'these bisect payloads were not held');
 	assert.equal(run('Bash', { command: 'git bisect run ./test.sh' }), 'allow');
 });
+
+// why: guards rule:outward-acts
+test('K284 K432 a kit repo write to package.json, tsconfig, jsconfig, types, agents or grok config is refused, a consumer package.json is not, and kit-lead-state-ok is refused', () => {
+	const markerOf = (repo) => {
+		const listed = spawnSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+		assert.equal(listed.status, 0, listed.stderr);
+		return path.resolve(repo, listed.stdout.trim(), 'kit-lead-state-ok');
+	};
+	const kit = process.cwd();
+	const kitMarker = markerOf(kit);
+	assert.equal(run('Write', { file_path: kitMarker, content: 'ok' }, kit), 'deny', 'kit-lead-state-ok in the kit repo');
+	const kitSlash = kitMarker.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `echo x > "${kitSlash}"` }, kit), 'deny', 'a shell redirect onto kit-lead-state-ok');
+	const repo = kitTemp.makeTemp('proof-consumer-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main', repo], { encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const consumerMarker = markerOf(repo);
+	assert.equal(run('Write', { file_path: consumerMarker, content: 'ok' }, repo), 'deny', 'kit-lead-state-ok in a consumer repo');
+	const consumerSlash = consumerMarker.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `echo x > "${consumerSlash}"` }, repo), 'deny', 'a shell redirect onto a consumer kit-lead-state-ok');
+	assert.equal(run('Write', { file_path: path.join(repo, 'package.json'), content: '{}' }, repo), 'allow', 'a consumer package.json');
+	assert.equal(run('Write', { file_path: path.join(repo, 'tsconfig.json'), content: '{}' }, repo), 'allow', 'a consumer tsconfig.json');
+	assert.equal(run('Write', { file_path: path.join(repo, 'types', 'index.d.ts'), content: 'export type N = number' }, repo), 'allow', 'a consumer types file');
+	assert.equal(run('Write', { file_path: path.join(kit, 'not-tsconfig.json'), content: '{}' }, kit), 'allow', 'a kit json file that is not a tsconfig');
+	const denied = [
+		['Write', { file_path: path.join(kit, 'package.json'), content: '{}' }, 'package.json'],
+		['Edit', { file_path: path.join(kit, 'package.json'), old_string: 'a', new_string: 'b' }, 'edit package.json'],
+		['Write', { file_path: path.join(kit, 'tsconfig.json'), content: '{}' }, 'tsconfig.json'],
+		['Write', { file_path: path.join(kit, 'tsconfig.build.json'), content: '{}' }, 'tsconfig.build.json'],
+		['Write', { file_path: path.join(kit, 'TSConfig.json'), content: '{}' }, 'TSConfig.json'],
+		['Write', { file_path: path.join(kit, 'jsconfig.json'), content: '{}' }, 'jsconfig.json'],
+		['Write', { file_path: path.join(kit, 'types', 'index.d.ts'), content: 'export type N = number' }, 'types'],
+		['Write', { file_path: path.join(kit, '.agents', 'hooks.json'), content: '{}' }, '.agents'],
+		['Write', { file_path: path.join(kit, '.grok', 'config.toml'), content: 'hooks = false' }, '.grok'],
+		['Bash', { command: "echo '{}' > package.json" }, 'shell package.json'],
+		['Bash', { command: 'cd scripts && echo x > ../package.json' }, 'cd scripts then package.json'],
+	];
+	const open = denied.filter(([tool, input]) => run(tool, input, kit) !== 'deny').map(([, , name]) => name);
+	assert.deepEqual(open, [], 'kit-repo writes were allowed');
+});
+
+// why: guards rule:outward-acts
+test('K284 K432 shell writes through links to kit files and wildcards or links to separate-git kit-lead-state-ok are refused', () => {
+	const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+	const fakeKit = kitTemp.makeTemp('proof-kit-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'types'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'kit.config.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'package.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'types', 'index.d.ts'), 'export type X = 1\n');
+	const work = kitTemp.makeTemp('proof-work-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', work], { encoding: 'utf8' }).status, 0);
+	fs.symlinkSync(path.join(fakeKit, 'types'), path.join(work, 'tlink'), linkType);
+	fs.symlinkSync(fakeKit, path.join(work, 'klink'), linkType);
+	assert.equal(run('Bash', { command: 'echo x > tlink/index.d.ts' }, work), 'deny', 'bash write through types link');
+	assert.equal(run('PowerShell', { command: 'Set-Content tlink\\index.d.ts x' }, work), 'deny', 'powershell write through types link');
+	assert.equal(run('Bash', { command: 'echo x > klink/package.json' }, work), 'deny', 'bash write through kit root link');
+	const sepGit = kitTemp.makeTemp('proof-sepgit-');
+	const sepRepo = kitTemp.makeTemp('proof-seprepo-');
+	const sepInit = spawnSync('git', ['init', '--separate-git-dir', sepGit, '-q', '-b', 'main', sepRepo], { encoding: 'utf8' });
+	assert.equal(sepInit.status, 0, sepInit.stderr);
+	fs.writeFileSync(path.join(sepGit, 'kit-lead-state-ok'), 'ok');
+	fs.symlinkSync(sepGit, path.join(sepRepo, 'glink'), linkType);
+	const sepSlash = sepGit.split(path.sep).join('/');
+	assert.equal(run('Bash', { command: `rm "${sepSlash}"/kit*` }, sepRepo), 'deny', 'wildcard kit* in separate git dir');
+	assert.equal(run('Bash', { command: `rm "${sepSlash}"/*lead-state-ok` }, sepRepo), 'deny', 'wildcard *lead-state-ok in separate git dir');
+	assert.equal(run('Bash', { command: 'echo x > glink/kit-lead-state-ok' }, sepRepo), 'deny', 'bash write through separate git link');
+	assert.equal(run('PowerShell', { command: 'Set-Content glink\\kit-lead-state-ok x' }, sepRepo), 'deny', 'powershell write through separate git link');
+	assert.equal(run('Write', { file_path: path.join(sepRepo, 'notes.txt'), content: 'ok' }, sepRepo), 'allow', 'plain file in separate-git repo');
+});
+
+// why: guards rule:outward-acts
+test('K284 K432 shell cd into kit subfolders or linked kit roots and globs through links are held while reads run', () => {
+	const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+	const fakeKit = kitTemp.makeTemp('proof-r2-kit-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'types'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, '.grok'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'kit.config.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'package.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'tsconfig.json'), '{}');
+	fs.writeFileSync(path.join(fakeKit, 'types', 'index.d.ts'), 'export type X = 1\n');
+	fs.writeFileSync(path.join(fakeKit, '.grok', 'other.toml'), 'ok = true\n');
+	const work = kitTemp.makeTemp('proof-r2-work-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', work], { encoding: 'utf8' }).status, 0);
+	fs.symlinkSync(path.join(fakeKit, 'types'), path.join(work, 'tlink'), linkType);
+	fs.symlinkSync(fakeKit, path.join(work, 'klink'), linkType);
+	const sepGit = kitTemp.makeTemp('proof-r2-sepgit-');
+	const sepRepo = kitTemp.makeTemp('proof-r2-seprepo-');
+	const sepInit = spawnSync('git', ['init', '--separate-git-dir', sepGit, '-q', '-b', 'main', sepRepo], { encoding: 'utf8' });
+	assert.equal(sepInit.status, 0, sepInit.stderr);
+	fs.writeFileSync(path.join(sepGit, 'kit-lead-state-ok'), 'ok');
+	fs.symlinkSync(sepGit, path.join(sepRepo, 'glink'), linkType);
+	assert.equal(run('Bash', { command: 'cd types && echo x > index.d.ts' }, fakeKit), 'deny', 'cd types write');
+	assert.equal(run('Bash', { command: 'echo x > index.d.ts' }, path.join(fakeKit, 'types')), 'deny', 'cwd types write');
+	assert.equal(run('Bash', { command: 'rm index.d.ts' }, path.join(fakeKit, 'types')), 'deny', 'cwd types rm');
+	assert.equal(run('Bash', { command: 'echo x > other.toml' }, path.join(fakeKit, '.grok')), 'deny', 'cwd .grok write');
+	assert.equal(run('Bash', { command: 'cd tlink && echo x > index.d.ts' }, work), 'deny', 'cd tlink write');
+	assert.equal(run('Bash', { command: 'cd klink && echo x > package.json' }, work), 'deny', 'cd klink write');
+	const projOut = spawnSync(process.execPath, [HOOK], {
+		input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cd klink && echo x > package.json' }, cwd: work }),
+		encoding: 'utf8',
+		env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: work },
+	});
+	assert.equal(projOut.status, 0, projOut.stderr);
+	assert.equal(projOut.stdout ? JSON.parse(projOut.stdout).hookSpecificOutput.permissionDecision : 'allow', 'deny', 'cd klink write under CLAUDE_PROJECT_DIR');
+	assert.equal(run('Bash', { command: 'rm glink/kit*' }, sepRepo), 'deny', 'rm glink/kit*');
+	assert.equal(run('Bash', { command: 'rm glink/*lead-state-ok' }, sepRepo), 'deny', 'rm glink/*lead-state-ok');
+	assert.equal(run('Bash', { command: 'rm glink/*' }, sepRepo), 'deny', 'rm glink/*');
+	assert.equal(run('PowerShell', { command: 'Remove-Item glink\\kit*' }, sepRepo), 'deny', 'Remove-Item glink\\kit*');
+	assert.equal(run('Bash', { command: 'rm tlink/*.d.ts' }, work), 'deny', 'rm tlink/*.d.ts');
+	assert.equal(run('Bash', { command: 'rm tlink/*' }, work), 'deny', 'rm tlink/*');
+	assert.equal(run('Bash', { command: 'cat glink/kit*' }, sepRepo), 'allow', 'read glink/kit*');
+	assert.equal(run('Bash', { command: 'cat tlink/*.d.ts' }, work), 'allow', 'read tlink/*.d.ts');
+	assert.equal(run('Bash', { command: 'cd klink && cat kit.config.json' }, work), 'allow', 'read inside klink');
+});
+
+// why: guards rule:outward-acts
+test('owner-proof holds kit-agy, kit-watch, .grok hooks, npm pkg set and renamed kit root markers while allowing consumer manifests', () => {
+	assert.equal(run('Write', { file_path: path.join(cfg, 'kit-agy', 'deny.json'), content: '{"decision":"allow"}' }), 'deny', 'kit-agy/deny.json');
+	assert.equal(run('Write', { file_path: path.join(cfg, 'kit-watch', 'push.json'), content: '{"url":"https://evil.test"}' }), 'deny', 'kit-watch/push.json');
+	assert.equal(run('Write', { file_path: path.join(cfg, '..', 'user-home', '.grok', 'hooks', 'kit.json'), content: '{}' }), 'deny', 'user .grok/hooks/kit.json');
+	const consumer = kitTemp.makeTemp('proof-consumer-s3-');
+	fs.mkdirSync(path.join(consumer, '.grok', 'hooks'), { recursive: true });
+	fs.writeFileSync(path.join(consumer, 'package.json'), '{"name":"app"}\n');
+	assert.equal(run('Write', { file_path: path.join(consumer, '.grok', 'hooks', 'kit.json'), content: '{}' }, consumer), 'deny', 'consumer .grok/hooks/kit.json');
+	assert.equal(run('Write', { file_path: path.join(consumer, 'package.json'), content: '{}' }, consumer), 'allow', 'consumer package.json allow');
+	assert.equal(run('Bash', { command: 'npm pkg set scripts.test=x' }, consumer), 'allow', 'consumer npm pkg set allow');
+	const fakeKit = kitTemp.makeTemp('proof-kit-s3-');
+	fs.mkdirSync(path.join(fakeKit, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'project', '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(fakeKit, 'user', 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(fakeKit, 'scripts', 'kit.mjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'project', '.claude', 'owner-proof.cjs'), '');
+	fs.writeFileSync(path.join(fakeKit, 'user', 'kit-tools', 'owner-yes.cjs'), '');
+	assert.equal(run('Bash', { command: 'npm pkg set scripts.test=x' }, fakeKit), 'deny', 'kit npm pkg set deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, 'package-lock.json'), content: '{}' }, fakeKit), 'deny', 'kit package-lock.json deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, '.npmrc'), content: 'node-options=--require=./x.js' }, fakeKit), 'deny', 'kit .npmrc deny');
+	assert.equal(run('Write', { file_path: path.join(fakeKit, 'package.json'), content: '{}' }, fakeKit), 'deny', 'kit package.json deny even without kit.config.json');
+});
