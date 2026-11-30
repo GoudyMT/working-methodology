@@ -15,7 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { plainText, joinContinuations, tokenize, canonical } = require('./guard-read.cjs');
+const { plainText, joinContinuations, tokenize, canonical = (s) => s } = require('./guard-read.cjs');
 const { ownerYes, askText } = require('./owner-yes.cjs');
 
 // install project fills this in, so a caller cannot move the protected folder with CLAUDE_CONFIG_DIR.

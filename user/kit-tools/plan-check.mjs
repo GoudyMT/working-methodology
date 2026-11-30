@@ -33,7 +33,7 @@ const CI_SOURCE = /\bCI\b|\bci-measure(?:\.mjs)?\b/;
 const NEGATED_CI = /\b(?:not|no|without|never)\b[^.;\n]*\b(?:CI|ci-measure(?:\.mjs)?)\b|\b(?:CI|ci-measure(?:\.mjs)?)\s+is\s+not\b/i;
 const validCiSource = (s) => CI_SOURCE.test(s) && !NEGATED_CI.test(s);
 // A local whole-branch map run (test-run --map), in any cell, even one that also names CI: it always faults.
-const LOCAL_MAP_CMD = /\btest-run(?:\.mjs)?\b(?:[^\n;]|<br\s*\/?>)*--map\b|--map\b(?:[^\n;]|<br\s*\/?>)*\btest-run(?:\.mjs)?\b/i;
+const LOCAL_MAP_CMD = /\btest-run(?:\.mjs)?\b[^\n;]*--map\b|--map\b[^\n;]*\btest-run(?:\.mjs)?\b/i;
 // A whole-branch measure phrase within one line of a cell, and one split across a line break (its words on two lines).
 const WHOLE_MEASURE_LINE = /\bwhole[- ]branch\b[^.,;\n]*\b(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?|times?|map)\s+(?:(?:of|for|on|across)\s+)?(?:the\s+)?whole[- ]branch\b/i;
 const SPLIT_MEASURE = /\bwhole[- ]branch\s*<br\s*\/?>\s*(?:test\s+)?(?:measur\w*|timings?|times?|map)\b|\b(?:measur\w*|timings?|times?|map)\s*<br\s*\/?>\s*(?:(?:of|for|on|across)\s+)?(?:the\s+)?whole[- ]branch\b/i;

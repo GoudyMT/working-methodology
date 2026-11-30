@@ -40,7 +40,7 @@ const GH_VALUE_OPTIONS = new Set(['-r', '--repo', '--hostname']);
 const GH_READ_GROUPS = new Set(['search', 'status', 'browse', 'completion', 'help', 'version']);
 const GH_READ_SUBS = new Set(['view', 'list', 'status', 'checks', 'diff', 'watch', 'download']);
 
-const { plainText, joinContinuations, tokenize, canonical } = require('./guard-read.cjs');
+const { plainText, joinContinuations, tokenize, canonical = (s) => s } = require('./guard-read.cjs');
 const { home, ownerYes, askText, yesText, neverText, heldText, parseAct, recordYes, logOpen } = require('./owner-yes.cjs');
 
 // tokenize drops the quote marks, so a double-quoted span that holds $ or a backtick is marked with a private

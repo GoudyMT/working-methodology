@@ -301,7 +301,7 @@ const SHELL_PROGRAMS = /^(sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invo
 // colon or a parent step (--file=/outside, -I/x, -I..) does: its path is glued to the option, so no split can read it
 // reliably. Otherwise a path-like word, or a word naming a file that exists in `base`, is checked.
 function wordLeaves(w, base, inside) {
-	if (/::|^[A-Za-z]{2,}:/.test(w)) return true;
+	if (/::|^[A-Za-z]{2,}:/.test(w) || (process.platform !== 'win32' && /^[A-Za-z]:/.test(w))) return true;
 	if (w.startsWith('-') && /[/\\:]|\.\./.test(w.slice(1))) return true;
 	return (w.includes('=') ? [w, w.slice(w.indexOf('=') + 1)] : [w]).some((part) => {
 		const named = /[/\\]/.test(part) || /^\.\.?$/.test(part) || fs.existsSync(path.resolve(base, part));
@@ -405,7 +405,7 @@ function globLeaves(pattern, cwd, inside) {
 	const expanded = expandBraces(pattern);
 	if (!expanded) return true;
 	return expanded.some((one) => {
-		if (/(^|[\\/])\.\.([\\/]|$)/.test(one) || one.startsWith('~')) return true;
+		if (/(^|[\\/])\.\.([\\/]|$)/.test(one) || one.startsWith('~') || (process.platform !== 'win32' && /^[A-Za-z]:/.test(one))) return true;
 		if (!/^(?:[\\/]|[A-Za-z]:)/.test(one)) return false;
 		const parts = one.split(/[\\/]/);
 		const cut = parts.findIndex((x) => /[*?[{]/.test(x));
@@ -428,7 +428,7 @@ function confinedRead(input, root) {
 		const rawTargets = [ti.file_path, ti.path, ti.notebook_path].filter((v) => typeof v === 'string' && v.trim());
 		if (!rawTargets.length) rawTargets.push(cwd);
 		for (const raw of rawTargets) {
-			if (raw.startsWith('~') || /^[A-Za-z][\w.-]*::/.test(raw)) return refuse;
+			if (raw.startsWith('~') || /^[A-Za-z][\w.-]*::/.test(raw) || (process.platform !== 'win32' && /^[A-Za-z]:/.test(raw))) return refuse;
 			const target = path.resolve(cwd, raw);
 			if (!inside(target)) return refuse;
 			if (tool === 'Glob' && globLeaves(String(ti.pattern || ''), target, inside)) return refuse;
