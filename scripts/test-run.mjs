@@ -353,7 +353,8 @@ export async function main(argv) {
 		}
 		process.stdout.write('test-run: a local run past the changed tests, on the owner\'s yes.\n');
 	}
-	if (!o.pick && !process.env.CI && (process.env.KIT_LOAD_GUARD_OFF !== '1' || process.env.LOAD_GUARD_MAX !== undefined || process.env.LOAD_GUARD_GPU_MAX !== undefined)) {
+	const loadForced = process.env.LOAD_GUARD_MAX !== undefined || process.env.LOAD_GUARD_GPU_MAX !== undefined;
+	if (!o.pick && !process.env.CI && (process.env.KIT_LOAD_GUARD_OFF !== '1' || loadForced)) {
 		const guard = createRequire(import.meta.url)(LOAD_GUARD);
 		const threshold = process.env.LOAD_GUARD_MAX !== undefined ? Number(process.env.LOAD_GUARD_MAX) : guard.DEFAULT_MAX;
 		const gpuThreshold = process.env.LOAD_GUARD_GPU_MAX !== undefined
