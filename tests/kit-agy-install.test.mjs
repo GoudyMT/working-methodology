@@ -211,3 +211,44 @@ test('antigravity install merges keys inside their own grok tables without a dup
 	if (!ignored.includes('"custom"') || !ignored.includes('~/.claude/skills/*-rules')) faults.push(`skills ignore does not merge both entries: ${ignored}`);
 	assert.deepEqual(faults, []);
 });
+
+// Build 3 U1 (K514): the installer is run by hand from a project folder, so nothing may depend on the folder it starts in.
+
+// why: catches kit-agy-install run from a consumer project with no skillsDir (U1 uses)
+test('kit-agy-install run from a consumer project with no skillsDir -> uses the kit\'s user/skills and exits 0', async () => {
+	const { spawnSync } = await import('node:child_process');
+	// process.execPath can sit behind an fnm junction, which the installer refuses as a link in the hook path.
+	const node = fs.realpathSync.native(process.execPath);
+	const project = kitTemp.makeTemp('k514-proj-');
+	const claudeHome = kitTemp.makeTemp('k514-claude-');
+	const r = spawnSync(node, [INSTALLER], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
+	assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+	const copied = path.join(project, '.agents', 'skills', 'tdd', 'SKILL.md');
+	assert.equal(fs.existsSync(copied), true, 'the kit skills were not copied into the project');
+	assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8'));
+	assert.equal(fs.existsSync(path.join(project, '.agents', 'skills', 'builder-rules')), false, 'control: a rule pack was copied');
+	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), true);
+});
+
+// why: catches kit-agy-install with a missing skills folder (U1 exit)
+test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const node = fs.realpathSync.native(process.execPath);
+	const kit = kitTemp.makeTemp('k514-kit-');
+	fs.mkdirSync(path.join(kit, 'scripts'));
+	fs.mkdirSync(path.join(kit, 'user', 'kit-tools'), { recursive: true });
+	fs.copyFileSync(INSTALLER, path.join(kit, 'scripts', 'kit-agy-install.mjs'));
+	for (const f of ['agy-adapter.cjs', 'owner-yes.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(kit, 'user', 'kit-tools', f));
+	const claudeHome = kitTemp.makeTemp('k514-claude-');
+	const project = kitTemp.makeTemp('k514-proj-');
+	const r = spawnSync(node, [path.join(kit, 'scripts', 'kit-agy-install.mjs')], { cwd: project, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: claudeHome, GROK_HOME: kitTemp.makeTemp('k514-grok-') }, timeout: 60000 });
+	assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), false, 'a half-install adapter was written');
+	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-agy', 'adapter.sha')), false, 'a half-install sha was written');
+	assert.equal(fs.existsSync(path.join(project, '.agents')), false, 'a half-install project folder was written');
+	// A skills folder that is there but empty is refused for that reason, with the real node path so no link refusal answers first.
+	const installAgy = await load();
+	const emptyCh = kitTemp.makeTemp('k514-empty-ch-');
+	await assert.rejects(() => installAgy({ projectDir: kitTemp.makeTemp('k514-empty-p-'), claudeHome: emptyCh, grokHome: kitTemp.makeTemp('k514-empty-gh-'), skillsDir: kitTemp.makeTemp('k514-empty-skills-'), nodePath: node }), /holds no skill/);
+	assert.equal(fs.existsSync(path.join(emptyCh, 'kit-tools', 'agy-adapter.cjs')), false, 'empty skills wrote the adapter');
+});
