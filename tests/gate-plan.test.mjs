@@ -123,6 +123,11 @@ test('gate-plan checklist with "score gate" after "CI green"', async () => {
 	}
 	const unitSaysCi = ['- [x] U2 - CI green on the unit branch', '- [ ] run the score gate', '- [ ] CI green on the pushed branch'];
 	assert.deepEqual(gp.gatePlanFaults(planText({ checklist: unitSaysCi }), graded), [], 'a unit line saying CI green: expected no fault');
+
+	// U1b only starts like U1 and is no unit, so its line is a plan step and the late gate must still be seen.
+	const nearId = ['- [ ] U1 built', '- [ ] CI green on the pushed branch', '- [ ] U1b: run the score gate'];
+	const nearFaults = gp.gatePlanFaults(planText({ checklist: nearId }), graded);
+	assert.ok(orderFault(nearFaults), `a label that only starts like a unit id hid the late gate step: ${JSON.stringify(nearFaults)}`);
 });
 
 // why: catches gate-plan on a graded unit with no "Score gate:" line (U3 fault)

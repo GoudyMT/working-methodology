@@ -438,6 +438,23 @@ test('bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path', () 
 		fs.writeFileSync(scoreScript, committed);
 		assertPasses(ownRun(), `control, ${mark} off recall.mjs`);
 	}
+
+	// A checkout that git converts to Windows line endings holds no edit, so the runner must not refuse it.
+	git(own, ['config', 'core.autocrlf', 'true']);
+	fs.writeFileSync(scoreScript, committed.replace(/\r?\n/g, '\r\n'));
+	assert.ok(fs.readFileSync(scoreScript).includes('\r\n'), 'fixture: recall.mjs on disk holds no CR bytes');
+	// The index still holds the size of the LF file, and git status goes by that size. Adding the file records the new one,
+	// as a converting checkout would, and stores the same blob.
+	const heldBlob = git(own, ['rev-parse', 'HEAD:scripts/recall.mjs']);
+	git(own, ['add', '--', 'scripts/recall.mjs']);
+	assert.ok(git(own, ['ls-files', '-s', '--', 'scripts/recall.mjs']).includes(heldBlob), 'fixture: the index blob of recall.mjs changed');
+	assert.equal(git(own, ['status', '--porcelain', '-uall', '--', 'scripts/recall.mjs']), '', 'fixture: git reports the CRLF recall.mjs as changed');
+	assertPasses(ownRun(), 'unedited recall.mjs with CRLF line endings');
+	git(own, ['config', 'core.autocrlf', 'false']);
+	fs.writeFileSync(scoreScript, committed);
+	git(own, ['add', '--', 'scripts/recall.mjs']);
+	assert.equal(git(own, ['status', '--porcelain', '-uall']), '', 'fixture: own copy not restored');
+	assertPasses(ownRun(), 'control, own copy back to its committed line endings');
 });
 
 // why: catches repeat: recall-gate run with --smoke twice in a row (U3 same)
