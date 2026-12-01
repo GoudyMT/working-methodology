@@ -14,7 +14,8 @@ const CAPITALS = /\bAI\b/;
 // why: pin: each rejected idea row states an id, reason and source
 test('each row of docs/evals/rejected-ideas.jsonl read in turn', () => {
 	assert.ok(fs.existsSync(FILE), 'docs/evals/rejected-ideas.jsonl is missing');
-	const text = fs.readFileSync(FILE, 'utf8');
+	// Line endings are not content: a Windows checkout may hold CRLF where the committed file holds LF.
+	const text = fs.readFileSync(FILE, 'utf8').replace(/\r\n/g, '\n');
 	const odd = text.split('\n').flatMap((line, i) => (/^[\x20-\x7e]*$/.test(line) ? [] : [i + 1]));
 	assert.deepEqual(odd, [], 'lines with a byte outside printable ASCII');
 	const lines = text.split('\n').map((line, i) => ({ line, at: i + 1 })).filter((r) => r.line.trim() !== '');

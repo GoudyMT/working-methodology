@@ -1,8 +1,8 @@
 // The recall gate runner (scripts/recall-gate.mjs) and the two gate fixtures under docs/evals. Each runner test works in
-// a git repo it makes itself, with a throwaway home. What runs there is a copy of the kit's runner that this file
-// commits in another repo it makes, since the runner compares its own files with a commit and a bare copy of the kit
-// holds none. A missing script fails on an assertion, and every refusal also asks for the refusal line, so a bare exit 1
-// never passes.
+// a git repo it makes itself, with a throwaway home. What runs there is the kit's own runner when the kit folder holds
+// a .git entry, so the tests reach its lines. A bare copy of a commit holds no commit for the runner to compare its own
+// files with, so there the runner is a copy that this file commits in another repo it makes. A missing script fails on an
+// assertion, and every refusal also asks for the refusal line, so a bare exit 1 never passes.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,7 +35,8 @@ const SMOKE_JSON = [...SMOKE, '--json'];
 const FIRST_AT = '2001-02-03T04:05:06+02:00';
 const SECOND_AT = '2002-03-04T05:06:07-03:00';
 // A modified time a test can set on a file and set again after an edit.
-const PAST = new Date('2001-02-03T04:05:06Z');
+// fs.utimesSync takes seconds since 1970; this is 2001-02-03T04:05:06Z.
+const PAST = 981173106;
 
 function childEnv(home, extra = {}) {
 	const env = {};
@@ -93,7 +94,8 @@ function fixture(tracked = [], copied = []) {
 	put(ctx.repo, 'README.md', 'fixture\n');
 	put(ctx.repo, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
 	for (const rel of tracked) put(ctx.repo, rel, `score file ${rel}\n`);
-	for (const rel of copied) put(ctx.repo, rel, fs.readFileSync(path.join(KIT_ROOT, rel)));
+	// Git holds these files with LF; a Windows checkout may have turned them into CRLF, so they go in as git holds them.
+	for (const rel of copied) put(ctx.repo, rel, Buffer.from(fs.readFileSync(path.join(KIT_ROOT, rel)).toString('latin1').replace(/\r\n/g, '\n'), 'latin1'));
 	commitAll(ctx, 'first', FIRST_AT);
 	put(ctx.repo, 'README.md', 'fixture, second\n');
 	commitAll(ctx, 'second', SECOND_AT);
@@ -101,10 +103,12 @@ function fixture(tracked = [], copied = []) {
 	return ctx;
 }
 
-// The runner a test runs unless it names another. Its repo is made on first use and shared, and it is never the repo
-// under test.
+// The runner a test runs unless it names another: the kit's own when the kit folder holds a .git entry (a folder or a
+// file), else a copy committed in a repo made on first use and shared, since a bare copy of a commit has no commit for
+// the runner to compare scripts/recall.mjs with. It is never the repo under test.
 let kitRepo = null;
 function committedRunner() {
+	if (fs.existsSync(path.join(KIT_ROOT, '.git'))) return GATE;
 	kitRepo ??= fixture([], KIT_COPY);
 	return path.join(kitRepo.repo, 'scripts', 'recall-gate.mjs');
 }
