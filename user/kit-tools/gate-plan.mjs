@@ -7,6 +7,7 @@
 // Why the gate comes before CI goes green: a gate started after it waits through every CI run before it can start.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { filesOf } from './test-budget.mjs';
 
 const GRADED_LINE = /^const GRADED = \/(.+)\/([a-z]*);/m;
@@ -124,4 +125,97 @@ export function gatePlanFaults(planText, graded) {
 	const ci = items.findIndex((l) => CI_ITEM.test(l));
 	if (ci >= 0 && gate > ci) faults.push('the checklist puts the score gate item after the CI green item: the gate comes first');
 	return faults;
+}
+
+// The rejection ledger, docs/evals/rejected-ideas.jsonl: ideas the kit turned down, one JSON row a line. A proposed row
+// repeats a closed one when its title equals a ledger title, with case, spacing, "*" and backticks set aside. Only an
+// equal title is caught: a reworded idea, or one that merely shares words with a closed one, passes. This is a script
+// check with no rule text, so the reader still judges what it finds.
+const DEFAULT_LEDGER = new URL('../../docs/evals/rejected-ideas.jsonl', import.meta.url);
+const normTitle = (title) => String(title).replace(/[*`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Each row as a JSON object, with its line number. A line that is not one, or a row with no title, throws naming the
+// line: a ledger that cannot be read in full must not look like an empty one.
+function jsonRows(text, what, needTitle) {
+	const rows = [];
+	String(text).split(/\r?\n/).forEach((line, i) => {
+		if (line.trim() === '') return;
+		let row = null;
+		try {
+			row = JSON.parse(line);
+		} catch {
+			row = null;
+		}
+		if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`${what} line ${i + 1}: not a JSON object`);
+		if (needTitle && (typeof row.title !== 'string' || normTitle(row.title) === '')) throw new Error(`${what} line ${i + 1}: no title`);
+		rows.push(row);
+	});
+	return rows;
+}
+
+// Normalised ledger title -> the id of the first row that holds it.
+const ledgerIds = (ledgerText) => {
+	const ids = new Map();
+	for (const row of jsonRows(ledgerText, 'ledger', true)) if (!ids.has(normTitle(row.title))) ids.set(normTitle(row.title), row.id);
+	return ids;
+};
+
+/**
+ * The proposed titles that repeat a closed idea.
+ *
+ * Args:
+ *     proposedTitles: titles of the rows a build proposes
+ *     ledgerText: the ledger's JSON-lines text
+ *
+ * Returns:
+ *     [{ title, id }] for each proposed title equal to a ledger title, id being the ledger row's. Throws when a ledger
+ *     line is not a JSON object or has no title.
+ */
+export function checkRejectedIdeas(proposedTitles, ledgerText) {
+	const ids = ledgerIds(ledgerText);
+	return proposedTitles.flatMap((title) => (ids.has(normTitle(title)) ? [{ title, id: ids.get(normTitle(title)) }] : []));
+}
+
+/**
+ * How many rows of a tracking list repeat a closed idea.
+ *
+ * Args:
+ *     listText: the list's JSON-lines text, each row with an id and a title
+ *     ledgerText: the ledger's JSON-lines text
+ *
+ * Returns:
+ *     { count, ids }: the list rows whose title equals a ledger title under another id. The ledger's own source row,
+ *     which has the ledger row's id, never counts. A list row with no title is passed over.
+ */
+export function countRepeatedRows(listText, ledgerText) {
+	const closed = ledgerIds(ledgerText);
+	const ids = jsonRows(listText, 'list', false)
+		.filter((row) => typeof row.title === 'string' && closed.has(normTitle(row.title)) && closed.get(normTitle(row.title)) !== row.id)
+		.map((row) => row.id);
+	return { count: ids.length, ids };
+}
+
+// node gate-plan.mjs --check-list <list file> [--ledger <file>]: exit 0 none repeat, 1 some repeat, 2 bad arguments or
+// an unreadable file.
+function main(argv) {
+	const list = argv[0] === '--check-list' ? argv[1] : undefined;
+	const ledgerFlag = argv[2] === '--ledger';
+	if (!list || argv.length !== (ledgerFlag ? 4 : 2) || (argv.length === 4 && !argv[3])) {
+		process.stderr.write('usage: node gate-plan.mjs --check-list <list file> [--ledger <ledger file>]\n');
+		return 2;
+	}
+	let found;
+	try {
+		found = countRepeatedRows(fs.readFileSync(list, 'utf8'), fs.readFileSync(ledgerFlag ? argv[3] : DEFAULT_LEDGER, 'utf8'));
+	} catch (e) {
+		process.stderr.write(`gate-plan: ${String(e.code || e.message).replace(/[\x00-\x1f\x7f]+/g, ' ')}\n`);
+		return 2;
+	}
+	console.log(`${found.count} row(s) repeat a closed row`);
+	if (found.count > 0) console.log(found.ids.join(' '));
+	return found.count > 0 ? 1 : 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+	process.exitCode = main(process.argv.slice(2));
 }
