@@ -11,7 +11,7 @@ const FIELDS = ['id', 'reason', 'source'];
 const NAMED = /claude|anthropic|opus|sonnet|haiku/i;
 const CAPITALS = /\bAI\b/;
 
-// why: catches each row of docs/evals/rejected-ideas.jsonl read in turn (U3 every)
+// why: pin: each rejected idea row states an id, reason and source
 test('each row of docs/evals/rejected-ideas.jsonl read in turn', () => {
 	assert.ok(fs.existsSync(FILE), 'docs/evals/rejected-ideas.jsonl is missing');
 	const text = fs.readFileSync(FILE, 'utf8');

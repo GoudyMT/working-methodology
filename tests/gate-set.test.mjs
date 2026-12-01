@@ -1,6 +1,8 @@
 // The recall gate runner (scripts/recall-gate.mjs) and the two gate fixtures under docs/evals. Each runner test works in
-// a git repo it makes itself and runs the kit's script there, with a throwaway home. A missing script fails on an
-// assertion, and every refusal also asks for the refusal line, so a bare exit 1 never passes.
+// a git repo it makes itself, with a throwaway home. What runs there is a copy of the kit's runner that this file
+// commits in another repo it makes, since the runner compares its own files with a commit and a bare copy of the kit
+// holds none. A missing script fails on an assertion, and every refusal also asks for the refusal line, so a bare exit 1
+// never passes.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,6 +34,8 @@ const SMOKE_JSON = [...SMOKE, '--json'];
 // Fixed, different and long past, so a stamp taken from the run or from the other commit never matches.
 const FIRST_AT = '2001-02-03T04:05:06+02:00';
 const SECOND_AT = '2002-03-04T05:06:07-03:00';
+// A modified time a test can set on a file and set again after an edit.
+const PAST = new Date('2001-02-03T04:05:06Z');
 
 function childEnv(home, extra = {}) {
 	const env = {};
@@ -97,7 +101,15 @@ function fixture(tracked = [], copied = []) {
 	return ctx;
 }
 
-function runGate(ctx, args, { cwd = ctx.repo, env = {}, gate = GATE } = {}) {
+// The runner a test runs unless it names another. Its repo is made on first use and shared, and it is never the repo
+// under test.
+let kitRepo = null;
+function committedRunner() {
+	kitRepo ??= fixture([], KIT_COPY);
+	return path.join(kitRepo.repo, 'scripts', 'recall-gate.mjs');
+}
+
+function runGate(ctx, args, { cwd = ctx.repo, env = {}, gate = committedRunner() } = {}) {
 	const r = spawnSync(process.execPath, [gate, ...args],{ cwd, env: childEnv(ctx.home, env), encoding: 'utf8', timeout: 60000 });
 	return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
@@ -258,6 +270,66 @@ test('recall-gate with a rename whose new side matches RULER', () => {
 				assertPasses(runGate(marked, SMOKE, { cwd }), `control, ${mark} off ${file}, ${where}`);
 			}
 		}
+	}
+
+	// git status trusts a file's size and times, so an edit that keeps both shows nothing. Without core.trustctime the
+	// change time, which no test can set back, is left out of that comparison on every platform.
+	const still = fixture(SCORE_FILES);
+	git(still, ['config', 'core.trustctime', 'false']);
+	const status = () => git(still, ['status', '--porcelain', '-uall']);
+	const dated = (file, text) => {
+		put(still.repo, file, text);
+		fs.utimesSync(path.join(still.repo, ...file.split('/')), PAST, PAST);
+	};
+	const keptStat = ['docs/evals/recall-questions.md', 'scripts/recall-score.mjs'].map((file) => {
+		const original = `score file ${file}\n`;
+		const edited = `S${original.slice(1)}`;
+		dated(file, original);
+		git(still, ['add', '--', file]);
+		assert.equal(status(), '', `fixture: ${file} not clean with a past time`);
+		return { file, original, edited };
+	});
+	assertPasses(runGate(still, SMOKE), 'control, score files with a past time');
+	const heldId = (file) => git(still, ['rev-parse', `HEAD:${file}`]);
+	const assertHidden = (file, original, edited) => {
+		const disk = fs.readFileSync(path.join(still.repo, ...file.split('/')));
+		assert.equal(disk.length, Buffer.byteLength(original), `fixture: ${file} changed size`);
+		assert.notEqual(git(still, ['hash-object', '--', file]), heldId(file), `fixture: ${file} still holds the committed bytes`);
+		assert.equal(disk.toString('utf8'), edited, `fixture: ${file} does not hold the edit`);
+		assert.equal(status(), '', `fixture: git status sees the edit of ${file}`);
+	};
+	for (const { file, original, edited } of keptStat) {
+		dated(file, edited);
+		assertHidden(file, original, edited);
+		for (const [where, cwd] of [['repo top', still.repo], ['subfolder', path.join(still.repo, 'notes')]]) {
+			assertRefused(runGate(still, SMOKE, { cwd }), file, `same size and time edit of ${file}, ${where}`);
+		}
+		dated(file, original);
+		assert.equal(status(), '', `fixture: ${file} not restored`);
+		assertPasses(runGate(still, SMOKE), `control, ${file} restored`);
+	}
+
+	// git replace hands out other content for a committed object, so a read of the committed file can show the edit.
+	const replaced = (file, original, edited, hidden) => {
+		const what = `replaced blob of ${file}, ${hidden ? 'edit hidden' : 'edit shown'}`;
+		const id = heldId(file);
+		dated(file, edited);
+		const other = git(still, ['hash-object', '-w', '--', file]);
+		assert.notEqual(other, id, `fixture: ${what}: both blobs are one`);
+		git(still, ['replace', id, other]);
+		assert.equal(git(still, ['cat-file', 'blob', `HEAD:${file}`]), edited.trim(), `fixture: ${what}: the replace ref is not in force`);
+		assert.equal(git(still, ['--no-replace-objects', 'cat-file', 'blob', `HEAD:${file}`]), original.trim(), `fixture: ${what}: the commit changed`);
+		if (hidden) assertHidden(file, original, edited);
+		else assert.ok(status().endsWith(file), `fixture: ${what}: git status does not list it`);
+		assertRefused(runGate(still, SMOKE), file, what);
+		git(still, ['replace', '-d', id]);
+		dated(file, original);
+		assert.equal(status(), '', `fixture: ${what}: not restored`);
+		assertPasses(runGate(still, SMOKE), `control, ${what}, undone`);
+	};
+	for (const { file, original, edited } of keptStat) {
+		replaced(file, original, `${original}one more line\n`, false);
+		replaced(file, original, edited, true);
 	}
 });
 
@@ -456,6 +528,18 @@ test('bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path', () 
 	git(own, ['add', '--', 'scripts/recall.mjs']);
 	assert.equal(git(own, ['status', '--porcelain', '-uall']), '', 'fixture: own copy not restored');
 	assertPasses(ownRun(), 'control, own copy back to its committed line endings');
+
+	// The same narrowing edit, with git told to hand out the edited blob wherever the committed one is asked for.
+	fs.writeFileSync(scoreScript, narrowed);
+	const edited = git(own, ['hash-object', '-w', '--', 'scripts/recall.mjs']);
+	assert.notEqual(edited, heldBlob, 'fixture: the edit left the blob unchanged');
+	git(own, ['replace', heldBlob, edited]);
+	assert.equal(git(own, ['cat-file', 'blob', 'HEAD:scripts/recall.mjs']), narrowed.trim(), 'fixture: the replace ref is not in force');
+	assertRefused(ownRun(), 'scripts/recall.mjs', 'narrowed RULER line behind a replace ref');
+	git(own, ['replace', '-d', heldBlob]);
+	fs.writeFileSync(scoreScript, committed);
+	assert.equal(git(own, ['status', '--porcelain', '-uall']), '', 'fixture: own copy not restored after the replace ref');
+	assertPasses(ownRun(), 'control, replace ref removed');
 });
 
 // why: catches repeat: recall-gate run with --smoke twice in a row (U3 same)
@@ -492,7 +576,7 @@ test('fail-closed: recall-gate given an unreadable gate lock refuses and it is l
 	assertPasses(runGate(ctx, SMOKE_JSON), 'control, lock removed');
 });
 
-// why: catches the scenario headings in ambition-scenarios.md read (U3 defines)
+// why: pin: each scenario from S1 to H3 heads exactly one section
 test('the scenario headings in ambition-scenarios.md read', () => {
 	assert.ok(fs.existsSync(SCENARIOS), 'docs/evals/ambition-scenarios.md does not exist');
 	const counts = { S1: 0, S2: 0, S3: 0, S4: 0, H1: 0, H2: 0, H3: 0 };
@@ -506,7 +590,7 @@ test('the scenario headings in ambition-scenarios.md read', () => {
 	assert.deepEqual(counts, { S1: 1, S2: 1, S3: 1, S4: 1, H1: 1, H2: 1, H3: 1 }, 'headings per scenario id');
 });
 
-// why: catches each gate entry in docs/evals/gate-map.json read (U3 every)
+// why: pin: every listed gate has its own id and a script in the repo
 test('each gate entry in docs/evals/gate-map.json read', () => {
 	assert.ok(fs.existsSync(GATE_MAP), 'docs/evals/gate-map.json does not exist');
 	let map = null;
