@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // K369 (patch 1.51.1): after the sweep, a new test needs a ticket (CI holds it). The closeout file
 // docs/builds/<version>.closeout.json is written by one commit, the closeout commit. Each test, script, hook or CI file
-// the range after it adds needs its own ticket: one fix row in the build record whose finding is a ticket.
+// the closeout commit or a later one adds needs its own ticket: one fix row in the build record whose finding is a ticket.
 //   node user/kit-tools/closeout.mjs check [--root <repo>]
 //   node user/kit-tools/closeout.mjs defer "<text>" [--root <repo>]
 // The root is --root, else KIT_RECORD_ROOT, else the repo top of the cwd. Problems go to stderr, one per line, and exit 1;
@@ -14,8 +14,10 @@ import safeSpawn from './safe-spawn.cjs';
 import { GATE_FILE, gateLine, loosened, popUpAnswer, popUpReadable, attempt2Acts } from './ci-digest.mjs';
 
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
-// The one parse of a test file's tests, shared with the why rule at save (indented, aliased, named-array and loop tests).
-const { testStarts } = createRequire(import.meta.url)('../kit-hooks/why-rule.cjs');
+const require = createRequire(import.meta.url);
+// The one reading of a test file's tests, shared with the CI fix hook (K441, K446, K447): what why-rule.cjs reads at
+// save (indented, aliased, named-array and loop tests), plus the further forms and starts on a line.
+const { startsOf, newNamesIn, timeoutLossOk } = require('../kit-hooks/ci-fix.cjs');
 const RENAMED = /^\s*\/\/ renamed from: (.+?)\s*$/;
 // The paths a new script, hook or CI file lives under.
 // Under project/.claude/ and user/skills/ only scripts count; the docs there need no ticket.
@@ -72,19 +74,21 @@ function readJson(file, rel) {
 	}
 }
 
-// The test names of one file's text, each with the names its "// renamed from:" lines tag (the comment block above it).
-// A top-level loop that makes tests counts as test-check reads it: its first test( inside, up to the next line at the margin.
+// The tests of one file's text in order, [{ name, tags }], tags being the names its "// renamed from:" lines give (the
+// comment block above it). They are read as the CI fix hook reads them (ci-fix.cjs startsOf), so a second test on a line
+// and a .only, .skip, .todo or bracket form count too. A top-level loop that makes tests counts as one.
 function testsIn(text) {
 	const lines = text.replace(/\r\n/g, '\n').split('\n');
-	const out = new Map();
 	const tagsAbove = (i) => {
 		let head = i;
 		while (head > 0 && /^\s*\/\//.test(lines[head - 1])) head--;
 		return lines.slice(head, i).map((c) => RENAMED.exec(c)).filter(Boolean).map((m) => m[1]);
 	};
-	for (const s of testStarts(lines.join('\n'))) out.set(s.name, tagsAbove(s.i));
-	return out;
+	return startsOf(lines.join('\n')).map((s) => ({ name: s.name, tags: tagsAbove(s.i) }));
 }
+
+// How many tests of each name a list holds.
+const countOf = (tests) => tests.reduce((m, t) => m.set(t.name, (m.get(t.name) || 0) + 1), new Map());
 
 // The findings of the closeout file, id to severity; null when it is missing or unreadable (the check reports that).
 export function findingsOf(root, version) {
@@ -96,48 +100,168 @@ export function findingsOf(root, version) {
 	}
 }
 
-// Every problem with the closeout of the repo at root, as plain lines; none when it is clean.
-function problemsIn(root) {
-	if (git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') {
-		return ['the clone is shallow: the closeout check reads the whole history (git fetch --unshallow)'];
+// The files a build's own record may carry unlike the swept branch: a squash compare leaves them out.
+const recordFiles = (version) => new Set([`docs/builds/${version}.closeout.json`, `docs/builds/${version}.json`, `docs/builds/${version}.cifix.jsonl`, 'docs/rule-map.json', '.kit/project-map.json', 'CHANGELOG.md', 'VERSION']);
+
+// What commit b changes against commit a: path -> its status, new mode and new blob. The paths in skip are left out.
+function changesOf(root, a, b, skip) {
+	const fields = git(root, ['-c', 'core.quotePath=false', 'diff-tree', '--no-renames', '-r', '-z', '--end-of-options', a, b]).split('\0');
+	const out = new Map();
+	for (let k = 0; k + 1 < fields.length; k += 2) {
+		const [, mode, , blob, status] = fields[k].split(' ');
+		if (!skip.has(fields[k + 1])) out.set(fields[k + 1], `${status} ${mode} ${blob}`);
 	}
-	const version = versionOf(root);
-	const rec = readJson(path.join(root, 'docs', 'builds', `${version}.json`), `docs/builds/${version}.json`);
-	if (!rec || typeof rec !== 'object') throw new Unreadable(`docs/builds/${version}.json is not a JSON object`);
-	const rel = `docs/builds/${version}.closeout.json`;
-	// A closeout file with no sweep in the record is a record whose sweep block was taken out after it; nothing is owed
-	// only when neither exists.
-	if (!rec.sweep) return fs.existsSync(path.join(root, rel)) ? [`${rel} exists but docs/builds/${version}.json has no sweep block: restore the record's sweep`] : [];
-	if (!fs.existsSync(path.join(root, rel))) return [`${rel} is missing: a record with a sweep needs its closeout file, committed once`];
-	const co = readJson(path.join(root, rel), rel);
-	if (!co || typeof co !== 'object' || !Array.isArray(co.findings) || !Array.isArray(co.tickets)) {
-		throw new Unreadable(`${rel} needs a findings list and a tickets list`);
+	return out;
+}
+
+const isAncestor = (root, a, b) => safeSpawn.gitRead(root, ['merge-base', '--is-ancestor', a, b], { encoding: 'utf8' }).status === 0;
+
+function mergeBase(root, a, b) {
+	const r = safeSpawn.gitRead(root, ['merge-base', a, b], { encoding: 'utf8' });
+	if (r.status !== 0) throw new Unreadable(`no merge base of ${a} and ${b}`);
+	return r.stdout.trim();
+}
+
+// What tip changed since it left the commit under, the record files left out.
+const changedSince = (root, under, tip, skip) => changesOf(root, mergeBase(root, under, tip), tip, skip);
+
+// A merge of main after the sweep brings main's own work, which is not this build's (K408). from is where a span starts
+// and main is a commit of the main branch the build merged (the PR's base, or the commit under a squash), or null when
+// none is known. Returns null without one, else { mb, fork }: mb is the newest commit of main that to holds, and fork is
+// what from already held of it.
+function mainsShare(root, from, to, main) {
+	if (main === null) return null;
+	const mb = mergeBase(root, main, to);
+	return { mb, fork: mergeBase(root, from, mb) };
+}
+
+// The paths two sets of changes do not agree on.
+const unlikePaths = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((p) => a.get(p) !== b.get(p)).sort();
+
+// K408: a squash merge puts one new commit on main in place of the swept branch, so the swept head is not in its history.
+// The squash is then judged by content: outside the record files it changes exactly what the swept branch changed. No
+// committed flag is trusted, and without the swept commits here nothing can be compared. The closeout commit is either
+// the squash itself (it was inside the squashed branch) or a record-only commit right after it.
+// Returns { squash, faults, differs }: squash is the squash commit, faults are final, and differs (a line, or null) says
+// the squash does not show the swept branch by itself.
+function squashOf(root, { version, rel, co, sweep, head, closeCommit, parent }) {
+	const faults = [];
+	const tree = git(root, ['rev-parse', '--verify', `${head}^{tree}`]).trim();
+	if (!/^[0-9a-f]{40}$/.test(tree)) throw new Unreadable(`the swept head ${head} has no readable tree`);
+	for (const [what, named] of [[`${rel} tree`, co.tree], ["the record's sweep.tree", sweep.tree]]) {
+		if (named !== undefined && named !== tree) faults.push(`${what} is ${named}, but the swept head ${head} has tree ${tree}`);
 	}
+	const skip = recordFiles(version);
+	// The paths where a commit's changes differ from the swept branch's changes since it left the commit under it; null
+	// when the commit has no parent to compare against.
+	const unlike = (commit) => {
+		const under = commitOf(root, `${commit}^`);
+		return under === null ? null : unlikePaths(changedSince(root, under, head, skip), changesOf(root, under, commit, skip));
+	};
+	const own = changesOf(root, parent, closeCommit, skip);
+	const before = unlike(parent);
+	let squash = parent;
+	let paths = before;
+	if (own.size > 0 && before !== null && before.length === 0) {
+		faults.push(`the closeout commit ${closeCommit} after the squash also changes ${[...own.keys()].join(', ')}: it writes only record files`);
+	} else if (own.size > 0) {
+		squash = closeCommit;
+		paths = unlike(closeCommit);
+	}
+	if (paths === null) faults.push(`the squash commit ${squash} has no parent to compare with the swept head ${head}`);
+	let differs = null;
+	if (paths !== null && paths.length > 0) {
+		const more = paths.length > 10 ? ` and ${paths.length - 10} more` : '';
+		differs = `the squash commit ${squash} differs from the swept head ${head} outside the record files: ${paths.slice(0, 10).join(', ')}${more}`;
+	}
+	return { squash, faults, differs };
+}
+
+// The blob a commit holds at a path, or null when it holds none.
+function blobOf(root, commit, rel) {
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--verify', '--quiet', `${commit}:${rel}`], { encoding: 'utf8' });
+	return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// A real build commits fixes after its closeout commit, so its squash is not the swept head's content: it is judged by
+// the branch tip it was made from (K408). That is the tip of a ref that holds the swept head, whose changes outside the
+// record files and whose closeout, build and CI record files are the squash's own. Matching remote-tracking tips outrank
+// local heads, so a local ref cannot stand in for a failing remote one. Returns each matching commit of that tier once.
+function squashedTips(root, { version, head, squash }) {
+	const under = commitOf(root, `${squash}^`);
+	const skip = recordFiles(version);
+	const want = changesOf(root, under, squash, skip);
+	const records = ['closeout.json', 'json', 'cifix.jsonl'].map((kind) => `docs/builds/${version}.${kind}`);
+	const matches = (tip) => records.every((rel) => blobOf(root, tip, rel) === blobOf(root, squash, rel)) && unlikePaths(want, changedSince(root, under, tip, skip)).length === 0;
+	const refs = git(root, ['for-each-ref', '--format=%(objectname) %(refname)', `--contains=${head}`, 'refs/remotes', 'refs/heads']).split('\n').filter(Boolean).map((l) => l.split(' '));
+	for (const tier of ['refs/remotes/', 'refs/heads/']) {
+		const found = [...new Set(refs.filter(([, name]) => name.startsWith(tier)).map(([sha]) => sha))].filter(matches);
+		if (found.length > 0) return found;
+	}
+	return [];
+}
+
+// The closeout commit of a squashed branch tip, held to the unsquashed rule: one commit after the swept head touches the
+// closeout file, and the swept head is its parent. With that one commit, the tip's closeout file (the squash's own, by
+// the tip match) is the one it wrote. Returns the problems.
+function branchClose(root, rel, head, tip) {
+	const commits = git(root, ['log', '--format=%H', `${head}..${tip}`, '--', rel]).split('\n').filter(Boolean);
+	if (commits.length === 0) return [`${rel} is not committed after the swept head ${head} on the squashed branch tip ${tip}`];
 	const problems = [];
-	if (co.version !== version) problems.push(`${rel} says version ${co.version}, VERSION says ${version}`);
-	const head = commitOf(root, co.head);
-	if (head === null || head !== commitOf(root, rec.sweep.commit)) problems.push(`${rel} names head ${co.head}, the record's sweep names ${rec.sweep.commit}`);
-	const end = rangeEnd(root);
-	const commits = git(root, ['log', '--format=%H', end, '--', rel]).split('\n').filter(Boolean);
-	if (commits.length === 0) return [...problems, `${rel} is not committed: its one closeout commit writes it`];
-	if (commits.length > 1) problems.push(`${rel} has ${commits.length} commits: only its one closeout commit may touch it`);
-	const closeCommit = commits[commits.length - 1];
-	// Nothing may land between the swept head and the closeout commit: its parent must be that head.
-	const parent = commitOf(root, `${closeCommit}^`);
-	if (parent === null || parent !== head) problems.push(`the closeout commit ${closeCommit} has parent ${parent || 'none'}, but ${rel} names head ${co.head}: nothing may land between them`);
+	if (commits.length > 1) problems.push(`${rel} has ${commits.length} commits up to the squashed branch tip ${tip}: only its one closeout commit may touch it`);
+	const close = commits[commits.length - 1];
+	const parent = commitOf(root, `${close}^`);
+	if (parent !== head) problems.push(`the closeout commit ${close} has parent ${parent || 'none'}, but ${rel} names head ${head}: nothing may land between them`);
+	return problems;
+}
 
-	// The flags decide a ticket; a tickets list that disagrees with them is a fault naming the id.
-	const ticketIds = new Set(co.findings.filter(isTicket).map((f) => f.id));
-	for (const id of ticketIds) {
-		if (!co.tickets.includes(id)) problems.push(`${id} is a ticket (high or critical, security or owner) but ${rel} tickets does not list it`);
-	}
-	for (const id of co.tickets) {
-		if (!ticketIds.has(id)) problems.push(`${id} is listed in ${rel} tickets but is no ticket: not high or critical, not security, not owner`);
-	}
+const LEVELS = ['critical', 'high', 'medium', 'low'];
+// The severity a sweep line names, read as scripts/build-record.mjs openAboveLow reads it ('' when it names none).
+function levelIn(text) {
+	const m = /\bsweep\s+([CHML])\d+\b/i.exec(text) || /\bsweep\s+(critical|high|medium|low)\b/i.exec(text) || /\((critical|high|medium|low)\b/i.exec(text) || /^(critical|high|medium|low)\b/i.exec(text);
+	return m ? ({ c: 'critical', h: 'high', m: 'medium', l: 'low' }[m[1].toLowerCase()] || m[1].toLowerCase()) : '';
+}
 
-	// The range after the closeout commit: each test it adds, and each new script, hook or CI file.
+// The texts of <version>.next.jsonl that are still open: not a "fixed:" row, and closed by no later "fixed: <text>" row.
+function openRows(root, version) {
+	const file = path.join(root, 'docs', 'builds', `${version}.next.jsonl`);
+	if (!fs.existsSync(file)) return [];
+	const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
+		try {
+			return String(JSON.parse(l).text || '').trim();
+		} catch {
+			return '';
+		}
+	});
+	return rows.filter((t, i) => !/^fixed:/i.test(t) && !rows.slice(i + 1).some((r) => /^fixed:/i.test(r) && r.replace(/^fixed:\s*/i, '') === t));
+}
+
+// K516: each severity the record's sweep declares is accounted for: the closeout lists no more than that, and the
+// closeout with the accepted, deferred and open next.jsonl lines lists no fewer. A finding listed in two of them counts
+// twice, so a declared count can be that much too high (a known limit).
+function countProblems(root, version, rel, co, sweep) {
+	const declared = sweep.findings;
+	if (!declared || typeof declared !== 'object') return [];
+	const listOf = (x) => (Array.isArray(x) ? x.filter((t) => typeof t === 'string') : []);
+	const levels = [...listOf(sweep.accepted), ...listOf(sweep.deferred), ...openRows(root, version)].map(levelIn);
+	const problems = [];
+	for (const level of LEVELS) {
+		const listed = co.findings.filter((f) => f.severity === level).length;
+		const said = Number(declared[level] ?? 0);
+		const elsewhere = levels.filter((l) => l === level).length;
+		if (listed <= said && said <= listed + elsewhere) continue;
+		const gap = listed > said ? `${listed - said} more listed than declared` : `${said - listed - elsewhere} unaccounted for`;
+		problems.push(`${level} findings: the record's sweep declares ${said}, ${rel} lists ${listed} and the accepted, deferred and open next.jsonl lines hold ${elsewhere}: ${gap}`);
+	}
+	return problems;
+}
+
+// The tests, and the new script, hook or CI files, that the commits after from up to to add, main's own left out. shared
+// names each key that stands for two or more new tests.
+function addedIn(root, from, to, main) {
+	const share = mainsShare(root, from, to, main);
 	// -z with quotePath off: a non-ASCII name comes back whole, never as a quoted "\303..." path no show could read.
-	const fields = git(root, ['-c', 'core.quotePath=false', 'diff', '--name-status', '-z', '-M', closeCommit, end]).split('\0');
+	const fields = git(root, ['-c', 'core.quotePath=false', 'diff', '--name-status', '-z', '-M', from, to]).split('\0');
 	if (fields[fields.length - 1] === '') fields.pop();
 	const changed = [];
 	for (let k = 0; k < fields.length;) {
@@ -148,24 +272,55 @@ function problemsIn(root) {
 	for (const p of changed.flat()) {
 		if (p.startsWith('"')) throw new Unreadable(`git gave the quoted path ${p}: the closeout check cannot read it`);
 	}
+	const testsAt = (commit, at) => (blobOf(root, commit, at) === null ? [] : testsIn(git(root, ['show', `${commit}:${at}`])));
 	const fresh = [];
+	const shared = [];
 	for (const parts of changed) {
 		const status = parts[0];
 		const at = parts[parts.length - 1];
 		if (status === 'D' || !TEST_FILE.test(at)) continue;
-		const now = testsIn(git(root, ['show', `${end}:${at}`]));
-		// A renamed file's tests are new under their new path; an edited file's tests are new when its old version lacks them.
-		const was = status === 'M' ? testsIn(git(root, ['show', `${closeCommit}:${at}`])) : new Map();
-		for (const [name, tags] of now) {
-			if (was.has(name)) continue;
-			// A "renamed from" tag exempts only a name the closeout commit's file had and this file has lost.
-			if (tags.some((t) => was.has(t) && !now.has(t))) continue;
+		const now = testsIn(git(root, ['show', `${to}:${at}`]));
+		// A renamed file's tests are new under their new path; an edited file's tests are new when its old version has fewer
+		// of their name.
+		const was = status === 'M' ? testsIn(git(root, ['show', `${from}:${at}`])) : [];
+		const had = countOf(was);
+		const has = countOf(now);
+		// A "renamed from" tag exempts one new test for each test of that name the file lost.
+		const lost = new Map([...had].map(([name, n]) => [name, n - (has.get(name) || 0)]));
+		// What main brought of a name: the tests its newest merged commit holds above both what the fork and the start held.
+		const brought = new Map();
+		if (share !== null) {
+			const fork = countOf(testsAt(share.fork, at));
+			for (const [name, n] of countOf(testsAt(share.mb, at))) brought.set(name, n - Math.max(fork.get(name) || 0, had.get(name) || 0));
+		}
+		const take = (counts, name) => {
+			if (!(counts.get(name) > 0)) return false;
+			counts.set(name, counts.get(name) - 1);
+			return true;
+		};
+		const kept = new Map(had);
+		const made = [];
+		for (const t of now) {
+			if (take(kept, t.name) || t.tags.some((tag) => take(lost, tag)) || take(brought, t.name)) continue;
+			made.push({ name: t.name });
+		}
+		for (const [name, n] of countOf(made)) {
 			fresh.push(`${at}::${name}`);
+			if (n > 1) shared.push({ key: `${at}::${name}`, n });
 		}
 	}
-	fresh.sort();
-	const added = changed.filter((p) => p[0] === 'A' || p[0].startsWith('R')).map((p) => p[p.length - 1]).filter((p) => NEW_KIND.test(p));
+	// A new file main added since the fork, held here as main has it, is main's.
+	const mains = (p) => share !== null && blobOf(root, share.fork, p) === null && blobOf(root, share.mb, p) !== null && blobOf(root, share.mb, p) === blobOf(root, to, p);
+	const added = changed.filter((p) => p[0] === 'A' || p[0].startsWith('R')).map((p) => p[p.length - 1]).filter((p) => NEW_KIND.test(p) && !mains(p));
+	return { fresh, shared, added };
+}
 
+// Each new test and file of the spans needs its own ticket; the spans share the tickets. A span is [from, to, main].
+function ticketProblems(root, rec, ticketIds, spans) {
+	const found = spans.map(([from, to, main]) => addedIn(root, from, to, main));
+	const fresh = [...new Set(found.flatMap((f) => f.fresh))].sort();
+	const added = [...new Set(found.flatMap((f) => f.added))];
+	const problems = found.flatMap((f) => f.shared).map((s) => `${s.key}: ${s.n} new tests share the name; one ticket cannot cover two, so give each its own name`);
 	// A fix row is a sweep.fixes row, where the test check (A7) wants a test written after the sweep named, or an item
 	// that names its finding.
 	const rows = [...(Array.isArray(rec.items) ? rec.items : []), ...(Array.isArray(rec.sweep.fixes) ? rec.sweep.fixes : [])].filter((it) => it && typeof it === 'object');
@@ -197,11 +352,103 @@ function problemsIn(root) {
 	for (const [id, n] of uses) {
 		if (n > 1) problems.push(`ticket ${id} is used by ${n} fix rows: a ticket covers one new test or file`);
 	}
+	return problems;
+}
+
+// Every problem with the closeout of the repo at root, as plain lines; none when it is clean.
+function problemsIn(root) {
+	if (git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') {
+		return ['the clone is shallow: the closeout check reads the whole history (git fetch --unshallow)'];
+	}
+	const version = versionOf(root);
+	const rec = readJson(path.join(root, 'docs', 'builds', `${version}.json`), `docs/builds/${version}.json`);
+	if (!rec || typeof rec !== 'object') throw new Unreadable(`docs/builds/${version}.json is not a JSON object`);
+	const rel = `docs/builds/${version}.closeout.json`;
+	// A closeout file with no sweep in the record is a record whose sweep block was taken out after it; nothing is owed
+	// only when neither exists.
+	if (!rec.sweep) return fs.existsSync(path.join(root, rel)) ? [`${rel} exists but docs/builds/${version}.json has no sweep block: restore the record's sweep`] : [];
+	if (!fs.existsSync(path.join(root, rel))) return [`${rel} is missing: a record with a sweep needs its closeout file, committed once`];
+	const co = readJson(path.join(root, rel), rel);
+	if (!co || typeof co !== 'object' || !Array.isArray(co.findings) || !Array.isArray(co.tickets)) {
+		throw new Unreadable(`${rel} needs a findings list and a tickets list`);
+	}
+	const problems = [];
+	if (co.version !== version) problems.push(`${rel} says version ${co.version}, VERSION says ${version}`);
+	const head = commitOf(root, co.head);
+	if (head === null || head !== commitOf(root, rec.sweep.commit)) problems.push(`${rel} names head ${co.head}, the record's sweep names ${rec.sweep.commit}`);
+	const end = rangeEnd(root);
+	const commits = git(root, ['log', '--format=%H', end, '--', rel]).split('\n').filter(Boolean);
+	if (commits.length === 0) return [...problems, `${rel} is not committed: its one closeout commit writes it`];
+	if (commits.length > 1) problems.push(`${rel} has ${commits.length} commits: only its one closeout commit may touch it`);
+	const closeCommit = commits[commits.length - 1];
+	const parent = commitOf(root, `${closeCommit}^`);
+	// Only a swept head that is not in this history can have been squashed away.
+	const squashed = parent !== null && head !== null && head === commitOf(root, rec.sweep.commit) && !isAncestor(root, head, end);
+	let squash = null;
+	// The branch tips a squash is judged by when it does not show the swept branch by itself.
+	let tips = [];
+	if (squashed) {
+		const found = squashOf(root, { version, rel, co, sweep: rec.sweep, head, closeCommit, parent });
+		// The later checks start at a proven squash; with none proven there is no start they could trust.
+		if (found.faults.length > 0) return [...problems, ...found.faults, ...(found.differs === null ? [] : [found.differs])];
+		squash = found.squash;
+		if (found.differs !== null) {
+			// Only a closeout commit inside the squash has a branch to be judged by.
+			if (squash !== closeCommit) return [...problems, `${found.differs}; the closeout commit was made after the squash, so there is no branch tip to judge by: it passes only when the squash matches the swept head`];
+			tips = squashedTips(root, { version, head, squash });
+			// GitHub keeps refs/pull/<number>/head after the PR's branch is deleted.
+			if (tips.length === 0) return [...problems, `${found.differs}; no ref under refs/remotes or refs/heads holds the squashed branch tip: fetch it (git fetch origin pull/<PR number>/head:refs/remotes/origin/pr-<PR number>)`];
+		}
+	} else if (parent === null || parent !== head) {
+		// Nothing may land between the swept head and the closeout commit: its parent must be that head.
+		problems.push(`the closeout commit ${closeCommit} has parent ${parent || 'none'}, but ${rel} names head ${co.head}: nothing may land between them`);
+	}
+
+	// The flags decide a ticket; a tickets list that disagrees with them is a fault naming the id.
+	const ticketIds = new Set(co.findings.filter(isTicket).map((f) => f.id));
+	for (const id of ticketIds) {
+		if (!co.tickets.includes(id)) problems.push(`${id} is a ticket (high or critical, security or owner) but ${rel} tickets does not list it`);
+	}
+	for (const id of co.tickets) {
+		if (!ticketIds.has(id)) problems.push(`${id} is listed in ${rel} tickets but is no ticket: not high or critical, not security, not owner`);
+	}
+	problems.push(...countProblems(root, version, rel, co, rec.sweep));
+
+	// A span starts at the swept head, so what the closeout commit itself adds needs its ticket too. After a proven squash
+	// it starts at the closeout commit, so main's own changes are never charged to this build: that commit is then the
+	// squash, judged by content or by its branch tips, or it writes record files only. Each tip adds its branch's span
+	// from the swept head and shares the tickets with what follows the squash. What a merge of main brought is not the
+	// build's: main is the PR's base (PR_BASE) before a squash, and the commit under the squash for a branch tip.
+	// Before a squash, every commit the build made after the sweep holds the closeout commit. One of them named in
+	// PR_BASE would excuse the build's own work, so such a value is read as no PR_BASE at all.
+	const named = commitOf(root, process.env.PR_BASE);
+	const own = squash === null && named !== null && isAncestor(root, closeCommit, named);
+	const prBase = own ? null : named;
+	const main = squash === null ? prBase : null;
+	const underSquash = squash === null ? null : commitOf(root, `${squash}^`);
+	const after = [squash === null && head !== null ? head : closeCommit, end, main];
+	if (tips.length === 0) problems.push(...ticketProblems(root, rec, ticketIds, [after]));
+	for (const tip of tips) {
+		problems.push(...branchClose(root, rel, head, tip), ...ticketProblems(root, rec, ticketIds, [[head, tip, underSquash], after]));
+	}
 	// K399 U21 (RESULT 2.5): the CI diagnoses and the gate numbers of the range after the swept head.
 	const cf = cifixOf(root, version);
-	if (cf !== null) problems.push(...cifixProblems(root, cf, head, end));
-	if (head !== null) problems.push(...gateProblems(root, commitOf(root, process.env.PR_BASE) || head, end, cf ? cf.lines : []));
-	return problems;
+	if (cf !== null) {
+		problems.push(...cifixLineProblems(root, cf));
+		for (const tip of tips) problems.push(...pairProblems(root, cf, head, tip, new Set(), underSquash));
+		// After a proven squash, the squash and its closeout commit are already judged: they are read for their cifix lines
+		// and paired with none, and main's earlier commits are not this build's. The gate check there starts at the squash.
+		problems.push(...pairProblems(root, cf, squash === null ? head : `${squash}^`, end, new Set(squash === null ? [] : [squash, closeCommit]), main));
+	}
+	if (head !== null) {
+		const owned = cf ? cf.lines : [];
+		for (const tip of tips) problems.push(...gateProblems(root, head, tip, owned, underSquash));
+		// The build's own PR_BASE is compared from as well: it holds files made after the sweep, which the usual start does
+		// not have, and a second comparison can only add problems.
+		for (const base of [prBase || squash || head, ...(own ? [named] : [])]) problems.push(...gateProblems(root, base, end, owned));
+	}
+	// Two tips of one tier may share a fault: it is told once.
+	return [...new Set(problems)];
 }
 
 const CAUSES = ['code', 'pin', 'env'];
@@ -218,14 +465,14 @@ const liveProof = (root, line, acts, grant) => {
 	if (!popUpReadable(root, sid)) return process.env.GITHUB_ACTIONS === 'true';
 	const ans = popUpAnswer(acts, root, sid);
 	if (!ans || !ans.yes || ans.id !== grant || ans.at !== line.proof.at || ans.act !== line.proof.act) return false;
-	return !revokedNow(root, line.proof);
+	return !revokedNow(root, line.proof, acts);
 };
-// A newer answer to the proof's own act in the current session's record that is not a Yes revokes the proof (K399 U22,
-// 06:52Z ruling 7). No current session, or one whose record cannot be read, revokes nothing.
-const revokedNow = (root, proof) => {
+// A newer answer in the current session's record that is not a Yes, to any spelling the grant accepts, revokes the proof
+// (K399 U22, 06:52Z ruling 7; K445). No current session, or one whose record cannot be read, revokes nothing.
+const revokedNow = (root, proof, acts) => {
 	const cur = process.env.CLAUDE_CODE_SESSION_ID;
 	if (!cur || !popUpReadable(root, cur)) return false;
-	const later = popUpAnswer([proof.act], root, cur);
+	const later = popUpAnswer(acts, root, cur);
 	return !!later && !later.yes && later.at > proof.at;
 };
 // A sha that names a commit of this branch's history: a full sha that is an ancestor of HEAD (git merge-base through the safe call).
@@ -244,9 +491,8 @@ function cifixOf(root, version) {
 	return { rel, lines };
 }
 
-// Each diagnosis line is well formed; each fix: or retest: commit after the swept head stays inside the files a line names,
-// and a pin file changes only in a retest: commit.
-function cifixProblems(root, { rel, lines }, head, end) {
+// Each diagnosis line is well formed, and an attempt-2 line holds the owner's proof.
+function cifixLineProblems(root, { rel, lines }) {
 	const problems = [];
 	lines.forEach((l, i) => {
 		if (!l || typeof l !== 'object') throw new Unreadable(`${rel} line ${i + 1} is not an object`);
@@ -264,7 +510,14 @@ function cifixProblems(root, { rel, lines }, head, end) {
 			else if (!liveProof(root, l, acts, grant)) problems.push(`cifix: ${rel} line ${i + 1} is attempt 2 whose proof does not match the owner's accepted Yes at proof.session, grant ${grant}, ${l.key}`);
 		} else if (l.attempt !== 1) problems.push(`cifix: ${rel} line ${i + 1} has attempt ${JSON.stringify(l.attempt)}: 1, or 2 with a grant`);
 	});
-	if (head === null) return problems;
+	return problems;
+}
+
+// Each fix: or retest: commit after from, up to end, stays inside the files a line names, and a pin file changes only in a
+// retest: commit. The verified commits are read for their lines and paired with none. Commits main holds are main's.
+function pairProblems(root, { rel }, from, end, verified, main) {
+	const problems = [];
+	if (from === null) return problems;
 	// A fix: or retest: commit pairs with the newest cifix line committed before it (RESULT 2.5): its files must be that
 	// line's files, and a pin line's file changes only in a retest: commit. Each commit's own copy of the record gives its lines.
 	// The newest run's lines: those added by the newest commit that added any (F8). Only fix(ci): and retest(ci): commits
@@ -275,9 +528,10 @@ function cifixProblems(root, { rel, lines }, head, end) {
 	let group = null;
 	let gates = [];
 	let seen = 0;
-	for (const row of git(root, ['log', '--reverse', '--format=%H %s', `${head}..${end}`]).split('\n').filter(Boolean)) {
-		const sha = row.slice(0, 40);
-		const subject = row.slice(41);
+	const range = [`${from}..${end}`, ...(main === null ? [] : [`^${main}`])];
+	for (const row of git(root, ['log', '--reverse', '--format=%H%x09%P%x09%s', ...range]).split('\n').filter(Boolean)) {
+		const [sha, parents, ...words] = row.split('\t');
+		const subject = words.join('\t');
 		const copy = safeSpawn.gitRead(root, ['show', `${sha}:${rel}`], { encoding: 'utf8' });
 		if (copy.status === 0) {
 			const parsed = copy.stdout.split('\n').filter((x) => x.trim() !== '');
@@ -297,10 +551,13 @@ function cifixProblems(root, { rel, lines }, head, end) {
 			if (group !== null) gates.push(...added.filter(({ line }) => isGate(line)));
 			seen = parsed.length;
 		}
-		if (group === null) continue;
+		if (group === null || verified.has(sha)) continue;
 		const named = new Map();
 		for (const { line, no } of [...group, ...gates]) for (const f of Array.isArray(line.files) ? line.files : []) named.set(f, no);
-		const files = git(root, ['show', '--name-only', '--format=', sha]).split('\n').filter((f) => f && f !== rel);
+		// A merge of two parents is charged for what it adds itself: where it differs from merging them again. Git cannot
+		// redo a merge of more parents, so that one keeps the combined view.
+		const redo = parents.split(' ').length === 2 ? ['--remerge-diff'] : [];
+		const files = git(root, ['show', ...redo, '--name-only', '--format=', sha]).split('\n').filter((f) => f && f !== rel);
 		// A CI fix commit is fix(ci): or retest(ci): (also with !, and the fixup!, squash! and amend! forms): any other commit
 		// that touches a file the newest run's diagnoses name is no CI fix, so it pairs with no line and is a fault.
 		if (!/^((fixup|squash|amend)! )?(fix|retest)\(ci\)!?:/.test(subject)) {
@@ -317,74 +574,6 @@ function cifixProblems(root, { rel, lines }, head, end) {
 		}
 	}
 	return problems;
-}
-
-// The test starts of a test file's text: [{ i, name }], from testStarts (the file's own parser) plus the test.skip( and
-// test.only( forms it does not read, so a skipped test is a kept test (K399 U22, 07:20Z ruling 9).
-const SKIP_FORM = /(?<![\w$.])test\.(?:skip|only)\(\s*(['"`])((?:\\.|(?!\1).)*)\1/;
-function startsOf(text) {
-	const lines = text.replace(/\r\n/g, '\n').split('\n');
-	const starts = testStarts(lines.join('\n')).map((s) => ({ i: s.i, name: s.name }));
-	lines.forEach((l, i) => {
-		const m = SKIP_FORM.exec(l);
-		if (m) starts.push({ i, name: m[2] });
-	});
-	return starts.sort((a, b) => a.i - b.i);
-}
-
-// Each test's lines: { name, from, to }. A test ends on its own line when its call closes there, else at the first closing
-// line at the margin below it (why-rule.cjs tests()), else at the line before the next start.
-function spansOf(text) {
-	const lines = text.replace(/\r\n/g, '\n').split('\n');
-	const starts = startsOf(text);
-	return starts.map((s, k) => {
-		let to = k + 1 < starts.length ? starts[k + 1].i - 1 : lines.length - 1;
-		if (/\}\)\s*;?\s*$/.test(lines[s.i])) to = s.i;
-		else {
-			const close = lines.findIndex((l, j) => j > s.i && j <= to && /^\}\)/.test(l));
-			if (close >= 0) to = close;
-		}
-		return { name: s.name, from: s.i, to };
-	});
-}
-
-// The test each timeout: line of a test file's text sits in: { text, name } per line; name is null when the line is outside
-// every test's lines.
-function timeoutHolders(text) {
-	const lines = text.replace(/\r\n/g, '\n').split('\n');
-	const spans = spansOf(text);
-	const out = [];
-	lines.forEach((l, i) => {
-		if (!/timeout:\s*\d/.test(l)) return;
-		const inside = spans.filter((s) => s.from <= i && i <= s.to);
-		out.push({ text: l.trim(), name: inside.length ? inside[inside.length - 1].name : null });
-	});
-	return out;
-}
-
-// A test name in the new text that the base text does not have: a rename, or a new test (ruling 9).
-function newNamesIn(was, now) {
-	const old = new Set(startsOf(was).map((s) => s.name));
-	return startsOf(now).some((s) => !old.has(s.name));
-}
-
-// The string literals ('x', "x" or `x`) of a text, unescaped, so 'the owner\'s yes' reads as the name it stands for.
-function literalsIn(text) {
-	const out = new Set();
-	for (const l of text.split('\n')) {
-		for (const m of l.matchAll(/'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g)) out.add((m[1] ?? m[2] ?? m[3]).replace(/\\(.)/g, '$1'));
-	}
-	return out;
-}
-
-// A lost timeout: line (text) is allowed only when every test that held a line of that text is gone from the new text: its
-// name is not among the new text's test names and not an unescaped string literal in it (K399 U22, 06:52Z ruling 8; 08:10Z
-// ruling 10; security review of 0698f77d). No holder found: not allowed.
-function timeoutLossOk(was, now, text) {
-	const named = new Set(startsOf(now).map((s) => s.name));
-	const literals = literalsIn(now);
-	const holders = timeoutHolders(was).filter((h) => h.text === text);
-	return holders.length > 0 && holders.every((h) => h.name !== null && !named.has(h.name) && !literals.has(h.name));
 }
 
 // The base and new gate lines paired as multisets, per key (K399 S3F1, as ci-fix.cjs gateChange): the lines of one key are
@@ -413,10 +602,14 @@ function pairGateLines(was, now) {
 
 // A gate-file number that rises on a cap line or falls on a floor line, against the base, needs an owner-yes record:
 // a cifix line {key: "gate:<file>:<line text>", grant}. A line that is neither cap nor floor may change.
-function gateProblems(root, base, end, lines) {
+function gateProblems(root, base, end, lines, main = null) {
 	const problems = [];
 	if (base === null) return problems;
-	const files = git(root, ['-c', 'core.quotePath=false', 'diff', '--name-only', base, end]).split('\n').filter(Boolean);
+	// A file only main changed since the fork, held here as main has it, differs from the base by main's change alone. A
+	// file the base changed too stays charged, so a change the sweep read cannot be put back to main's value unseen.
+	const share = mainsShare(root, base, end, main);
+	const mains = (f) => share !== null && blobOf(root, base, f) === blobOf(root, share.fork, f) && blobOf(root, end, f) === blobOf(root, share.mb, f);
+	const files = git(root, ['-c', 'core.quotePath=false', 'diff', '--name-only', base, end]).split('\n').filter((f) => f && !mains(f));
 	const showOf = (rev, f) => {
 		const r = safeSpawn.gitRead(root, ['show', `${rev}:${f}`], { encoding: 'utf8' });
 		return r.status === 0 ? r.stdout : null;

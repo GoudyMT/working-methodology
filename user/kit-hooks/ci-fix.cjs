@@ -613,11 +613,15 @@ function startsOf(text) {
 		const after = raw.slice(m.index + m[0].length);
 		const lit = /^\s*(['"`])((?:\\.|(?!\1).)*)\1/.exec(after);
 		const name = lit ? lit[2].replace(/\\(.)/g, '$1') : ((/^\s*([^,)\n]+?)\s*[,)]/.exec(after) || [])[1] || '?');
-		// The plain start testStarts already took on this line is not counted twice.
+		// The plain start testStarts already took on this line is not counted twice. testStarts reads one line, so a name
+		// on a later line is '?' there: this read gives that start its name. A call whose name is on its own line never
+		// takes another call's '?'.
 		if (word === undefined) {
-			const own = base.findIndex((s, k) => !taken.has(k) && s.i === line && s.name === name);
+			const spread = /^[ \t\r]*\n/.test(code.slice(m.index + m[0].length));
+			const own = base.findIndex((s, k) => !taken.has(k) && s.i === line && (s.name === name || (spread && s.name === '?')));
 			if (own >= 0) {
 				taken.add(own);
+				starts[own].name = name;
 				continue;
 			}
 		}
@@ -695,15 +699,17 @@ function gateText(rel, change, input) {
 	return askText(`${rel} ${what}; fix the cost at its source first, or put a separate cap to the owner as a choice`, input);
 }
 
-// The watcher's alert for an owner-ask (K437): once for each item, from the Claude folder watch.mjs reads. A failure
-// is logged and changes no verdict. The toast and the phone push run in a process of their own (watch.mjs deliver),
-// so the hook never waits on either.
-function tellOwner(common, item) {
+// The watcher's alert for an owner-ask (K437): once for each item in each repo's red run, so the same item red twice
+// in a later build or another repo alerts again. It uses the Claude folder watch.mjs reads. A failure is logged and
+// changes no verdict. The toast and the phone push run in a process of their own (watch.mjs deliver), so the hook
+// never waits on either.
+function tellOwner(common, item, run) {
 	try {
 		const watch = path.join(__dirname, '..', 'kit-tools', 'watch.mjs');
 		const { escalate } = require(watch);
-		const deliver = (t) => spawn(process.execPath, [watch, 'deliver', t], { stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
-		escalate({ act: lib().attempt2Acts(item.key)[0], text: `${item.name} is red a second time (${item.key}): work on it waits for your yes` }, { alert: deliver, push: () => {} });
+		// Detached: on Windows a child that is not detached ends with the hook's process, before it can alert anyone.
+		const deliver = (t) => spawn(process.execPath, [watch, 'deliver', t], { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+		escalate({ act: `${lib().attempt2Acts(item.key)[0]} (red run ${run ?? 'unread'} of ${common})`, text: `${item.name} is red a second time (${item.key}): work on it waits for your yes` }, { alert: deliver, push: () => {} });
 	} catch (e) {
 		logRow(common, `owner-ask not alerted: ${e.code || e.message}`);
 	}
@@ -735,7 +741,7 @@ function judge(ctx, w) {
 		|| info.earlier(it).some((l) => (Array.isArray(l.files) ? l.files : []).some((f) => String(f).toLowerCase() === k)));
 	if (held) {
 		logRow(info.repo.common, `owner-ask: ${held.name} is red a second time (${held.key}); its files are held until the owner says yes`);
-		tellOwner(info.repo.common, held);
+		tellOwner(info.repo.common, held, info.red.run);
 		return `Held for the owner: ${held.name} is red a second time (${held.key}). Stop and ask the owner: a grant id (ci-fix.mjs diagnose <n> --grant <id>) allows attempt 2.`;
 	}
 	// (b)
