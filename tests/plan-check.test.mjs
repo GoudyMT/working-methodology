@@ -515,3 +515,80 @@ test('fail-closed: plan-check given an unreadable gate lock refuses and it is lo
 		assert.equal(fs.existsSync(path.join(dir, '.git', 'kit-gate-lock.json')), false, `${what}: a refused run wrote the gate lock`);
 	}
 });
+
+// why: catches plan-check --lock-rows beside a gate lock that does not read plan none (U4c the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"held.plan !== 'none'","to":"false"}
+test('plan-check --lock-rows beside a gate lock that does not read plan none', () => {
+	const make = (heldText) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+		if (heldText !== null) fs.writeFileSync(gate, heldText);
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		return { res, gate };
+	};
+	const HELD = '{"plan":"x","startedCommit":"abc"}';
+	const held = make(HELD);
+	assert.equal(held.res.status, 0, out(held.res));
+	assert.match(held.res.stdout, /not locked/);
+	assert.equal(fs.readFileSync(held.gate, 'utf8'), HELD, 'the other plan\'s gate lock was changed');
+	// Control: with no lock file, the plan none lock is written.
+	const fresh = make(null);
+	assert.equal(fresh.res.status, 0, out(fresh.res));
+	assert.equal(JSON.parse(fs.readFileSync(fresh.gate, 'utf8')).plan, 'none');
+});
+
+// why: catches plan-check --unlock-gate with a lock of another plan or a corrupt lock beside a plan none lock (U4c the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"held.plan === 'none' &&","to":"true &&"}
+test('plan-check --unlock-gate with a lock of another plan or a corrupt lock beside a plan none lock', () => {
+	const make = () => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, planText([unit('U1')]));
+		fs.mkdirSync(path.join(dir, '.kit'));
+		return { dir, file };
+	};
+	const run = (r) => spawnSync(process.execPath, [CHECK, r.file, '--unlock-gate'], { cwd: r.dir, encoding: 'utf8' });
+	const r = make();
+	const plain = path.join(r.dir, '.kit', 'gate-lock.json');
+	const other = path.join(r.dir, '.git', 'kit-gate-lock.json');
+	const corrupt = path.join(r.dir, '.kit', 'kit-gate-lock.json');
+	fs.writeFileSync(plain, '{"plan":"none"}\n');
+	fs.writeFileSync(other, '{"plan":"x","startedCommit":"abc"}');
+	fs.writeFileSync(corrupt, '{not json');
+	const before = [fs.readFileSync(other), fs.readFileSync(corrupt)];
+	const res = run(r);
+	assert.equal(fs.existsSync(plain), false, `the plain lock stays: ${out(res)}`);
+	assert.match(res.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m);
+	assert.ok(fs.existsSync(other) && fs.readFileSync(other).equals(before[0]), 'the other plan\'s lock was changed or removed');
+	assert.ok(fs.existsSync(corrupt) && fs.readFileSync(corrupt).equals(before[1]), 'the corrupt lock was changed or removed');
+	assert.equal(res.stdout.match(/^not unlocked: /gm)?.length, 2, out(res));
+	assert.match(res.stdout, /^not unlocked: .*[\\/]\.git[\\/]kit-gate-lock\.json$/m);
+	assert.match(res.stdout, /^not unlocked: .*[\\/]\.kit[\\/]kit-gate-lock\.json$/m);
+	assert.equal(res.status, 1, out(res));
+	// Control: a repo with only the plain lock exits 0 and removes it.
+	const solo = make();
+	const soloLock = path.join(solo.dir, '.kit', 'gate-lock.json');
+	fs.writeFileSync(soloLock, '{"plan":"none"}\n');
+	const done = run(solo);
+	assert.equal(done.status, 0, out(done));
+	assert.equal(fs.existsSync(soloLock), false);
+	// Foreign locks that must be kept: another plan with no startedCommit, and a plan none lock whose gate has started.
+	for (const [what, text] of [['another plan', '{"plan":"x"}'], ['a started gate', '{"plan":"none","startedCommit":"abc"}']]) {
+		const f = make();
+		const keep = path.join(f.dir, '.git', 'kit-gate-lock.json');
+		const plainOne = path.join(f.dir, '.kit', 'gate-lock.json');
+		fs.writeFileSync(keep, text);
+		fs.writeFileSync(plainOne, '{"plan":"none","branch":"main"}\n');
+		const got = run(f);
+		assert.ok(fs.existsSync(keep) && fs.readFileSync(keep, 'utf8') === text, `${what}: the lock was changed or removed: ${out(got)}`);
+		assert.match(got.stdout, /^not unlocked: .*[\\/]\.git[\\/]kit-gate-lock\.json$/m, what);
+		assert.equal(got.status, 1, `${what}: ${out(got)}`);
+		assert.equal(fs.existsSync(plainOne), false, `${what}: the plain lock stays`);
+		assert.match(got.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, what);
+	}
+});

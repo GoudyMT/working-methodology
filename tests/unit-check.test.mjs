@@ -841,3 +841,42 @@ test('shouldSampleRerun called twice with one seed', async () => {
 	const other = names.filter((name) => mod.shouldSampleRerun('seed-b', name));
 	assert.notDeepEqual(other, picked);
 });
+
+// why: catches shouldSampleRerun over 300 names with one seed (U4c picks)
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"% 10 === 0","to":"% 11 === 0"}
+test('shouldSampleRerun over 300 names with one seed', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.shouldSampleRerun, 'function', 'shouldSampleRerun exists');
+	const names = Array.from({ length: 300 }, (_, i) => `t${i}`);
+	const picked = names.filter((name) => mod.shouldSampleRerun('seed-a', name));
+	assert.deepEqual(picked, ['t5', 't8', 't12', 't31', 't33', 't100', 't111', 't124', 't134', 't137', 't148', 't150', 't173', 't177', 't179', 't185', 't189', 't194', 't201', 't222', 't227', 't229', 't235', 't240', 't263', 't271', 't279', 't291']);
+	// Control: another seed picks another list.
+	assert.notDeepEqual(names.filter((name) => mod.shouldSampleRerun('seed-b', name)), picked);
+});
+
+// why: catches unit-check TAP YAML with code ERR_ASSERTION and no name line (U4c read)
+// planted: {"file":"user/kit-tools/unit-check.mjs","was":"=== 'ERR_ASSERTION'","to":"=== 'ERR_ASSERTIONX'"}
+test('unit-check TAP YAML with code ERR_ASSERTION and no name line', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.parseTap, 'function', 'parseTap exists');
+	const tap = [
+		'TAP version 13',
+		'not ok 1 - code only',
+		'  ---',
+		'  duration_ms: 0.4',
+		"  failureType: 'testCodeFailure'",
+		"  code: 'ERR_ASSERTION'",
+		'  ...',
+		'not ok 2 - other code only',
+		'  ---',
+		'  duration_ms: 0.3',
+		"  failureType: 'testCodeFailure'",
+		"  code: 'ERR_TEST_FAILURE'",
+		'  ...',
+		'',
+	].join('\n');
+	const states = mod.parseTap(tap);
+	assert.equal(states.get('code only'), 'assertion');
+	// Control: a different code with no name line stays a plain failure.
+	assert.equal(states.get('other code only'), 'fail');
+});

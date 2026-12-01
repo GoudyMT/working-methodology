@@ -324,3 +324,20 @@ test('a mutation run gives its tests a throwaway home folder, never the owner\'s
 	assert.ok(homes.length > 0, 'the flipped runs never ran the test');
 	for (const h of homes) assert.notEqual(path.resolve(h), path.resolve(os.homedir()), `a flipped run saw the real home: ${h}`);
 });
+
+// why: catches mutation-check with an allow file that has no allow array (U4c exit)
+// planted: {"file":"scripts/mutation-check.mjs","was":"has no allow array","to":"has an allow array"}
+test('mutation-check with an allow file that has no allow array', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	const put = (dir, text) => {
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), text);
+	};
+	const bare = kitTemp.makeTemp('mutallow-bare-');
+	put(bare, '{}');
+	assert.throws(() => mod.readAllow(bare), (e) => e instanceof Error && /mutation-allow\.json has no allow array/.test(e.message));
+	// Control: an empty allow array is a valid, empty list.
+	const empty = kitTemp.makeTemp('mutallow-empty-');
+	put(empty, '{"allow":[]}');
+	assert.deepEqual(mod.readAllow(empty), []);
+});

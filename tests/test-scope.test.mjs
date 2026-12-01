@@ -680,3 +680,61 @@ test('test-run --measure with 3 files, with --budget 301 or with no --files', ()
 	assert.match(ok.stdout, /test-run: measure tests\/b\.test\.mjs: [\d.]+ s/);
 	assert.doesNotMatch(ok.stdout, /c\.test\.mjs/, 'the third file in the folder is not run');
 });
+
+// why: catches failedFilesOf given a failing frame in a test file under node_modules (U4c not)
+// planted: {"file":"scripts/test-run.mjs","was":"rel.split('/').includes('node_modules')","to":"false"}
+test('failedFilesOf given a failing frame in a test file under node_modules', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(TEST_RUN).href);
+	assert.equal(typeof mod.failedFilesOf, 'function', 'failedFilesOf exists');
+	const tap = (...frames) => [
+		'TAP version 13',
+		'not ok 1 - fails',
+		'  ---',
+		'  duration_ms: 1.5',
+		'  stack: |-',
+		...frames.map((f) => `    Fn (${f})`),
+		'  ...',
+		'1..1',
+	].join('\n');
+	const DEP = 'file:///C:/repo/node_modules/dep/x.test.js:3:3';
+	assert.deepEqual(mod.failedFilesOf(tap(DEP, 'file:///C:/repo/tests/a.test.mjs:1:1'), 'C:/repo'), ['tests/a.test.mjs']);
+	// Control: a frame in another test file of the repo is named too.
+	assert.deepEqual(mod.failedFilesOf(tap(DEP, 'file:///C:/repo/tests/a.test.mjs:1:1', 'file:///C:/repo/tests/b.test.mjs:2:2'), 'C:/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
+});
+
+// why: catches test-run --measure runs its file with KIT_MAP_OFF 1 and the outer KIT_ONLY, KIT_SHARD and NODE_TEST_CONTEXT removed (U4c B3-5)
+// planted: {"file":"scripts/test-run.mjs","was":"{ ...base, KIT_MAP_OFF: '1'","to":"{ ...base"}
+test('test-run --measure runs its file with KIT_MAP_OFF 1 and the outer KIT_ONLY, KIT_SHARD and NODE_TEST_CONTEXT removed', () => {
+	const dir = tempDir('run-measure-env-');
+	const g = gitIn(dir);
+	g('init', '-q', '-b', 'main');
+	write(dir, 'tests/env.test.mjs', "import { test } from 'node:test';\nimport fs from 'node:fs';\ntest('env', () => {\n\tconst keys = ['KIT_MAP_OFF', 'KIT_ONLY', 'KIT_SHARD', 'NODE_TEST_CONTEXT', 'KIT_MAP_DIR'];\n\tfs.writeFileSync(process.env.ENV_OUT, JSON.stringify(Object.fromEntries(keys.map((k) => [k, process.env[k]]))));\n});\n");
+	commit(g, 'base');
+	const ENV_OUT = path.join(tempDir('run-measure-out-'), 'env.json');
+	const r = spawnSync(process.execPath, [TEST_RUN, '--measure', '--files', 'tests/env.test.mjs', '--budget', '60'], {
+		cwd: dir, encoding: 'utf8',
+		env: { ...process.env, CI: '1', KIT_LOAD_GUARD_OFF: '1', ENV_OUT, KIT_ONLY: 'x.json', KIT_SHARD: '1/2', KIT_MAP_DIR: '/nowhere' },
+	});
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	const seen = JSON.parse(fs.readFileSync(ENV_OUT, 'utf8'));
+	assert.equal(seen.KIT_MAP_OFF, '1');
+	// NODE_TEST_CONTEXT is not asserted: node --test sets it on its own child, so the file always sees it.
+	for (const k of ['KIT_ONLY', 'KIT_SHARD', 'KIT_MAP_DIR']) assert.equal(seen[k], undefined, `${k} leaked into the measured file`);
+});
+
+// why: catches test-scope with the platform set to win32, given a Git Bash test path in node --test (U4c the)
+// planted: {"file":"user/kit-hooks/test-scope.cjs","was":".map((a) => gitBashPath(a, process.platform))","to":""}
+test('test-scope with the platform set to win32, given a Git Bash test path in node --test', () => {
+	const real = Object.getOwnPropertyDescriptor(process, 'platform');
+	const as = (value) => Object.defineProperty(process, 'platform', { ...real, value });
+	try {
+		as('win32');
+		assert.deepEqual(hook.testRun(['node', '--test', '/c/repo/tests/a.test.mjs']).files, ['C:/repo/tests/a.test.mjs']);
+		// Control: on linux the path stays as written.
+		as('linux');
+		assert.deepEqual(hook.testRun(['node', '--test', '/c/repo/tests/a.test.mjs']).files, ['/c/repo/tests/a.test.mjs']);
+	} finally {
+		Object.defineProperty(process, 'platform', real);
+	}
+});
