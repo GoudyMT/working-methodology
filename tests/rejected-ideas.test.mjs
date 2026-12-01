@@ -91,8 +91,8 @@ test('countRepeatedRows on a list where one row repeats a closed title under a n
 		'{"id":"L2","title":"Other thing","reason":"r","source":"s"}',
 		'',
 	].join('\n');
-	const mod = await import(url.href);
-	assert.equal(typeof mod.countRepeatedRows, 'function', 'gate-plan.mjs has no countRepeatedRows export');
+	const mod = await import(url.href).catch((error) => ({ error }));
+	assert.equal(typeof mod.countRepeatedRows, 'function', `gate-plan.mjs has no countRepeatedRows export: ${mod.error ?? 'it loaded'}`);
 	const list = [
 		'{"id":"L1","title":"Bare approve.mjs at field 11"}',
 		'{"id":"X9","title":"**Bare approve.mjs at field 11**"}',
