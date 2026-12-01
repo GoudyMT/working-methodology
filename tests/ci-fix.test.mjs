@@ -88,6 +88,9 @@ if (/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) {
 	const dir = process.env.CI_FIX_FIXTURES;
 	const jobs = JSON.parse(fs.readFileSync(path.join(dir, 'jobs.json'), 'utf8')).jobs;
 	if (a[0] === 'run' && a[1] === 'view' && a[a.indexOf('--json') + 1] === 'jobs') { process.stdout.write(JSON.stringify({ jobs: jobs.map((j) => ({ ...j, databaseId: j.id })) })); process.exit(0); }
+	const sha = 'a'.repeat(40);
+	if (a[0] === 'run' && a[1] === 'view' && a[3] === '-R' && a[4] === 'o/r' && a[a.indexOf('--json') + 1] === 'headSha') { process.stdout.write(JSON.stringify({ headSha: sha })); process.exit(0); }
+	if (a[0] === 'api' && a[1] === 'repos/o/r/commits/' + sha + '/check-runs?per_page=100') { process.stdout.write(JSON.stringify({ check_runs: [] })); process.exit(0); }
 	if (a[0] === 'run' && a[1] === 'view' && a.includes('--job')) { const j = jobs.find((x) => x.id === Number(a[a.indexOf('--job') + 1])); process.stdout.write(j && j.log ? fs.readFileSync(path.join(dir, j.log), 'utf8') : ''); process.exit(0); }
 	process.stderr.write('unexpected gh call\\n');
 	process.exit(1);
@@ -509,6 +512,7 @@ test('closeout.mjs check fails a gate-file number that rises on a cap line or fa
 	assert.equal(commented.r.status, 0, `numbers in comment text are not compared: ${commented.r.stderr}`);
 });
 
+// planted: {"file":"user/kit-tools/ci-fix.mjs","was":"'-R', repo, '--json', 'jobs'","to":"'--json', 'jobs'"}
 // why: catches digest: the fixture logs give the expected items (TAP, temp growth, fast cap, crash, CRLF, grouped check, rollup dropped) (K399 S5)
 test('digest: the fixture logs give the expected items (TAP, temp growth, fast cap, crash, CRLF, grouped check, rollup dropped)', () => {
 	const cwd = mkRepo({ state: null });
@@ -566,7 +570,7 @@ test('digest: the fixture logs give the expected items (TAP, temp growth, fast c
 	assert.equal(JSON.parse(noFlags.stdout).items.length, 10, 'the run read through gh gives its ten items');
 	const made = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 	assert.ok(made.length >= 1, 'gh was asked for the run');
-	for (const a of made) assert.equal(a[a.indexOf('-R') + 1], 'o/r', `gh call without -R o/r: ${a.join(' ')}`);
+	for (const a of made) assert.ok(a[a.indexOf('-R') + 1] === 'o/r' || (a[0] === 'api' && a[1].startsWith('repos/o/r/')), `gh call that does not name o/r: ${a.join(' ')}`);
 	assert.ok(made.some((a) => a.includes('200')), 'the run comes from the state (run 200)');
 });
 

@@ -40,6 +40,9 @@ const CONFIG = (() => {
 function isolatedEnv(extra = {}) {
 	const home = kitTemp.makeTemp('ci-fix-hook-home-');
 	const config = path.join(home, '.claude');
+	// watch-off keeps the real hook's escalation from raising a desktop alert on the machine that runs the tests
+	fs.mkdirSync(path.join(config, 'kit-watch'), { recursive: true });
+	fs.writeFileSync(path.join(config, 'kit-watch', 'watch-off'), '');
 	return { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config, KIT_CLAUDE_HOME: config, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com', ...extra };
 }
 function git(cwd, args) {
