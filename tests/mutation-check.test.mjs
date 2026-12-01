@@ -325,7 +325,7 @@ test('a mutation run gives its tests a throwaway home folder, never the owner\'s
 	for (const h of homes) assert.notEqual(path.resolve(h), path.resolve(os.homedir()), `a flipped run saw the real home: ${h}`);
 });
 
-// why: catches every entry of docs/evals/mutation-allow.json (U4d names)
+// why: pin: every allow entry names a line its file still holds exactly
 test('every entry of docs/evals/mutation-allow.json', async () => {
 	const { fileURLToPath } = await import('node:url');
 	const root = fileURLToPath(new URL('..', import.meta.url));
