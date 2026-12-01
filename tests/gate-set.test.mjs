@@ -282,7 +282,9 @@ test('recall-gate without --smoke and a missing --probe folder or fixtures', () 
 		assertPasses(r, 'control, complete probe');
 		assert.ok(r.stdout.includes('no sessions ran'), `plain output: missing session note; ${shown(r)}`);
 	}
-	assert.equal(tupleFrom(runGate(ctx, [...full, '--probe', ready, '--json']), 'full run as JSON').smoke, false, 'full run: smoke must be false');
+	const whole = tupleFrom(runGate(ctx, [...full, '--probe', ready, '--json']), 'full run as JSON');
+	assert.equal(whole.smoke, false, 'full run: smoke must be false');
+	assert.equal(whole.timestamp, committedStamp(ctx, 'HEAD'), 'full run: HEAD commit stamp');
 	assertPasses(runGate(ctx, SMOKE), 'control, smoke with no probe');
 });
 
