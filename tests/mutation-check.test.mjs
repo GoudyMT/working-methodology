@@ -245,6 +245,68 @@ test('a scoped mutation run reads a branch that deletes a large file as the comm
 	assert.match(added.stdout, /^flips: 1$/m);
 });
 
+// why: catches mutation-check flip() on a line starting with a block comment (U4 skipped)
+test('flip skips a line that starts with a block comment, as it skips // and * lines', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.flip, 'function');
+	assert.equal(mod.flip('/* old: a === b */'), null);
+	assert.equal(mod.flip('  /** note: x === y'), null);
+	assert.equal(mod.flip('// a === b'), null);
+	assert.equal(mod.flip('if (a === b) {').op, '=== to !==');
+});
+
+// why: catches mutation-check with an entry in docs/evals/mutation-allow.json (U4 that)
+test('an entry in docs/evals/mutation-allow.json is read and allows only its own file, line, op and function', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.readAllow, 'function');
+	assert.equal(typeof mod.isAllowed, 'function');
+	const root = kitTemp.makeTemp('mutallow-');
+	const OP = 'return x to return void x';
+	const put = (dir, text) => {
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), text);
+	};
+	put(root, JSON.stringify({ allow: [
+		{ file: 'src/a.mjs', line: '\treturn 0;', in: 'create', flip: OP, why: "main's result is the exit code" },
+		{ file: 'src/b.mjs', line: '\treturn 1;', flip: OP, why: 'no function named' },
+	] }));
+	const allow = mod.readAllow(root);
+	assert.equal(allow.length, 2);
+	const hit = { file: 'src/a.mjs', text: '\treturn 0;', op: OP, fn: 'create' };
+	assert.equal(mod.isAllowed(allow, hit), true);
+	assert.equal(mod.isAllowed(allow, { ...hit, file: 'src/c.mjs' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, text: 'return 0;' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, op: '=== to !==' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, fn: 'other' }), false);
+	const free = { file: 'src/b.mjs', text: '\treturn 1;', op: OP };
+	assert.equal(mod.isAllowed(allow, { ...free, fn: 'other' }), true);
+	assert.equal(mod.isAllowed(allow, { ...free, fn: 'create' }), true);
+	const bad = kitTemp.makeTemp('mutallow-bad-');
+	put(bad, '{ not json');
+	assert.throws(() => mod.readAllow(bad), /mutation-allow\.json/);
+	assert.deepEqual(mod.readAllow(kitTemp.makeTemp('mutallow-none-')), []);
+});
+
+// why: catches enclosingFn with division, postfix ++, control-header parens and a nested one-line function (U4 names)
+test('enclosingFn names the innermost named function around a line, through division, ++, control headers and one-line functions', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	const at = (text) => text.split('\n').findIndex((l) => l.includes('// X')) + 1;
+	const div = 'function f() {\n  const r = a / b;\n  x = c / d; // }\n  y = 1; // X\n}\n';
+	assert.equal(mod.enclosingFn(div, at(div)), 'f');
+	const post = 'function g() {\n  i++ / 2;\n  y = 1; // X\n}\n';
+	assert.equal(mod.enclosingFn(post, at(post)), 'g');
+	const ifs = 'function run() {\n  if (a) {\n    b();\n  }\n}\n';
+	assert.equal(mod.enclosingFn(ifs, 3), 'run');
+	const fors = 'function run() {\n  for (;;) {\n    b();\n  }\n}\n';
+	assert.equal(mod.enclosingFn(fors, 3), 'run');
+	const nested = 'function outer() {\n  const inner = () => { return 1; };\n  return 2;\n}\n';
+	assert.equal(mod.enclosingFn(nested, 3), 'outer');
+	assert.equal(mod.enclosingFn(nested, 2), 'inner');
+	const top = 'const a = 1; // X\nfunction f() {\n}\n';
+	assert.equal(mod.enclosingFn(top, at(top)), null);
+});
+
 // The build 14 audit (2026-11-16): a flip in the kit's home lookup skipped the two Claude-folder settings and a test
 // rewrote the owner's real install record. Every run now also gets a throwaway home folder, so a code path that falls
 // back to the user's home lands there too.
