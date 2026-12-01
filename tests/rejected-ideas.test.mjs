@@ -63,8 +63,8 @@ test('checkRejectedIdeas on a title that only shares words with a ledger title',
 		'{"id":"L2","title":"Other thing","reason":"r","source":"s"}',
 		'',
 	].join('\n');
-	const mod = await import(url.href);
-	assert.equal(typeof mod.checkRejectedIdeas, 'function', 'gate-plan.mjs has no checkRejectedIdeas export');
+	const mod = await import(url.href).catch((error) => ({ error }));
+	assert.equal(typeof mod.checkRejectedIdeas, 'function', `gate-plan.mjs has no checkRejectedIdeas export: ${mod.error ?? 'it loaded'}`);
 	// A reworded or near idea is not caught: only an equal title after normalising matches.
 	assert.deepEqual(mod.checkRejectedIdeas(['Bare approve.mjs at field 12'], ledgerText), []);
 });
