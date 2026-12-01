@@ -271,6 +271,22 @@ test('recall-gate with a rename whose new side matches RULER', () => {
 			}
 		}
 	}
+	// A sparse checkout leaves a marked file off the disk and git status says nothing, so a file that cannot be read
+	// must not count as unchanged.
+	for (const file of ['scripts/recall-score.mjs', 'docs/evals/recall-questions.md']) {
+		git(marked, ['update-index', '--skip-worktree', file]);
+		const onDisk = path.join(marked.repo, ...file.split('/'));
+		fs.rmSync(onDisk);
+		assert.ok(!fs.existsSync(onDisk), `fixture: ${file} is still on disk`);
+		assert.equal(git(marked, ['status', '--porcelain', '-uall']), '', `fixture: git status sees that ${file} is gone`);
+		for (const [where, cwd] of places) {
+			assertRefused(runGate(marked, SMOKE, { cwd }), file, `skip-worktree and absent ${file}, ${where}`);
+		}
+		unhide('--no-skip-worktree', file, `score file ${file}\n`);
+		for (const [where, cwd] of places) {
+			assertPasses(runGate(marked, SMOKE, { cwd }), `control, ${file} back on disk, ${where}`);
+		}
+	}
 
 	// git status trusts a file's size and times, so an edit that keeps both shows nothing. Without core.trustctime the
 	// change time, which no test can set back, is left out of that comparison on every platform.
