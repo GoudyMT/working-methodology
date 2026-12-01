@@ -694,3 +694,58 @@ test('fail-closed: an unreadable closeout file on a squashed tree fails the chec
 	fs.writeFileSync(file, text);
 	passes(check(root), 'the same tree with the file restored');
 });
+
+const PROOF_SESSION = '5f1c2d3e-4a5b-4c6d-8e7f-900112233445';
+const NOW_SESSION = '6a2d3e4f-5b6c-4d7e-9f80-a11223344556';
+const GRANT = 'toolu_ask_owner';
+const PROVED_AT = Date.now() - 600000;
+// One answered pop-up quoting act, as a session transcript holds it.
+const popUp = (id, act, answer, at) => {
+	const question = `May I run \`${act}\`?`;
+	const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+	const timestamp = new Date(at).toISOString();
+	return [
+		{ type: 'assistant', isSidechain: false, timestamp, message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+		{ type: 'user', isSidechain: false, timestamp, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: answer } }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] } },
+	];
+};
+// A HOME and Claude folder of the run's own. The proof session holds the Yes to act; the later pop-ups go into the
+// session named current, which is the proof session itself when current is PROOF_SESSION.
+const sessions = (root, act, { current = NOW_SESSION, later = [] } = {}) => {
+	const osHome = kitTemp.makeTemp('closeout-os-home-');
+	const claude = kitTemp.makeTemp('closeout-claude-');
+	const dir = path.join(claude, 'projects', fs.realpathSync.native(root).replace(/[^A-Za-z0-9]/g, '-'));
+	fs.mkdirSync(dir, { recursive: true });
+	const logs = new Map([[PROOF_SESSION, popUp(GRANT, act, 'Yes', PROVED_AT)]]);
+	if (!logs.has(current)) logs.set(current, [{ type: 'system', isSidechain: false }]);
+	later.forEach((l, k) => logs.get(current).push(...popUp(`toolu_ask_later_${k}`, l.act, 'No', l.at)));
+	for (const [sid, lines] of logs) fs.writeFileSync(path.join(dir, `${sid}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+	return { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: claude, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: current, GITHUB_ACTIONS: '', PR_BASE: undefined };
+};
+
+const LEVELS = ['critical', 'high', 'medium', 'low'];
+const counts = (n = {}) => ({ critical: 0, high: 0, medium: 0, low: 0, ...n });
+// A repo whose closeout lists have[level] findings and whose record declares `declared` (null: no findings object).
+const swept = ({ have, declared, accepted, deferred, next }) => {
+	const findings = LEVELS.flatMap((level) => Array.from({ length: have[level] || 0 }, (_, i) => finding(`${level[0].toUpperCase()}${i + 1}`, level)));
+	const tickets = findings.filter((f) => f.severity === 'critical' || f.severity === 'high').map((f) => f.id);
+	return mk({
+		closeout: closeoutOf(findings, tickets),
+		after: next && ((root) => { write(root, `docs/builds/${VERSION}.next.jsonl`, next.map((text) => `${JSON.stringify({ text, at: '2026-11-12T00:00:00.000Z' })}\n`).join('')); commit(root, 'defer'); }),
+		mutate: (rec) => {
+			if (declared === null) delete rec.sweep.findings;
+			else rec.sweep.findings = counts(declared);
+			if (accepted) rec.sweep.accepted = accepted;
+			if (deferred) rec.sweep.deferred = deferred;
+		},
+	});
+};
+// One problem line holds the level and each number; the version is cut out so its digits count for none of them.
+const gapNamed = (r, level, numbers, what) => {
+	assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+	const named = r.stderr.split('\n').some((line) => {
+		const text = line.split(VERSION).join('');
+		return new RegExp(`\\b${level}\\b`, 'i').test(text) && numbers.every((n) => new RegExp(`\\b${n}\\b`).test(text));
+	});
+	assert.ok(named, `${what} names the ${level} level and ${numbers.join(', ')} on one line: ${r.stderr}`);
+};
