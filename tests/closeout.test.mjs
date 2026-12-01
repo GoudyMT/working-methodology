@@ -641,6 +641,65 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 		const { root, mainTip } = addedByBoth((at) => write(at, SIDE, testFile(['main old', 'added twice', 'added twice'])));
 		failsNaming(check(root, { PR_BASE: mainTip }), `${SIDE}::added twice ${NO_TICKET}`, 'a second test of a name both the sweep and main added');
 	});
+
+	// In CI, PR_BASE is main's newest commit, often past what the branch last merged: what main brought is read from the
+	// newest main commit the branch merged, so a test main gained after that merge covers none of the branch's own.
+	soft(() => {
+		const holdsLater = testFile(['main old', 'later on main']);
+		let laterTip;
+		const { root, mainTip } = mergedMain({
+			upstream: NOTES,
+			then: (at) => {
+				git(at, 'switch', '-q', 'upstream');
+				write(at, SIDE, holdsLater);
+				commit(at, 'main moves on again');
+				laterTip = git(at, 'rev-parse', 'HEAD');
+				git(at, 'switch', '-q', 'main');
+				write(at, SIDE, holdsLater);
+			},
+		});
+		assert.equal(git(root, 'merge-base', laterTip, 'HEAD'), mainTip, "the branch merged main no further than its first commit");
+		assert.equal(git(root, 'rev-parse', `HEAD:${SIDE}`), git(root, 'rev-parse', `${laterTip}:${SIDE}`), "the branch's test file is main's later one byte for byte");
+		failsNaming(check(root, { PR_BASE: laterTip }), `${SIDE}::later on main ${NO_TICKET}`, "the branch's own test of a name main added after the merge");
+	});
+
+	// PR_BASE may name main only: one that already holds the swept head is a commit of the build, so nothing counts as
+	// main's. The merged-main rows above, where PR_BASE is main's tip, are the control that main's own work stays free.
+	const PAST_TEST = `tests/b.test.mjs::branch past the sweep ${NO_TICKET}`;
+	const PAST_SCRIPT = "scripts/past-sweep.mjs is a new script, hook or CI file no ticket's fix row names";
+	let pastAdded;
+	const pastRoot = mk({
+		after: (at) => {
+			write(at, 'tests/b.test.mjs', testFile(['branch past the sweep']));
+			write(at, 'scripts/past-sweep.mjs', '// the branch\n');
+			commit(at, 'branch work');
+			pastAdded = git(at, 'rev-parse', 'HEAD');
+		},
+	});
+	assert.equal(git(pastRoot, 'rev-parse', 'HEAD^'), pastAdded, 'HEAD is one commit past the one that added them');
+	for (const [what, prBase] of [
+		['no PR_BASE', undefined],
+		["PR_BASE the branch's own HEAD", git(pastRoot, 'rev-parse', 'HEAD')],
+		['PR_BASE the branch commit that added them, one under HEAD,', pastAdded],
+	]) {
+		const r = check(pastRoot, { PR_BASE: prBase });
+		soft(() => failsNaming(r, PAST_TEST, `an unticketed test of the branch with ${what}`));
+		soft(() => failsNaming(r, PAST_SCRIPT, `an unticketed script of the branch with ${what}`));
+	}
+	// The same rule holds for the CI fix pairing.
+	const diagnosedRoot = mk({
+		before: (at) => { seedPairing(at); commit(at, 'the diagnosed files'); },
+		after: (at) => {
+			write(at, cifixRel, PARSER_LINE);
+			commit(at, 'chore: diagnose the red run');
+			write(at, PARSER_REL, parserText('first, fixed for CI'));
+			commit(at, 'chore: tidy the parser');
+		},
+	});
+	const plainTidy = git(diagnosedRoot, 'log', '--format=%H', '--fixed-strings', '--grep=chore: tidy the parser');
+	for (const [what, prBase] of [['no PR_BASE', undefined], ["PR_BASE the branch's own HEAD", git(diagnosedRoot, 'rev-parse', 'HEAD')]]) {
+		soft(() => failsNaming(check(diagnosedRoot, { PR_BASE: prBase }), `cifix: commit ${plainTidy.slice(0, 12)} changes ${PARSER_REL}`, `an ordinary commit on the diagnosed file with ${what}`));
+	}
 	soft.done();
 });
 

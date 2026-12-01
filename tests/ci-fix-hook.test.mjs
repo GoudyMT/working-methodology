@@ -828,11 +828,16 @@ test('a kept test written in a spaced dot form or a bracket form still counts, a
 
 	// A test written over several lines is one start, read by its name: the start reader closeout.mjs shares.
 	const { startsOf } = createRequire(import.meta.url)(HOOK);
+	assert.equal(typeof startsOf, 'function', 'the hook exports the start reader');
 	const namesIn = (text) => startsOf(text).map((s) => s.name);
 	const spread = (name) => `test(\n  '${name}',\n  () => {},\n);\n`;
 	assert.deepEqual(namesIn("test('one', () => {}); test('two', () => {});\n"), ['one', 'two'], 'control: two tests on one line are two starts');
 	assert.deepEqual(namesIn(spread('spread name')), ['spread name'], 'a test spread over lines is one start, named by its name');
 	assert.deepEqual(namesIn(`${spread('first spread')}${spread('second spread')}`), ['first spread', 'second spread'], 'two spread-out tests are two starts with their own names');
+	// Only a start whose name is on a later line is the one testStarts could not name: a call named on its own line is
+	// another start than the aliased nameless call beside it.
+	const aliased = 'import { test as t } from "node:test";\nt(); test("x", () => {});\n';
+	assert.deepEqual(namesIn(aliased).sort(), ['?', 'x'], 'an aliased nameless call and a named test( on one line are two starts');
 });
 
 // why: catches ci-fix.cjs and watch.mjs given a relative KIT_CLAUDE_HOME (U2 ignored)
