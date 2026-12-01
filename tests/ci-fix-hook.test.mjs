@@ -402,7 +402,7 @@ test('an edit to the files of an item red a second time is refused and logged as
 	hit(one, 'the second hit of the same red run');
 	counted(1, 'the same repo and red run hit twice');
 	const seenFile = path.join(claude, 'kit-watch', 'escalations-seen.json');
-	assert.ok(fs.readFileSync(seenFile, 'utf8').includes(act), `the dedupe file records ${act}`);
+	assert.ok(fs.existsSync(seenFile) && fs.readFileSync(seenFile, 'utf8').includes(act), `the dedupe file records ${act}`);
 
 	// The same item is red twice again in a later CI run of the same repo.
 	const stateFile = path.join(common(one), 'kit-ci-state.json');
