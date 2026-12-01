@@ -1394,6 +1394,25 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 			for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `a squash of a branch that merged main: main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
 		});
 	}
+
+	// After a squash, every later main commit holds the closeout commit, so holding it cannot disqualify PR_BASE: the
+	// cap another PR raised on main is not this build's, and the gate comparison starts at PR_BASE.
+	{
+		const repo = squashed();
+		write(repo.root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n');
+		commit(repo.root, 'chore: raise the cap in another pr');
+		const raisedOnMain = git(repo.root, 'rev-parse', 'HEAD');
+		write(repo.root, 'scripts/main-only.mjs', '// a later pr\n');
+		commit(repo.root, 'chore: a later pr');
+		assert.equal(git(repo.root, 'log', '--format=%H', raisedOnMain, '--', CLOSEOUT_REL), repo.squash, 'PR_BASE holds the closeout commit, which is the squash');
+		const raisedLine = 'gate: scripts/test-run.mjs "const FAST_CAP_MS = 30;" raises a cap from 10 to 30';
+		soft(() => {
+			const r = check(repo.root, { PR_BASE: raisedOnMain });
+			assert.ok(!r.stderr.includes('gate: scripts/test-run.mjs'), `a cap main raised before PR_BASE is not charged: ${r.stderr}`);
+			passes(r, "a later PR's head after a squash, with PR_BASE the main commit that raised a cap,");
+		});
+		soft(() => failsNaming(local(repo.root), raisedLine, 'the same head with no PR_BASE, whose gate comparison starts at the squash,'));
+	}
 	soft.done();
 });
 
