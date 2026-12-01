@@ -782,3 +782,62 @@ test('review: a reworded why line on an old test beside a new red test is a good
 	const r = runCheck(dir);
 	assert.equal(r.status, 0, r.stderr);
 });
+
+// why: catches unit-check TAP YAML with ERR_ASSERTION read as a plain failure or a crash
+test('unit-check TAP YAML with ERR_ASSERTION', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.parseTap, 'function');
+	const tap = [
+		'TAP version 13',
+		'not ok 1 - wrong sum',
+		'  ---',
+		'  duration_ms: 0.4',
+		"  failureType: 'testCodeFailure'",
+		"  error: 'Expected values to be strictly equal'",
+		"  code: 'ERR_ASSERTION'",
+		"  name: 'AssertionError'",
+		'  ...',
+		'not ok 2 - bad call',
+		'  ---',
+		'  duration_ms: 0.3',
+		"  failureType: 'testCodeFailure'",
+		"  error: 'x is not a function'",
+		"  code: 'ERR_TEST_FAILURE'",
+		"  name: 'TypeError'",
+		'  ...',
+		'not ok 3 - bare failure',
+		'ok 4 - fine',
+		'ok 5 - later # SKIP not now',
+		'',
+	].join('\n');
+	const states = mod.parseTap(tap);
+	assert.equal(states.get('wrong sum'), 'assertion');
+	assert.equal(states.get('bad call'), 'crash');
+	assert.equal(states.get('bare failure'), 'fail');
+	assert.equal(states.get('fine'), 'pass');
+	assert.equal(states.get('later'), 'skip');
+});
+
+// why: catches sortRetestExpectation with nested parens in another order giving unequal lists
+test('sortRetestExpectation with nested parens in another order', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.sortRetestExpectation, 'function');
+	const one = mod.sortRetestExpectation('a(b, c(d, e)), f, g(h)');
+	assert.deepEqual(one, ['a(b, c(d, e))', 'f', 'g(h)']);
+	assert.deepEqual(mod.sortRetestExpectation('g(h), a(b, c(d, e)), f'), one);
+	assert.notDeepEqual(mod.sortRetestExpectation('a(b, c(d, e)), f, g(i)'), one);
+});
+
+// why: catches shouldSampleRerun called twice with one seed giving two different answers
+test('shouldSampleRerun called twice with one seed', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.shouldSampleRerun, 'function');
+	const names = Array.from({ length: 300 }, (_, i) => `t${i}`);
+	for (const name of names) {
+		assert.equal(mod.shouldSampleRerun('seed-a', name), mod.shouldSampleRerun('seed-a', name), name);
+	}
+	const picked = names.filter((name) => mod.shouldSampleRerun('seed-a', name));
+	assert.ok(picked.length >= 15 && picked.length <= 45, `picked ${picked.length}`);
+	const other = names.filter((name) => mod.shouldSampleRerun('seed-b', name));
+	assert.notDeepEqual(other, picked);
+});
