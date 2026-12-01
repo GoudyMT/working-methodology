@@ -612,21 +612,33 @@ function main(argv) {
 			return 0;
 		}
 		if (args.unlockGate) {
+			// Only a lock this tool writes comes off: a plain file that reads {plan:'none'} (and the branch). A real gate's lock
+			// (another plan, a started commit), a corrupt one or a folder is a guard the tool does not own, so it stays.
 			const gone = [];
+			const kept = [];
 			for (const file of gateLockFiles(args.plan).files) {
 				const st = fs.lstatSync(file, { throwIfNoEntry: false });
 				if (!st) continue;
+				let held = null;
 				try {
-					if (st.isDirectory()) fs.rmdirSync(file);
-					else fs.unlinkSync(file);
+					held = JSON.parse(fs.readFileSync(file, 'utf8'));
+				} catch { /* corrupt: kept below */ }
+				const ours = held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
+				if (!ours) {
+					kept.push(file);
+					continue;
+				}
+				try {
+					fs.unlinkSync(file);
 				} catch (e) {
 					throw new Unreadable(`cannot remove the gate lock ${file}: ${e.code || e.message}`);
 				}
 				gone.push(file);
 			}
 			for (const file of gone) process.stdout.write(`unlocked: ${file}\n`);
-			if (gone.length === 0) process.stdout.write('no gate lock\n');
-			return 0;
+			for (const file of kept) process.stdout.write(`not unlocked: ${file}\n`);
+			if (gone.length === 0 && kept.length === 0) process.stdout.write('no gate lock\n');
+			return kept.length ? 1 : 0;
 		}
 		const plan = checkPlan(text, mapOf(args.plan), repoRootOf(args.plan));
 		const lockFile = `${args.plan}.locks.json`;
