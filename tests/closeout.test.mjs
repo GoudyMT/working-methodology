@@ -457,3 +457,27 @@ test('an unreadable closeout file or a shallow clone fails, logged', () => {
 	assert.ok(log.stdout.startsWith(`## ${VERSION}`), log.stdout);
 	assert.equal(logLines(unclosed).length, 0);
 });
+
+// planted: {"file":"user/kit-tools/closeout.mjs","was":"for (const g of added) {","to":"for (const g of []) {"}
+// why: guard proof: K483 gateProblems multiset pairing holds unpaired duplicate gate line
+test('K483: gateProblems multiset pairing holds unpaired duplicate gate line after closeout', () => {
+	const dir = kitTemp.makeTemp('co-k483-');
+	const sh = (...a) => { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	sh('init', '-q', '-b', 'main');
+	sh('config', 'core.autocrlf', 'false');
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.mkdirSync(path.join(dir, 'docs/builds'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'scripts/test-run.mjs'), 'const FAST_CAP_MS = 10;\n');
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.json'), JSON.stringify({ version: '1.2.0' }));
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
+	const swept = sh('rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.json'), JSON.stringify({ version: '1.2.0', sweep: { commit: swept, fixes: [] } }));
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.closeout.json'), JSON.stringify({ version: '1.2.0', head: swept, findings: [], tickets: [] }));
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'chore: closeout');
+	fs.writeFileSync(path.join(dir, 'scripts/test-run.mjs'), 'const FAST_CAP_MS = 10;\nconst FAST_CAP_MS = 20;\n');
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fix: add duplicate cap');
+	const chk = spawnSync(process.execPath, [path.resolve('user/kit-tools/closeout.mjs'), 'check', '--root', dir], { encoding: 'utf8' });
+	assert.equal(chk.status, 1);
+	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
+});
