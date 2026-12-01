@@ -616,6 +616,7 @@ test('fail-closed: plan-check --lock-rows beside a plan none lock that carries a
 });
 
 // why: catches repeat: plan-check --lock-rows run twice beside a started plan none lock (U4d the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"if (!isPlainGateLock(held)) return","to":"if (false) return"}
 test('repeat: plan-check --lock-rows run twice beside a started plan none lock', () => {
 	const dir = kitTemp.makeTemp('plan-check-');
 	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
