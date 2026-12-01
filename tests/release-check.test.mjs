@@ -484,6 +484,16 @@ test('release-check with a dirty closeout file on disk reads the committed HEAD 
 		assert.equal(r.ok, false, `${what} is not a complete release: ${t.lines.join('\n')}`);
 		assert.ok(r.missing.some((m) => m.startsWith(`${STEP}: `) && /closeout/i.test(m)), `${what}: the ${STEP} step names the closeout: ${t.lines.join('\n')}`);
 	};
+	// An edit nobody committed must not switch the check off: the sweep in the record at HEAD still asks for the closeout.
+	const dropSweep = (t) => put(t.dir, 'docs/builds/1.1.0.json', JSON.stringify({ version: '1.1.0' }));
+	const unswept = release({ committed: null });
+	dropSweep(unswept);
+	put(unswept.dir, REL, GOOD);
+	stepMissing(go(unswept), unswept, 'a committed sweep dropped only on disk, with no committed closeout,');
+	sixSteps(unswept, 'a committed sweep dropped only on disk');
+	const kept = release();
+	dropSweep(kept);
+	passesClean(kept, 'a committed sweep dropped only on disk, with a good committed closeout,');
 	for (const [what, committed] of [
 		['no committed closeout', null],
 		['a committed closeout that is not JSON', '{ not json'],
