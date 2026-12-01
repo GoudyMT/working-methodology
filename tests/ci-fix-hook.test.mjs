@@ -859,21 +859,25 @@ test('a relative KIT_CLAUDE_HOME is ignored by the red-twice escalation and by w
 		"import fs from 'node:fs';",
 		'export function escalate(item, deps) { deps.alert(item.text); return true; }',
 		"if (process.argv[2] === 'deliver') {",
+		'	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);',
 		`	fs.writeFileSync(${JSON.stringify(`${sent}.tmp`)}, JSON.stringify(process.argv.slice(1)));`,
 		`	fs.renameSync(${JSON.stringify(`${sent}.tmp`)}, ${JSON.stringify(sent)});`,
 		'}',
 		'',
 	].join('\n'));
 	const fifth = redTwice();
-	// On Windows a child that is not detached ends with its parent, so this run holds the hook's process open until the stub
-	// has written. It proves the start and its arguments, not that the delivery outlives the hook's process.
-	const script = "const fs = require('fs'); const m = require(process.env.KIT_TEST_HOOK); const out = m.check(JSON.parse(fs.readFileSync(0, 'utf8'))); const until = Date.now() + 10000; const poll = setInterval(() => { if (fs.existsSync(process.env.KIT_TEST_SENT) || Date.now() > until) { clearInterval(poll); process.stdout.write(JSON.stringify(out ?? null)); } }, 50);";
+	// As in real use, the hook's process ends as soon as it has written its verdict. The stub writes only after a short
+	// wait, so a delivery that is ended together with the hook's process (a child on Windows that is not detached) leaves
+	// no file. This process then waits, for a bounded time, for the file of a delivery that lives on.
 	const [tool_name, tool_input] = editOf(fifth, 'src/a.mjs');
-	const ran = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: fifth }), cwd: fifth, encoding: 'utf8', env: isolatedEnv({ KIT_TEST_HOOK: path.join(copy, 'kit-hooks', 'ci-fix.cjs'), KIT_TEST_SENT: sent }) });
+	const script = "const m = require(process.env.KIT_TEST_HOOK); const out = m.check(JSON.parse(require('fs').readFileSync(0, 'utf8'))); process.stdout.write(JSON.stringify(out ?? null));";
+	const ran = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: fifth }), cwd: fifth, encoding: 'utf8', env: isolatedEnv({ KIT_TEST_HOOK: path.join(copy, 'kit-hooks', 'ci-fix.cjs') }) });
 	assert.equal(ran.status, 0, `the copied hook ran: ${ran.stderr}`);
 	assert.match(why(JSON.parse(ran.stdout)), /red a second time/, 'control: the copied hook raises the red-twice hold');
 	assert.deepEqual(logRows(fifth).filter((r) => String(r.cause).startsWith('owner-ask not alerted')), [], 'control: the copied hook loaded all that its alert needs');
-	assert.equal(fs.existsSync(sent), true, 'the red-twice alert starts watch.mjs deliver as a process of its own');
+	const until = Date.now() + 15000;
+	while (!fs.existsSync(sent) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+	assert.equal(fs.existsSync(sent), true, 'the red-twice alert is delivered after the hook\'s process has exited');
 	const [script1, verb, text, ...more] = JSON.parse(fs.readFileSync(sent, 'utf8'));
 	assert.deepEqual([path.basename(script1), verb, more], ['watch.mjs', 'deliver', []], 'the process the alert starts is watch.mjs deliver with one text');
 	assert.equal(String(text).includes(ITEM_A.key), true, `the delivered alert names the held item's key: ${text}`);
