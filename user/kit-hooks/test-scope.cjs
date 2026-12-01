@@ -323,7 +323,7 @@ function measureFault(rest) {
 	}
 	if (!files.length) return 'test-run.mjs --measure with no --files';
 	if (files.length > MEASURE_MAX_FILES) return `test-run.mjs --measure with ${files.length} files (at most ${MEASURE_MAX_FILES})`;
-	if (files.some((f) => !f || /[*?[\]{}]/.test(f))) return 'test-run.mjs --measure with a wildcard in a file name';
+	if (files.some((f) => !f || /[*?[\]{}()|!@+]/.test(f))) return 'test-run.mjs --measure with a wildcard in a file name';
 	if (budget === null || !/^\d+$/.test(budget)) return 'test-run.mjs --measure with no whole-number --budget';
 	if (Number(budget) < 1 || Number(budget) > MEASURE_MAX_BUDGET) return `test-run.mjs --measure with a budget over ${MEASURE_MAX_BUDGET} s`;
 	return null;

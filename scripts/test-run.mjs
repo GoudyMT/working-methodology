@@ -353,7 +353,7 @@ function parseMeasure(args) {
 		else if (inFiles && !a.startsWith('-')) files.push(a);
 		else return null;
 	}
-	if (files.length < 1 || files.length > MEASURE_MAX_FILES || files.some((f) => !f || /[*?[\]{}]/.test(f))) return null;
+	if (files.length < 1 || files.length > MEASURE_MAX_FILES || files.some((f) => !f || /[*?[\]{}()|!@+]/.test(f))) return null;
 	if (budget === null || !/^\d+$/.test(budget) || Number(budget) < 1 || Number(budget) > MEASURE_MAX_BUDGET_S) return null;
 	return { files, budget: Number(budget) };
 }

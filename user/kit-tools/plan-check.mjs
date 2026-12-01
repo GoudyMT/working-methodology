@@ -224,8 +224,6 @@ function specRules(text, id) {
 	return rules;
 }
 
-// The test budget checks of one unit row: a Category cell that names no category or is lower than the computed one, a
-// Tests count over the category's ceiling, a test line with no "->", and a spec rule no test line names.
 // The kind-tag and plant faults of a unit's Tests lines. A plant's file is read from the plan's repo root, whatever the
 // folder the check runs from; a file that is missing, outside the repo or holds the text other than once is a fault.
 function tagFaults(id, lines, repoRoot) {
@@ -255,6 +253,8 @@ function tagFaults(id, lines, repoRoot) {
 	return found;
 }
 
+// The test budget checks of one unit row: a Category cell that names no category or is lower than the computed one, a
+// Tests count over the category's ceiling, a test line with no "->", and a spec rule no test line names.
 function budgetFaults(id, cells, at, map, rules, repoRoot) {
 	const found = [];
 	const given = (cells[at.Category] || '').trim().toLowerCase();
@@ -316,8 +316,6 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 	return { faults: found, ids, raw };
 }
 
-// The testCategories map of the repo's kit.config.json: the plan's git top folder, or the plan's own folder outside a repo.
-// No kit.config.json means no map, so every file counts as logic.
 // The plan's repo root (its git top folder), or the plan's own folder outside a repo: never the folder the check runs from.
 function repoRootOf(plan) {
 	const dir = path.dirname(path.resolve(plan));
@@ -338,6 +336,12 @@ function gateLockFiles(plan) {
 
 // A gate lock that exists must read as a JSON object; anything else (bad JSON, an array, a folder, a read error) is a fault,
 // so a plan is never checked clean beside a lock that cannot be read.
+// The lock this tool writes: {plan:'none'} with at most the branch. Another plan's lock, a started gate's (it carries a
+// startedCommit) or a lock that cannot be read is a guard the tool does not own: it is never replaced or removed here.
+function isPlainGateLock(held) {
+	return held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
+}
+
 function gateLockFaults(plan) {
 	const found = [];
 	for (const file of gateLockFiles(plan).files) {
@@ -370,12 +374,14 @@ function writeGateLock(plan) {
 		} catch {
 			/* a lock that cannot be read was a fault before this point */
 		}
-		if (held === null || held.plan !== 'none') return `not locked: gate, ${file} is another lock\n`;
+		if (!isPlainGateLock(held)) return `not locked: gate, ${file} is another lock\n`;
 	}
 	fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`);
 	return `locked: gate in ${file}\n`;
 }
 
+// The testCategories map of the repo's kit.config.json: the plan's git top folder, or the plan's own folder outside a repo.
+// No kit.config.json means no map, so every file counts as logic.
 function mapOf(plan) {
 	const file = path.join(repoRootOf(plan), 'kit.config.json');
 	if (!fs.existsSync(file)) return {};
@@ -623,8 +629,7 @@ function main(argv) {
 				try {
 					held = JSON.parse(fs.readFileSync(file, 'utf8'));
 				} catch { /* corrupt: kept below */ }
-				const ours = held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
-				if (!ours) {
+				if (!isPlainGateLock(held)) {
 					kept.push(file);
 					continue;
 				}

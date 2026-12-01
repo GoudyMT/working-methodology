@@ -119,7 +119,7 @@ export function enclosingFn(text, line) {
 	const stack = [];
 	let head = '';
 	const topNamed = () => {
-		for (let i = stack.length - 1; i >= 0; i--) if (stack[i] !== null) return { name: stack[i], depth: i };
+		for (let i = stack.length - 1; i >= 0; i--) if (stack[i].name !== null) return { name: stack[i].name, depth: i };
 		return null;
 	};
 	for (let n = 0; n < Math.min(line, code.length); n++) {
@@ -130,12 +130,15 @@ export function enclosingFn(text, line) {
 		};
 		for (const c of code[n]) {
 			if (c === '{') {
-				stack.push(blockName(head));
+				// A brace after ( , = : ? or [ is an object (a destructured or default parameter, a call's argument), no function
+				// body: the head before it is kept and put back at its closing brace, so "function f({ a }) {" still names f.
+				const object = /[(,=:?[]\s*$/.test(head);
+				stack.push({ name: object ? null : blockName(head), saved: object ? head : null });
 				head = '';
 				note();
 			} else if (c === '}') {
-				stack.pop();
-				head = '';
+				const top = stack.pop();
+				head = top && top.saved !== null ? `${top.saved}{}` : '';
 			} else if (c === ';') {
 				head = '';
 			} else {
