@@ -481,3 +481,96 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	assert.equal(chk.status, 1);
 	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
 });
+
+const CLOSEOUT_REL = `docs/builds/${VERSION}.closeout.json`;
+const NO_SUCH_SHA = 'f'.repeat(40);
+// The record files a squash may carry unlike the swept branch (the closeout file and CHANGELOG.md differ in every fixture too).
+const noise = (root, text) => {
+	write(root, 'VERSION', `${VERSION}\n${text}`);
+	for (const rel of [`docs/builds/${VERSION}.cifix.jsonl`, 'docs/rule-map.json', '.kit/project-map.json']) write(root, rel, rel.endsWith('.jsonl') ? `\n${text}` : `{}\n${text}`);
+};
+const writeRecord = (root, rec) => {
+	write(root, `docs/builds/${VERSION}.json`, `${JSON.stringify(rec, null, 2)}\n`);
+	write(root, 'CHANGELOG.md', `${changelog(rec)}\n`);
+};
+
+/**
+ * A repo whose swept branch reaches main only as a real `git merge --squash`; the branch is kept.
+ * Layout 1: squash, then the closeout commit on main. Layout 2: closeout and record on the branch, then the squash.
+ */
+function squashed({ layout = 2, moved = false, tamper, index, extra, after, co = (c) => c, mutate } = {}) {
+	const root = kitTemp.makeTemp('closeout-squash-');
+	git(root, 'init', '-q', '-b', 'main');
+	git(root, 'config', 'core.autocrlf', 'false');
+	// A mode set in the index must survive a later add -A on every platform.
+	git(root, 'config', 'core.filemode', 'false');
+	write(root, 'VERSION', '1.1.9\n');
+	write(root, 'tests/a.test.mjs', testFile(['old one']));
+	write(root, 'scripts/old.mjs', '// old\n');
+	write(root, 'scripts/gone.mjs', '// gone\n');
+	write(root, 'scripts/main-only.mjs', '// main only\n');
+	write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n');
+	commit(root, 'base');
+	const ids = { base: git(root, 'rev-parse', 'HEAD') };
+	git(root, 'switch', '-q', '-c', 'feat');
+	write(root, 'scripts/old.mjs', '// old, edited on the branch\n');
+	write(root, 'scripts/feature.mjs', '// feature\n');
+	fs.rmSync(path.join(root, 'scripts', 'gone.mjs'));
+	commit(root, 'work');
+	ids.head = git(root, 'rev-parse', 'HEAD');
+	const sweptRecord = () => {
+		const rec = record(ids.head);
+		if (mutate) mutate(rec, ids);
+		return rec;
+	};
+	const closeoutCommit = () => {
+		write(root, CLOSEOUT_REL, `${JSON.stringify(co(defaultCloseout(ids.head), ids), null, 2)}\n`);
+		if (layout === 1) {
+			noise(root, '\n');
+			write(root, 'CHANGELOG.md', 'written by the closeout commit\n');
+			write(root, `docs/builds/${VERSION}.json`, '{}\n\n');
+		}
+		if (extra) extra(root);
+		commit(root, 'closeout');
+	};
+	if (layout === 2) {
+		closeoutCommit();
+		noise(root, '');
+		writeRecord(root, sweptRecord());
+		commit(root, 'record');
+	}
+	git(root, 'switch', '-q', 'main');
+	if (moved) {
+		// What main gained is not the patch's: another script, a new test and a raised cap in a gate file.
+		write(root, 'scripts/main-only.mjs', '// main moved on\n');
+		write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 20;\n');
+		write(root, 'tests/m.test.mjs', testFile(['main gained']));
+		commit(root, 'main moves on');
+	}
+	git(root, 'merge', '--squash', '-q', 'feat');
+	if (layout === 1) {
+		noise(root, '');
+		write(root, 'CHANGELOG.md', 'written by the squash\n');
+		write(root, `docs/builds/${VERSION}.json`, '{}\n');
+	}
+	if (tamper) tamper(root);
+	git(root, 'add', '-A');
+	if (index) index(root);
+	git(root, 'commit', '-q', '-m', 'the patch (#1)');
+	ids.squash = git(root, 'rev-parse', 'HEAD');
+	if (layout === 1) {
+		closeoutCommit();
+		if (after) after(root);
+		writeRecord(root, sweptRecord());
+		commit(root, 'record');
+	}
+	return { root, ...ids };
+}
+const edit = (rel, text) => (root) => write(root, rel, text);
+const drop = (rel) => (root) => fs.rmSync(path.join(root, rel));
+const passes = (r, what) => assert.equal(r.status, 0, `${what} passes: ${r.stderr}`);
+const failsNaming = (r, token, what) => {
+	assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+	assert.ok(r.stderr.includes(token), `${what} names ${token}: ${r.stderr}`);
+};
+const flagged = (c) => ({ ...c, squash: true });
