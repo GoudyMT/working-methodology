@@ -695,3 +695,203 @@ test('K441: timeout rewrite to new key alongside deleted test stays held', () =>
 	const res = check(root, ...editOf(root, 'tests/foo.test.mjs', "test('old_timed', { timeout: 1000 }, () => {});\ntest('removed', () => {});", "test('removed', { label: 'new', timeout: 2000 }, () => {});"));
 	assert.equal(deny(res), true, 'timeout rewrite to new key while deleting another test must be held');
 });
+
+// why: catches scanJs on nested template literals, else and do before a regex, and an escaped bracket in a class (U2 one)
+test('the hook reads test names and starts past nested templates, regexes with a quote in them and division, in one scan', () => {
+	const root = mkRepo({ state: 'none' });
+	// the fake gh cannot reach its server, so no call here runs the real gh on PATH
+	const noGh = fakeGhEnv(path.join(common(root), 'gh-calls.jsonl'));
+	const aLine = "test('a', { timeout: 1000 }, () => {});\n";
+	const before = `${aLine}test('b', () => {});\n`;
+	const kept = "register('a', () => {});";
+	const noise = {
+		'a nested template holding an apostrophe': "const m = `${`it's`}`;",
+		'else before a regex': "if (s) s = 1; else /'/.test(s);",
+		'do before a regex': "do /'/.test(s); while (s);",
+		'the ) of an if condition before a regex': "if (s) /'/.test(s);",
+		'an escaped bracket inside a regex class': "const r = /[\\]']/;",
+		'division after a regex': "const n = /'/ / 2;",
+	};
+	write(root, 'tests/foo.test.mjs', before);
+	for (const [what, line] of Object.entries(noise)) {
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, `${line} ${kept}\n`), noGh)), true, `after ${what}, the literal 'a' is still read, so the lost timeout: line is held`);
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, `${line}\n`), noGh)), false, `after ${what}, with 'a' gone, the deleted test's timeout: line is allowed`);
+	}
+	const divisions = { 'a keyword value': 'const h = this / 2;', '++': 'i++ / 2;', '--': 'i-- / 2;', 'a ) that closes no condition': 'const h = (s) / 2;' };
+	for (const [what, line] of Object.entries(divisions)) {
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, `${line} ${kept} // half/\n`), noGh)), true, `a / after ${what} divides, so the literal 'a' is still read`);
+	}
+	// a is renamed to the existing name c, so only the count of test starts can hold it: b must be found after each noise
+	const three = `${aLine}test('b', () => {});\ntest('c', () => {});\n`;
+	write(root, 'tests/foo.test.mjs', three);
+	for (const [what, line] of Object.entries(noise)) {
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', three, `test('c', () => {});\n${line} test('b', () => {});\ntest('c', () => {});\n`), noGh)), true, `after ${what}, the start of b is found`);
+	}
+	// read as a regex, the / would run to the // and hide b's start
+	for (const [what, line] of Object.entries(divisions)) {
+		const after = `test('c', () => {});\n${line} test('b', () => {}); // half/\ntest('c', () => {});\n`;
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', three, after), noGh)), true, `a / after ${what} divides, so the start of b is counted`);
+	}
+});
+
+// why: catches startsOf on dot and bracket forms with whitespace (`it . skip`, `test['only']`) (U2 each)
+test('a kept test written in a spaced dot form or a bracket form still counts, and one named in a string or comment does not', () => {
+	const root = mkRepo({ state: 'none' });
+	const noGh = fakeGhEnv(path.join(common(root), 'gh-calls.jsonl'));
+	const before = "test('a', { timeout: 1000 }, () => {});\ntest('b', () => {});\ntest('c', () => {});\n";
+	write(root, 'tests/foo.test.mjs', before);
+	// a is renamed to the existing name c, so only the count of test starts can hold its lost timeout: line
+	const forms = ["it . skip('b', () => {});", "it['only']('b', () => {});", "test['only']('b', () => {});", 'test [ "skip" ] (\'b\', () => {});', "test . only ('b', () => {});"];
+	for (const form of forms) {
+		const after = `test('c', () => {});\n${form}\ntest('c', () => {});\n`;
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, after), noGh)), true, `b kept as ${form} is a start, so no test left and the lost timeout: line is held`);
+	}
+	// two starts on one line: the second one counts too
+	for (const second of ["test('b', () => {});", "it . skip('b', () => {});", "test['only']('b', () => {});"]) {
+		const after = `test('c', () => {}); ${second}\ntest('c', () => {});\n`;
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, after), noGh)), true, `b kept as ${second} after another start on its line still counts`);
+	}
+	// control: a really is deleted; the starts named only inside a string or a comment add nothing to the count or the names
+	const decoys = ['const one = "test.skip(\'w\', f)";', 'const two = "it . skip(\'x\', f)";', "// test['only']('y', f)", "/* test.skip('z', f) */"];
+	for (const decoy of decoys) {
+		const after = `${decoy}\ntest('b', () => {});\ntest('c', () => {});\n`;
+		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, after), noGh)), false, `${decoy} is no test start, so a deleted with its timeout: line is allowed`);
+	}
+});
+
+// why: catches ci-fix.cjs and watch.mjs given a relative KIT_CLAUDE_HOME (U2 ignored)
+test('a relative KIT_CLAUDE_HOME is ignored by the red-twice escalation and by watch.mjs, and an absolute one is used', () => {
+	const watch = path.join(KIT, 'user', 'kit-tools', 'watch.mjs');
+	const act = `ci-fix attempt-2 ${ITEM_A.key}`;
+	// watch-off in a folder stops any desktop alert there, whichever folder the code picks
+	const quiet = (claude) => { write(claude, 'kit-watch/watch-off', ''); return path.join(claude, 'kit-watch'); };
+	const seen = (dir) => { const f = path.join(dir, 'escalations-seen.json'); return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(act); };
+	const redTwice = () => mkRepo({ cifix: [cifixLine(ITEM_A, ['src/a.mjs'], { run: 100 }), cifixLine(ITEM_B, ['src/b.mjs'])] });
+	const addPr = (cwd, env) => {
+		const r = spawnSync(process.execPath, [watch, 'add', 'o/r', '7'], { cwd, encoding: 'utf8', env: isolatedEnv(env) });
+		assert.equal(r.status, 0, `watch.mjs add ran: ${r.stderr}`);
+	};
+
+	const home = kitTemp.makeTemp('ci-fix-hook-rel-');
+	const fallback = quiet(path.join(home, '.claude'));
+	const root = redTwice();
+	const relative = quiet(path.join(root, 'rel-home'));
+	const relEnv = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: undefined, KIT_CLAUDE_HOME: 'rel-home' };
+	assert.equal(deny(check(root, ...editOf(root, 'src/a.mjs'), relEnv)), true, 'the second red is refused');
+	assert.equal(seen(fallback), true, 'the hook escalates under <home>/.claude when KIT_CLAUDE_HOME is relative');
+	assert.deepEqual(fs.readdirSync(relative), ['watch-off'], 'the hook writes nothing under the relative folder');
+	addPr(root, relEnv);
+	assert.equal(fs.existsSync(path.join(fallback, 'watch.json')), true, 'watch.mjs writes under <home>/.claude when KIT_CLAUDE_HOME is relative');
+	assert.deepEqual(fs.readdirSync(relative), ['watch-off'], 'watch.mjs writes nothing under the relative folder');
+
+	const otherHome = kitTemp.makeTemp('ci-fix-hook-abs-');
+	const unused = quiet(path.join(otherHome, '.claude'));
+	const config = kitTemp.makeTemp('ci-fix-hook-abs-config-');
+	const configWatch = quiet(config);
+	const absolute = kitTemp.makeTemp('ci-fix-hook-abs-kit-');
+	const used = quiet(absolute);
+	const absEnv = { HOME: otherHome, USERPROFILE: otherHome, CLAUDE_CONFIG_DIR: config, KIT_CLAUDE_HOME: absolute };
+	const second = redTwice();
+	assert.equal(deny(check(second, ...editOf(second, 'src/a.mjs'), absEnv)), true, 'the second red is refused with an absolute home too');
+	assert.equal(seen(used), true, 'the hook escalates under an absolute KIT_CLAUDE_HOME');
+	addPr(second, absEnv);
+	assert.equal(fs.existsSync(path.join(used, 'watch.json')), true, 'watch.mjs writes under an absolute KIT_CLAUDE_HOME');
+	for (const dir of [unused, configWatch]) assert.deepEqual(fs.readdirSync(dir), ['watch-off'], `nothing is written in ${dir}`);
+
+	// a relative KIT_CLAUDE_HOME falls through to an absolute CLAUDE_CONFIG_DIR, not straight to <home>/.claude
+	const thirdHome = kitTemp.makeTemp('ci-fix-hook-fall-');
+	const passed = quiet(path.join(thirdHome, '.claude'));
+	const next = kitTemp.makeTemp('ci-fix-hook-fall-config-');
+	const nextWatch = quiet(next);
+	const third = redTwice();
+	const skipped = quiet(path.join(third, 'rel-home'));
+	const fallEnv = { HOME: thirdHome, USERPROFILE: thirdHome, CLAUDE_CONFIG_DIR: next, KIT_CLAUDE_HOME: 'rel-home' };
+	assert.equal(deny(check(third, ...editOf(third, 'src/a.mjs'), fallEnv)), true, 'the second red is refused when the home falls through');
+	assert.equal(seen(nextWatch), true, 'the hook escalates under the absolute CLAUDE_CONFIG_DIR');
+	addPr(third, fallEnv);
+	assert.equal(fs.existsSync(path.join(nextWatch, 'watch.json')), true, 'watch.mjs writes under the absolute CLAUDE_CONFIG_DIR');
+	for (const dir of [passed, skipped]) assert.deepEqual(fs.readdirSync(dir), ['watch-off'], `nothing is written in ${dir}`);
+
+	// an escalation that cannot be done (the seen file is a folder) leaves the verdict and its log row as they are
+	const brokenHome = kitTemp.makeTemp('ci-fix-hook-broken-');
+	const brokenWatch = quiet(brokenHome);
+	fs.mkdirSync(path.join(brokenWatch, 'escalations-seen.json'));
+	const fourth = redTwice();
+	const held = check(fourth, ...editOf(fourth, 'src/a.mjs'), { HOME: brokenHome, USERPROFILE: brokenHome, CLAUDE_CONFIG_DIR: brokenHome, KIT_CLAUDE_HOME: brokenHome });
+	assert.equal(deny(held), true, 'a failed escalation still refuses the second red');
+	assert.match(why(held), /red a second time/);
+	assert.equal(logRows(fourth).some((r) => String(r.cause).startsWith('owner-ask:') && r.cause.includes(ITEM_A.key)), true, `the owner-ask is still logged: ${JSON.stringify(logRows(fourth))}`);
+});
+
+// why: catches ci-fix list with a cancelled PR-body run newer than the failed CI run (U2 picks)
+test('of the red runs on the head the hook takes the failed CI run over a cancelled one, and ci-fix list prints it', () => {
+	const run = (databaseId, name, conclusion) => ({ databaseId, name, status: 'completed', conclusion });
+	// This preload replaces the one of the file's fake gh, so the run list can hold any runs; the gh program is the same.
+	const preload = path.join(kitTemp.makeTemp('ci-fix-hook-pick-'), 'gh-pick.cjs');
+	fs.writeFileSync(preload, [
+		"const path = require('node:path');",
+		'if (/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) {',
+		'	const a = [path.basename(process.argv[1]), ...process.argv.slice(2)];',
+		"	if (a[0] === 'run' && a[1] === 'list') process.stdout.write(process.env.CI_FIX_GH_RUNS);",
+		"	else if (a[0] === 'run' && a[1] === 'view' && a.includes('--json')) process.stdout.write(JSON.stringify({ jobs: [{ id: 1, databaseId: 1, name: 'job-of-run-' + a[2], status: 'completed', conclusion: 'failure', steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion: 'failure' }] }] }));",
+		"	else if (a[0] === 'run' && a[1] === 'view') process.stdout.write('not ok 1 - red in run ' + a[2] + '\\n');",
+		'	process.exit(0);',
+		'}',
+	].join('\n'));
+	const stateAfter = (runs) => {
+		const root = mkRepo({ state: 'none' });
+		const env = { ...fakeGhEnv(path.join(common(root), 'gh-calls.jsonl')), NODE_OPTIONS: `--require ${preload.split(path.sep).join('/')}`, CI_FIX_GH_RUNS: JSON.stringify(runs) };
+		check(root, ...editOf(root, 'src/a.mjs'), env);
+		const file = path.join(common(root), 'kit-ci-state.json');
+		assert.equal(fs.existsSync(file), true, 'the hook wrote a red state from gh');
+		return { root, state: JSON.parse(fs.readFileSync(file, 'utf8')) };
+	};
+
+	// gh lists runs newest first, with falling ids; the run to take sits first in some lists and last in others
+	const { root, state } = stateAfter([run(302, 'PR body', 'cancelled'), run(301, 'CI', 'failure')]);
+	assert.equal(state.run, 301, 'the state names the failed CI run, not the newer cancelled PR body run');
+	const listed = spawnSync(process.execPath, [path.join(KIT, 'user', 'kit-tools', 'ci-fix.mjs'), 'list'], { cwd: root, encoding: 'utf8', env: isolatedEnv() });
+	assert.equal(listed.status, 0, `ci-fix.mjs list ran: ${listed.stderr}`);
+	assert.match(listed.stdout, /CI run 301 on [0-9a-f]{12}: red/);
+	assert.match(listed.stdout, /red in run 301/, 'list prints the CI run\'s failing item');
+
+	assert.equal(stateAfter([run(304, 'CI', 'failure'), run(303, 'PR body', 'failure')]).state.run, 304, 'of two failed runs the one named CI is taken');
+	assert.equal(stateAfter([run(306, 'PR body', 'failure'), run(305, 'CI', 'cancelled')]).state.run, 306, 'a failed run is taken over a cancelled CI run');
+	assert.equal(stateAfter([run(310, 'PR body', 'cancelled'), run(309, 'CI', 'timed_out')]).state.run, 309, 'a CI run that timed out is taken over a cancelled run');
+	const only = stateAfter([run(308, 'docs', 'success'), run(307, 'PR body', 'cancelled')]).state;
+	assert.deepEqual([only.run, only.verdict], [307, 'red'], 'when every red is cancelled the cancelled run is still taken as red');
+});
+
+// why: catches bypass: the watch home given through a relative CLAUDE_CONFIG_DIR in mixed case (U2 still)
+test('bypass: a relative mixed-case CLAUDE_CONFIG_DIR is still ignored by the red-twice escalation and by watch.mjs', () => {
+	const watch = path.join(KIT, 'user', 'kit-tools', 'watch.mjs');
+	const act = `ci-fix attempt-2 ${ITEM_A.key}`;
+	const quiet = (claude) => { write(claude, 'kit-watch/watch-off', ''); return path.join(claude, 'kit-watch'); };
+	const seen = (dir) => { const f = path.join(dir, 'escalations-seen.json'); return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(act); };
+	const redTwice = () => mkRepo({ cifix: [cifixLine(ITEM_A, ['src/a.mjs'], { run: 100 }), cifixLine(ITEM_B, ['src/b.mjs'])] });
+	const addPr = (cwd, env) => {
+		const r = spawnSync(process.execPath, [watch, 'add', 'o/r', '7'], { cwd, encoding: 'utf8', env: isolatedEnv(env) });
+		assert.equal(r.status, 0, `watch.mjs add ran: ${r.stderr}`);
+	};
+
+	const home = kitTemp.makeTemp('ci-fix-hook-mixed-');
+	const fallback = quiet(path.join(home, '.claude'));
+	const root = redTwice();
+	const relative = quiet(path.join(root, 'Rel-Home', '.Claude'));
+	const relEnv = { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: 'Rel-Home/.Claude', KIT_CLAUDE_HOME: undefined };
+	assert.equal(deny(check(root, ...editOf(root, 'src/a.mjs'), relEnv)), true, 'the second red is refused');
+	assert.equal(seen(fallback), true, 'the hook escalates under <home>/.claude when CLAUDE_CONFIG_DIR is relative');
+	addPr(root, relEnv);
+	assert.equal(fs.existsSync(path.join(fallback, 'watch.json')), true, 'watch.mjs writes under <home>/.claude when CLAUDE_CONFIG_DIR is relative');
+	assert.deepEqual(fs.readdirSync(relative), ['watch-off'], 'nothing is written under the relative folder');
+
+	// control: an absolute CLAUDE_CONFIG_DIR, with KIT_CLAUDE_HOME unset, is used by both
+	const config = kitTemp.makeTemp('ci-fix-hook-mixed-config-');
+	const used = quiet(config);
+	const absEnv = { ...relEnv, CLAUDE_CONFIG_DIR: config };
+	const second = redTwice();
+	assert.equal(deny(check(second, ...editOf(second, 'src/a.mjs'), absEnv)), true, 'the second red is refused with an absolute folder too');
+	assert.equal(seen(used), true, 'the hook escalates under an absolute CLAUDE_CONFIG_DIR');
+	addPr(second, absEnv);
+	assert.equal(fs.existsSync(path.join(used, 'watch.json')), true, 'watch.mjs writes under an absolute CLAUDE_CONFIG_DIR');
+});
