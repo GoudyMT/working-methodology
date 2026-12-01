@@ -45,12 +45,42 @@ function readMap(root) {
 	return parsed.tests;
 }
 
-// A test with no ms in the map counts the median of the ms the map does hold, so it is neither free nor a guess of zero.
-function medianMs(tests) {
-	const ms = Object.values(tests).map((t) => t.ms).filter((v) => typeof v === 'number').sort((a, b) => a - b);
-	if (ms.length === 0) return 0;
+// A timing counts only when it is a finite number of 0 or more: NaN, Infinity, a negative or a text is a corrupt timing.
+const validMs = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+// A test with no valid ms in the map counts the median of the valid ms the map does hold, so it is neither free nor a guess
+// of zero. With none at all the median is NaN: the cost is unknown, and nothing downstream deducts it from the budget.
+export function medianMs(tests) {
+	const ms = Object.values(tests).map((t) => t?.ms).filter(validMs).sort((a, b) => a - b);
+	if (ms.length === 0) return NaN;
 	const mid = ms.length >> 1;
 	return ms.length % 2 ? ms[mid] : (ms[mid - 1] + ms[mid]) / 2;
+}
+
+/**
+ * Splits the new flips, in order, into those picked and those carried past the budget.
+ *
+ * Args:
+ *     spots: flips in file then line order, each with a predicted `seconds`
+ *     budget: seconds the picked flips may add up to
+ *
+ * Returns:
+ *     { picked, carried, used }. A flip whose seconds is not a finite number of 0 or more is picked and adds nothing to
+ *     used: an unknown cost is never deducted, and it never makes the flips after it carried. A flip that fits is picked
+ *     and one that does not is carried, and a later flip that fits is still picked.
+ */
+export function pickFlips(spots, budget) {
+	const picked = [];
+	const carried = [];
+	let used = 0;
+	for (const s of spots) {
+		if (!validMs(s.seconds)) picked.push(s);
+		else if (used + s.seconds <= budget) {
+			used += s.seconds;
+			picked.push(s);
+		} else carried.push(s);
+	}
+	return { picked, carried, used };
 }
 
 // Every flip the base..HEAD change makes: one per production line added, that a test the map ties to it reaches.
@@ -66,7 +96,7 @@ function candidates(root, head, tests, scope) {
 				if (!seen.has(id)) seen.set(id, { file, line, tests: [], ms: 0 });
 				const spot = seen.get(id);
 				spot.tests.push(key);
-				spot.ms += typeof t.ms === 'number' ? t.ms : fallback;
+				spot.ms += validMs(t.ms) ? t.ms : fallback;
 			}
 		}
 	}
@@ -154,13 +184,7 @@ export async function main(argv) {
 	const isNew = (s) => !sinceScope || Boolean(sinceScope[s.file]?.has(s.line)) || s.tests.some((k) => Boolean(sinceScope[k.slice(0, k.indexOf('::'))]));
 	const news = spots.filter(isNew);
 	// In file then line order, a flip is picked while the running total stays at or under the budget; the rest are carried.
-	const picked = [];
-	const carried = [];
-	let used = 0;
-	for (const s of news) {
-		if (carried.length === 0 && used + s.seconds <= o.budget) { used += s.seconds; picked.push(s); }
-		else carried.push(s);
-	}
+	const { picked, carried, used } = pickFlips(news, o.budget);
 
 	const copyResults = await runPicked(root, head, picked, o.workers);
 	const out = [`flips: ${news.length} new of ${spots.length}`];

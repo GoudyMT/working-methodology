@@ -3,6 +3,9 @@
 //   node scripts/test-run.mjs [files...]            every test, in shards (no files: every tests/*.test.mjs)
 //   node scripts/test-run.mjs --changed [files...]  only the tests that reach what changed since the map's commit
 //   node scripts/test-run.mjs --map [files...]      every test, recording the coverage map (needs a clean tree)
+//   node scripts/test-run.mjs --measure --files <file> [<file>] --budget <s>
+//                                                   time one or two named test files, each in its own process, killed at the
+//                                                   budget (1 to 300 s); it reads the times and runs no other test
 //   --always <file>    with --changed: this file's tests run whatever the change reaches (CI's security set), once
 //   --pick             --changed's pick: print the tests it would run, one per line, and run none (a builder's pick)
 //                      Over half the suite reached, --changed runs every test and says so.
@@ -289,7 +292,119 @@ function runOne(args, env, label, atFile) {
 	});
 }
 
+// The unix path of a file: URL, as text: node 22 prints a Windows file as file:///C:/x, which is read the same on every OS
+// (fileURLToPath refuses a drive path off Windows).
+const urlPath = (u) => {
+	const p = decodeURIComponent(u.replace(/^file:\/\//, ''));
+	return /^\/[A-Za-z]:/.test(p) ? p.slice(1) : p;
+};
+
+/**
+ * The test files that hold a failing test, read from a TAP report: node 22 prints no file for a test once several files
+ * share one process, but the failing test's stack names it.
+ *
+ * Args:
+ *     tap: the TAP text of one shard
+ *     root: the repo's root folder
+ *
+ * Returns:
+ *     The repo-relative posix paths of the test files whose stack frames sit in a failing test, sorted, once each; [] when
+ *     no test failed. A frame in node itself or under node_modules, and a frame outside root, names no file.
+ */
+export function failedFilesOf(tap, root) {
+	const base = root.replace(/\\/g, '/').replace(/\/+$/, '');
+	// A drive letter's case is no part of the name on Windows.
+	const drive = /^[A-Za-z]:/.test(base);
+	const lead = drive ? base.toLowerCase() : base;
+	const found = new Set();
+	let failing = false;
+	for (const line of tap.split('\n')) {
+		const head = /^\s*(not )?ok \d+/.exec(line);
+		if (head) { failing = Boolean(head[1]); continue; }
+		if (!failing) continue;
+		for (const m of line.matchAll(/file:\/\/[^\s)]+?(?=:\d+:\d+)/g)) {
+			const abs = urlPath(m[0]);
+			const cmp = drive ? abs.toLowerCase() : abs;
+			if (!cmp.startsWith(`${lead}/`)) continue;
+			const rel = abs.slice(base.length + 1);
+			if (rel.split('/').includes('node_modules') || !/\.test\.[cm]?[jt]s$/.test(rel)) continue;
+			found.add(rel);
+		}
+	}
+	return [...found].sort();
+}
+
+const MEASURE_USAGE = 'test-run: --measure takes --files <file> [<file>] (one or two, no wildcard) and --budget <seconds> (a whole number, 1 to 300)';
+const MEASURE_MAX_FILES = 2;
+const MEASURE_MAX_BUDGET_S = 300;
+
+// --measure's own arguments: the files after --files (or --files=<file>) and the budget; any other word is a usage error.
+function parseMeasure(args) {
+	const files = [];
+	let budget = null;
+	let inFiles = false;
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === '--measure') inFiles = false;
+		else if (a === '--files') inFiles = true;
+		else if (a.startsWith('--files=')) { inFiles = false; files.push(a.slice('--files='.length)); }
+		else if (a === '--budget') { inFiles = false; budget = args[++i] ?? ''; }
+		else if (a.startsWith('--budget=')) { inFiles = false; budget = a.slice('--budget='.length); }
+		else if (inFiles && !a.startsWith('-')) files.push(a);
+		else return null;
+	}
+	if (files.length < 1 || files.length > MEASURE_MAX_FILES || files.some((f) => !f || /[*?[\]{}]/.test(f))) return null;
+	if (budget === null || !/^\d+$/.test(budget) || Number(budget) < 1 || Number(budget) > MEASURE_MAX_BUDGET_S) return null;
+	return { files, budget: Number(budget) };
+}
+
+// One or two named test files, each in its own node process one after the other, each timed; the run is killed where the
+// budget ends. It reads the time of the files and nothing else: no map, no shards, no other test.
+async function measure(argv) {
+	const m = parseMeasure(argv);
+	if (!m) {
+		process.stderr.write(`${MEASURE_USAGE}\n`);
+		return 2;
+	}
+	const top = git(process.cwd(), 'rev-parse', '--show-toplevel');
+	const root = real(top.status === 0 ? path.resolve(top.stdout.trim()) : process.cwd());
+	sessionRoot();
+	const work = makeTemp('kit-measure-');
+	try {
+		const claudeDir = path.join(work, 'claude');
+		fs.mkdirSync(claudeDir);
+		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run with a throwaway
+		// Claude folder, as every test does.
+		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
+		const env = { ...base, KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir };
+		const t0 = Date.now();
+		let ok = true;
+		for (const f of m.files) {
+			const abs = path.resolve(f);
+			const left = m.budget * 1000 - (Date.now() - t0);
+			const start = Date.now();
+			const code = left <= 0 ? null : await new Promise((resolve) => {
+				const child = spawn(process.execPath, ['--test', abs], { env, stdio: 'ignore' });
+				const timer = setTimeout(() => { child.kill(); resolve(null); }, left);
+				child.on('close', (c) => { clearTimeout(timer); resolve(c); });
+			});
+			const name = posix(path.relative(root, real(abs)));
+			const s = ((Date.now() - start) / 1000).toFixed(1);
+			if (code === 0) process.stdout.write(`test-run: measure ${name}: ${s} s\n`);
+			else {
+				ok = false;
+				process.stdout.write(code === null ? `test-run: measure ${name}: killed at the budget after ${s} s\n` : `test-run: measure ${name}: failed after ${s} s\n`);
+			}
+		}
+		process.stdout.write(`test-run: measure total ${((Date.now() - t0) / 1000).toFixed(1)} s of ${m.budget} s\n`);
+		return ok ? 0 : 1;
+	} finally {
+		removeTemp(work);
+	}
+}
+
 export async function main(argv) {
+	if (argv.includes('--measure')) return measure(argv);
 	const o = parseArgs(argv);
 	if (o.slice === 'bad') {
 		process.stderr.write('test-run: --slice takes i/n with 0 <= i < n\n');
@@ -486,6 +601,8 @@ export async function main(argv) {
 		}
 		const results = await Promise.all(jobs);
 		for (const r of results) if (r.status !== 0) process.stdout.write(r.out);
+		// A shard of several files reports no file for a failing test: name each file that holds one.
+		for (const f of [...new Set(results.filter((r) => r.status !== 0).flatMap((r) => failedFilesOf(r.out, root)))].sort()) process.stdout.write(`test-run: failed in ${f}\n`);
 		// A traced run (--map) measures every test, so the cap does not hold it: a main push still writes its map.
 		const late = o.map ? [] : xmls.flatMap((x) => overCap(x.xml, cap, x.files)).filter((t) => !(t.file ? inSlow(t.file) : t.files.every(inSlow)));
 		for (const t of late) {
@@ -497,7 +614,10 @@ export async function main(argv) {
 		const label = `${name}${shardFiles.length ? `${shards} shards` : 'no shards'}`;
 		const skipped = sum('skipped') ? `, skipped ${sum('skipped')}` : '';
 		process.stdout.write(`test-run: ${label}, pass ${sum('pass')}, fail ${sum('fail')}${skipped} in ${((Date.now() - t0) / 1000).toFixed(1)} s\n`);
-		if (o.map) {
+		if (o.map && results.some((r) => r.status !== 0)) {
+			// A map of a run with a failing shard would leave out the tests that did not finish.
+			process.stdout.write('test-run: map not written: a shard failed\n');
+		} else if (o.map) {
 			// A slice writes its own part, which scripts/map-merge.mjs joins into the whole suite's map.
 			const out = o.slice ? path.join('tests', `.map-part-${o.slice[0]}.json`) : MAP_FILE;
 			const map = buildMap(env.KIT_MAP_DIR, root, mapSha);
