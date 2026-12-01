@@ -126,6 +126,24 @@ const collector = () => {
 const NO_TICKET = 'is a new test with no ticket';
 const linesWith = (r, ...tokens) => r.stderr.split('\n').filter((l) => tokens.every((t) => l.includes(t)));
 
+// A diagnosed file long enough that two sides changing its first and its last line merge with no conflict.
+const PARSER_REL = 'scripts/parser.mjs';
+const MAIN_CI_REL = 'scripts/main-runner.mjs';
+const parserText = (first = 'first', last = 'last') => [first, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', last].map((l) => `// ${l}\n`).join('');
+const seedPairing = (root) => { write(root, PARSER_REL, parserText()); write(root, MAIN_CI_REL, '// runner\n'); };
+const PARSER_LINE = `${JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: [PARSER_REL], attempt: 1 })}\n`;
+// Dates main's commits after the build's own, so a log in date order reads them after the build's CI record line.
+const datedLater = (fn) => {
+	const kept = process.env.GIT_COMMITTER_DATE;
+	process.env.GIT_COMMITTER_DATE = `${Math.floor(Date.now() / 1000) + 3600} +0000`;
+	try {
+		return fn();
+	} finally {
+		if (kept === undefined) delete process.env.GIT_COMMITTER_DATE;
+		else process.env.GIT_COMMITTER_DATE = kept;
+	}
+};
+
 // why: catches a build record with a sweep and no closeout file fails (K369 S1)
 test('a build record with a sweep and no closeout file fails', () => {
 	const whole = buildRecordCheck(mk());
@@ -463,17 +481,17 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 
 	// After the closeout commit the branch merges main: the build is charged only for what it adds itself.
 	const SIDE = 'tests/main-side.test.mjs';
-	const mergedMain = ({ upstream, branch, inMerge }) => {
+	const mergedMain = ({ base, upstream, upstreamSubject = 'main moves on', branch, branchSubject = 'branch work', inMerge }) => {
 		let mainTip;
 		const root = mk({
-			before: (at) => { write(at, SIDE, testFile(['main old'])); commit(at, 'a test file the branch never changes'); },
+			before: (at) => { write(at, SIDE, testFile(['main old'])); if (base) base(at); commit(at, 'a test file the branch never changes'); },
 			after: (at) => {
 				git(at, 'switch', '-q', '-c', 'upstream', 'HEAD^');
 				upstream(at);
-				commit(at, 'main moves on');
+				commit(at, upstreamSubject);
 				mainTip = git(at, 'rev-parse', 'HEAD');
 				git(at, 'switch', '-q', 'main');
-				if (branch) { branch(at); commit(at, 'branch work'); }
+				if (branch) { branch(at); commit(at, branchSubject); }
 				git(at, 'merge', '-q', '--no-ff', '--no-commit', 'upstream');
 				if (inMerge) inMerge(at);
 				commit(at, 'merge main');
@@ -506,6 +524,51 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 				assert.ok(!r.stderr.includes(theirs), `with the branch's addition ${what}, main's ${theirs} is not charged: ${r.stderr}`);
 			}
 		});
+	}
+
+	// The build has its own correct CI fix and then merges main: main's commits pair with none of the build's cifix lines.
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const pairedMerge = (tidies) => {
+		const theirs = [];
+		// Each callback leaves its last change for the helper to commit under the subject given here.
+		const merged = mergedMain({
+			base: seedPairing,
+			upstream: (at) => datedLater(() => {
+				write(at, PARSER_REL, parserText('first', 'last, changed on main'));
+				commit(at, 'chore: reword the parser on main');
+				theirs.push(git(at, 'rev-parse', 'HEAD'));
+				write(at, MAIN_CI_REL, '// runner, repaired on main\n');
+			}),
+			upstreamSubject: 'fix(ci): repair the main runner',
+			branch: (at) => {
+				write(at, cifixRel, PARSER_LINE);
+				commit(at, 'chore: diagnose the red run');
+				write(at, PARSER_REL, parserText('first, fixed for CI'));
+				if (tidies) {
+					commit(at, 'fix(ci): repair the parser edge');
+					write(at, PARSER_REL, parserText('first, fixed for CI and tidied'));
+				}
+			},
+			branchSubject: tidies ? 'chore: tidy the parser' : 'fix(ci): repair the parser edge',
+		});
+		theirs.push(merged.mainTip);
+		return { ...merged, theirs };
+	};
+	const namesNoMainCommit = (r, theirs, what) => {
+		for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `${what}: main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+	};
+	{
+		const { root, mainTip, theirs } = pairedMerge(false);
+		const r = check(root, { PR_BASE: mainTip });
+		soft(() => passes(r, 'a correct CI fix followed by a merge of a main with its own commits'));
+		soft(() => namesNoMainCommit(r, theirs, 'a correct CI fix followed by a merge of main'));
+	}
+	{
+		const { root, mainTip, theirs } = pairedMerge(true);
+		const tidy = git(root, 'log', '--format=%H', '--fixed-strings', '--grep=chore: tidy the parser');
+		const r = check(root, { PR_BASE: mainTip });
+		soft(() => failsNaming(r, `commit ${tidy.slice(0, 12)} changes ${PARSER_REL}`, "the branch's own ordinary commit on the diagnosed file, with main merged,"));
+		soft(() => namesNoMainCommit(r, theirs, "the branch's own ordinary commit with main merged"));
 	}
 	soft.done();
 });
@@ -684,7 +747,7 @@ const writeRecord = (root, rec) => {
  * A repo whose swept branch reaches main only as a real `git merge --squash`; the branch is kept.
  * Layout 1: squash, then the closeout commit on main. Layout 2: closeout and record on the branch, then the squash.
  */
-function squashed({ layout = 2, moved = false, work, upstream, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
+function squashed({ layout = 2, moved = false, seed, work,upstream, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
 	const root = kitTemp.makeTemp('closeout-squash-');
 	git(root, 'init', '-q', '-b', 'main');
 	git(root, 'config', 'core.autocrlf', 'false');
@@ -696,6 +759,7 @@ function squashed({ layout = 2, moved = false, work, upstream, tamper, index, be
 	write(root, 'scripts/gone.mjs', '// gone\n');
 	write(root, 'scripts/main-only.mjs', '// main only\n');
 	write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n');
+	if (seed) seed(root);
 	commit(root, 'base');
 	const ids = { base: git(root, 'rev-parse', 'HEAD') };
 	git(root, 'switch', '-q', '-c', 'feat');
@@ -1138,6 +1202,38 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 		passes(r, 'a correct squash onto a main that holds an earlier cifix line of this version');
 		for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
 	});
+
+	// The branch has its own correct CI fix, then merges a main with its own commits, and is squashed with its tip kept:
+	// the tip's range holds main's commits, and they pair with none of the build's cifix lines.
+	{
+		const theirs = [];
+		const repo = realFlow({
+			seed: seedPairing,
+			cifix: PARSER_LINE,
+			then: (root) => {
+				write(root, CIFIX_REL, PARSER_LINE);
+				commit(root, 'chore: diagnose the red run');
+				write(root, PARSER_REL, parserText('first, fixed for CI'));
+				commit(root, 'fix(ci): repair the parser edge');
+				datedLater(() => {
+					git(root, 'switch', '-q', 'main');
+					write(root, PARSER_REL, parserText('first', 'last, changed on main'));
+					commit(root, 'chore: reword the parser on main');
+					theirs.push(git(root, 'rev-parse', 'HEAD'));
+					write(root, MAIN_CI_REL, '// runner, repaired on main\n');
+					commit(root, 'fix(ci): repair the main runner');
+					theirs.push(git(root, 'rev-parse', 'HEAD'));
+				});
+				git(root, 'switch', '-q', 'feat');
+				git(root, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+			},
+		});
+		const r = local(repo.root);
+		soft(() => passes(r, 'a squash of a branch whose correct CI fix was followed by a merge of a main with its own commits'));
+		soft(() => {
+			for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `a squash of a branch that merged main: main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+		});
+	}
 	soft.done();
 });
 
