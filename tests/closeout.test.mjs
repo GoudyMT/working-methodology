@@ -108,6 +108,24 @@ const logLines = (root) => {
 	return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 };
 
+// Collects assertion failures so one run shows every red row of a group; done() fails the test when there is any. An
+// error that is no assertion still stops the test at once.
+const collector = () => {
+	const faults = [];
+	const row = (fn) => {
+		try {
+			fn();
+		} catch (e) {
+			if (e.code !== 'ERR_ASSERTION') throw e;
+			faults.push(e.message);
+		}
+	};
+	row.done = () => assert.deepEqual(faults, []);
+	return row;
+};
+const NO_TICKET = 'is a new test with no ticket';
+const linesWith = (r, ...tokens) => r.stderr.split('\n').filter((l) => tokens.every((t) => l.includes(t)));
+
 // why: catches a build record with a sweep and no closeout file fails (K369 S1)
 test('a build record with a sweep and no closeout file fails', () => {
 	const whole = buildRecordCheck(mk());
@@ -205,6 +223,54 @@ test('a ticketless test fails naming the file and the defer command', () => {
 	failsNaming(check(mk({ extra: closingScript })), UNTICKETED_SCRIPT, 'an unticketed new script in the closeout commit');
 	failsNaming(check(mk({ extra: closingTest, after: addTests('after it'), rows: [row('F1', [CLOSING_TEST]), row('F1', ['tests/a.test.mjs::after it'])] })),
 		'ticket F1 is used by 2 fix rows', 'one ticket for a new test in the closeout commit and one after it');
+
+	const soft = collector();
+	// A new test in any written form needs a ticket: a second start on an existing line, and the skip and only forms.
+	const OLD_LINE = "test('old one', () => {});";
+	const appended = (line) => `${testFile(['old one'])}${line}\n`;
+	const written = [
+		['a second test( on an existing line', 'second on its line', testFile(['old one']).replace(OLD_LINE, `${OLD_LINE} test('second on its line', () => {});`)],
+		['test.only(', 'dot only', appended("test.only('dot only', () => {});")],
+		['test.skip(', 'dot skip', appended("test.skip('dot skip', () => {});")],
+		["test['only'](", 'bracket only', appended("test['only']('bracket only', () => {});")],
+		['test . only (', 'spaced only', appended("test . only ('spaced only', () => {});")],
+	];
+	for (const [form, name, text] of written) {
+		const after = (at) => { write(at, 'tests/a.test.mjs', text); commit(at, 'one more test'); };
+		const key = `tests/a.test.mjs::${name}`;
+		soft(() => passes(check(mk({ after, rows: [row('F1', [key])] })), `a ticketed new test written as ${form}`));
+		soft(() => failsNaming(check(mk({ after })), `${key} ${NO_TICKET}`, `an unticketed new test written as ${form}`));
+	}
+
+	// A name the file already had is no cover for a new test: what counts is how many tests of that name the file holds.
+	const had = (...names) => (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(at, 'the tests before the sweep'); };
+	const now = (...names) => (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(at, 'the tests after the closeout'); };
+	const KEPT = 'tests/a.test.mjs::kept one';
+	const reused = { before: had('kept one'), after: now('kept one', 'kept one') };
+	soft(() => failsNaming(check(mk(reused)), `${KEPT} ${NO_TICKET}`, 'a new test that reuses a name the file had'));
+	soft(() => passes(check(mk({ ...reused, rows: [row('F1', [KEPT])] })), 'a ticketed new test that reuses a name the file had'));
+	soft(() => passes(check(mk({ before: had('pair', 'pair'), after: now('pair', 'pair', 'apart'), rows: [row('F1', ['tests/a.test.mjs::apart'])] })), 'two same-named tests the file already had'));
+
+	// Two new tests of one name in one file are a fault on their own: one ticket cannot cover two.
+	const TWIN = 'tests/a.test.mjs::twin';
+	const shared = [
+		['two new tests of one name under one ticket', { after: now('twin', 'twin'), rows: [row('F1', [TWIN])] }, TWIN],
+		['two new tests of one name under two tickets', { after: now('twin', 'twin'), rows: [row('F1', [TWIN]), row('F2', [TWIN], 'medium')] }, TWIN],
+		['two more tests of a name the file had', { before: had('kept one'), after: now('kept one', 'kept one', 'kept one'), rows: [row('F1', [KEPT])] }, KEPT],
+	];
+	for (const [what, opts, key] of shared) {
+		soft(() => {
+			const r = check(mk(opts));
+			assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+			assert.ok(linesWith(r, key, 'share the name').length > 0, `${what}: a line names ${key} and says they share the name: ${r.stderr}`);
+		});
+	}
+	const SAME = 'same in two files';
+	soft(() => passes(check(mk({
+		after: (at) => { for (const f of ['tests/b.test.mjs', 'tests/c.test.mjs']) write(at, f, testFile([SAME])); commit(at, 'two files'); },
+		rows: [row('F1', [`tests/b.test.mjs::${SAME}`]), row('F2', [`tests/c.test.mjs::${SAME}`], 'medium')],
+	})), 'one new test name in each of two files, each ticketed,'));
+	soft.done();
 });
 
 // why: catches a new script, hook or CI file no ticket's fix names fails (K369 S3)
@@ -369,6 +435,79 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 	assert.equal(viaMerge.status, 1);
 	assert.ok(viaMerge.stderr.includes('tests/a.test.mjs::orphan'), viaMerge.stderr);
 	assert.ok(!viaMerge.stderr.includes('m.test.mjs'), viaMerge.stderr);
+
+	const soft = collector();
+	// A "renamed from" tag exempts at most as many new tests as the file lost tests of that name.
+	const HEAD_LINE = "import { test } from './harness.mjs';\n\n";
+	const heir = (name) => `// why: catches ${name} in a fixture file\n// renamed from: old one\ntest('${name}', () => {});\n`;
+	const heirs = [
+		['two tests each tagged with the one lost name', `${HEAD_LINE}${heir('heir a')}\n${heir('heir b')}`],
+		['two starts on one tagged line', `${HEAD_LINE}// why: catches two heirs on one line\n// renamed from: old one\ntest('heir a', () => {}); test('heir b', () => {});\n`],
+	];
+	for (const [what, text] of heirs) {
+		const after = (at) => { write(at, 'tests/a.test.mjs', text); commit(at, 'two heirs'); };
+		soft(() => {
+			const r = check(mk({ after }));
+			assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+			const owing = linesWith(r, NO_TICKET);
+			assert.equal(owing.length, 1, `${what}: exactly one is exempt and the other needs a ticket: ${r.stderr}`);
+			const named = /tests\/a\.test\.mjs::heir [ab]/.exec(owing[0]);
+			assert.ok(named, `${what} names the test that owes a ticket: ${r.stderr}`);
+			passes(check(mk({ after, rows: [row('F1', [named[0]])] })), `${what}, the one that owes a ticket given one,`);
+		});
+	}
+	soft(() => passes(check(mk({
+		before: (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', 'old one'])); commit(at, 'two of one name'); },
+		after: (at) => { write(at, 'tests/a.test.mjs', heirs[0][1]); commit(at, 'two renames'); },
+	})), 'two lost tests of one name and two tagged heirs'));
+
+	// After the closeout commit the branch merges main: the build is charged only for what it adds itself.
+	const SIDE = 'tests/main-side.test.mjs';
+	const mergedMain = ({ upstream, branch, inMerge }) => {
+		let mainTip;
+		const root = mk({
+			before: (at) => { write(at, SIDE, testFile(['main old'])); commit(at, 'a test file the branch never changes'); },
+			after: (at) => {
+				git(at, 'switch', '-q', '-c', 'upstream', 'HEAD^');
+				upstream(at);
+				commit(at, 'main moves on');
+				mainTip = git(at, 'rev-parse', 'HEAD');
+				git(at, 'switch', '-q', 'main');
+				if (branch) { branch(at); commit(at, 'branch work'); }
+				git(at, 'merge', '-q', '--no-ff', '--no-commit', 'upstream');
+				if (inMerge) inMerge(at);
+				commit(at, 'merge main');
+			},
+		});
+		return { root, mainTip };
+	};
+	const newFiles = (at) => { write(at, 'tests/m.test.mjs', testFile(['main gained'])); write(at, 'scripts/main-new.mjs', '// main\n'); };
+	const newInOld = (at) => write(at, SIDE, testFile(['main old', 'main added here']));
+	const both = (at) => { newFiles(at); newInOld(at); };
+	for (const [what, upstream] of [['a new test file and a new script', newFiles], ['a new test in a file the branch never changed', newInOld]]) {
+		soft(() => {
+			const { root, mainTip } = mergedMain({ upstream });
+			passes(check(root, { PR_BASE: mainTip }), `a merge of a main that gained ${what}`);
+		});
+	}
+	const own = [
+		['in a normal commit', { branch: (at) => write(at, 'tests/b.test.mjs', testFile(['branch orphan'])) }, [`tests/b.test.mjs::branch orphan ${NO_TICKET}`]],
+		['inside the merge commit', { inMerge: (at) => {
+			write(at, SIDE, testFile(['main old', 'main added here', 'added in the merge']));
+			write(at, 'scripts/in-merge.mjs', '// in the merge\n');
+		} }, [`${SIDE}::added in the merge ${NO_TICKET}`, 'scripts/in-merge.mjs is a new script']],
+	];
+	for (const [what, work, tokens] of own) {
+		soft(() => {
+			const { root, mainTip } = mergedMain({ upstream: both, ...work });
+			const r = check(root, { PR_BASE: mainTip });
+			for (const token of tokens) failsNaming(r, token, `the branch's own addition ${what}`);
+			for (const theirs of ['tests/m.test.mjs', 'scripts/main-new.mjs', '::main added here']) {
+				assert.ok(!r.stderr.includes(theirs), `with the branch's addition ${what}, main's ${theirs} is not charged: ${r.stderr}`);
+			}
+		});
+	}
+	soft.done();
 });
 
 // why: catches M5 a record with its sweep block removed after the closeout commit passing the closeout check unchecked
@@ -545,7 +684,7 @@ const writeRecord = (root, rec) => {
  * A repo whose swept branch reaches main only as a real `git merge --squash`; the branch is kept.
  * Layout 1: squash, then the closeout commit on main. Layout 2: closeout and record on the branch, then the squash.
  */
-function squashed({ layout = 2, moved = false, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
+function squashed({ layout = 2, moved = false, work, upstream, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
 	const root = kitTemp.makeTemp('closeout-squash-');
 	git(root, 'init', '-q', '-b', 'main');
 	git(root, 'config', 'core.autocrlf', 'false');
@@ -563,6 +702,7 @@ function squashed({ layout = 2, moved = false, tamper, index, between, extra, br
 	write(root, 'scripts/old.mjs', '// old, edited on the branch\n');
 	write(root, 'scripts/feature.mjs', '// feature\n');
 	fs.rmSync(path.join(root, 'scripts', 'gone.mjs'));
+	if (work) work(root);
 	commit(root, 'work');
 	ids.head = git(root, 'rev-parse', 'HEAD');
 	const sweptRecord = () => {
@@ -599,6 +739,8 @@ function squashed({ layout = 2, moved = false, tamper, index, between, extra, br
 		write(root, 'tests/m.test.mjs', testFile(['main gained']));
 		commit(root, 'main moves on');
 	}
+	// upstream makes its own commits on main, after the branch forked and before the squash.
+	if (upstream) upstream(root);
 	git(root, 'merge', '--squash', '-q', 'feat');
 	if (layout === 1) {
 		noise(root, '');
@@ -926,6 +1068,77 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 	const rode = squashed({ extra: closingScript });
 	assert.equal(git(rode.root, 'rev-parse', 'refs/heads/feat'), rode.tip, 'the branch ref is kept');
 	failsNaming(check(rode.root), UNTICKETED_SCRIPT, 'a squash whose closeout commit adds an unticketed new script');
+
+	const soft = collector();
+	const local = (root) => check(root, { PR_BASE: undefined });
+	// The branch merges main after its closeout commit and is then squashed onto main.
+	const mergesMain = (upstreamWork, inMerge) => (root) => {
+		git(root, 'switch', '-q', 'main');
+		upstreamWork(root);
+		commit(root, 'main moves on');
+		git(root, 'switch', '-q', 'feat');
+		git(root, 'merge', '-q', '--no-ff', '--no-commit', 'main');
+		if (inMerge) inMerge(root);
+		commit(root, 'merge main');
+	};
+	const mainGains = (root) => { write(root, 'tests/m.test.mjs', testFile(['main gained'])); write(root, 'scripts/main-new.mjs', '// main\n'); };
+	soft(() => passes(local(realFlow({ then: mergesMain(mainGains) }).root), "a squash of a branch that merged a main with a new test and a new script"));
+	soft(() => {
+		const r = local(realFlow({ then: mergesMain(mainGains, (root) => write(root, 'tests/b.test.mjs', testFile(['added in the merge']))) }).root);
+		failsNaming(r, `tests/b.test.mjs::added in the merge ${NO_TICKET}`, "a squash whose branch added a test in its merge of main");
+		for (const theirs of ['tests/m.test.mjs', 'scripts/main-new.mjs']) assert.ok(!r.stderr.includes(theirs), `main's ${theirs} is not charged: ${r.stderr}`);
+	});
+	// The swept head tightened a cap main never touched: a later fix that puts the old value back leaves no trace against
+	// main, so only the branch tip's range can show it.
+	const GATE_REL = 'scripts/test-run.mjs';
+	const tightened = edit(GATE_REL, 'const FAST_CAP_MS = 5;\n');
+	const mergesOther = mergesMain(edit('scripts/main-only.mjs', '// main moved on\n'));
+	soft(() => passes(local(realFlow({ work: tightened, then: mergesOther }).root), 'a squash of a branch whose swept head tightened a cap that stays tightened'));
+	soft(() => failsNaming(local(realFlow({ work: tightened, then: (root) => {
+		write(root, GATE_REL, 'const FAST_CAP_MS = 10;\n');
+		commit(root, 'fix: put the old cap back');
+		mergesOther(root);
+	} }).root), `gate: ${GATE_REL} "const FAST_CAP_MS = 10;" raises a cap from 5 to 10`, 'a squash of a branch that loosened its swept cap again and then merged main'));
+	soft(() => {
+		const r = local(realFlow({ then: mergesMain(edit(GATE_REL, 'const FAST_CAP_MS = 20;\n')) }).root);
+		assert.ok(!r.stderr.includes(`gate: ${GATE_REL}`), `main's own loosened cap is not charged: ${r.stderr}`);
+		passes(r, 'a squash of a branch that merged a main which loosened a cap the sweep never changed');
+	});
+
+	// With no ref on the squashed tip, the hint is a command that still works after GitHub deletes the branch.
+	soft(() => {
+		const gone = realFlow();
+		dropRef(gone.root, 'refs/heads/feat');
+		const r = local(gone.root);
+		failsUnmatched(r, 'the squash with no ref on its tip');
+		assert.ok(r.stderr.includes('git fetch origin pull/'), `the hint names a fetch of the PR's ref: ${r.stderr}`);
+	});
+
+	// An earlier PR of this same version put its own cifix line and fix: commit on main after the branch forked. The
+	// squash's pairing starts at the squash, so neither commit is this build's to pair.
+	soft(() => {
+		const earlierLine = `${JSON.stringify({ run: 150, key: 'unit-tests (0)::a main edge', cause: 'code', fix: 'repair the main script so the edge passes', files: ['scripts/main-only.mjs'], attempt: 1 })}\n`;
+		const theirs = [];
+		let at;
+		const repo = squashed({
+			extra: (root) => { at = root; },
+			// The branch keeps no CI record of its own, so the squash takes main's without a conflict.
+			mutate: () => drop(CIFIX_REL)(at),
+			upstream: (root) => {
+				write(root, CIFIX_REL, earlierLine);
+				commit(root, 'chore: diagnose the earlier red run');
+				theirs.push(git(root, 'rev-parse', 'HEAD'));
+				write(root, 'scripts/main-only.mjs', '// repaired by the earlier PR\n');
+				commit(root, 'fix: repair the main script');
+				theirs.push(git(root, 'rev-parse', 'HEAD'));
+			},
+		});
+		assert.equal(git(repo.root, 'show', `${repo.squash}:${CIFIX_REL}`), earlierLine.trim(), "the squash holds the earlier PR's line");
+		const r = local(repo.root);
+		passes(r, 'a correct squash onto a main that holds an earlier cifix line of this version');
+		for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+	});
+	soft.done();
 });
 
 // why: catches a squash and closeout commit pair accepted without equivalence (U2 pair)
@@ -955,6 +1168,18 @@ test('a squash followed by its closeout commit is checked for diff-tree blob equ
 		['a closeout tree that is not the swept head tree', { co: (c) => ({ ...c, tree: squashTree }) }],
 		['a sweep tree that is not the swept head tree', { mutate: (rec) => { rec.sweep.tree = squashTree; } }],
 	]) failsNaming(check(squashed({ layout: 1, ...opts }).root), 'tree', what);
+
+	// A closeout commit made after the squash has no branch tip to be judged by, so a fetch is no help and none is asked.
+	const soft = collector();
+	for (const [what, tamper] of [['one changed blob', edit('scripts/old.mjs', '// changed in the squash\n')], ['a dropped file', drop('scripts/feature.mjs')]]) {
+		soft(() => {
+			const r = check(squashed({ layout: 1, tamper }).root);
+			failsNaming(r, 'differs from the swept head', `a squash with ${what} before its closeout commit`);
+			assert.ok(r.stderr.includes('made after the squash'), `${what}: the line says the closeout commit was made after the squash: ${r.stderr}`);
+			assert.ok(!/fetch/i.test(r.stderr), `${what}: nothing is to be fetched: ${r.stderr}`);
+		});
+	}
+	soft.done();
 });
 
 // why: catches a second squash check answering unlike the first (U2 repeat)

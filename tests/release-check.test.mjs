@@ -521,6 +521,55 @@ test('release-check with a dirty closeout file on disk reads the committed HEAD 
 	sh(staged.dir, 'add', REL);
 	stepMissing(go(staged), staged, 'a closeout that is staged and not committed');
 
+	// Deleting the record on disk, committing nothing, must not switch the ask off. The rows are collected so one run
+	// shows each that fails.
+	const RECORD = 'docs/builds/1.1.0.json';
+	const faults = [];
+	const soft = (fn) => {
+		try {
+			fn();
+		} catch (e) {
+			if (e.code !== 'ERR_ASSERTION') throw e;
+			faults.push(e.message);
+		}
+	};
+	const asksCloseout = (r, t, what) => {
+		assert.equal(r.ok, false, `${what} is not a complete release: ${t.lines.join('\n')}`);
+		assert.ok(r.missing.some((m) => /closeout/i.test(m)), `${what}: a problem line names the closeout: ${t.lines.join('\n')}`);
+	};
+	soft(() => {
+		const t = release({ committed: null });
+		fs.rmSync(path.join(t.dir, RECORD));
+		asksCloseout(go(t), t, 'a committed sweep whose record is deleted on disk, with no committed closeout,');
+	});
+	soft(() => {
+		const t = release({ committed: null });
+		sh(t.dir, 'rm', '-q', RECORD);
+		asksCloseout(go(t), t, 'a committed sweep whose record deletion is only staged, with no committed closeout,');
+	});
+	// The release copy is the other place the record is looked for: here it alone holds the record.
+	soft(() => {
+		const t = release({ committed: null, where: 'copy' });
+		fs.rmSync(path.join(t.copy, RECORD));
+		const r = go(t, { copy: t.copy });
+		asksCloseout(r, t, 'a record committed in the release copy and deleted on disk, with no committed closeout,');
+	});
+	soft(() => {
+		const t = release();
+		fs.rmSync(path.join(t.dir, RECORD));
+		assert.equal(go(t).ok, false, `a record deleted on disk is not a complete release, though its closeout is committed: ${t.lines.join('\n')}`);
+	});
+	// Control: a project with no record at all, on disk or committed, is not asked.
+	soft(() => {
+		const t = setup();
+		t.facts.release = { tagName: 'v1.1.0', name: 'Methodology Kit v1.1.0', isDraft: false, body: written };
+		t.deps.record = () => {};
+		const r = releaseCheck({ ...t.opts, copy: t.copy }, t.deps);
+		assert.equal(r.ok, true, `a project with no record passes: ${t.lines.join('\n')}`);
+		assert.ok(!t.lines.some((l) => /closeout|build record/i.test(l)), `a project with no record is not asked: ${t.lines.join('\n')}`);
+	});
+	assert.deepEqual(faults, []);
+
 	// The record's folder is the one read: here the release copy, whose HEAD leaves the tag (its own step says so).
 	const inCopy = release({ where: 'copy' });
 	go(inCopy, { copy: inCopy.copy });

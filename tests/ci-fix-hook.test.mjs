@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
@@ -380,6 +381,45 @@ test('an edit to the files of an item red a second time is refused and logged as
 	assert.ok(logRows(root).some((r) => String(r.cause || '').includes(ITEM_A.name)), `the owner-ask is logged: ${JSON.stringify(logRows(root))}`);
 	// control: ITEM_A has left the count (it is the owner's now), so the other item's named file carries on
 	assert.ok(!deny(check(root, ...editOf(root, 'src/b.mjs'))), 'ITEM_B carries on');
+
+	// The owner is alerted once per repo for each red run. watch-off in the one Claude folder the repos share stops any
+	// toast or push; each escalation still writes one owner-ask row to the watch log, so the rows count the alerts.
+	const claude = kitTemp.makeTemp('ci-fix-hook-alerts-');
+	write(claude, 'kit-watch/watch-off', '');
+	const shared = { CLAUDE_CONFIG_DIR: claude, KIT_CLAUDE_HOME: claude };
+	const act = `ci-fix attempt-2 ${ITEM_A.key}`;
+	const alerts = () => readRows(path.join(claude, 'kit-watch', 'watch.log')).filter((r) => r.event === 'owner-ask' && String(r.act).includes(act));
+	const redTwice = () => mkRepo({ cifix: [cifixLine(ITEM_A, ['src/a.mjs'], { run: 100 }), cifixLine(ITEM_B, ['src/b.mjs'])] });
+	const hit = (repo, what) => assert.ok(deny(check(repo, ...editOf(repo, 'src/a.mjs'), shared)), `${what} is refused`);
+	const faults = [];
+	const counted = (n, what) => {
+		if (alerts().length !== n) faults.push(`${what}: ${n} alert(s) expected, ${alerts().length} raised`);
+	};
+
+	const one = redTwice();
+	hit(one, 'the first hit of the red run');
+	counted(1, 'the first hit of a red run');
+	hit(one, 'the second hit of the same red run');
+	counted(1, 'the same repo and red run hit twice');
+	const seenFile = path.join(claude, 'kit-watch', 'escalations-seen.json');
+	assert.ok(fs.readFileSync(seenFile, 'utf8').includes(act), `the dedupe file records ${act}`);
+
+	// The same item is red twice again in a later CI run of the same repo.
+	const stateFile = path.join(common(one), 'kit-ci-state.json');
+	fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, 'utf8')), run: 300 }));
+	hit(one, 'the first hit of the later red run');
+	counted(2, 'the same item red twice in a later run');
+	hit(one, 'the second hit of the later red run');
+	counted(2, 'the later red run hit twice');
+
+	// Another repo that shares the Claude folder, with the same item key and run number as the first repo's first run.
+	const other = redTwice();
+	git(other, ['remote', 'set-url', 'origin', 'https://github.com/o/other.git']);
+	hit(other, 'the other repo');
+	counted(3, 'the same item in a second repo');
+	hit(other, 'the second hit in the other repo');
+	counted(3, 'the second repo hit twice');
+	assert.deepEqual(faults, []);
 });
 
 // why: catches a Bash write form to a red tracked file refused as an edit is, while reads and writes to an untracked file or to a named file go through (K399 S5)
@@ -785,6 +825,14 @@ test('a kept test written in a spaced dot form or a bracket form still counts, a
 	assert.equal(deny(firstKept), true, 'the first of two tests on a timeout: line also holds it, so keeping it without the line is held');
 	assert.match(why(firstKept), /removes a cap line/, 'the shared line case is refused as a lost timeout: line');
 	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', shared, "test('b', () => {});\n"), noGh)), false, 'control: with both tests of the line gone, its timeout: line is allowed');
+
+	// A test written over several lines is one start, read by its name: the start reader closeout.mjs shares.
+	const { startsOf } = createRequire(import.meta.url)(HOOK);
+	const namesIn = (text) => startsOf(text).map((s) => s.name);
+	const spread = (name) => `test(\n  '${name}',\n  () => {},\n);\n`;
+	assert.deepEqual(namesIn("test('one', () => {}); test('two', () => {});\n"), ['one', 'two'], 'control: two tests on one line are two starts');
+	assert.deepEqual(namesIn(spread('spread name')), ['spread name'], 'a test spread over lines is one start, named by its name');
+	assert.deepEqual(namesIn(`${spread('first spread')}${spread('second spread')}`), ['first spread', 'second spread'], 'two spread-out tests are two starts with their own names');
 });
 
 // why: catches ci-fix.cjs and watch.mjs given a relative KIT_CLAUDE_HOME (U2 ignored)
