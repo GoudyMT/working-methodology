@@ -49,8 +49,8 @@ test('checkRejectedIdeas on a proposed title equal to a ledger title, in another
 		'{"id":"L2","title":"Other thing","reason":"r","source":"s"}',
 		'',
 	].join('\n');
-	const mod = await import(url.href);
-	assert.equal(typeof mod.checkRejectedIdeas, 'function', 'gate-plan.mjs has no checkRejectedIdeas export');
+	const mod = await import(url.href).catch((error) => ({ error }));
+	assert.equal(typeof mod.checkRejectedIdeas, 'function', `gate-plan.mjs has no checkRejectedIdeas export: ${mod.error ?? 'it loaded'}`);
 	const proposed = ['  BARE   approve.mjs at FIELD 11 ', 'Something new'];
 	assert.deepEqual(mod.checkRejectedIdeas(proposed, ledgerText), [{ title: '  BARE   approve.mjs at FIELD 11 ', id: 'L1' }]);
 });
