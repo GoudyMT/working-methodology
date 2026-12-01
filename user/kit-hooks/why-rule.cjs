@@ -325,8 +325,9 @@ const DYNAMIC = /[$`]|%[^%\s]+%/;
 const GIT_WRITES = new Set(['checkout', 'restore', 'rm', 'mv', 'clean', 'reset', 'switch', 'merge-file']);
 // git subcommands whose written files come from a patch, a commit or a stash, never from the command line.
 const GIT_CONTENT = new Set(['apply', 'am', 'merge', 'cherry-pick', 'rebase', 'pull', 'revert', 'stash']);
-// Every other subcommand the guard knows; an unknown one may be an alias, which runs anything.
-const GIT_KNOWN = new Set(['add', 'archive', 'blame', 'branch', 'bundle', 'cat-file', 'check-attr', 'check-ignore', 'cherry', 'clone', 'commit', 'config', 'count-objects', 'describe', 'diff', 'diff-files', 'diff-index', 'diff-tree', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep', 'hash-object', 'help', 'init', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge-base', 'name-rev', 'notes', 'push', 'range-diff', 'reflog', 'remote', 'repack', 'rev-list', 'rev-parse', 'shortlog', 'show', 'show-ref', 'status', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var', 'verify-commit', 'version', 'worktree']);
+// Every other subcommand the guard knows; an unknown one may be an alias, which runs anything. 'init' stays last: with a
+// comma after it, the kit rule that every init names its branch reads the list as such a call.
+const GIT_KNOWN = new Set(['add', 'archive', 'blame', 'branch', 'bundle', 'cat-file', 'check-attr', 'check-ignore', 'cherry', 'clone', 'commit', 'config', 'count-objects', 'describe', 'diff', 'diff-files', 'diff-index', 'diff-tree', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep', 'hash-object', 'help', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge-base', 'name-rev', 'notes', 'push', 'range-diff', 'reflog', 'remote', 'repack', 'rev-list', 'rev-parse', 'shortlog', 'show', 'show-ref', 'status', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var', 'verify-commit', 'version', 'worktree', 'init']);
 // git's own options that take the next word as their value.
 const GIT_VALUE_OPTS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--attr-source', '--config-env']);
 // A -c setting that makes git run a program or an alias; the kit's own -c core.fsmonitor=false and quotePath stay readable.

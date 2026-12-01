@@ -1,0 +1,10 @@
+{
+  "about": "The score gate's parts and the script that runs each one. No gate reads this file yet.",
+  "gates": [
+    { "id": "pre-run-checks", "script": "scripts/recall-gate.mjs", "what": "refs, uncommitted score files, the gate lock and the probe folder; it starts no session" },
+    { "id": "side-by-side-arms", "script": "scripts/recall-arms.mjs", "what": "the candidate and release wording runs under one load line" },
+    { "id": "wording-gate", "script": "scripts/recall.mjs", "what": "the wording recall, and the check CI runs on the recorded score lines" },
+    { "id": "wording-scores", "script": "scripts/recall-score.mjs", "what": "the two blind scorers and the printed score lines" },
+    { "id": "behaviour-gate", "script": "scripts/recall-behave.mjs", "what": "the behaviour scenarios and their printed line" }
+  ]
+}
