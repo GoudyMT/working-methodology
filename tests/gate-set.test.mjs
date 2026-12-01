@@ -29,6 +29,9 @@ const SCORE_FILES = [
 ];
 const SMOKE = ['lab', '--smoke', '--base', 'HEAD~1'];
 const SMOKE_JSON = [...SMOKE, '--json'];
+// Fixed, different and long past, so a stamp taken from the run or from the other commit never matches.
+const FIRST_AT = '2001-02-03T04:05:06+02:00';
+const SECOND_AT = '2002-03-04T05:06:07-03:00';
 
 function childEnv(home, extra = {}) {
 	const env = {};
@@ -39,8 +42,8 @@ function childEnv(home, extra = {}) {
 	return { ...env, HOME: home, USERPROFILE: home, ...extra };
 }
 
-function git(ctx, args, cwd = ctx.repo) {
-	const r = spawnSync('git', args, { cwd, env: childEnv(ctx.home), encoding: 'utf8', timeout: 60000 });
+function git(ctx, args, extra = {}) {
+	const r = spawnSync('git', args, { cwd: ctx.repo, env: childEnv(ctx.home, extra), encoding: 'utf8', timeout: 60000 });
 	assert.equal(r.status, 0, `fixture git ${args.join(' ')}: ${r.stderr}`);
 	return r.stdout.trim();
 }
@@ -51,10 +54,13 @@ function put(dir, rel, text) {
 	fs.writeFileSync(file, text);
 }
 
-function commitAll(ctx, subject) {
+function commitAll(ctx, subject, committedAt) {
 	git(ctx, ['add', '-A']);
-	git(ctx, ['commit', '-q', '-m', subject]);
+	git(ctx, ['commit', '-q', '-m', subject], { GIT_COMMITTER_DATE: committedAt });
 }
+
+// The commit's own stamp, spelled as git prints it.
+const committedStamp = (ctx, ref) => git(ctx, ['show', '-s', '--format=%cI', ref]);
 
 // Two commits on main, so HEAD~1 and HEAD differ. `tracked` names more files for the first commit.
 function fixture(tracked = []) {
@@ -75,9 +81,9 @@ function fixture(tracked = []) {
 	put(ctx.repo, 'README.md', 'fixture\n');
 	put(ctx.repo, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
 	for (const rel of tracked) put(ctx.repo, rel, `score file ${rel}\n`);
-	commitAll(ctx, 'first');
+	commitAll(ctx, 'first', FIRST_AT);
 	put(ctx.repo, 'README.md', 'fixture, second\n');
-	commitAll(ctx, 'second');
+	commitAll(ctx, 'second', SECOND_AT);
 	ctx.lock = path.join(ctx.repo, '.git', LOCK_NAME);
 	return ctx;
 }
@@ -300,7 +306,8 @@ test('recall-gate run with --smoke and --json flags', () => {
 	assert.equal(seat.model, gateModel({}), 'model: the pinned gate model');
 	assert.equal(seat.reasoningOption, 'medium', 'reasoningOption field');
 	assert.match(String(seat.timestamp), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, 'timestamp: ISO 8601');
-	assert.ok(!Number.isNaN(Date.parse(seat.timestamp)), 'timestamp: a real date');
+	assert.notEqual(committedStamp(ctx, first), committedStamp(ctx, second), 'fixture: both commits share a stamp');
+	assert.equal(seat.timestamp, committedStamp(ctx, second), 'timestamp: HEAD commit stamp');
 	assert.equal(seat.control, 0, 'control field');
 	assert.equal(seat.sessions, 0, 'sessions field');
 
@@ -308,6 +315,7 @@ test('recall-gate run with --smoke and --json flags', () => {
 	assert.equal(older.label, 'other', 'label follows the argument');
 	assert.equal(older.base, first, 'annotated tag: expected its commit');
 	assert.equal(older.commitSha, first, 'commitSha follows --cand');
+	assert.equal(older.timestamp, committedStamp(ctx, first), 'timestamp follows --cand');
 
 	const other = 'claude-sonnet-5-5';
 	const swapped = tupleFrom(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: other } }), 'named model');
@@ -360,11 +368,8 @@ test('repeat: recall-gate run with --smoke twice in a row', () => {
 	const before = snapshot(ctx.repo);
 	const [one, two] = [1, 2].map((n) => tupleFrom(runGate(ctx, SMOKE_JSON), `run ${n}`));
 	assert.match(String(one.seatHash), /^[0-9a-f]{64}$/, 'seatHash: 64 hex');
-	const { timestamp: oneAt, ...oneRest } = one;
-	const { timestamp: twoAt, ...twoRest } = two;
-	assert.equal(typeof oneAt, 'string', 'first run: no timestamp');
-	assert.equal(typeof twoAt, 'string', 'second run: no timestamp');
-	assert.deepEqual(twoRest, oneRest, 'two runs: tuples differ');
+	assert.equal(typeof one.timestamp, 'string', 'first run: no timestamp');
+	assert.deepEqual(two, one, 'two runs: tuples differ');
 	assert.deepEqual(snapshot(ctx.repo), before, 'fixture repo changed');
 
 	put(ctx.repo, SCORE_FILES[0], 'changed score file\n');
