@@ -627,7 +627,8 @@ test('repeat: plan-check --lock-rows run twice beside a started plan none lock',
 	const HELD = '{"plan":"none","startedCommit":"abc"}';
 	fs.writeFileSync(gate, HELD);
 	for (const round of ['first', 'second']) {
-		spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
 		assert.equal(fs.readFileSync(gate, 'utf8'), HELD, `the started lock changed on the ${round} run`);
+		assert.match(res.stdout, /^not locked: gate, .*kit-gate-lock\.json is another lock$/m, `${round} run: ${out(res)}`);
 	}
 });
