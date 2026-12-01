@@ -13,6 +13,9 @@ export const ROLLUP_NAMES = ['kit-tests', 'test-check (all)'];
 const ROLLUP_STEP = /^Every .+ passed$/;
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
+// gh run view --log-failed puts the job and the step, each with a tab, before the timestamp, and a byte order mark may
+// lead the file or stand before a timestamp. They come off only before a timestamp, so a tab in other text stays.
+const GH_COLUMNS = /^(?:[^\t]*\t[^\t]*\t)?\uFEFF?(?=\d{4}-\d\d-\d\dT[\d:.]+Z)/;
 const FRAME = /((?:scripts|tests|src|project|user|\.github|docs)\/[^\s():'"]+?\.(?:mjs|cjs|js|yml|json)):(\d+)/;
 const LOCATION = /(tests\/[^\s':]+?\.test\.mjs):(\d+)/;
 const TAP_NOT_OK = /^\s*not ok \d+ - (.+)$/;
@@ -34,7 +37,7 @@ export function readText(file) {
 
 // A log as lines: colour codes, carriage returns and the runner's timestamps taken off.
 export function cleanLog(text) {
-	return String(text ?? '').replace(ANSI, '').replace(/\r/g, '').split('\n').map((l) => l.replace(STAMP, '').replace(/\s+$/, ''));
+	return String(text ?? '').replace(ANSI, '').replace(/\r/g, '').split('\n').map((l) => l.replace(/^\uFEFF/, '').replace(GH_COLUMNS, '').replace(STAMP, '').replace(/\s+$/, ''));
 }
 
 function tapItems(lines) {
@@ -47,15 +50,29 @@ function tapItems(lines) {
 		const block = lines.slice(i + 1, end);
 		const loc = block.map((l) => LOCATION.exec(l)).find(Boolean);
 		const err = block.map((l) => /^\s*error: '(.*)'\s*$/.exec(l)).find(Boolean);
-		out.push({ shape: 'test', name: m[1].trim(), file: loc ? loc[1] : '', line: loc ? Number(loc[2]) : 0, message: err ? err[1] : m[1].trim() });
+		out.push({ shape: 'test', name: m[1].trim(), file: loc ? loc[1] : '', line: loc ? Number(loc[2]) : 0, message: err ? err[1] : errorBlock(block) || m[1].trim() });
 	}
 	return out;
+}
+
+const MESSAGE_MAX = 2000;
+const bounded = (lines) => lines.join('\n').trim().slice(0, MESSAGE_MAX);
+
+// A long assert message comes as a block under "error: |-": its lines are the ones indented past that key.
+function errorBlock(block) {
+	const at = block.findIndex((l) => /^\s*error: \|-?$/.test(l));
+	if (at < 0) return '';
+	const indent = `${/^\s*/.exec(block[at])[0]}  `;
+	let end = at + 1;
+	while (end < block.length && (block[end] === '' || block[end].startsWith(indent))) end++;
+	return bounded(block.slice(at + 1, end).map((l) => l.slice(indent.length)));
 }
 
 function gateItems(lines) {
 	const out = [];
 	for (const l of lines) {
-		if (TEMP.test(l)) out.push({ shape: 'gate', name: 'temp-growth', file: '', line: 0, message: l.trim() });
+		// "temp growth: 0" is the line of a passing run, never a failure (K425).
+		if (Number((TEMP.exec(l) || [])[1] || 0) > 0) out.push({ shape: 'gate', name: 'temp-growth', file: '', line: 0, message: l.trim() });
 		const c = CAP.exec(l);
 		if (c) out.push({ shape: 'gate', name: 'fast-cap', file: c[1], line: 0, message: l.trim() });
 	}
@@ -105,18 +122,104 @@ function tail(lines) {
 	return lines.filter((l) => l.trim() !== '').slice(-25).join('\n');
 }
 
-// The items of one job's log: each shape it knows. A log with none gives one unparsed item, so no failed job goes uncounted.
+const item = (shape, name, message, file = '', line = 0, count = 1) => ({ shape, name, file, line, message, count });
+
+// kit.mjs scrub prints each hit as "<file>:<line>  <kind>", then their count.
+function scrubItems(lines) {
+	const out = [];
+	lines.forEach((l, i) => {
+		const total = Number((/^(\d+) hit\(s\)$/.exec(l) || [])[1] || 0);
+		if (!total) return;
+		const hits = lines.slice(Math.max(0, i - total), i).filter((h) => /^\S+:\d+ {2}\S/.test(h));
+		const first = /^(\S+):(\d+) /.exec(hits[0] || '');
+		out.push(item('gate', 'scrub', bounded([...hits, l]), first ? first[1] : '', first ? Number(first[2]) : 0, total));
+	});
+	return out;
+}
+
+// test-check.mjs prints each finding under its count line as "    <rule> <test>: <why>"; one item for each rule.
+function findingItems(lines) {
+	const groups = new Map();
+	let under = false;
+	for (const l of lines) {
+		if (/^Test check: .*, \d+ finding\(s\)$/.test(l)) {
+			under = true;
+			continue;
+		}
+		const m = under ? /^ {4}([A-Z]+-?\d+) (.+)$/.exec(l) : null;
+		if (!m) {
+			under = false;
+			continue;
+		}
+		const rows = groups.get(m[1]) || [];
+		rows.push(m[2]);
+		groups.set(m[1], rows);
+	}
+	return [...groups].map(([rule, rows]) => item('check', `test-check ${rule}`, bounded(rows), (/(tests\/[^\s:()]+\.test\.mjs)/.exec(rows[0]) || [, ''])[1], 0, rows.length));
+}
+
+// ci-attempt.mjs says why a run started again is not green; ci-budget.mjs names its own fault, or each failed job under
+// its report's header.
+function runItems(lines) {
+	const out = [];
+	const attempt = lines.filter((l) => /^(attempt \d+: |GITHUB_RUN_ATTEMPT "|cannot read the first attempt's jobs )/.test(l));
+	if (attempt.length) out.push(item('gate', 'attempt-check', bounded(attempt), '', 0, attempt.length));
+	const report = lines.findIndex((l) => /^ci budget: \d+ jobs measured/.test(l));
+	const time = lines.filter((l, i) => /^ci-budget: /.test(l) || (report >= 0 && i !== report && /^FAIL .+: .+$/.test(l)));
+	if (time.length) out.push(item('gate', 'time-budget', bounded(time), '', 0, time.length));
+	return out;
+}
+
+const readers = (lines) => [tapItems, gateItems, crashItems, checkItems, staleItems, scoreItems, scrubItems, findingItems, runItems].flatMap((read) => read(lines));
+
+// A log as the steps GitHub groups it into: each one's script (echoed inside its group) and its output apart, so a line
+// of a script is never read as what it printed. failed marks a step that ends in the runner's exit-code line.
+function stepsOf(lines) {
+	const steps = [];
+	let now = { script: [], output: [], failed: false };
+	let echo = false;
+	const close = () => {
+		if (now.script.length || now.output.length) steps.push(now);
+		now = { script: [], output: [], failed: false };
+	};
+	for (const l of lines) {
+		if (l.startsWith('##[group]Run ')) {
+			close();
+			echo = true;
+			now.script.push(l.slice('##[group]'.length));
+		} else if (echo) {
+			if (l.startsWith('##[endgroup]')) echo = false;
+			else now.script.push(l);
+		} else if (/^##\[error\]Process completed with exit code \d+\.?$/.test(l)) {
+			now.failed = true;
+			close();
+		} else now.output.push(l);
+	}
+	close();
+	return steps;
+}
+
+// The recall score gate prints one sentence of its own with no mark on it, so it is known by the step that runs it. A step
+// another reader already read keeps that item alone, so one red is never counted twice.
+const RECALL_STEP = /\brecall[\w-]*\.mjs gate\b/;
+const recallItems = (step) => (step.failed && step.output.some((l) => l.trim() !== '') && step.script.some((l) => RECALL_STEP.test(l)) && !readers(step.output).length ? [item('gate', 'recall-gate', bounded(step.output))] : []);
+
+// The items of one job's log: each shape it knows. A log with none gives one unparsed item, so no failed job goes
+// uncounted; beside other items, each failed step that no shape read gives one "partly covered" item (K425).
 export function parseLog(text) {
 	const lines = cleanLog(text);
-	const found = [...tapItems(lines), ...gateItems(lines), ...crashItems(lines), ...checkItems(lines), ...staleItems(lines), ...scoreItems(lines)];
-	return found.length ? found : [{ shape: 'unparsed', name: 'unparsed', file: '', line: 0, message: tail(lines) }];
+	const steps = stepsOf(lines);
+	const found = [...readers(steps.flatMap((s) => s.output)), ...steps.flatMap(recallItems)];
+	if (!found.length) return [{ shape: 'unparsed', name: 'unparsed', file: '', line: 0, message: tail(lines) }];
+	const unread = steps.filter((s) => s.failed && !readers(s.output).length && !recallItems(s).length);
+	return [...found, ...unread.map((s) => item('unparsed', 'partly covered', tail(s.output)))];
 }
 
 // The kind: fixable (a fixer exists), escalate (the owner's: a score gate miss, a security finding, an unreported required
 // check, or an item diagnosed in an earlier run that is red again), else diagnose.
 function kindOf(it, key, prior) {
 	if (prior.has(key) || it.shape === 'runner') return 'escalate';
-	if (/score gate:/.test(it.message) || /security/i.test(it.message)) return 'escalate';
+	if (it.name === 'recall-gate' || /score gate:/.test(it.message) || /security/i.test(it.message)) return 'escalate';
 	if (/required check/i.test(it.message) && /unreported|not reported/i.test(it.message)) return 'escalate';
 	if (it.shape === 'check' && /scripts\/rule-map\.mjs write/.test(it.message)) return 'fixable';
 	return 'diagnose';
@@ -133,7 +236,8 @@ export function runnerItem(job, text) {
 }
 const failedStep = (job) => (Array.isArray(job.steps) ? job.steps.find((s) => s && s.conclusion === 'failure') : undefined);
 // A job that ended any way but green or skipped is a failed job: a timeout, a cancel and a start failure are never read as none.
-const FAILED = ['failure', 'timed_out', 'cancelled', 'startup_failure'];
+export const FAILED = ['failure', 'timed_out', 'cancelled', 'startup_failure'];
+const ANNOTATIONS_MAX = 20;
 
 /**
  * The digest of a run's jobs (the jobs API shape).
@@ -143,9 +247,12 @@ const FAILED = ['failure', 'timed_out', 'cancelled', 'startup_failure'];
  *     readLog(job): the job's log text, or null when it cannot be read
  *     prior: a Set of keys that a cifix line already names (an item red again is escalate)
  *
+ * doc.checks, when given, are the head commit's check runs ([{ name, conclusion, output: { title, summary },
+ * annotations?: [{ path, start_line, message }] }]); doc.checksUnread says why they could not be read.
+ *
  * Returns:
- *     { items, jobsFailed, jobsCovered } - items numbered from 1, key `<job>::<name>`; jobsCovered counts the failed
- *     jobs (rollups left out) that gave at least one item
+ *     { items, jobsFailed, jobsCovered } - items numbered from 1, key `<job>::<name>`, or `check::<name>` for a check
+ *     no job names; jobsCovered counts the failed jobs (rollups left out) that gave at least one item
  */
 export function digest(doc, readLog, prior = new Set()) {
 	const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
@@ -167,6 +274,23 @@ export function digest(doc, readLog, prior = new Set()) {
 			items.push({ n: items.length + 1, key, shape: it.shape, job: String(job.name), step: step ? String(step.name) : '', file: it.file, line: it.line, name: it.name, message: it.message, count: it.count || 1, kind: kindOf(it, key, prior) });
 		}
 	}
+	// A failed check that is no job of the run (CodeQL's, another app's) is a red of the commit too (K425).
+	const jobNames = new Set(jobs.map((j) => j && j.name));
+	const push = (base, job, it) => {
+		const k = (seen.get(base) || 0) + 1;
+		seen.set(base, k);
+		const key = k === 1 ? base : `${base} #${k}`;
+		items.push({ n: items.length + 1, key, shape: it.shape, job, step: '', file: it.file, line: it.line, name: it.name, message: it.message, count: 1, kind: kindOf(it, key, prior) });
+	};
+	for (const c of Array.isArray(doc?.checks) ? doc.checks : []) {
+		if (!c || !FAILED.includes(c.conclusion) || jobNames.has(c.name) || ROLLUP_NAMES.includes(c.name)) continue;
+		const name = String(c.name);
+		const said = [c.output?.title, c.output?.summary].filter(Boolean).map(String);
+		const marks = (Array.isArray(c.annotations) ? c.annotations : []).slice(0, ANNOTATIONS_MAX);
+		for (const a of marks) push(`check::${name}`, name, item('check', name, bounded([String(c.output?.title || name), String(a?.message ?? '')]), String(a?.path ?? ''), Number(a?.start_line) || 0));
+		if (!marks.length) push(`check::${name}`, name, item('check', name, bounded(said.length ? said : [`the check ${name} ended ${c.conclusion}`])));
+	}
+	if (doc?.checksUnread) push('checks::unread', 'checks', item('unparsed', 'checks unread', `the commit's check runs could not be read (${doc.checksUnread}): a failed check may be missing here`));
 	return { items, jobsFailed: failed.length, jobsCovered: covered };
 }
 

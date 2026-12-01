@@ -24,7 +24,7 @@
 // The gate words and the per-line compare are read from ci-digest.mjs, the one home closeout.mjs reads too.
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const OPEN = 'kit-guard-open.log';
 const STATE = 'kit-ci-state.json';
@@ -203,7 +203,12 @@ function ciFor(ctx, repo, head) {
 	}
 	if (runs.length === 0 || runs.some((r) => r.status !== 'completed')) return own;
 	const at = new Date().toISOString();
-	const red = runs.find((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
+	// Of the runs that are not green, one that was not cancelled is the failure (as ci-wait.mjs counts them, L2), and of
+	// those the run named CI: a cancelled or other workflow's run holds none of its failing tests (K491).
+	const bad = runs.filter((r) => !['success', 'skipped', 'neutral'].includes(r.conclusion));
+	const live = bad.filter((r) => r.conclusion !== 'cancelled');
+	const pool = live.length ? live : bad;
+	const red = pool.find((r) => r.name === 'CI') || pool[0];
 	if (!red) {
 		const green = { sha: head, run: runs[0].databaseId, verdict: 'green', settled: true, failed: [], at };
 		writeState(repo.common, green);
@@ -562,17 +567,62 @@ function gateChange(rel, before, after) {
 const countOf = (re, text) => (text.match(re) || []).length;
 const TIMEOUT = /timeout:\s*\d/;
 
-// The test starts of a test file's text: [{ i, name }], from why-rule.cjs testStarts (the file's own parser) plus the test.skip(
-// and test.only( forms it does not read, so a skipped test is a kept test (K399 U22, 07:20Z ruling 9).
-const SKIP_FORM = /(?<![\w$.])test\.(?:skip|only)\(\s*(['"`])((?:\\.|(?!\1).)*)\1/;
+// One pass over a test file's text, shared with closeout.mjs: code is the text with strings, comments and regex literals
+// blanked in place (why-rule.cjs codeLines, so offsets match the text), and literals are the string literals read at the
+// quotes that pass left standing, unescaped, so 'the owner\'s yes' reads as the name it stands for. A quote inside a
+// comment or a regex is blanked, so it cannot pair with a real one (K446).
+function scanJs(text) {
+	const { codeLines } = require('./why-rule.cjs');
+	const raw = lf(text);
+	const code = codeLines(raw.split('\n')).join('\n');
+	const literals = new Set();
+	for (const m of code.matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)) literals.add(raw.slice(m.index + 1, m.index + m[0].length - 1).replace(/\\(.)/g, '$1'));
+	return { raw, code, literals };
+}
+
+// A test start in any of its forms: test( and it(, a .skip, .only or .todo word with any spacing, or that word quoted in
+// brackets. In scanned code the quoted word is blank, so it is read from the text at the same place.
+const START_FORM = /(?<![\w$.])(?<!function\s+)(test|it)(?:\s*\.\s*(skip|only|todo)|\s*\[\s*(['"`])([^'"`\n]*)\3\s*\])?\s*\(/gd;
+const START_WORDS = ['skip', 'only', 'todo'];
+
+// The test starts of a test file's text: [{ i, name }], each start counted, so a skipped test is a kept test (K399 U22,
+// 07:20Z ruling 9). why-rule.cjs testStarts gives the file's own reading (bound names, loops, one start a line); the
+// other forms and any further start on a line are added over the scanned code.
 function startsOf(text) {
 	const { testStarts } = require('./why-rule.cjs');
-	const lines = lf(text).split('\n');
-	const starts = testStarts(lines.join('\n')).map((s) => ({ i: s.i, name: s.name }));
-	lines.forEach((l, i) => {
-		const m = SKIP_FORM.exec(l);
-		if (m) starts.push({ i, name: m[2] });
-	});
+	const { raw, code } = scanJs(text);
+	const base = testStarts(raw);
+	const codeAt = code.split('\n');
+	const looped = new Set();
+	for (const s of base.filter((x) => x.loop)) {
+		let end = s.i + 1;
+		while (end < codeAt.length && !/^[^\s}\])]/.test(codeAt[end])) end++;
+		for (let j = s.i; j < end; j++) looped.add(j);
+	}
+	const itBound = base.some((s) => /(?<![\w$.])it\(/.test(codeAt[s.i]));
+	const taken = new Set();
+	const starts = base.map((s) => ({ i: s.i, name: s.name }));
+	let line = 0;
+	let seen = 0;
+	for (const m of code.matchAll(START_FORM)) {
+		for (; seen < m.index; seen++) if (code[seen] === '\n') line++;
+		if (looped.has(line)) continue;
+		const word = m[2] ?? (m[3] === undefined ? undefined : raw.slice(...m.indices[4]));
+		if (word !== undefined && !START_WORDS.includes(word)) continue;
+		if (word === undefined && m[1] === 'it' && !itBound) continue;
+		const after = raw.slice(m.index + m[0].length);
+		const lit = /^\s*(['"`])((?:\\.|(?!\1).)*)\1/.exec(after);
+		const name = lit ? lit[2].replace(/\\(.)/g, '$1') : ((/^\s*([^,)\n]+?)\s*[,)]/.exec(after) || [])[1] || '?');
+		// The plain start testStarts already took on this line is not counted twice.
+		if (word === undefined) {
+			const own = base.findIndex((s, k) => !taken.has(k) && s.i === line && s.name === name);
+			if (own >= 0) {
+				taken.add(own);
+				continue;
+			}
+		}
+		starts.push({ i: line, name });
+	}
 	return starts.sort((a, b) => a.i - b.i);
 }
 
@@ -600,8 +650,10 @@ function timeoutHolders(text) {
 	const out = [];
 	lines.forEach((l, i) => {
 		if (!TIMEOUT.test(l)) return;
-		const inside = spans.filter((s) => s.from <= i && i <= s.to);
-		out.push({ text: l.trim(), name: inside.length ? inside[inside.length - 1].name : null });
+		// Where several tests start on the line, each of them holds it: all must be gone for its loss to pass.
+		const here = spans.filter((s) => s.from === i);
+		const inside = here.length > 1 ? here : spans.filter((s) => s.from <= i && i <= s.to).slice(-1);
+		for (const s of inside.length ? inside : [{ name: null }]) out.push({ text: l.trim(), name: s.name });
 	});
 	return out;
 }
@@ -612,23 +664,15 @@ function newNamesIn(before, after) {
 	return startsOf(after).some((s) => !old.has(s.name));
 }
 
-// The string literals ('x', "x" or `x`) of a text, unescaped, so 'the owner\'s yes' reads as the name it stands for.
-function literalsIn(text) {
-	const out = new Set();
-	for (const l of text.split('\n')) {
-		for (const m of l.matchAll(/'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/g)) out.add((m[1] ?? m[2] ?? m[3]).replace(/\\(.)/g, '$1'));
-	}
-	return out;
-}
-
 // A lost timeout: line (text) is allowed only when every test that held a line of that text is gone from the new text: its
-// name is not among the new text's test names and not an unescaped string literal in it (K399 U22, 06:52Z ruling 8; 08:10Z
-// ruling 10; security review of 0698f77d). No holder found: held.
+// name is not among the new text's test names, not an unescaped string literal in it, and not quoted anywhere in its raw
+// text (K399 U22, 06:52Z ruling 8; 08:10Z ruling 10; security review of 0698f77d; K447). No holder found: held.
 function timeoutLossOk(before, after, text) {
 	const named = new Set(startsOf(after).map((s) => s.name));
-	const literals = literalsIn(after);
+	const { raw, literals } = scanJs(after);
+	const quoted = (name) => ["'", '"', '`'].some((q) => raw.includes(`${q}${name}${q}`));
 	const holders = timeoutHolders(before).filter((h) => h.text === text);
-	return holders.length > 0 && holders.every((h) => h.name !== null && !named.has(h.name) && !literals.has(h.name));
+	return holders.length > 0 && holders.every((h) => h.name !== null && !named.has(h.name) && !literals.has(h.name) && !quoted(h.name));
 }
 
 function aText(info) {
@@ -649,6 +693,20 @@ function gateText(rel, change, input) {
 			: `changes a ${change.kind} from ${change.from} to ${change.to}`;
 	const { askText } = require('../kit-tools/owner-yes.cjs');
 	return askText(`${rel} ${what}; fix the cost at its source first, or put a separate cap to the owner as a choice`, input);
+}
+
+// The watcher's alert for an owner-ask (K437): once for each item, from the Claude folder watch.mjs reads. A failure
+// is logged and changes no verdict. The toast and the phone push run in a process of their own (watch.mjs deliver),
+// so the hook never waits on either.
+function tellOwner(common, item) {
+	try {
+		const watch = path.join(__dirname, '..', 'kit-tools', 'watch.mjs');
+		const { escalate } = require(watch);
+		const deliver = (t) => spawn(process.execPath, [watch, 'deliver', t], { stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+		escalate({ act: lib().attempt2Acts(item.key)[0], text: `${item.name} is red a second time (${item.key}): work on it waits for your yes` }, { alert: deliver, push: () => {} });
+	} catch (e) {
+		logRow(common, `owner-ask not alerted: ${e.code || e.message}`);
+	}
 }
 
 // The first reason a write is refused, or null when it goes through. The order: the cifix record, (d), (b), held red, (a),
@@ -677,6 +735,7 @@ function judge(ctx, w) {
 		|| info.earlier(it).some((l) => (Array.isArray(l.files) ? l.files : []).some((f) => String(f).toLowerCase() === k)));
 	if (held) {
 		logRow(info.repo.common, `owner-ask: ${held.name} is red a second time (${held.key}); its files are held until the owner says yes`);
+		tellOwner(info.repo.common, held);
 		return `Held for the owner: ${held.name} is red a second time (${held.key}). Stop and ask the owner: a grant id (ci-fix.mjs diagnose <n> --grant <id>) allows attempt 2.`;
 	}
 	// (b)
@@ -738,4 +797,4 @@ function check(input) {
 	return null;
 }
 
-module.exports = { check };
+module.exports = { check, scanJs, startsOf, newNamesIn, timeoutLossOk };
