@@ -559,3 +559,124 @@ test('test-scope blocks outside scratch importing or hard-linking repo tests, mo
 	commit(gn, 'branch');
 	assert.equal(verdict(ask(cleanTag, 'node --test nested/tests/n.test.mjs')), 'deny', 'nested branch repo inside tag clone denied');
 });
+
+// why: catches test-run with KIT_ONLY set and a failing map pass, or a leaked temp folder (U4 exit)
+test('test-run with KIT_ONLY set and a failing map pass, or a leaked temp folder', () => {
+	const dir = tempDir('run-map-fail-');
+	const g = gitIn(dir);
+	g('init', '-q', '-b', 'main');
+	write(dir, 'tests/bad.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('bad', () => { assert.equal(1, 2); });\n");
+	commit(g, 'base');
+	write(dir, 'only.json', '[]');
+	const r = spawnSync(process.execPath, [TEST_RUN, '--map', '--shards', '1', 'tests/bad.test.mjs'], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '1', KIT_LOAD_GUARD_OFF: '1', KIT_ONLY: path.join(dir, 'only.json') } });
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stdout, /test-run: map not written: a shard failed/);
+	assert.doesNotMatch(r.stdout, /test-run: map of /);
+	assert.equal(fs.existsSync(path.join(dir, 'tests', '.map.json')), false, 'a failed pass leaves no map');
+});
+
+// why: catches test-run on a Node 22 multi-file shard failure (U4 the)
+test('test-run on a Node 22 multi-file shard failure', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(TEST_RUN).href);
+	assert.equal(typeof mod.failedFilesOf, 'function', 'test-run exports failedFilesOf');
+	const tap = (base) => [
+		'TAP version 13',
+		'not ok 1 - fails in b',
+		'  ---',
+		'  duration_ms: 1.5',
+		"  failureType: 'testCodeFailure'",
+		"  code: 'ERR_ASSERTION'",
+		'  stack: |-',
+		`    TestContext.<anonymous> (${base}/tests/b.test.mjs:12:5)`,
+		'    Test.runInAsyncScope (node:internal/test_runner/test:1:1)',
+		'  ...',
+		'ok 2 - passes in c',
+		'  ---',
+		'  duration_ms: 0.4',
+		'  ...',
+		'not ok 3 - fails in a',
+		'  ---',
+		'  duration_ms: 2.5',
+		"  failureType: 'testCodeFailure'",
+		'  stack: |-',
+		`    TestContext.<anonymous> (${base}/tests/a.test.mjs:3:1)`,
+		`    Module._load (${base}/node_modules/dep/index.js:9:9)`,
+		'  ...',
+		'1..3',
+	].join('\n');
+	assert.deepEqual(mod.failedFilesOf(tap('file:///C:/repo'), 'C:/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
+	assert.deepEqual(mod.failedFilesOf(tap('file:///home/x/repo'), '/home/x/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
+	assert.deepEqual(mod.failedFilesOf('TAP version 13\nok 1 - fine\n  ---\n  duration_ms: 1\n  ...\n1..1\n', 'C:/repo'), []);
+});
+
+// why: catches test-scope measure mode with 2 files and budget 300 (U4 allowed)
+test('test-scope measure mode with 2 files and budget 300', () => {
+	const repo = fixRepo();
+	const m = 'node scripts/test-run.mjs --measure';
+	assert.equal(verdict(ask(repo, 'node --test tests/old.test.mjs')), 'deny', 'control: an ordinary run of an unchanged file is held');
+	assert.deepEqual(verdicts(repo, [
+		`${m} --files tests/old.test.mjs tests/first.test.mjs --budget 300`,
+		`${m} --files tests/first.test.mjs --budget 300`,
+		`${m} --budget 300 --files tests/first.test.mjs tests/old.test.mjs`,
+	]), all([
+		`${m} --files tests/old.test.mjs tests/first.test.mjs --budget 300`,
+		`${m} --files tests/first.test.mjs --budget 300`,
+		`${m} --budget 300 --files tests/first.test.mjs tests/old.test.mjs`,
+	], 'allow'));
+	const denied = [
+		`${m} --files tests/old.test.mjs tests/first.test.mjs tests/second.test.mjs --budget 300`,
+		`${m} --files tests/old.test.mjs tests/first.test.mjs --budget 301`,
+	];
+	assert.deepEqual(verdicts(repo, denied), all(denied, 'deny'));
+});
+
+// why: catches test-scope on win32 given `/c/Users/x` (U4 read)
+test('test-scope on win32 given `/c/Users/x`', () => {
+	assert.equal(typeof hook.gitBashPath, 'function', 'the hook exports gitBashPath');
+	const win = (p) => hook.gitBashPath(p, 'win32');
+	assert.deepEqual(['/c/Users/x', '/C/Users/x', '/c', '/c/'].map(win), ['C:/Users/x', 'C:/Users/x', 'C:/', 'C:/']);
+	assert.deepEqual(['C:/Users/x', '/cc/x', '/tmp/x', 'src/a.mjs', ''].map(win), ['C:/Users/x', '/cc/x', '/tmp/x', 'src/a.mjs', '']);
+	for (const platform of ['linux', 'darwin']) assert.equal(hook.gitBashPath('/c/Users/x', platform), '/c/Users/x', platform);
+});
+
+// why: catches bypass: test-scope measure mode with `--budget=301` and a third file through a glob (U4 still)
+test('bypass: test-scope measure mode with `--budget=301` and a third file through a glob', () => {
+	const repo = fixRepo();
+	const m = 'node scripts/test-run.mjs --measure';
+	const bypasses = [
+		`${m} --files tests/old.test.mjs tests/first.test.mjs --budget=301`,
+		`${m} --files tests/old.test.mjs tests/first.test.mjs tests/*.test.mjs --budget 300`,
+		`${m} --files tests/{old,first,second}.test.mjs --budget 300`,
+	];
+	assert.deepEqual(verdicts(repo, bypasses), all(bypasses, 'deny'));
+	const controls = [
+		`${m} --files tests/old.test.mjs tests/first.test.mjs --budget=300`,
+		`${m} --files=tests/old.test.mjs --budget 300`,
+	];
+	assert.deepEqual(verdicts(repo, controls), all(controls, 'allow'));
+});
+
+// why: catches test-run --measure with 3 files, with --budget 301 or with no --files (U4 exit)
+test('test-run --measure with 3 files, with --budget 301 or with no --files', () => {
+	const dir = tempDir('run-measure-');
+	const g = gitIn(dir);
+	g('init', '-q', '-b', 'main');
+	for (const n of ['a', 'b', 'c']) write(dir, `tests/${n}.test.mjs`, "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.equal(true, true); });\n");
+	commit(g, 'base');
+	const go = (...args) => spawnSync(process.execPath, [TEST_RUN, '--measure', ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '1', KIT_LOAD_GUARD_OFF: '1' } });
+	const refused = {
+		'3 files': go('--files', 'tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs', '--budget', '300'),
+		'budget 301': go('--files', 'tests/a.test.mjs', 'tests/b.test.mjs', '--budget', '301'),
+		'no --files': go('--budget', '300'),
+	};
+	for (const [what, r] of Object.entries(refused)) {
+		assert.equal(r.status, 2, `${what}: ${r.stdout}${r.stderr}`);
+		assert.doesNotMatch(r.stdout, /measure/, `${what}: nothing ran`);
+	}
+	const ok = go('--files', 'tests/a.test.mjs', 'tests/b.test.mjs', '--budget', '300');
+	assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+	assert.match(ok.stdout, /test-run: measure tests\/a\.test\.mjs: [\d.]+ s/);
+	assert.match(ok.stdout, /test-run: measure tests\/b\.test\.mjs: [\d.]+ s/);
+	assert.doesNotMatch(ok.stdout, /c\.test\.mjs/, 'the third file in the folder is not run');
+});
