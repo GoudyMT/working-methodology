@@ -481,12 +481,20 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 
 	// After the closeout commit the branch merges main: the build is charged only for what it adds itself.
 	const SIDE = 'tests/main-side.test.mjs';
-	const mergedMain = ({ base, upstream, upstreamSubject = 'main moves on', branch, branchSubject = 'branch work', inMerge }) => {
+	// sweep is a branch commit up to the swept head that main forks before; without it main forks at the swept head. then
+	// is a branch commit after the merge.
+	const mergedMain = ({ base, sweep, upstream, upstreamSubject = 'main moves on', branch, branchSubject = 'branch work', inMerge, then }) => {
 		let mainTip;
+		let fork = 'HEAD^';
 		const root = mk({
-			before: (at) => { write(at, SIDE, testFile(['main old'])); if (base) base(at); commit(at, 'a test file the branch never changes'); },
+			before: (at) => {
+				write(at, SIDE, testFile(['main old']));
+				if (base) base(at);
+				commit(at, 'a test file the branch never changes');
+				if (sweep) { fork = git(at, 'rev-parse', 'HEAD'); sweep(at); commit(at, 'the sweep'); }
+			},
 			after: (at) => {
-				git(at, 'switch', '-q', '-c', 'upstream', 'HEAD^');
+				git(at, 'switch', '-q', '-c', 'upstream', fork);
 				upstream(at);
 				commit(at, upstreamSubject);
 				mainTip = git(at, 'rev-parse', 'HEAD');
@@ -495,6 +503,7 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 				git(at, 'merge', '-q', '--no-ff', '--no-commit', 'upstream');
 				if (inMerge) inMerge(at);
 				commit(at, 'merge main');
+				if (then) { then(at); commit(at, 'after the merge'); }
 			},
 		});
 		return { root, mainTip };
@@ -528,7 +537,7 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 
 	// The build has its own correct CI fix and then merges main: main's commits pair with none of the build's cifix lines.
 	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
-	const pairedMerge = (tidies) => {
+	const pairedMerge = (tidies, inMerge) => {
 		const theirs = [];
 		// Each callback leaves its last change for the helper to commit under the subject given here.
 		const merged = mergedMain({
@@ -550,6 +559,7 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 				}
 			},
 			branchSubject: tidies ? 'chore: tidy the parser' : 'fix(ci): repair the parser edge',
+			inMerge,
 		});
 		theirs.push(merged.mainTip);
 		return { ...merged, theirs };
@@ -570,6 +580,67 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 		soft(() => failsNaming(r, `commit ${tidy.slice(0, 12)} changes ${PARSER_REL}`, "the branch's own ordinary commit on the diagnosed file, with main merged,"));
 		soft(() => namesNoMainCommit(r, theirs, "the branch's own ordinary commit with main merged"));
 	}
+	// A change the merge commit makes itself, beyond what merging the two sides gives, is the branch's own commit too.
+	soft(() => {
+		const { root, mainTip } = pairedMerge(false, (at) => write(at, PARSER_REL, parserText('first, fixed for CI and changed in the merge', 'last, changed on main')));
+		const merge = git(root, 'rev-parse', 'HEAD^');
+		assert.equal(git(root, 'log', '-1', '--format=%s', merge), 'merge main');
+		assert.equal(git(root, 'log', '-1', '--format=%P', merge).split(' ').length, 2, 'the commit under the record is the merge');
+		failsNaming(check(root, { PR_BASE: mainTip }), `cifix: commit ${merge.slice(0, 12)} changes ${PARSER_REL}`, 'a change to the diagnosed file made inside the merge commit');
+	});
+
+	// Main brings only what it added since the fork: what it had then, and the sweep deleted, is new when the branch puts
+	// it back.
+	const NOTES = (at) => write(at, 'notes.md', 'main moves on\n');
+	// A switch of branch may check a file out with CRLF endings.
+	const textAt = (at, rel) => fs.readFileSync(path.join(at, rel), 'utf8').replace(/\r\n/g, '\n');
+	const KEPT_REL = 'tests/kept.test.mjs';
+	const withKept = testFile(['stays', 'kept on main']);
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, KEPT_REL, withKept),
+			sweep: (at) => write(at, KEPT_REL, testFile(['stays'])),
+			upstream: NOTES,
+			then: (at) => {
+				assert.equal(textAt(at, KEPT_REL), testFile(['stays']), 'the merge keeps the test deleted');
+				write(at, KEPT_REL, withKept);
+			},
+		});
+		failsNaming(check(root, { PR_BASE: mainTip }), `${KEPT_REL}::kept on main ${NO_TICKET}`, "a test of main's the sweep deleted and the branch put back");
+	});
+	const HAD_REL = 'scripts/main-had.mjs';
+	const HAD_TEXT = '// main had this at the fork\n';
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, HAD_REL, HAD_TEXT),
+			sweep: (at) => fs.rmSync(path.join(at, HAD_REL)),
+			upstream: NOTES,
+			then: (at) => {
+				assert.ok(!fs.existsSync(path.join(at, HAD_REL)), 'the merge keeps the script deleted');
+				write(at, HAD_REL, HAD_TEXT);
+			},
+		});
+		assert.equal(git(root, 'rev-parse', `HEAD:${HAD_REL}`), git(root, 'rev-parse', `${mainTip}:${HAD_REL}`), 'the script is back byte for byte');
+		failsNaming(check(root, { PR_BASE: mainTip }), `${HAD_REL} is a new script, hook or CI file no ticket's fix row names`, "a script of main's the sweep deleted and the branch put back");
+	});
+
+	// The sweep and main each add a test of one name: main's copy is the one the build already held, so it pays for no
+	// further one.
+	const holdsTwice = testFile(['main old', 'added twice']);
+	const addedByBoth = (then) => mergedMain({
+		sweep: (at) => write(at, SIDE, holdsTwice),
+		upstream: (at) => write(at, SIDE, holdsTwice),
+		inMerge: (at) => assert.equal(textAt(at, SIDE), holdsTwice, 'the merge holds exactly one added twice'),
+		then,
+	});
+	soft(() => {
+		const { root, mainTip } = addedByBoth();
+		passes(check(root, { PR_BASE: mainTip }), 'a merge of a main that added a test the sweep added too');
+	});
+	soft(() => {
+		const { root, mainTip } = addedByBoth((at) => write(at, SIDE, testFile(['main old', 'added twice', 'added twice'])));
+		failsNaming(check(root, { PR_BASE: mainTip }), `${SIDE}::added twice ${NO_TICKET}`, 'a second test of a name both the sweep and main added');
+	});
 	soft.done();
 });
 
