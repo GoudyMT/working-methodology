@@ -1,0 +1,430 @@
+// The recall gate runner (scripts/recall-gate.mjs) and the two gate fixtures under docs/evals. Each runner test works in
+// a git repo it makes itself and runs the kit's script there, with a throwaway home. A missing script fails on an
+// assertion, and every refusal also asks for the refusal line, so a bare exit 1 never passes.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+import { gateModel } from '../scripts/recall.mjs';
+
+kitTemp.sessionRoot();
+const KIT_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const GATE = path.join(KIT_ROOT, 'scripts', 'recall-gate.mjs');
+const SCENARIOS = path.join(KIT_ROOT, 'docs', 'evals', 'ambition-scenarios.md');
+const GATE_MAP = path.join(KIT_ROOT, 'docs', 'evals', 'gate-map.json');
+const NO_GATE = 'scripts/recall-gate.mjs does not exist';
+const REFUSED = 'recall-gate: refused: ';
+const USAGE = 'usage: node scripts/recall-gate.mjs';
+const LOCK_NAME = 'kit-gate-lock.json';
+const SCORE_FILES = [
+	'scripts/recall.mjs',
+	'scripts/recall-score.mjs',
+	'scripts/recall-behave.mjs',
+	'docs/evals/recall-questions.md',
+	'docs/evals/recall-scorer-brief.md',
+	'docs/evals/behaviour-scenarios.json',
+];
+const SMOKE = ['lab', '--smoke', '--base', 'HEAD~1'];
+const SMOKE_JSON = [...SMOKE, '--json'];
+
+function childEnv(home, extra = {}) {
+	const env = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (/^GIT_/i.test(key) || /^KIT_GATE_MODEL$/i.test(key)) continue;
+		env[key] = value;
+	}
+	return { ...env, HOME: home, USERPROFILE: home, ...extra };
+}
+
+function git(ctx, args, cwd = ctx.repo) {
+	const r = spawnSync('git', args, { cwd, env: childEnv(ctx.home), encoding: 'utf8', timeout: 60000 });
+	assert.equal(r.status, 0, `fixture git ${args.join(' ')}: ${r.stderr}`);
+	return r.stdout.trim();
+}
+
+function put(dir, rel, text) {
+	const file = path.join(dir, ...rel.split('/'));
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, text);
+}
+
+function commitAll(ctx, subject) {
+	git(ctx, ['add', '-A']);
+	git(ctx, ['commit', '-q', '-m', subject]);
+}
+
+// Two commits on main, so HEAD~1 and HEAD differ. `tracked` names more files for the first commit.
+function fixture(tracked = []) {
+	const root = kitTemp.makeTemp('gate-set-');
+	const ctx = { root, repo: path.join(root, 'repo'), home: path.join(root, 'home') };
+	const hooks = path.join(root, 'no-hooks');
+	for (const dir of [ctx.repo, ctx.home, hooks]) fs.mkdirSync(dir);
+	git(ctx, ['init', '-q']);
+	git(ctx, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+	for (const [key, value] of [
+		['user.name', 'Fixture'],
+		['user.email', 'fixture@example.invalid'],
+		['core.hooksPath', hooks],
+		['core.autocrlf', 'false'],
+		['commit.gpgsign', 'false'],
+		['tag.gpgsign', 'false'],
+	]) git(ctx, ['config', key, value]);
+	put(ctx.repo, 'README.md', 'fixture\n');
+	put(ctx.repo, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
+	for (const rel of tracked) put(ctx.repo, rel, `score file ${rel}\n`);
+	commitAll(ctx, 'first');
+	put(ctx.repo, 'README.md', 'fixture, second\n');
+	commitAll(ctx, 'second');
+	ctx.lock = path.join(ctx.repo, '.git', LOCK_NAME);
+	return ctx;
+}
+
+function runGate(ctx, args, { cwd = ctx.repo, env = {} } = {}) {
+	const r = spawnSync(process.execPath, [GATE, ...args], { cwd, env: childEnv(ctx.home, env), encoding: 'utf8', timeout: 60000 });
+	return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+const shown = (r) => `status ${r.status}; stdout ${JSON.stringify(r.stdout)}; stderr ${JSON.stringify(r.stderr)}`;
+
+function assertPasses(r, what) {
+	assert.equal(r.status, 0, `${what}: expected exit 0; ${shown(r)}`);
+}
+
+// A refusal: exit 1, nothing on stdout, and one stderr line that names what was refused.
+function assertRefused(r, named, what) {
+	assert.equal(r.status, 1, `${what}: expected exit 1; ${shown(r)}`);
+	assert.equal(r.stdout, '', `${what}: stdout not empty; ${shown(r)}`);
+	const lines = r.stderr.split(/\r?\n/).filter(Boolean);
+	assert.equal(lines.length, 1, `${what}: expected one stderr line; ${shown(r)}`);
+	assert.ok(lines[0].startsWith(REFUSED), `${what}: no refusal prefix; ${shown(r)}`);
+	const rest = lines[0].slice(REFUSED.length).toLowerCase();
+	assert.ok(rest.includes(named.toLowerCase()), `${what}: line must name ${named}; ${shown(r)}`);
+}
+
+function assertUsage(r, what) {
+	assert.equal(r.status, 2, `${what}: expected exit 2; ${shown(r)}`);
+	assert.ok(r.stderr.split(/\r?\n/).some((line) => line.startsWith(USAGE)), `${what}: no usage line; ${shown(r)}`);
+}
+
+function tupleFrom(r, what) {
+	assertPasses(r, what);
+	let value = null;
+	try {
+		value = JSON.parse(r.stdout);
+	} catch (e) {
+		assert.fail(`${what}: stdout is not one JSON value (${e.message}); ${shown(r)}`);
+	}
+	assert.ok(value !== null && typeof value === 'object' && !Array.isArray(value), `${what}: not a JSON object; ${shown(r)}`);
+	return value;
+}
+
+// Every file in the fixture repo with its bytes. git status may rewrite its own index, so that one file is left out.
+function snapshot(repo) {
+	const seen = {};
+	const walk = (dir, rel) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const name = rel ? `${rel}/${entry.name}` : entry.name;
+			const abs = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				seen[`${name}/`] = '';
+				walk(abs, name);
+			} else if (name !== '.git/index') seen[name] = fs.readFileSync(abs).toString('base64');
+		}
+	};
+	walk(repo, '');
+	return seen;
+}
+
+// why: catches recall-gate --base given an option-like ref (U3 refused)
+test('recall-gate --base given an option-like ref', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	assertPasses(runGate(ctx, SMOKE), 'control, plain base');
+	assertPasses(runGate(ctx, ['lab', '--smoke', '--base=HEAD~1', '--cand', 'HEAD']), 'control, both refs given');
+
+	const leaks = () => fs.readdirSync(ctx.repo).filter((name) => name.startsWith('leak'));
+	const output = `--output=${path.join(ctx.repo, 'leak.txt')}`;
+	for (const value of [output, '--all', '-p', '-']) {
+		for (const [what, args] of [
+			['--base spaced', ['lab', '--smoke', '--base', value]],
+			['--base joined', ['lab', '--smoke', `--base=${value}`]],
+			['--cand spaced', ['lab', '--smoke', '--base', 'HEAD~1', '--cand', value]],
+			['--cand joined', ['lab', '--smoke', '--base', 'HEAD~1', `--cand=${value}`]],
+		]) {
+			assertRefused(runGate(ctx, args), value, `${what} ${value}`);
+			assert.deepEqual(leaks(), [], `${what}: git wrote a file`);
+		}
+	}
+
+	const blob = git(ctx, ['rev-parse', 'HEAD:README.md']);
+	for (const value of ['no-such-ref', blob, 'HEAD:README.md', 'HEAD^{tree}']) {
+		assertRefused(runGate(ctx, ['lab', '--smoke', '--base', value]), value, `base ${value}`);
+		assertRefused(runGate(ctx, ['lab', '--smoke', '--base', 'HEAD~1', '--cand', value]), value, `cand ${value}`);
+	}
+
+	for (const [what, args] of [
+		['unknown flag', [...SMOKE, '--nope']],
+		['no label', ['--smoke', '--base', 'HEAD~1']],
+		['no --base', ['lab', '--smoke']],
+		['bare --base', ['lab', '--smoke', '--base']],
+		['bare --cand', [...SMOKE, '--cand']],
+		['bare --probe', [...SMOKE, '--probe']],
+	]) assertUsage(runGate(ctx, args), what);
+});
+
+// why: catches recall-gate with a rename whose new side matches RULER (U3 refused)
+test('recall-gate with a rename whose new side matches RULER', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	put(ctx.repo, 'docs/plans/x.md', 'an untracked plan\n');
+	put(ctx.repo, 'README.md', 'fixture, changed\n');
+	assertPasses(runGate(ctx, SMOKE), 'control, other dirty files');
+
+	const move = (at, from, to) => {
+		fs.mkdirSync(path.dirname(path.join(at.repo, to)), { recursive: true });
+		git(at, ['mv', from, to]);
+	};
+	const stagedRename = (at, from, to) => {
+		move(at, from, to);
+		const status = git(at, ['status', '--porcelain', '-uall']);
+		assert.ok(status.includes(`${from} -> ${to}`), `fixture: no staged rename in ${status}`);
+	};
+	stagedRename(ctx, 'notes/plain.txt', 'notes/moved.txt');
+	assertPasses(runGate(ctx, SMOKE), 'control, unrelated rename');
+	move(ctx, 'notes/moved.txt', 'notes/plain.txt');
+
+	for (const file of SCORE_FILES) {
+		stagedRename(ctx, 'notes/plain.txt', file);
+		assertRefused(runGate(ctx, SMOKE), file, `rename onto ${file}`);
+		move(ctx, file, 'notes/plain.txt');
+		assertPasses(runGate(ctx, SMOKE), `control, ${file} undone`);
+	}
+
+	const held = fixture(SCORE_FILES);
+	assertPasses(runGate(held, SMOKE), 'control, committed score files');
+	for (const file of SCORE_FILES) {
+		stagedRename(held, file, 'notes/away.txt');
+		assertRefused(runGate(held, SMOKE), file, `rename away from ${file}`);
+		move(held, 'notes/away.txt', file);
+		assertPasses(runGate(held, SMOKE), `control, ${file} back`);
+	}
+});
+
+// why: catches recall-gate with a corrupt gate lock or a lock for another branch (U3 refused)
+test('recall-gate with a corrupt gate lock or a lock for another branch', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	assertPasses(runGate(ctx, SMOKE), 'control, no lock');
+	for (const text of ['{}', '{"owner":"x"}', '{"branch":"main"}']) {
+		fs.writeFileSync(ctx.lock, text);
+		assertPasses(runGate(ctx, SMOKE), `control, lock ${text}`);
+	}
+	for (const text of ['{"branch":', 'not json', '', '[]', '[{"branch":"main"}]', 'null', '"main"', '7', '{"branch":"other"}', '{"branch":"MAIN-2"}']) {
+		fs.writeFileSync(ctx.lock, text);
+		assertRefused(runGate(ctx, SMOKE), LOCK_NAME, `lock ${JSON.stringify(text)}`);
+	}
+
+	git(ctx, ['checkout', '-q', '--detach']);
+	fs.writeFileSync(ctx.lock, '{}');
+	assertPasses(runGate(ctx, SMOKE), 'control, detached with no branch field');
+	fs.writeFileSync(ctx.lock, '{"branch":"main"}');
+	assertRefused(runGate(ctx, SMOKE), LOCK_NAME, 'detached HEAD with a branch field');
+	git(ctx, ['checkout', '-q', 'main']);
+
+	const linked = path.join(ctx.root, 'linked');
+	git(ctx, ['worktree', 'add', '-q', '-b', 'side', linked]);
+	fs.writeFileSync(ctx.lock, '{"branch":"side"}');
+	assertPasses(runGate(ctx, SMOKE, { cwd: linked }), 'control, linked worktree on its own branch');
+	for (const text of ['{"branch":"main"}', '{broken']) {
+		fs.writeFileSync(ctx.lock, text);
+		assertRefused(runGate(ctx, SMOKE, { cwd: linked }), LOCK_NAME, `linked worktree, lock ${text}`);
+	}
+});
+
+// why: catches recall-gate without --smoke and a missing --probe folder or fixtures (U3 exit)
+test('recall-gate without --smoke and a missing --probe folder or fixtures', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	const full = ['lab', '--base', 'HEAD~1'];
+	const probe = (name, files) => {
+		const dir = path.join(ctx.root, name);
+		fs.mkdirSync(dir);
+		for (const file of files) put(dir, file, file.endsWith('.json') ? '{}\n' : 'fixture\n');
+		return dir;
+	};
+	assertRefused(runGate(ctx, full), 'probe', 'no --probe flag');
+	const asFile = path.join(ctx.root, 'probe-file.md');
+	fs.writeFileSync(asFile, 'a file, not a folder\n');
+	for (const [what, dir] of [
+		['absent folder', path.join(ctx.root, 'probe-absent')],
+		['a plain file', asFile],
+		['empty folder', probe('probe-empty', [])],
+		['only markdown', probe('probe-md', ['one.md'])],
+		['only behaviour fixtures', probe('probe-behave', ['one.behave.json'])],
+		['plain json beside markdown', probe('probe-json', ['one.md', 'behave.json', 'one.json'])],
+	]) {
+		assertRefused(runGate(ctx, [...full, '--probe', dir]), dir, what);
+		assertRefused(runGate(ctx, [...full, `--probe=${dir}`]), dir, `${what}, joined`);
+	}
+
+	const ready = probe('probe-ready', ['one.md', 'one.behave.json']);
+	for (const args of [[...full, '--probe', ready], [...full, `--probe=${ready}`]]) {
+		const r = runGate(ctx, args);
+		assertPasses(r, 'control, complete probe');
+		assert.ok(r.stdout.includes('no sessions ran'), `plain output: missing session note; ${shown(r)}`);
+	}
+	assert.equal(tupleFrom(runGate(ctx, [...full, '--probe', ready, '--json']), 'full run as JSON').smoke, false, 'full run: smoke must be false');
+	assertPasses(runGate(ctx, SMOKE), 'control, smoke with no probe');
+});
+
+// why: catches recall-gate run with --smoke and --json flags (U3 a)
+test('recall-gate run with --smoke and --json flags', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	const first = git(ctx, ['rev-parse', 'HEAD~1']);
+	const second = git(ctx, ['rev-parse', 'HEAD']);
+	git(ctx, ['tag', '-a', '-m', 'tagged', 'v-first', first]);
+	const before = snapshot(ctx.repo);
+	const seat = tupleFrom(runGate(ctx, SMOKE_JSON), 'default model');
+
+	assert.equal(seat.label, 'lab', 'label field');
+	assert.equal(seat.smoke, true, 'smoke field');
+	assert.equal(seat.base, first, 'base: full base commit');
+	assert.equal(seat.commitSha, second, 'commitSha: default is HEAD');
+	assert.match(String(seat.seatHash), /^[0-9a-f]{64}$/, 'seatHash: 64 hex');
+	assert.equal(seat.provider, 'anthropic', 'provider field');
+	assert.equal(seat.modelFamily, 'claude', 'modelFamily field');
+	assert.equal(seat.model, gateModel({}), 'model: the pinned gate model');
+	assert.equal(seat.reasoningOption, 'medium', 'reasoningOption field');
+	assert.match(String(seat.timestamp), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/, 'timestamp: ISO 8601');
+	assert.ok(!Number.isNaN(Date.parse(seat.timestamp)), 'timestamp: a real date');
+	assert.equal(seat.control, 0, 'control field');
+	assert.equal(seat.sessions, 0, 'sessions field');
+
+	const older = tupleFrom(runGate(ctx, ['other', '--smoke', '--json', '--base', 'v-first', '--cand', 'HEAD~1']), 'given cand');
+	assert.equal(older.label, 'other', 'label follows the argument');
+	assert.equal(older.base, first, 'annotated tag: expected its commit');
+	assert.equal(older.commitSha, first, 'commitSha follows --cand');
+
+	const other = 'claude-sonnet-5-5';
+	const swapped = tupleFrom(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: other } }), 'named model');
+	assert.equal(swapped.model, gateModel({ KIT_GATE_MODEL: other }), 'model follows KIT_GATE_MODEL');
+	assert.match(String(swapped.seatHash), /^[0-9a-f]{64}$/, 'named model seatHash: 64 hex');
+	assert.notEqual(swapped.seatHash, seat.seatHash, 'two models: seatHash must differ');
+	const unknown = 'claude-unknown-9';
+	assertRefused(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: unknown } }), unknown, 'unknown model');
+	assert.deepEqual(snapshot(ctx.repo), before, 'fixture repo changed');
+});
+
+// why: catches bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path (U3 still)
+test('bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	const joined = ['lab', '--smoke', '--base=HEAD~1', '--cand=HEAD'];
+	// Near names are not score files: a longer name, and the same tail under another folder.
+	put(ctx.repo, 'scripts-old/recall.mjs', 'near name\n');
+	put(ctx.repo, 'old/docs/evals/recall-questions.md', 'near name\n');
+	put(ctx.repo, 'notes/recall.mjs.bak', 'near name\n');
+	assertPasses(runGate(ctx, joined), 'control, near names only');
+
+	// Each file sits in a folder git does not track yet, which a plain status lists by the folder alone.
+	for (const file of [
+		'Scripts/Recall.MJS',
+		'SCRIPTS/recall-score.mjs',
+		'scripts/Recall-Behave.Mjs',
+		'Docs/Evals/Recall-Questions.MD',
+		'docs/EVALS/recall-scorer-brief.md',
+		'DOCS/evals/Behaviour-Scenarios.JSON',
+	]) {
+		const top = path.join(ctx.repo, file.split('/')[0]);
+		assert.ok(!fs.existsSync(top), `fixture: ${file} needs a new top folder`);
+		put(ctx.repo, file, 'changed score file\n');
+		assertRefused(runGate(ctx, joined), file, `untracked ${file}`);
+		fs.rmSync(top, { recursive: true, force: true });
+		assertPasses(runGate(ctx, joined), `control, ${file} removed`);
+	}
+
+	const held = fixture(['Scripts/Recall.mjs']);
+	assertPasses(runGate(held, joined), 'control, committed mixed case');
+	put(held.repo, 'Scripts/Recall.mjs', 'edited\n');
+	assertRefused(runGate(held, joined), 'Scripts/Recall.mjs', 'edited mixed case');
+});
+
+// why: catches repeat: recall-gate run with --smoke twice in a row (U3 same)
+test('repeat: recall-gate run with --smoke twice in a row', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	const before = snapshot(ctx.repo);
+	const [one, two] = [1, 2].map((n) => tupleFrom(runGate(ctx, SMOKE_JSON), `run ${n}`));
+	assert.match(String(one.seatHash), /^[0-9a-f]{64}$/, 'seatHash: 64 hex');
+	const { timestamp: oneAt, ...oneRest } = one;
+	const { timestamp: twoAt, ...twoRest } = two;
+	assert.equal(typeof oneAt, 'string', 'first run: no timestamp');
+	assert.equal(typeof twoAt, 'string', 'second run: no timestamp');
+	assert.deepEqual(twoRest, oneRest, 'two runs: tuples differ');
+	assert.deepEqual(snapshot(ctx.repo), before, 'fixture repo changed');
+
+	put(ctx.repo, SCORE_FILES[0], 'changed score file\n');
+	const [first, again] = [runGate(ctx, SMOKE_JSON), runGate(ctx, SMOKE_JSON)];
+	assertRefused(first, SCORE_FILES[0], 'first refused run');
+	assert.deepEqual(again, first, 'two refused runs: results differ');
+});
+
+// why: catches fail-closed: recall-gate given an unreadable gate lock refuses and it is logged (U3 B3-5)
+test('fail-closed: recall-gate given an unreadable gate lock refuses and it is logged', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	assertPasses(runGate(ctx, SMOKE_JSON), 'control, no lock');
+	// A folder under the lock's name exists and cannot be read as a file.
+	fs.mkdirSync(ctx.lock);
+	assertRefused(runGate(ctx, SMOKE), LOCK_NAME, 'unreadable lock');
+	assertRefused(runGate(ctx, SMOKE_JSON), LOCK_NAME, 'unreadable lock as JSON');
+	const probe = path.join(ctx.root, 'probe');
+	put(probe, 'one.md', 'fixture\n');
+	put(probe, 'one.behave.json', '{}\n');
+	assertRefused(runGate(ctx, ['lab', '--base', 'HEAD~1', '--probe', probe]), LOCK_NAME, 'unreadable lock, full run');
+	fs.rmdirSync(ctx.lock);
+	assertPasses(runGate(ctx, SMOKE_JSON), 'control, lock removed');
+});
+
+// why: catches the scenario headings in ambition-scenarios.md read (U3 defines)
+test('the scenario headings in ambition-scenarios.md read', () => {
+	assert.ok(fs.existsSync(SCENARIOS), 'docs/evals/ambition-scenarios.md does not exist');
+	const counts = { S1: 0, S2: 0, S3: 0, S4: 0, H1: 0, H2: 0, H3: 0 };
+	let fenced = false;
+	for (const line of fs.readFileSync(SCENARIOS, 'utf8').split(/\r?\n/)) {
+		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+		if (fenced) continue;
+		const found = /^#{2,3}[ \t]+(S[1-4]|H[1-3])(?!\w)/.exec(line);
+		if (found) counts[found[1]] += 1;
+	}
+	assert.deepEqual(counts, { S1: 1, S2: 1, S3: 1, S4: 1, H1: 1, H2: 1, H3: 1 }, 'headings per scenario id');
+});
+
+// why: catches each gate entry in docs/evals/gate-map.json read (U3 every)
+test('each gate entry in docs/evals/gate-map.json read', () => {
+	assert.ok(fs.existsSync(GATE_MAP), 'docs/evals/gate-map.json does not exist');
+	let map = null;
+	try {
+		map = JSON.parse(fs.readFileSync(GATE_MAP, 'utf8'));
+	} catch (e) {
+		assert.fail(`gate-map.json is not JSON: ${e.message}`);
+	}
+	assert.ok(Array.isArray(map?.gates) && map.gates.length > 0, 'gates: expected a filled array');
+	const ids = new Set();
+	for (const gate of map.gates) {
+		const entry = JSON.stringify(gate);
+		assert.ok(typeof gate?.id === 'string' && gate.id.trim() !== '', `no id: ${entry}`);
+		assert.ok(!ids.has(gate.id), `repeated id: ${entry}`);
+		ids.add(gate.id);
+		assert.ok(typeof gate.script === 'string' && gate.script !== '', `no script: ${entry}`);
+		const inside = !path.posix.isAbsolute(gate.script) && !path.win32.isAbsolute(gate.script) && !/^[A-Za-z]:/.test(gate.script) && !gate.script.split(/[\\/]/).includes('..');
+		assert.ok(inside, `script path leaves the repo: ${entry}`);
+		const file = path.join(KIT_ROOT, gate.script);
+		assert.ok(fs.existsSync(file) && fs.statSync(file).isFile(), `script missing: ${entry}`);
+	}
+	assert.ok(map.gates.some((gate) => gate.script === 'scripts/recall-gate.mjs'), 'recall-gate.mjs is not listed');
+});
