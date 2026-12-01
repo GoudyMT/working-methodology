@@ -723,6 +723,51 @@ const sessions = (root, act, { current = NOW_SESSION, later = [] } = {}) => {
 	return { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: claude, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: current, GITHUB_ACTIONS: '', PR_BASE: undefined };
 };
 
+// why: catches a grant proof kept after a later No to its other spelling (U2 revoke)
+test('revokedNow on a revoked grant proof reads as revoked, whichever accepted spelling the later No quotes', () => {
+	const KEY = 'unit-tests (0)::a parser edge';
+	const OTHER_KEY = 'unit-tests (1)::another case';
+	const CAP = 'const FAST_CAP_MS = 60000;';
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const fix = 'repair the parser so the edge passes';
+	const proof = (act, extra = {}) => ({ session: PROOF_SESSION, id: GRANT, act, at: PROVED_AT, ...extra });
+	// An attempt-2 grant on a CI item.
+	const itemRepo = (act) => mk({ after: (root) => {
+		write(root, cifixRel, `${JSON.stringify({ run: 200, key: KEY, cause: 'code', fix, files: ['src/a.mjs'], attempt: 2, grant: GRANT, proof: proof(act) })}\n`);
+		commit(root, 'docs: record the diagnosis');
+	} });
+	// An owner yes on a raised gate cap. A bare-line act is bound to its file by proof.file and proof.sha.
+	const gateRepo = (act) => {
+		let sha;
+		return mk({
+			before: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30000;\n'); commit(root, 'a gate file'); sha = git(root, 'rev-parse', 'HEAD'); },
+			after: (root) => {
+				write(root, cifixRel, `${JSON.stringify({ run: 200, key: `gate:scripts/test-run.mjs:${CAP}`, cause: 'env', fix, files: ['scripts/test-run.mjs'], attempt: 1, grant: GRANT, proof: proof(act, { file: 'scripts/test-run.mjs', sha }) })}\n`);
+				write(root, 'scripts/test-run.mjs', `${CAP}\n`);
+				commit(root, 'chore: raise the cap');
+			},
+		});
+	};
+	const itemFull = `ci-fix attempt-2 ${KEY}`;
+	const gateFull = `ci-fix gate-yes scripts/test-run.mjs:${CAP}`;
+	const cases = [
+		['an attempt-2 proof quoting the bare key', itemRepo, KEY, itemFull, `ci-fix attempt-2 ${OTHER_KEY}`, GRANT],
+		['an attempt-2 proof quoting the full act', itemRepo, itemFull, KEY, OTHER_KEY, GRANT],
+		['a gate proof quoting the bare line', gateRepo, CAP, gateFull, 'ci-fix gate-yes scripts/test-run.mjs:const FAST_CAP_MS = 90000;', 'gate: scripts/test-run.mjs'],
+		['a gate proof quoting the full act', gateRepo, gateFull, CAP, 'const FAST_CAP_MS = 90000;', 'gate: scripts/test-run.mjs'],
+	].map(([what, repo, act, otherSpelling, otherItem, token]) => ({ what, root: repo(act), act, otherSpelling, otherItem, token }));
+	for (const { what, root, act, otherSpelling, otherItem } of cases) {
+		passes(check(root, sessions(root, act, { current: PROOF_SESSION })), `${what}, asked and used in one session,`);
+		passes(check(root, sessions(root, act)), `${what} with no later answer`);
+		passes(check(root, sessions(root, act, { later: [{ act: otherSpelling, at: PROVED_AT - 60000 }] })), `${what} with a No to its other spelling older than the proof`);
+		passes(check(root, sessions(root, act, { later: [{ act: otherItem, at: PROVED_AT + 60000 }] })), `${what} with a later No to another item`);
+	}
+	for (const { what, root, act, otherSpelling, token } of cases) {
+		failsNaming(check(root, sessions(root, act, { later: [{ act: otherSpelling, at: PROVED_AT + 60000 }] })), token, `${what} revoked by a later No to its other spelling`);
+		failsNaming(check(root, sessions(root, act, { later: [{ act, at: PROVED_AT + 60000 }] })), token, `${what} revoked by a later No to its own act`);
+	}
+});
+
 const LEVELS = ['critical', 'high', 'medium', 'low'];
 const counts = (n = {}) => ({ critical: 0, high: 0, medium: 0, low: 0, ...n });
 // A repo whose closeout lists have[level] findings and whose record declares `declared` (null: no findings object).
@@ -749,3 +794,37 @@ const gapNamed = (r, level, numbers, what) => {
 	});
 	assert.ok(named, `${what} names the ${level} level and ${numbers.join(', ')} on one line: ${r.stderr}`);
 };
+
+// why: catches sweep findings dropped between the record and the closeout (U2 gap)
+test('closeout with accounted findings unequal to rec.sweep.findings fails naming the gap', () => {
+	const run = (opts) => { const root = swept(opts); return check(root, sessions(root, 'no act', { current: PROOF_SESSION })); };
+	// control: a finding listed in the closeout and deferred too, with a declared count equal to the closeout count
+	passes(run({ have: { high: 3 }, declared: { high: 3 }, deferred: ['high: H1 waits for the next patch'] }), 'a finding both listed and deferred');
+	// The four text forms the severity reader takes, each in an accepted string, a deferred string and an open next row.
+	const forms = [
+		(level) => `sweep ${level[0].toUpperCase()}7`,
+		(level) => `sweep ${level}`,
+		(level) => `A parser edge (${level}, one file)`,
+		(level) => `${level}:`,
+	];
+	const three = Object.fromEntries(LEVELS.map((l) => [l, 3]));
+	const each = (form, source) => LEVELS.map((l) => `${form(l)} ${source}`);
+	const made = (form, declared) => ({ have: three, declared, accepted: each(form, 'accepted'), deferred: each(form, 'deferred'), next: each(form, 'open') });
+	const six = Object.fromEntries(LEVELS.map((l) => [l, 6]));
+	forms.forEach((form, i) => passes(run(made(form, six)), `six declared at each level as three listed, one accepted, one deferred and one open, text form ${i + 1},`));
+	// control: a record with no sweep.findings object is not judged
+	passes(run({ have: { high: 3 }, declared: null }), 'a record with no findings counts');
+
+	for (const level of LEVELS) {
+		gapNamed(run({ have: { [level]: 3 }, declared: { [level]: 11 } }), level, [11, 3, 8], `eight ${level} findings nothing accounts for`);
+		gapNamed(run({ have: { [level]: 7 }, declared: { [level]: 3 } }), level, [3, 7, 4], `a closeout with four more ${level} findings than declared`);
+	}
+	// The three sources add exactly one each, in each text form: a seventh is accounted for by nothing.
+	forms.forEach((form, i) => gapNamed(run(made(form, { ...six, [LEVELS[i]]: 7 })), LEVELS[i], [7, 3], `a seventh ${LEVELS[i]} finding, text form ${i + 1},`));
+	const short = { have: { high: 3 }, declared: { high: 4 } };
+	for (const [what, extra] of [
+		['an accepted string of another level', { accepted: ['low: an edge'] }],
+		['a next row closed by a later fixed: row', { next: ['high: an edge', 'fixed: high: an edge'] }],
+		['a next row that itself starts fixed:', { next: ['fixed: sweep H4 an edge'] }],
+	]) gapNamed(run({ ...short, ...extra }), 'high', [4, 3], what);
+});

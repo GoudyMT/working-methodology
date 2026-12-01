@@ -436,3 +436,91 @@ test('a plugin release accepts a matching sha and still passes a plugin flag alo
 	if (seen.some(namesPlugin)) faults.push('plugin flag alone called GoudyMT/kit-plugin');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches a release passed on a closeout file nobody committed (U2 committed)
+test('release-check with a dirty closeout file on disk reads the committed HEAD copy', () => {
+	const REL = 'docs/builds/1.1.0.closeout.json';
+	const STEP = 'release title and notes from the build record';
+	const written = '# Methodology Kit v1.1.0\n\nOne thing.\n';
+	const GOOD = JSON.stringify({ version: '1.1.0', findings: [], tickets: [] });
+	const put = (dir, rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
+	// A release whose record, and closeout copy unless committed is null, are committed in the record's folder.
+	const release = ({ committed = GOOD, sweep = true, where = 'project' } = {}) => {
+		const t = setup();
+		t.facts.release = { tagName: 'v1.1.0', name: 'Methodology Kit v1.1.0', isDraft: false, body: written };
+		t.deps.notes = () => written;
+		t.deps.record = () => {};
+		t.dir = t[where];
+		put(t.dir, 'docs/builds/1.1.0.json', JSON.stringify({ version: '1.1.0', ...(sweep ? { sweep: { commit: t.merged } } : {}) }));
+		if (committed !== null) put(t.dir, REL, committed);
+		sh(t.dir, 'add', '-A');
+		sh(t.dir, 'commit', '-qm', 'docs: the record');
+		return t;
+	};
+	const go = (t, extra = {}) => { t.lines.length = 0; return releaseCheck({ ...t.opts, ...extra }, t.deps); };
+	const sixSteps = (t, what) => {
+		const numbered = t.lines.filter((l) => /^\[\d+\/\d+\] /.test(l));
+		assert.deepEqual(numbered.map((l) => l.split(' ')[0]), [1, 2, 3, 4, 5, 6].map((n) => `[${n}/6]`), `${what} keeps the six steps: ${t.lines.join('\n')}`);
+		assert.ok(t.lines.includes('[3/6] PASS tag v1.1.0 on the merge'), `${what} leaves the tag step as it was: ${t.lines.join('\n')}`);
+	};
+	const passesClean = (t, what) => {
+		assert.equal(go(t).ok, true, `${what} passes: ${t.lines.join('\n')}`);
+		sixSteps(t, what);
+	};
+
+	passesClean(release(), 'a good committed closeout');
+	for (const [what, dirty] of [
+		['a dirty copy that is not JSON', (file) => fs.writeFileSync(file, '{ not json')],
+		['a dirty copy of another version', (file) => fs.writeFileSync(file, JSON.stringify({ version: '9.9.9', findings: [], tickets: [] }))],
+		['a copy deleted on disk', (file) => fs.rmSync(file)],
+	]) {
+		const t = release();
+		dirty(path.join(t.dir, REL));
+		passesClean(t, `a good committed closeout under ${what}`);
+	}
+	passesClean(release({ committed: null, sweep: false }), 'a record with no sweep and no closeout file');
+
+	const stepMissing = (r, t, what) => {
+		assert.equal(r.ok, false, `${what} is not a complete release: ${t.lines.join('\n')}`);
+		assert.ok(r.missing.some((m) => m.startsWith(`${STEP}: `) && /closeout/i.test(m)), `${what}: the ${STEP} step names the closeout: ${t.lines.join('\n')}`);
+	};
+	for (const [what, committed] of [
+		['no committed closeout', null],
+		['a committed closeout that is not JSON', '{ not json'],
+		['a committed closeout with no findings list', JSON.stringify({ version: '1.1.0', tickets: [] })],
+		['a committed closeout whose findings is no list', JSON.stringify({ version: '1.1.0', findings: {}, tickets: [] })],
+		['a committed closeout with no tickets list', JSON.stringify({ version: '1.1.0', findings: [] })],
+		['a committed closeout of another version', JSON.stringify({ version: '9.9.9', findings: [], tickets: [] })],
+	]) {
+		const t = release({ committed });
+		put(t.dir, REL, GOOD);
+		stepMissing(go(t), t, `${what}, under a good copy dirty on disk,`);
+		sixSteps(t, what);
+	}
+	const staged = release({ committed: null });
+	put(staged.dir, REL, GOOD);
+	sh(staged.dir, 'add', REL);
+	stepMissing(go(staged), staged, 'a closeout that is staged and not committed');
+
+	// The record's folder is the one read: here the release copy, whose HEAD leaves the tag (its own step says so).
+	const inCopy = release({ where: 'copy' });
+	go(inCopy, { copy: inCopy.copy });
+	assert.ok(inCopy.lines.some((l) => l.endsWith(`PASS ${STEP}`)), `a closeout committed in the record's folder passes the step: ${inCopy.lines.join('\n')}`);
+	const elsewhere = release({ where: 'copy', committed: null });
+	put(elsewhere.project, REL, GOOD);
+	sh(elsewhere.project, 'add', '-A');
+	sh(elsewhere.project, 'commit', '-qm', 'docs: a closeout in another folder');
+	put(elsewhere.copy, REL, GOOD);
+	stepMissing(go(elsewhere, { copy: elsewhere.copy }), elsewhere, 'a closeout committed outside the record\'s folder');
+
+	// A committed closeout that names the tag's tree buys the tag step nothing.
+	const wrong = setup();
+	fs.writeFileSync(path.join(wrong.work, 'VERSION'), '1.1.1\n');
+	sh(wrong.work, 'commit', '-qam', 'later');
+	sh(wrong.work, 'tag', '-f', 'v1.1.0');
+	put(wrong.project, 'docs/builds/1.1.0.json', JSON.stringify({ version: '1.1.0', sweep: { commit: wrong.merged, tree: sh(wrong.work, 'rev-parse', 'v1.1.0^{tree}') } }));
+	put(wrong.project, REL, JSON.stringify({ version: '1.1.0', findings: [], tickets: [], tree: sh(wrong.work, 'rev-parse', 'v1.1.0^{tree}') }));
+	sh(wrong.project, 'add', '-A');
+	sh(wrong.project, 'commit', '-qm', 'docs: the record');
+	assert.match(all(releaseCheck(wrong.opts, wrong.deps)), /tag v1\.1\.0 .* merge commit's files/, 'the tag step still compares the tag with the merge');
+});
