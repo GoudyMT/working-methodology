@@ -574,3 +574,123 @@ const failsNaming = (r, token, what) => {
 	assert.ok(r.stderr.includes(token), `${what} names ${token}: ${r.stderr}`);
 };
 const flagged = (c) => ({ ...c, squash: true });
+
+// why: catches a squash flag trusted with no resolvable swept head (U2 trust)
+test('a closeout marked squash gets no trust without a head and a sweep commit that resolve', () => {
+	for (const layout of [1, 2]) passes(check(squashed({ layout, co: flagged }).root), `an equal squash marked squash: true, layout ${layout},`);
+	const noHead = ({ head, ...c }) => flagged(c);
+	const noSweep = (rec) => { delete rec.sweep.commit; };
+	failsNaming(check(squashed({ co: noHead }).root), CLOSEOUT_REL, 'squash: true with no head');
+	failsNaming(check(squashed({ co: flagged, mutate: noSweep }).root), CLOSEOUT_REL, 'squash: true with no sweep commit');
+	failsNaming(check(squashed({ co: noHead, mutate: noSweep }).root), CLOSEOUT_REL, 'squash: true with neither');
+	const unknown = squashed({ co: (c) => flagged({ ...c, head: NO_SUCH_SHA }), mutate: (rec) => { rec.sweep.commit = NO_SUCH_SHA; } });
+	failsNaming(check(unknown.root), NO_SUCH_SHA.slice(0, 7), 'a head and sweep commit that agree and resolve to nothing');
+	const split = squashed({ co: flagged, mutate: (rec, ids) => { rec.sweep.commit = ids.base; } });
+	failsNaming(check(split.root), split.base.slice(0, 7), 'a sweep commit that is not the closeout head');
+	failsNaming(check(squashed({ co: flagged, tamper: edit('scripts/old.mjs', '// not what was swept\n') }).root), 'scripts/old.mjs', 'squash: true over a differing blob');
+	// A clone of main alone lacks the swept commits: nothing can be compared until the branch is fetched.
+	const full = squashed({ co: flagged });
+	const dest = path.join(kitTemp.makeTemp('closeout-main-only-'), 'clone');
+	const cloned = spawnSync('git', ['clone', '-q', '--single-branch', '--branch', 'main', pathToFileURL(full.root).href, dest], { encoding: 'utf8' });
+	assert.equal(cloned.status, 0, cloned.stderr);
+	failsNaming(check(dest), full.head.slice(0, 7), 'a clone without the swept commits');
+	git(dest, 'fetch', '-q', 'origin', 'feat');
+	passes(check(dest), 'the same clone once the swept commits are fetched');
+	// With the head still in history, the flag excuses nothing that landed before the closeout commit.
+	let swept;
+	const ancestor = mk({ between: (root) => { write(root, 'scripts/sneaked.mjs', '// after the sweep\n'); commit(root, 'between'); }, closeout: (head) => { swept = head; return flagged(defaultCloseout(head)); } });
+	failsNaming(check(ancestor), swept.slice(0, 7), 'squash: true with a commit between the head and the closeout');
+});
+
+// why: catches a squashed closeout branch judged without comparing every blob (U2 inside)
+test('a squash holding the closeout commit passes on equal non-record blobs and fails on one that differs', () => {
+	passes(check(squashed().root), 'a squash with equal blobs, its record files unlike the swept head,');
+	passes(check(squashed({ moved: true }).root), 'an equal squash onto a main that moved on in other files');
+	const cases = [
+		['one changed blob', edit('scripts/old.mjs', '// changed in the squash\n'), 'scripts/old.mjs'],
+		['one file only the squash adds', edit('scripts/extra.mjs', '// extra\n'), 'scripts/extra.mjs'],
+		['one added file the squash drops', drop('scripts/feature.mjs'), 'scripts/feature.mjs'],
+		['one deletion the squash drops', edit('scripts/gone.mjs', '// gone\n'), 'scripts/gone.mjs'],
+		// Only the exact record paths are left out: a look-alike elsewhere is compared.
+		['another version\'s record file', edit('docs/builds/1.1.0.json', '{}\n'), 'docs/builds/1.1.0.json'],
+		['a CHANGELOG.md in a sub folder', edit('sub/CHANGELOG.md', 'not the record\n'), 'sub/CHANGELOG.md'],
+	];
+	for (const [what, tamper, rel] of cases) failsNaming(check(squashed({ tamper }).root), rel, what);
+	failsNaming(check(squashed({ moved: true, tamper: edit('scripts/main-only.mjs', '// changed by the squash\n') }).root), 'scripts/main-only.mjs', 'a change the squash adds to a file main also moved');
+});
+
+// why: catches a squash and closeout commit pair accepted without equivalence (U2 pair)
+test('a squash followed by its closeout commit is checked for diff-tree blob equivalence', () => {
+	const good = squashed({ layout: 1 });
+	passes(check(good.root), 'an equal squash with its closeout commit after it');
+	passes(check(squashed({ layout: 1, moved: true }).root), 'the same pair on a main that moved on, its cap raise not charged,');
+	failsNaming(check(squashed({ layout: 1, tamper: edit('scripts/old.mjs', '// changed in the squash\n') }).root), 'scripts/old.mjs', 'a squash with one changed blob');
+	failsNaming(check(squashed({ layout: 1, tamper: drop('scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a squash that drops a file');
+	failsNaming(check(squashed({ layout: 1, index: (root) => git(root, 'update-index', '--chmod=+x', 'scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a squash with equal content and another file mode');
+	failsNaming(check(squashed({ layout: 1, extra: edit('scripts/late.mjs', '// rides on the closeout\n') }).root), 'scripts/late.mjs', 'a closeout commit that also changes a non-record file');
+	// A passing squash still holds what lands after the closeout commit.
+	const orphan = squashed({ layout: 1, after: addTests('orphan') });
+	failsNaming(check(orphan.root), 'tests/a.test.mjs::orphan', 'a ticketless test after the closeout commit');
+	const raised = squashed({ layout: 1, after: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n'); commit(root, 'raise the cap'); } });
+	failsNaming(check(raised.root), 'gate: scripts/test-run.mjs', 'a cap raised after the closeout commit');
+	// The two tree fields are optional; each one that is present must be the swept head's tree.
+	const treeOf = (sha) => git(good.root, 'rev-parse', `${sha}^{tree}`);
+	const tree = treeOf(good.head);
+	const squashTree = treeOf(good.squash);
+	assert.notEqual(squashTree, tree);
+	// The fixture's file contents are fixed, so every repo it builds has these same two trees.
+	const treed = squashed({ layout: 1, co: (c) => ({ ...c, tree }), mutate: (rec) => { rec.sweep.tree = tree; } });
+	assert.equal(git(treed.root, 'rev-parse', `${treed.head}^{tree}`), tree);
+	passes(check(treed.root), 'both tree fields naming the swept head tree');
+	for (const [what, opts] of [
+		['a closeout tree that is not the swept head tree', { co: (c) => ({ ...c, tree: squashTree }) }],
+		['a sweep tree that is not the swept head tree', { mutate: (rec) => { rec.sweep.tree = squashTree; } }],
+	]) failsNaming(check(squashed({ layout: 1, ...opts }).root), 'tree', what);
+});
+
+// why: catches a second squash check answering unlike the first (U2 repeat)
+test('repeat: closeout check run twice on one squashed tree gives the same verdict', () => {
+	for (const layout of [1, 2]) {
+		const { root } = squashed({ layout });
+		const tip = git(root, 'rev-parse', 'HEAD');
+		const first = check(root);
+		const second = check(root);
+		passes(first, `the first run on an equal squash, layout ${layout},`);
+		assert.deepEqual(second, first, `the second run on layout ${layout} answers as the first`);
+		assert.equal(git(root, 'rev-parse', 'HEAD'), tip, 'the check moves no ref');
+		assert.equal(git(root, 'status', '--porcelain'), '', 'the check leaves the tree as it was');
+		assert.equal(logLines(root).length, 0, 'a passing run logs nothing');
+	}
+	const { root } = squashed({ tamper: edit('scripts/old.mjs', '// changed in the squash\n') });
+	const a = check(root);
+	const b = check(root);
+	failsNaming(a, 'scripts/old.mjs', 'the first run on an unequal squash');
+	assert.deepEqual(b, a, 'the second failing run answers as the first');
+	const logged = logLines(root);
+	assert.equal(logged.length, 2, 'each failing run logs one line');
+	assert.equal(logged[1].cause, logged[0].cause, 'both runs log the same cause');
+});
+
+// why: catches an unreadable closeout file passing on a squashed tree (U2 closed)
+test('fail-closed: an unreadable closeout file on a squashed tree fails the check and is logged', () => {
+	const { root } = squashed({ co: flagged });
+	const file = path.join(root, 'docs', 'builds', `${VERSION}.closeout.json`);
+	const text = fs.readFileSync(file, 'utf8');
+	passes(check(root), 'the squash with a readable closeout file');
+	assert.equal(logLines(root).length, 0, 'a passing run logs nothing');
+	const breaks = [
+		['text that is not JSON', () => fs.writeFileSync(file, '{ "squash": true,')],
+		['a folder where the file belongs', () => { fs.rmSync(file); fs.mkdirSync(file); }],
+		['no findings list', () => { fs.rmdirSync(file); const { findings, ...rest } = JSON.parse(text); fs.writeFileSync(file, JSON.stringify(rest)); }],
+	];
+	breaks.forEach(([what, break_], i) => {
+		break_();
+		failsNaming(check(root), CLOSEOUT_REL, `a closeout file with ${what}`);
+		const logged = logLines(root);
+		assert.equal(logged.length, i + 1, `the failure on ${what} is logged once`);
+		assert.equal(logged[i].hook, 'closeout');
+		assert.ok(logged[i].cause.includes(CLOSEOUT_REL), `the log names the file for ${what}: ${logged[i].cause}`);
+	});
+	fs.writeFileSync(file, text);
+	passes(check(root), 'the same tree with the file restored');
+});
