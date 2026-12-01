@@ -67,8 +67,8 @@ let rowNo = 0;
 const row = (finding, tests = [], severity = 'high', files) => ({ id: `R${++rowNo}`, kind: 'fixed', text: `A fix for ${finding}.`, evidence: 'commit', finding, severity, ...(tests.length ? { tests } : {}), ...(files ? { files } : {}) });
 const closeoutOf = (findings, tickets) => (head) => ({ version: VERSION, head, findings, tickets });
 
-/** A repo: base commit, the one closeout commit, then the range's changes, then the build record. */
-function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
+/** A repo: base commit, the one closeout commit, then the range's changes, then the build record. extra writes into the closeout commit itself. */
+function mk({ before, between, extra, after, rows = [], closeout, mutate } = {}) {
 	const root = kitTemp.makeTemp('closeout-');
 	git(root, 'init', '-q', '-b', 'main');
 	write(root, 'VERSION', `${VERSION}\n`);
@@ -81,6 +81,7 @@ function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
 	if (closeout !== null) {
 		const body = closeout === undefined ? defaultCloseout(sha) : typeof closeout === 'function' ? closeout(sha) : closeout;
 		write(root, `docs/builds/${VERSION}.closeout.json`, typeof body === 'string' ? body : `${JSON.stringify(body, null, 2)}\n`);
+		if (extra) extra(root);
 		commit(root, 'closeout');
 	}
 	if (after) after(root);
@@ -93,6 +94,14 @@ function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
 	return root;
 }
 const addTests = (...names) => (root) => { write(root, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(root, 'add tests'); };
+// What a closeout commit may try to carry in with the closeout file. The test has its own file, so a later write of
+// tests/a.test.mjs does not take it out again.
+const CLOSING_TEST = 'tests/closing.test.mjs::added by the closeout commit';
+const CLOSING_SCRIPT = 'scripts/in-closeout.mjs';
+const closingTest = (root) => write(root, 'tests/closing.test.mjs', testFile(['added by the closeout commit']));
+const closingScript = (root) => write(root, CLOSING_SCRIPT, '// new\n');
+const UNTICKETED_TEST = `${CLOSING_TEST} is a new test with no ticket`;
+const UNTICKETED_SCRIPT = `${CLOSING_SCRIPT} is a new script, hook or CI file no ticket's fix row names`;
 const logLines = (root) => {
 	const common = path.resolve(root, git(root, 'rev-parse', '--git-common-dir'));
 	const file = path.join(common, 'kit-guard-open.log');
@@ -186,6 +195,16 @@ test('a ticketless test fails naming the file and the defer command', () => {
 	assert.equal(logged.length, 1);
 	assert.equal(logged[0].hook, 'closeout');
 	assert.ok(typeof logged[0].cause === 'string' && logged[0].cause.length > 0);
+	// The closeout commit comes after the swept head too: what it adds beside the closeout file needs a ticket.
+	passes(check(mk()), 'a closeout commit that writes only the closeout file');
+	passes(check(mk({ extra: (at) => write(at, 'docs/note.md', 'a note\n') })), 'a closeout commit that also writes a docs note');
+	passes(check(mk({ extra: closingTest, rows: [row('F1', [CLOSING_TEST])] })), 'a ticketed new test in the closeout commit');
+	passes(check(mk({ extra: closingScript, rows: [row('F2', [], 'medium', [CLOSING_SCRIPT])] })), 'a ticketed new script in the closeout commit');
+	passes(check(mk({ extra: closingTest, after: addTests('after it'), rows: [row('F1', [CLOSING_TEST]), row('F2', ['tests/a.test.mjs::after it'], 'medium')] })), 'a new test in the closeout commit and one after it, each on its own ticket,');
+	failsNaming(check(mk({ extra: closingTest })), UNTICKETED_TEST, 'an unticketed new test in the closeout commit');
+	failsNaming(check(mk({ extra: closingScript })), UNTICKETED_SCRIPT, 'an unticketed new script in the closeout commit');
+	failsNaming(check(mk({ extra: closingTest, after: addTests('after it'), rows: [row('F1', [CLOSING_TEST]), row('F1', ['tests/a.test.mjs::after it'])] })),
+		'ticket F1 is used by 2 fix rows', 'one ticket for a new test in the closeout commit and one after it');
 });
 
 // why: catches a new script, hook or CI file no ticket's fix names fails (K369 S3)
@@ -898,6 +917,15 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 	const bare = realFlow();
 	onMain(bare.root, 'unticketed after the squash');
 	failsNaming(check(bare.root), 'tests/c.test.mjs::unticketed after the squash is a new test with no ticket', 'an unticketed test on main after the squash');
+
+	// The closeout commit on the squashed branch is held too: with commits after it, so the branch tip is judged,
+	passes(check(realFlow({ extra: closingTest, rows: [row('F2', [CLOSING_TEST], 'medium')] }).root), 'a real-flow squash with a ticketed new test in its closeout commit');
+	faulty(realFlow({ extra: closingTest }), UNTICKETED_TEST, 'an unticketed new test in its closeout commit');
+	// and with only the record after it. A real-flow tip is not needed there, but the branch ref is kept.
+	passes(check(squashed({ extra: closingScript, mutate: (rec) => { rec.items.push(row('F1', [], 'high', [CLOSING_SCRIPT])); } }).root), 'a squash whose closeout commit adds a ticketed new script');
+	const rode = squashed({ extra: closingScript });
+	assert.equal(git(rode.root, 'rev-parse', 'refs/heads/feat'), rode.tip, 'the branch ref is kept');
+	failsNaming(check(rode.root), UNTICKETED_SCRIPT, 'a squash whose closeout commit adds an unticketed new script');
 });
 
 // why: catches a squash and closeout commit pair accepted without equivalence (U2 pair)
