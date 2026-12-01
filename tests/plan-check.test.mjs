@@ -517,7 +517,7 @@ test('fail-closed: plan-check given an unreadable gate lock refuses and it is lo
 });
 
 // why: catches plan-check --lock-rows beside a gate lock that does not read plan none (U4c the)
-// planted: {"file":"user/kit-tools/plan-check.mjs","was":"held.plan !== 'none'","to":"false"}
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"if (!isPlainGateLock(held)) return","to":"if (false) return"}
 test('plan-check --lock-rows beside a gate lock that does not read plan none', () => {
 	const make = (heldText) => {
 		const dir = kitTemp.makeTemp('plan-check-');
