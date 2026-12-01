@@ -498,7 +498,7 @@ const writeRecord = (root, rec) => {
  * A repo whose swept branch reaches main only as a real `git merge --squash`; the branch is kept.
  * Layout 1: squash, then the closeout commit on main. Layout 2: closeout and record on the branch, then the squash.
  */
-function squashed({ layout = 2, moved = false, tamper, index, extra, after, co = (c) => c, mutate } = {}) {
+function squashed({ layout = 2, moved = false, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
 	const root = kitTemp.makeTemp('closeout-squash-');
 	git(root, 'init', '-q', '-b', 'main');
 	git(root, 'config', 'core.autocrlf', 'false');
@@ -534,10 +534,15 @@ function squashed({ layout = 2, moved = false, tamper, index, extra, after, co =
 		commit(root, 'closeout');
 	};
 	if (layout === 2) {
+		if (between) between(root);
 		closeoutCommit();
+		ids.close = git(root, 'rev-parse', 'HEAD');
+		// A real build commits its fixes here: after the closeout commit and before the record commit.
+		if (branch) branch(root);
 		noise(root, '');
 		writeRecord(root, sweptRecord());
 		commit(root, 'record');
+		ids.tip = git(root, 'rev-parse', 'HEAD');
 	}
 	git(root, 'switch', '-q', 'main');
 	if (moved) {
@@ -574,6 +579,82 @@ const failsNaming = (r, token, what) => {
 	assert.ok(r.stderr.includes(token), `${what} names ${token}: ${r.stderr}`);
 };
 const flagged = (c) => ({ ...c, squash: true });
+
+const RECORD_REL = `docs/builds/${VERSION}.json`;
+const CIFIX_REL = `docs/builds/${VERSION}.cifix.jsonl`;
+const BRANCH_TEST = 'tests/a.test.mjs::fixed on the branch';
+const TWICE = 'only its one closeout commit may touch it';
+const GAP = 'nothing may land between them';
+const ticketedFix = (root) => {
+	write(root, 'scripts/feature.mjs', '// feature, repaired after the closeout\n');
+	write(root, 'tests/a.test.mjs', testFile(['old one', 'fixed on the branch']));
+	commit(root, 'fix: repair the feature');
+};
+// The squash of a real build: a ticketed fix and its new test follow the closeout commit. then adds more branch commits;
+// cifix replaces the branch's final CI record (null: the branch has none).
+function realFlow({ then, rows = [], cifix, ...opts } = {}) {
+	let at;
+	return squashed({
+		...opts,
+		branch: (root) => { at = root; ticketedFix(root); if (then) then(root); },
+		mutate: (rec) => {
+			rec.items.push(row('F1', [BRANCH_TEST]), ...rows);
+			if (cifix === null) drop(CIFIX_REL)(at);
+			else if (cifix !== undefined) write(at, CIFIX_REL, cifix);
+		},
+	});
+}
+const headAt = (root, name, sha) => git(root, 'update-ref', `refs/heads/${name}`, sha);
+const remoteAt = (root, name, sha) => git(root, 'update-ref', `refs/remotes/origin/${name}`, sha);
+const dropRef = (root, ref) => git(root, 'update-ref', '-d', ref);
+// Today's unsquashed check with that commit checked out: it judges the range from the swept head to the tip.
+const tipCheck = (root, rev) => {
+	git(root, 'switch', '-q', '--detach', rev);
+	const r = check(root, { PR_BASE: undefined });
+	git(root, 'switch', '-q', 'main');
+	return r;
+};
+// A second history from the swept head that ends in the real tip's files; no ref holds it until the caller makes one.
+// gap puts a commit before the closeout commit, twice touches the closeout file again and puts it back, closeText and
+// final change what the made-up tip holds, and cifix: false leaves the CI record out.
+function forge({ root, head, close, tip }, { gap, twice, closeText, cifix = true, final } = {}) {
+	git(root, 'switch', '-q', '--detach', head);
+	if (gap) git(root, 'commit', '-q', '--allow-empty', '-m', 'an empty step');
+	const closeFile = path.join(root, CLOSEOUT_REL);
+	git(root, 'checkout', '-q', close, '--', CLOSEOUT_REL);
+	if (closeText) fs.appendFileSync(closeFile, closeText);
+	commit(root, 'closeout');
+	if (twice) {
+		const kept = fs.readFileSync(closeFile, 'utf8');
+		fs.appendFileSync(closeFile, '\n');
+		commit(root, 'touch the closeout file');
+		fs.writeFileSync(closeFile, kept);
+		commit(root, 'put the closeout file back');
+	}
+	git(root, 'checkout', '-q', tip, '--', 'scripts', 'tests');
+	commit(root, 'fix: repair the feature');
+	git(root, 'checkout', '-q', tip, '--', 'VERSION', 'CHANGELOG.md', 'docs/rule-map.json', '.kit/project-map.json', RECORD_REL);
+	if (cifix && git(root, 'ls-tree', '--name-only', tip, '--', CIFIX_REL) !== '') git(root, 'checkout', '-q', tip, '--', CIFIX_REL);
+	if (final) final(root);
+	commit(root, 'record');
+	const sha = git(root, 'rev-parse', 'HEAD');
+	git(root, 'switch', '-q', 'main');
+	return sha;
+}
+// A later commit on main: one new test, and its fix row added to the record when a finding is named.
+const onMain = (root, name, finding, severity) => {
+	write(root, 'tests/c.test.mjs', testFile([name]));
+	if (finding) {
+		const rec = JSON.parse(fs.readFileSync(path.join(root, RECORD_REL), 'utf8'));
+		rec.items.push(row(finding, [`tests/c.test.mjs::${name}`], severity));
+		writeRecord(root, rec);
+	}
+	commit(root, 'a later commit on main');
+};
+const failsUnmatched = (r, what) => {
+	failsNaming(r, 'differs from the swept head', what);
+	assert.ok(r.stderr.includes('scripts/feature.mjs'), `${what} names a differing path: ${r.stderr}`);
+};
 
 // why: catches a squash flag trusted with no resolvable swept head (U2 trust)
 test('a closeout marked squash gets no trust without a head and a sweep commit that resolve', () => {
@@ -661,6 +742,122 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 	];
 	for (const [what, tamper, rel] of cases) failsNaming(check(squashed({ tamper }).root), rel, what);
 	failsNaming(check(squashed({ moved: true, tamper: edit('scripts/main-only.mjs', '// changed by the squash\n') }).root), 'scripts/main-only.mjs', 'a change the squash adds to a file main also moved');
+
+	// A real build commits fixes after its closeout commit: the squash is then judged by the branch tip it was made from.
+	const real = realFlow();
+	passes(tipCheck(real.root, real.tip), 'control: the unsquashed real-flow tip');
+	passes(check(real.root), 'a real-flow squash with the branch kept as a local head');
+	dropRef(real.root, 'refs/heads/feat');
+	failsUnmatched(check(real.root), 'the same squash once no ref holds the tip');
+	remoteAt(real.root, 'feat', real.tip);
+	passes(check(real.root), 'the same squash with only a remote-tracking ref on the tip');
+	const onward = realFlow({ moved: true });
+	passes(check(onward.root), 'a real-flow squash onto a main that moved on in other files');
+	passes(check(realFlow({ cifix: null }).root), 'a real-flow squash where neither side has a CI record');
+	failsNaming(check(realFlow({ tamper: edit('scripts/old.mjs', '// changed in the squash\n') }).root), 'scripts/old.mjs', 'a real-flow squash with a blob the tip does not have');
+	failsNaming(check(realFlow({ index: (root) => git(root, 'update-index', '--chmod=+x', 'scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a real-flow squash with a file mode the tip does not have');
+
+	// Each fault on the branch: the unsquashed tip shows it is the only fault, and the squash must name it.
+	const faulty = (repo, token, what) => {
+		failsNaming(tipCheck(repo.root, repo.tip), token, `control: the unsquashed tip with ${what}`);
+		failsNaming(check(repo.root), token, `a squash of a branch with ${what}`);
+	};
+	faulty(realFlow({ then: (root) => { write(root, 'tests/b.test.mjs', testFile(['unticketed on the branch'])); commit(root, 'one more test'); } }),
+		'tests/b.test.mjs::unticketed on the branch is a new test with no ticket', 'an unticketed test after the closeout commit');
+	const newScript = (root) => { write(root, 'scripts/branch-new.mjs', '// new\n'); commit(root, 'one more script'); };
+	faulty(realFlow({ then: newScript }), "scripts/branch-new.mjs is a new script, hook or CI file no ticket's fix row names", 'an unticketed script after the closeout commit');
+	passes(check(realFlow({ then: newScript, rows: [row('F2', [], 'medium', ['scripts/branch-new.mjs'])] }).root), 'the same new script named by a ticket');
+	faulty(realFlow({ then: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n'); commit(root, 'raise the cap'); } }),
+		'gate: scripts/test-run.mjs "const FAST_CAP_MS = 30;" raises a cap from 10 to 30', 'a gate cap raised after the closeout commit');
+	faulty(realFlow({ then: (root) => {
+		const file = path.join(root, CLOSEOUT_REL);
+		const kept = fs.readFileSync(file, 'utf8');
+		fs.appendFileSync(file, '\n');
+		commit(root, 'touch the closeout file');
+		fs.writeFileSync(file, kept);
+		commit(root, 'put the closeout file back');
+	} }), TWICE, 'later commits on the closeout file that leave its content unchanged');
+	faulty(realFlow({ between: (root) => { write(root, 'scripts/between.mjs', '// after the sweep\n'); commit(root, 'between'); } }),
+		GAP, 'a commit between the swept head and the closeout commit');
+	const ciLine = `${JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: ['scripts/feature.mjs'], attempt: 1 })}\n`;
+	const ciFixed = (outside) => realFlow({ cifix: ciLine, then: (root) => {
+		write(root, CIFIX_REL, ciLine);
+		commit(root, 'chore: diagnose the red run');
+		write(root, 'scripts/feature.mjs', '// feature, fixed for CI\n');
+		if (outside) write(root, 'scripts/old.mjs', '// not in the diagnosis\n');
+		commit(root, 'fix(ci): repair the parser edge');
+	} });
+	passes(check(ciFixed(false).root), 'a squash of a branch whose CI fix stays inside its diagnosis');
+	faulty(ciFixed(true), "changes scripts/old.mjs, outside the files of the newest run's cifix lines", 'a CI fix outside its diagnosis');
+
+	// A made-up tip is used only when its closeout file, build record and CI record are the squash's own.
+	const onlyForged = (repo, shape, what) => {
+		dropRef(repo.root, 'refs/heads/feat');
+		const same = forge(repo);
+		passes(tipCheck(repo.root, same), `control: a made-up tip equal to the real one, for ${what},`);
+		headAt(repo.root, 'made-up', same);
+		passes(check(repo.root), `a made-up tip holding the squash's own record files, for ${what},`);
+		const other = forge(repo, shape);
+		passes(tipCheck(repo.root, other), `control: the made-up tip with ${what} passes the range checks and`);
+		headAt(repo.root, 'made-up', other);
+		failsUnmatched(check(repo.root), `a squash whose one candidate tip has ${what}`);
+		dropRef(repo.root, 'refs/heads/made-up');
+		remoteAt(repo.root, 'made-up', other);
+		failsUnmatched(check(repo.root), `a squash whose one candidate remote tip has ${what}`);
+	};
+	onlyForged(realFlow(), { closeText: '\n' }, 'another closeout file');
+	onlyForged(realFlow(), { final: (root) => {
+		const rec = JSON.parse(fs.readFileSync(path.join(root, RECORD_REL), 'utf8'));
+		writeRecord(root, { ...rec, headline: 'A record the squash does not hold.' });
+	} }, 'another build record');
+	onlyForged(realFlow(), { final: (root) => fs.appendFileSync(path.join(root, CIFIX_REL), '\n') }, 'another CI record');
+	onlyForged(realFlow(), { cifix: false }, 'no CI record where the squash has one');
+	onlyForged(realFlow({ cifix: null }), { final: edit(CIFIX_REL, '\n') }, 'a CI record where the squash has none');
+
+	// Tiers: matching remote tips alone are counted when there is one, else matching local heads; each counted tip passes.
+	const tiers = realFlow();
+	const twiceTip = forge(tiers, { twice: true });
+	const gapTip = forge(tiers, { gap: true });
+	failsNaming(tipCheck(tiers.root, twiceTip), TWICE, 'control: the made-up tip that touches the closeout file again');
+	failsNaming(tipCheck(tiers.root, gapTip), GAP, 'control: the made-up tip with a commit before its closeout commit');
+	remoteAt(tiers.root, 'feat', twiceTip);
+	failsNaming(check(tiers.root), TWICE, 'a failing remote tip beside a passing local head');
+	remoteAt(tiers.root, 'feat', tiers.tip);
+	dropRef(tiers.root, 'refs/heads/feat');
+	headAt(tiers.root, 'backup', twiceTip);
+	passes(check(tiers.root), 'a passing remote tip beside a failing local backup head');
+	remoteAt(tiers.root, 'other', gapTip);
+	failsNaming(check(tiers.root), GAP, 'a passing remote tip beside a failing one');
+	dropRef(tiers.root, 'refs/remotes/origin/other');
+	dropRef(tiers.root, 'refs/remotes/origin/feat');
+	dropRef(tiers.root, 'refs/heads/backup');
+	// The failing head sorts before the passing one, then after it: neither the first nor the last match decides.
+	headAt(tiers.root, 'feat', tiers.tip);
+	for (const name of ['a-backup', 'z-backup']) {
+		headAt(tiers.root, name, twiceTip);
+		failsNaming(check(tiers.root), TWICE, `two matching local heads, the failing one named ${name},`);
+		dropRef(tiers.root, `refs/heads/${name}`);
+	}
+	// A remote ref left behind on an earlier commit matches nothing, so the local head is still counted.
+	remoteAt(tiers.root, 'feat', tiers.close);
+	passes(check(tiers.root), 'a passing local head beside a remote ref that does not match');
+	// Two refs on one commit are one tip: its fault is told once.
+	remoteAt(tiers.root, 'feat', twiceTip);
+	remoteAt(tiers.root, 'copy', twiceTip);
+	const once = check(tiers.root);
+	failsNaming(once, TWICE, 'two remote refs on one failing tip');
+	assert.equal(once.stderr.split('\n').filter((l) => l.includes(TWICE)).length, 1, `one commit under two refs is counted once: ${once.stderr}`);
+
+	// Commits on main after the squash are checked as before, and share the branch's tickets.
+	const spare = realFlow();
+	onMain(spare.root, 'added after the squash', 'F2', 'medium');
+	passes(check(spare.root), 'a test after the squash on a ticket the branch did not use');
+	const reused = realFlow();
+	onMain(reused.root, 'added after the squash', 'F1', 'high');
+	failsNaming(check(reused.root), 'ticket F1 is used by 2 fix rows', 'one ticket for a test on the branch and one after the squash');
+	const bare = realFlow();
+	onMain(bare.root, 'unticketed after the squash');
+	failsNaming(check(bare.root), 'tests/c.test.mjs::unticketed after the squash is a new test with no ticket', 'an unticketed test on main after the squash');
 });
 
 // why: catches a squash and closeout commit pair accepted without equivalence (U2 pair)
@@ -713,6 +910,21 @@ test('repeat: closeout check run twice on one squashed tree gives the same verdi
 	const logged = logLines(root);
 	assert.equal(logged.length, 2, 'each failing run logs one line');
 	assert.equal(logged[1].cause, logged[0].cause, 'both runs log the same cause');
+	// A squash judged by its branch tip answers the same way twice and leaves every ref where it was.
+	const real = realFlow();
+	remoteAt(real.root, 'feat', real.tip);
+	const refs = () => git(real.root, 'for-each-ref', '--format=%(refname) %(objectname)');
+	const before = refs();
+	const tip = git(real.root, 'rev-parse', 'HEAD');
+	const first = check(real.root);
+	const second = check(real.root);
+	passes(first, 'the first run on a real-flow squash');
+	assert.deepEqual(second, first, 'the second run on a real-flow squash answers as the first');
+	assert.equal(git(real.root, 'rev-parse', 'HEAD'), tip, 'the check leaves HEAD where it was');
+	assert.equal(git(real.root, 'symbolic-ref', 'HEAD'), 'refs/heads/main', 'the check leaves main checked out');
+	assert.equal(refs(), before, 'the check moves no ref');
+	assert.equal(git(real.root, 'status', '--porcelain'), '', 'the check leaves the tree as it was');
+	assert.equal(logLines(real.root).length, 0, 'a passing run logs nothing');
 });
 
 // why: catches an unreadable closeout file passing on a squashed tree (U2 closed)
