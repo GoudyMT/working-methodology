@@ -62,14 +62,22 @@ function commitAll(ctx, subject, committedAt) {
 // The commit's own stamp, spelled as git prints it.
 const committedStamp = (ctx, ref) => git(ctx, ['show', '-s', '--format=%cI', ref]);
 
-// Two commits on main, so HEAD~1 and HEAD differ. `tracked` names more files for the first commit.
-function fixture(tracked = []) {
+// The runner and the local files it loads. Copies committed in a fixture make that fixture the runner's own kit.
+const KIT_COPY = ['scripts/recall-gate.mjs', 'scripts/recall.mjs', 'user/kit-tools/safe-spawn.cjs'];
+// The two index marks that make git status pass over an edit: how to set each one, and how to take it off.
+const HIDING_MARKS = [
+	['--assume-unchanged', '--no-assume-unchanged'],
+	['--skip-worktree', '--no-skip-worktree'],
+];
+
+// Two commits on main, so HEAD~1 and HEAD differ. `tracked` names more files for the first commit, and `copied` names
+// kit files that go into it with the bytes they have in the kit's working tree.
+function fixture(tracked = [], copied = []) {
 	const root = kitTemp.makeTemp('gate-set-');
 	const ctx = { root, repo: path.join(root, 'repo'), home: path.join(root, 'home') };
 	const hooks = path.join(root, 'no-hooks');
 	for (const dir of [ctx.repo, ctx.home, hooks]) fs.mkdirSync(dir);
-	git(ctx, ['init', '-q']);
-	git(ctx, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+	git(ctx, ['init', '-q', '-b', 'main']);
 	for (const [key, value] of [
 		['user.name', 'Fixture'],
 		['user.email', 'fixture@example.invalid'],
@@ -81,6 +89,7 @@ function fixture(tracked = []) {
 	put(ctx.repo, 'README.md', 'fixture\n');
 	put(ctx.repo, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
 	for (const rel of tracked) put(ctx.repo, rel, `score file ${rel}\n`);
+	for (const rel of copied) put(ctx.repo, rel, fs.readFileSync(path.join(KIT_ROOT, rel)));
 	commitAll(ctx, 'first', FIRST_AT);
 	put(ctx.repo, 'README.md', 'fixture, second\n');
 	commitAll(ctx, 'second', SECOND_AT);
@@ -88,8 +97,8 @@ function fixture(tracked = []) {
 	return ctx;
 }
 
-function runGate(ctx, args, { cwd = ctx.repo, env = {} } = {}) {
-	const r = spawnSync(process.execPath, [GATE, ...args], { cwd, env: childEnv(ctx.home, env), encoding: 'utf8', timeout: 60000 });
+function runGate(ctx, args, { cwd = ctx.repo, env = {}, gate = GATE } = {}) {
+	const r = spawnSync(process.execPath, [gate, ...args],{ cwd, env: childEnv(ctx.home, env), encoding: 'utf8', timeout: 60000 });
 	return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
@@ -216,6 +225,39 @@ test('recall-gate with a rename whose new side matches RULER', () => {
 		assertRefused(runGate(held, SMOKE), file, `rename away from ${file}`);
 		move(held, 'notes/away.txt', file);
 		assertPasses(runGate(held, SMOKE), `control, ${file} back`);
+	}
+
+	// A marked file can be edited while git status says nothing, from the repo top and from a folder under it.
+	const marked = fixture(SCORE_FILES);
+	const places = [['repo top', marked.repo], ['subfolder', path.join(marked.repo, 'notes')]];
+	const hide = (mark, file) => {
+		git(marked, ['update-index', mark, file]);
+		put(marked.repo, file, 'hidden edit\n');
+		assert.equal(git(marked, ['status', '--porcelain', '-uall']), '', `fixture: ${mark} did not hide ${file}`);
+	};
+	const unhide = (unmark, file, text) => {
+		git(marked, ['update-index', unmark, file]);
+		put(marked.repo, file, text);
+		assert.equal(git(marked, ['status', '--porcelain', '-uall']), '', `fixture: ${file} not restored`);
+	};
+	for (const [mark, unmark] of HIDING_MARKS) {
+		hide(mark, 'notes/plain.txt');
+		for (const [where, cwd] of places) {
+			assertPasses(runGate(marked, SMOKE, { cwd }), `control, ${mark} on a file that is no score file, ${where}`);
+		}
+		unhide(unmark, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
+	}
+	for (const [mark, unmark] of HIDING_MARKS) {
+		for (const file of ['scripts/recall-score.mjs', 'docs/evals/recall-questions.md']) {
+			hide(mark, file);
+			for (const [where, cwd] of places) {
+				assertRefused(runGate(marked, SMOKE, { cwd }), file, `${mark} on ${file}, ${where}`);
+			}
+			unhide(unmark, file, `score file ${file}\n`);
+			for (const [where, cwd] of places) {
+				assertPasses(runGate(marked, SMOKE, { cwd }), `control, ${mark} off ${file}, ${where}`);
+			}
+		}
 	}
 });
 
@@ -361,6 +403,41 @@ test('bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path', () 
 	assertPasses(runGate(held, joined), 'control, committed mixed case');
 	put(held.repo, 'Scripts/Recall.mjs', 'edited\n');
 	assertRefused(runGate(held, joined), 'Scripts/Recall.mjs', 'edited mixed case');
+
+	// This fixture's runner is its own committed copy, so the score pattern it reads lives in a file the test can edit.
+	const own = fixture([], KIT_COPY);
+	const gate = path.join(own.repo, 'scripts', 'recall-gate.mjs');
+	const ownRun = (cwd = own.repo) => runGate(own, joined, { cwd, gate });
+	assertPasses(ownRun(), 'control, own copy, clean tree');
+
+	const scoreScript = path.join(own.repo, 'scripts', 'recall.mjs');
+	const committed = fs.readFileSync(scoreScript, 'utf8');
+	const narrowed = committed.replace(/^(const RULER = .*?)\brecall\|/m, '$1');
+	const matchesItself = (text) => {
+		const line = /^const RULER = \/(.+)\/([a-z]*);/m.exec(text);
+		assert.ok(line, 'fixture: no RULER line in recall.mjs');
+		return new RegExp(line[1], line[2]).test('scripts/recall.mjs');
+	};
+	assert.equal(matchesItself(committed), true, 'fixture: the committed RULER line must match recall.mjs');
+	assert.equal(matchesItself(narrowed), false, 'fixture: the edited RULER line still matches recall.mjs');
+
+	fs.writeFileSync(scoreScript, narrowed);
+	assertRefused(ownRun(), 'scripts/recall.mjs', 'uncommitted edit that narrows the RULER line');
+	fs.writeFileSync(scoreScript, committed);
+	assertPasses(ownRun(), 'control, own copy restored');
+
+	// The same edit behind an index mark, so git status shows nothing for it.
+	for (const [mark, unmark] of HIDING_MARKS) {
+		git(own, ['update-index', mark, 'scripts/recall.mjs']);
+		fs.writeFileSync(scoreScript, narrowed);
+		assert.equal(git(own, ['status', '--porcelain', '-uall']), '', `fixture: ${mark} did not hide recall.mjs`);
+		for (const [where, cwd] of [['repo top', own.repo], ['subfolder', path.join(own.repo, 'notes')]]) {
+			assertRefused(ownRun(cwd), 'scripts/recall.mjs', `${mark} hiding a narrowed RULER line, ${where}`);
+		}
+		git(own, ['update-index', unmark, 'scripts/recall.mjs']);
+		fs.writeFileSync(scoreScript, committed);
+		assertPasses(ownRun(), `control, ${mark} off recall.mjs`);
+	}
 });
 
 // why: catches repeat: recall-gate run with --smoke twice in a row (U3 same)

@@ -114,6 +114,15 @@ test('gate-plan checklist with "score gate" after "CI green"', async () => {
 	assert.deepEqual(early, [], 'gate item before CI: expected no fault');
 	const firstCounts = gp.gatePlanFaults(planText({ checklist: [...ORDERED, '- [ ] read the score gate result'] }), graded);
 	assert.deepEqual(firstCounts, [], 'a later second gate item: expected no fault');
+
+	// A line that records a finished unit is no plan step, whatever its text mentions: it opens with the unit's id.
+	for (const id of ['U2', '**U2**']) {
+		const built = `- [x] ${id} - recall gate pre-run checks built`;
+		const hidden = gp.gatePlanFaults(planText({ checklist: [built, '- [ ] CI green on the pushed branch', '- [ ] run the score gate'] }), graded);
+		assert.ok(orderFault(hidden), `${built}: it hid the late gate step: ${JSON.stringify(hidden)}`);
+	}
+	const unitSaysCi = ['- [x] U2 - CI green on the unit branch', '- [ ] run the score gate', '- [ ] CI green on the pushed branch'];
+	assert.deepEqual(gp.gatePlanFaults(planText({ checklist: unitSaysCi }), graded), [], 'a unit line saying CI green: expected no fault');
 });
 
 // why: catches gate-plan on a graded unit with no "Score gate:" line (U3 fault)

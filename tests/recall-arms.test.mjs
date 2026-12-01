@@ -303,7 +303,13 @@ test('recall-arms cleanControlConfig on a symlink', { windows: 'also' }, () => {
 		otherFileOnly: folder('other-file'),
 		subFolder: folder('sub-folder'),
 		loginIsFolder: folder('login-is-folder'),
+		loginIsHardLink: folder('login-is-hard-link'),
 	};
+	// A hard link is a plain file by every type check, yet a write to it changes the file outside the folder.
+	const outside = file('outside login', 'outside-login.json');
+	const hardLogin = at('login-is-hard-link', '.credentials.json');
+	fs.linkSync(outside, hardLogin);
+	assert.equal(fs.statSync(hardLogin).nlink, 2, 'fixture: the login is not a hard link');
 	link(full, 'holds-link', 'sub');
 	link(target, 'login-is-link', '.credentials.json');
 	file('login', 'extra-file', '.credentials.json');
@@ -340,6 +346,7 @@ test('recall-arms cleanControlConfig on a symlink', { windows: 'also' }, () => {
 		assert.equal(result.isError, true, `${key}: not refused: ${JSON.stringify(result)}`);
 		assert.match(result.message, /refused/, `${key}: wrong error text`);
 	}
+	assert.match(got.results.loginIsHardLink.message, /control config refused/, 'hard-linked login: wrong refusal text');
 	for (const [key, dir] of Object.entries(accepted)) {
 		const result = got.results[key];
 		assert.equal(typeof result.path, 'string', `${key}: expected a path: ${JSON.stringify(result)}`);
