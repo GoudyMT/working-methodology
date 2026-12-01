@@ -347,4 +347,14 @@ test('control characters become a space in the alert, the push and the log, from
 	const triage = logged(stopped.dir).filter((r) => r.event === 'triage');
 	assert.equal(triage.length, 3, 'each failed read is logged');
 	assert.deepEqual(strings(triage).filter((v) => !clean(v)), [], 'no triage text holds a control character');
+
+	// deliver is what the CI hook starts: both ways out are injected here, so nothing reaches the desktop or a phone
+	const given = { dir: kitTemp.makeTemp('watch-ctl-deliver-'), alerts: [], pushes: [] };
+	const out = { dir: given.dir, alert: (t) => given.alerts.push(t), push: (t) => given.pushes.push(t), now: () => NOW, print: () => {} };
+	const spaced = `plain words ${' '.repeat(codes.length)} end`;
+	assert.equal(main(['deliver', `plain words ${dirty} end`], out), 0);
+	assert.deepEqual(given.alerts, [spaced], 'deliver raises the alert once, each control character a space');
+	assert.deepEqual(given.pushes, [spaced], 'deliver sends the phone push once, each control character a space');
+	assert.equal(main(['deliver'], out), 2, 'deliver with no text is a usage error');
+	assert.deepEqual([given.alerts.length, given.pushes.length], [1, 1], 'and it sends nothing');
 });

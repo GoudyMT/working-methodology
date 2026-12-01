@@ -1487,6 +1487,11 @@ test('both ci-digest copies read the gh --log-failed layout, classify the closeo
 		assert.deepEqual(read(unread).map((i) => i.name), ['unparsed'], `${rel}: a log with no other item stays one unparsed item`);
 
 		judgeChecks(rel, digestOf(checkDoc, () => ghLog([`not ok 7 - ${NOT_OK}`])).items);
+
+		// a miss of the recall score gate is the owner's to answer; another gate item read the same way is not
+		const kindsOf = (shape, name) => digestOf({ jobs: checkDoc.jobs }, () => ghLog([...passing, ...step(shape.script, shape.output)])).items.filter((i) => i.name === name).map((i) => i.kind);
+		assert.deepEqual(kindsOf(shapes['the recall score gate'], 'recall-gate'), ['escalate'], `${rel}: the recall score gate's item is the owner's, kind escalate`);
+		assert.deepEqual(kindsOf(shapes['the scrub hits'], 'scrub'), ['diagnose'], `${rel}: control: a gate item that is not the owner's stays diagnose`);
 	}
 
 	// ci-fix.mjs digest passes the jobs file's own checks on
@@ -1561,4 +1566,13 @@ test('both ci-digest copies read the gh --log-failed layout, classify the closeo
 	assert.deepEqual(asked.filter((c) => c.includes('annotations') && c !== annotationsRead(504)), [annotationsRead(501)], '--run: annotations are read only for a failed check that has some');
 	assert.deepEqual(asked.filter((c) => allReads[c] === undefined), [], '--run: no read outside the listed ones');
 	for (const a of made) assert.ok(a.includes('-R') ? a[a.indexOf('-R') + 1] === 'o/r' : a[0] === 'api' && a[1].startsWith('repos/o/r/'), `--run: gh call names no o/r: ${a.join(' ')}`);
+	// a reply whose total_count passes the runs it lists is only part of the checks: they are unread, never taken as all
+	const listed = JSON.parse(allReads[listRead]).check_runs;
+	const unreadOf = (what, total) => {
+		const { r } = runWith(what, { ...allReads, [listRead]: JSON.stringify({ total_count: total, check_runs: listed }) });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout).items.filter((i) => i.name === 'checks unread').map((i) => i.shape);
+	};
+	assert.deepEqual(unreadOf('short', listed.length + 1), ['unparsed'], '--run: a check list shorter than total_count gives the checks unread item');
+	assert.deepEqual(unreadOf('whole', listed.length), [], '--run: control: a list as long as total_count is read');
 });

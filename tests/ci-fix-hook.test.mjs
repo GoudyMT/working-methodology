@@ -735,6 +735,24 @@ test('the hook reads test names and starts past nested templates, regexes with a
 		const after = `test('c', () => {});\n${line} test('b', () => {}); // half/\ntest('c', () => {});\n`;
 		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', three, after), noGh)), true, `a / after ${what} divides, so the start of b is counted`);
 	}
+
+	// a removed test whose name is still quoted in a comment: only the search of the raw text can see it
+	write(root, 'tests/foo.test.mjs', before);
+	const inComment = check(root, ...editOf(root, 'tests/foo.test.mjs', before, "// 'a' moved\ntest('b', () => {});\n"), noGh);
+	assert.equal(deny(inComment), true, 'a removed test whose name stays quoted in a comment keeps its lost timeout: line held');
+	assert.match(why(inComment), /removes a cap line/, 'the comment case is refused as a lost timeout: line');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, "// a moved\ntest('b', () => {});\n"), noGh)), false, 'control: with the name unquoted in the comment, the deleted test\'s timeout: line is allowed');
+
+	// the kept name is written with an escape, so only the unescaped literal matches it; the comment's apostrophe before it
+	// must not pair with the literal's opening quote
+	const escaped = "test('the owner\\'s yes', { timeout: 1000 }, () => {});\n";
+	const escapedBase = `${escaped}test('b', () => {});\n`;
+	write(root, 'tests/foo.test.mjs', escapedBase);
+	const apostrophe = "/* the runner's list */ register(";
+	const heldEscaped = check(root, ...editOf(root, 'tests/foo.test.mjs', escapedBase, `${apostrophe}'the owner\\'s yes', () => {});\ntest('b', () => {});\n`), noGh);
+	assert.equal(deny(heldEscaped), true, 'an escaped name kept as a string literal after a comment apostrophe is still read, so the lost timeout: line is held');
+	assert.match(why(heldEscaped), /removes a cap line/, 'the escaped name case is refused as a lost timeout: line');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', escapedBase, `${apostrophe}'another name', () => {});\ntest('b', () => {});\n`), noGh)), false, 'control: with another literal on that line, the deleted test\'s timeout: line is allowed');
 });
 
 // why: catches startsOf on dot and bracket forms with whitespace (`it . skip`, `test['only']`) (U2 each)
@@ -760,6 +778,13 @@ test('a kept test written in a spaced dot form or a bracket form still counts, a
 		const after = `${decoy}\ntest('b', () => {});\ntest('c', () => {});\n`;
 		assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', before, after), noGh)), false, `${decoy} is no test start, so a deleted with its timeout: line is allowed`);
 	}
+	// two tests start on the line that holds the timeout: each of them holds it, not only the last
+	const shared = "test('a', { timeout: 1000 }, () => {}); test('c', () => {});\ntest('b', () => {});\n";
+	write(root, 'tests/foo.test.mjs', shared);
+	const firstKept = check(root, ...editOf(root, 'tests/foo.test.mjs', shared, "test('a', () => {});\ntest('b', () => {});\n"), noGh);
+	assert.equal(deny(firstKept), true, 'the first of two tests on a timeout: line also holds it, so keeping it without the line is held');
+	assert.match(why(firstKept), /removes a cap line/, 'the shared line case is refused as a lost timeout: line');
+	assert.equal(deny(check(root, ...editOf(root, 'tests/foo.test.mjs', shared, "test('b', () => {});\n"), noGh)), false, 'control: with both tests of the line gone, its timeout: line is allowed');
 });
 
 // why: catches ci-fix.cjs and watch.mjs given a relative KIT_CLAUDE_HOME (U2 ignored)
@@ -824,6 +849,34 @@ test('a relative KIT_CLAUDE_HOME is ignored by the red-twice escalation and by w
 	assert.equal(deny(held), true, 'a failed escalation still refuses the second red');
 	assert.match(why(held), /red a second time/);
 	assert.equal(logRows(fourth).some((r) => String(r.cause).startsWith('owner-ask:') && r.cause.includes(ITEM_A.key)), true, `the owner-ask is still logged: ${JSON.stringify(logRows(fourth))}`);
+
+	// the hook's alert starts `watch.mjs deliver <text>`. A copy of the hook in the kit's layout starts a stub in place of
+	// watch.mjs, which only writes what it was started with, so no toast and no push can be raised.
+	const copy = kitTemp.makeTemp('ci-fix-hook-deliver-');
+	for (const rel of ['kit-hooks/ci-fix.cjs', 'kit-hooks/why-rule.cjs', 'kit-tools/ci-digest.mjs']) write(copy, rel, fs.readFileSync(path.join(KIT, 'user', rel), 'utf8'));
+	const sent = path.join(copy, 'sent.json');
+	write(copy, 'kit-tools/watch.mjs', [
+		"import fs from 'node:fs';",
+		'export function escalate(item, deps) { deps.alert(item.text); return true; }',
+		"if (process.argv[2] === 'deliver') {",
+		`	fs.writeFileSync(${JSON.stringify(`${sent}.tmp`)}, JSON.stringify(process.argv.slice(1)));`,
+		`	fs.renameSync(${JSON.stringify(`${sent}.tmp`)}, ${JSON.stringify(sent)});`,
+		'}',
+		'',
+	].join('\n'));
+	const fifth = redTwice();
+	// On Windows a child that is not detached ends with its parent, so this run holds the hook's process open until the stub
+	// has written. It proves the start and its arguments, not that the delivery outlives the hook's process.
+	const script = "const fs = require('fs'); const m = require(process.env.KIT_TEST_HOOK); const out = m.check(JSON.parse(fs.readFileSync(0, 'utf8'))); const until = Date.now() + 10000; const poll = setInterval(() => { if (fs.existsSync(process.env.KIT_TEST_SENT) || Date.now() > until) { clearInterval(poll); process.stdout.write(JSON.stringify(out ?? null)); } }, 50);";
+	const [tool_name, tool_input] = editOf(fifth, 'src/a.mjs');
+	const ran = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: fifth }), cwd: fifth, encoding: 'utf8', env: isolatedEnv({ KIT_TEST_HOOK: path.join(copy, 'kit-hooks', 'ci-fix.cjs'), KIT_TEST_SENT: sent }) });
+	assert.equal(ran.status, 0, `the copied hook ran: ${ran.stderr}`);
+	assert.match(why(JSON.parse(ran.stdout)), /red a second time/, 'control: the copied hook raises the red-twice hold');
+	assert.deepEqual(logRows(fifth).filter((r) => String(r.cause).startsWith('owner-ask not alerted')), [], 'control: the copied hook loaded all that its alert needs');
+	assert.equal(fs.existsSync(sent), true, 'the red-twice alert starts watch.mjs deliver as a process of its own');
+	const [script1, verb, text, ...more] = JSON.parse(fs.readFileSync(sent, 'utf8'));
+	assert.deepEqual([path.basename(script1), verb, more], ['watch.mjs', 'deliver', []], 'the process the alert starts is watch.mjs deliver with one text');
+	assert.equal(String(text).includes(ITEM_A.key), true, `the delivered alert names the held item's key: ${text}`);
 });
 
 // why: catches ci-fix list with a cancelled PR-body run newer than the failed CI run (U2 picks)
