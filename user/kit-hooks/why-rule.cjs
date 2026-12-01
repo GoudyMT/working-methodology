@@ -1,6 +1,6 @@
 // The why rule (rule:test-value; K368, U21): what a test's why line must say, and how a test file splits into its tests.
 // The edit fence and handoff-gate load this file from their own folder, and scripts/test-check.mjs imports it too, so the
-// hooks and the CI check judge one rule. It requires nothing, so it loads from an installed kit's hook folder.
+// hooks and the CI check judge one rule. It requires only node's own modules, so it loads from an installed kit's hook folder.
 
 // The top-level test( of a line, with its name as the first quoted string.
 const NAMED = /\btest\((['"`])((?:\\.|(?!\1).)*)\1/;
@@ -17,8 +17,19 @@ const headOf = (body) => {
 
 // Test folders and test file names, the same reading for the edit fence and the hand-back gate.
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
+// A path as Windows opens it: each part loses an NTFS stream suffix and its trailing dots and spaces, so
+// user/CLAUDE.md::$DATA and rules./a.md are read as the files they open. The drive root, "." and ".." are kept. It is
+// applied on every system: elsewhere it can only hold more.
+function openedName(p) {
+	const text = String(p);
+	const drive = /^(?:[\\/]{2}\?[\\/])?[A-Za-z]:/.exec(text);
+	const root = drive ? drive[0] : '';
+	return root + text.slice(root.length).split(/([\\/])/).map((part) => (part === '.' || part === '..' || part === '/' || part === '\\' ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, ''))).join('');
+}
+
+// Lower-cased first: Windows ignores case, so TESTS/foo.TEST.mjs is a test file there and must be linted as one.
 const isTestFile = (rel) => {
-	const parts = rel.split(/[\\/]/);
+	const parts = String(rel || '').toLowerCase().split(/[\\/]/);
 	return parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 };
 
@@ -51,14 +62,19 @@ function whyFault(body, known = null) {
 // Each line with its strings, comments and regex literals blanked to spaces (same length), so a test( inside a string
 // or a comment is never read as a call. A template literal (its ${ } holes too, nested ones included) and a block comment
 // may run over many lines; all inside an outer template is blanked but read through, so its quotes balance.
+// prev (the last code character) and tail (the last code text) carry over line ends, so a / that starts a line after
+// `total` divides. pStack marks each open paren that heads an if, while, for, with or catch: after its ) a / starts a
+// regex, where after any other ) it divides. ++ and -- end a value, so a / after them divides.
 function codeLines(lines) {
 	const stack = []; // 'tpl' for a template's text; a number (brace depth) for a ${ } hole
+	const pStack = [];
 	let block = false;
+	let prev = '';
+	let tail = '';
 	return lines.map((line) => {
 		let out = '';
-		let prev = '';
 		let k = 0;
-		const put = (s) => { out += stack.length ? ' '.repeat(s.length) : s; };
+		const put = (s) => { out += stack.length ? ' '.repeat(s.length) : s; tail = (tail + s).slice(-48); };
 		while (k < line.length) {
 			const c = line[k];
 			const d = line[k + 1];
@@ -83,16 +99,20 @@ function codeLines(lines) {
 				prev = c;
 				continue;
 			}
-			if (c === '/' && (prev === '' || /[(,=:[!&|?{};]/.test(prev) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|new)\s*$/.test(out))) {
+			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
+			if (c === ')') { const cond = pStack.length ? pStack.pop() : false; put(c); prev = cond ? ';' : ')'; k++; continue; }
+			if ((c === '+' && d === '+') || (c === '-' && d === '-')) { put(c + d); prev = ')'; k += 2; continue; }
+			if (c === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|await|yield|new|else|do)\s*$/.test(tail))) {
 				let j = k + 1;
 				let cls = false;
 				while (j < line.length && (cls || line[j] !== '/')) { if (line[j] === '\\') j++; else if (line[j] === '[') cls = true; else if (line[j] === ']') cls = false; j++; }
-				if (j < line.length) { put('/' + ' '.repeat(j - k - 1) + '/'); k = j + 1; prev = '/'; continue; }
+				if (j < line.length) { put('/' + ' '.repeat(j - k - 1) + '/'); k = j + 1; prev = ')'; continue; }
 			}
 			put(c);
 			if (!/\s/.test(c)) prev = c;
 			k++;
 		}
+		tail = `${tail} `.slice(-48);
 		return out.slice(0, line.length).padEnd(line.length, ' ');
 	});
 }
@@ -160,4 +180,763 @@ function tests(text) {
 	return out;
 }
 
-module.exports = { NAMED, LOOP, headOf, isTestFile, whyFault, tests, testStarts };
+// ---------------------------------------------------------------------------------------------------------------------
+// The shared test contract. The write guard (project/.claude/guard.cjs), the Antigravity
+// adapter and user/kit-tools/test-contract.mjs all read these, so a rule changes in one place. Only node's own modules
+// are required, so this file still loads alone from an installed kit's hook folder.
+const fs = require('fs');
+const path = require('path');
+
+// The kit's twin pairs: one file copied to each place that loads it alone. scripts/round-zero.mjs lists the same groups
+// and tests/test-contract.test.mjs holds the two lists equal.
+const TWINS = [
+	['project/.claude/safe-spawn.cjs', 'user/kit-hooks/safe-spawn.cjs'],
+	['project/.claude/safe-spawn.cjs', 'user/kit-tools/safe-spawn.cjs'],
+	['project/.claude/safe-spawn.cjs', 'user/kit-tools/audits/safe-spawn.cjs'],
+	['project/.claude/ci-digest.mjs', 'user/kit-tools/ci-digest.mjs'],
+	['project/.claude/owner-yes.cjs', 'user/kit-tools/owner-yes.cjs'],
+	['project/.claude/pr-body-audit.mjs', 'user/kit-tools/audits/pr-body-audit.mjs'],
+	['project/.claude/pr-body-audit-lean.mjs', 'user/kit-tools/audits/pr-body-audit-lean.mjs'],
+	['project/.claude/kit-temp.cjs', 'user/kit-tools/kit-temp.cjs'],
+	['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'],
+	['project/.claude/name-check.mjs', 'user/kit-tools/audits/name-check.mjs'],
+	['project/.claude/no-attribution.mjs', 'user/kit-tools/audits/no-attribution.mjs'],
+	['project/.claude/plan-graph.mjs', 'user/kit-tools/plan-graph.mjs'],
+	['project/.claude/version-bump-check.mjs', 'user/kit-tools/audits/version-bump-check.mjs'],
+	['project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs'],
+];
+
+// The files the recall and behaviour scores grade: the same pattern as GRADED in scripts/recall.mjs.
+const GRADED_FILES = /^(rules\/|project\/.*\.md$|memory\/|user\/CLAUDE\.md$|scripts\/(kit|recall|recall-score|recall-behave)\.mjs$|docs\/evals\/(recall-(questions|scorer-brief)\.md|behaviour-scenarios\.json)$)/i;
+
+// A gate-lock file by name, in any case: Windows opens .KIT/Kit-Gate-Lock.JSON as the same file.
+const GATE_LOCK_RE = /(?:^|[\\/])(?:kit-gate-lock\.json|\.kit[\\/](?:kit-)?gate-lock\.json)$/i;
+
+// The folder that holds this worktree's own .git entry (a folder, or a linked worktree's gitdir file), never the common
+// dir's parent: a path inside a linked worktree is read from that worktree's top. Null outside a repo.
+function worktreeTop(cwd) {
+	if (typeof cwd !== 'string' || cwd === '') return null;
+	let dir = path.resolve(cwd);
+	for (;;) {
+		if (fs.existsSync(path.join(dir, '.git'))) return dir;
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+		dir = up;
+	}
+}
+
+// The git folder of a worktree top: [its own git dir, the common dir], read from files only (no git child process).
+function gitDirs(top) {
+	const dotGit = path.join(top, '.git');
+	try {
+		const st = fs.statSync(dotGit);
+		if (st.isDirectory()) return [dotGit, dotGit];
+		const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+		if (!m) return [null, null];
+		const own = path.resolve(top, m[1].trim());
+		try { return [own, path.resolve(own, fs.readFileSync(path.join(own, 'commondir'), 'utf8').trim())]; } catch { return [own, own]; }
+	} catch {
+		return [null, null];
+	}
+}
+
+/**
+ * The gate lock that holds this worktree, read from all 3 places a lock is written: <common>/kit-gate-lock.json,
+ * <top>/.kit/gate-lock.json and <top>/.kit/kit-gate-lock.json. Every file is read before the answer, so an unstarted
+ * lock never hides a corrupt one.
+ *
+ * Args:
+ *     cwd: the folder of the call
+ *
+ * Returns:
+ *     { corrupt: true, file } for the first file that exists and is not a JSON object (a folder, bad JSON, an array);
+ *     else { lock, file } for the lock that holds (plan "none" or a started commit) over one that does not, with a
+ *     lock scoped to another branch left out; { lock: null, file: null } when there is none
+ */
+function activeGateLock(cwd) {
+	const top = worktreeTop(cwd);
+	if (!top) return { lock: null, file: null };
+	const [own, common] = gitDirs(top);
+	let branch = null;
+	try { branch = (/^ref:\s*refs\/heads\/(.+)$/.exec(fs.readFileSync(path.join(own, 'HEAD'), 'utf8').trim()) || [])[1] || null; } catch { /* a detached or unreadable HEAD scopes nothing */ }
+	const files = [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', 'kit-gate-lock.json'), ...(common ? [path.join(common, 'kit-gate-lock.json')] : [])];
+	let found = null;
+	let corrupt = null;
+	for (const file of files) {
+		try { fs.lstatSync(file); } catch { continue; }
+		let lock = null;
+		try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* unreadable: corrupt below */ }
+		if (!lock || typeof lock !== 'object' || Array.isArray(lock)) { if (!corrupt) corrupt = { corrupt: true, file }; continue; }
+		if (lock.branch && branch && lock.branch !== branch) continue;
+		if (!found || (lockHolds(lock) && !lockHolds(found.lock))) found = { lock, file };
+	}
+	return corrupt || found || { lock: null, file: null };
+}
+
+// A lock holds graded writes once the gate starts (a startedCommit) or when its plan says no score gate runs.
+const lockHolds = (lock) => Boolean(lock && (lock.plan === 'none' || lock.startedCommit));
+
+const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
+const REDIRECT = '>';
+
+// A command line split into its commands at ; & | and line ends outside quotes, each command as its words with quotes
+// kept, so an inline script is read whole. A redirect (>, >>, >|, &>, 2>, *>, 2>&1) becomes the word '>' wherever it
+// sits, so `echo x>file` reads as `echo x > file`; a quoted '>' keeps its quotes and is never a redirect.
+function shellCommands(cmd) {
+	const cmds = [];
+	let words = [];
+	let cur = '';
+	let q = '';
+	let quoted = false;
+	const flush = () => { if (cur !== '' || quoted) words.push(cur); cur = ''; quoted = false; };
+	const end = () => { flush(); if (words.length) cmds.push(words); words = []; };
+	for (let i = 0; i < cmd.length; i++) {
+		const c = cmd[i];
+		if (q) { cur += c; if (c === '\\' && q === '"' && i + 1 < cmd.length) cur += cmd[++i]; else if (c === q) q = ''; continue; }
+		if (c === '"' || c === "'") { q = c; quoted = true; cur += c; continue; }
+		if (c === '>' || (c === '&' && cmd[i + 1] === '>')) {
+			if (c === '&') i++;
+			if (/^(?:\d|\*)$/.test(cur) && !quoted) cur = '';
+			flush();
+			words.push(REDIRECT);
+			if (cmd[i + 1] === '>' || cmd[i + 1] === '|') i++;
+			// 2>&1 names a stream, not a file.
+			if (cmd[i + 1] === '&') { i++; while (/\d/.test(cmd[i + 1] || '')) i++; words.push('&'); }
+			continue;
+		}
+		if (c === ';' || c === '\n' || c === '&' || c === '|') { end(); continue; }
+		if (/\s/.test(c)) { flush(); continue; }
+		cur += c;
+	}
+	end();
+	return cmds;
+}
+
+const SHELL_DIR = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
+const SHELL_READERS = new Set(['cat', 'head', 'tail', 'type', 'gc', 'get-content', 'grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'ls', 'dir', 'gci', 'get-childitem', 'get-item', 'gi', 'wc', 'stat', 'test-path', 'diff', 'less', 'more', 'echo', 'printf', 'write-output', 'write-host', 'get-filehash', 'file', 'jq']);
+const SHELL_RUNNERS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
+const WRAPPERS = new Set(['env', 'xargs', 'time', 'nice', 'nohup', 'sudo', 'doas', 'npx', 'command', 'exec', 'builtin', 'stdbuf', 'timeout']);
+const SCRIPT_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby']);
+const INLINE_FLAG = /^(?:-e|--eval|-p|--print|-c|-command|\/c|\/k|-[a-z]*[ec])$/i;
+// An inline script joined to its flag: --eval=..., -e=..., -c=....
+const INLINE_JOINED = /^(?:--eval|--print|-e|-p|-c|-command)=(.*)$/is;
+// A word whose value only the shell knows when it runs: a variable, a substitution or a cmd.exe %name%.
+const DYNAMIC = /[$`]|%[^%\s]+%/;
+const GIT_WRITES = new Set(['checkout', 'restore', 'rm', 'mv', 'clean', 'reset', 'switch', 'merge-file']);
+// git subcommands whose written files come from a patch, a commit or a stash, never from the command line.
+const GIT_CONTENT = new Set(['apply', 'am', 'merge', 'cherry-pick', 'rebase', 'pull', 'revert', 'stash']);
+// Every other subcommand the guard knows; an unknown one may be an alias, which runs anything.
+const GIT_KNOWN = new Set(['add', 'archive', 'blame', 'branch', 'bundle', 'cat-file', 'check-attr', 'check-ignore', 'cherry', 'clone', 'commit', 'config', 'count-objects', 'describe', 'diff', 'diff-files', 'diff-index', 'diff-tree', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep', 'hash-object', 'help', 'init', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge-base', 'name-rev', 'notes', 'push', 'range-diff', 'reflog', 'remote', 'repack', 'rev-list', 'rev-parse', 'shortlog', 'show', 'show-ref', 'status', 'symbolic-ref', 'tag', 'update-index', 'update-ref', 'var', 'verify-commit', 'version', 'worktree']);
+// git's own options that take the next word as their value.
+const GIT_VALUE_OPTS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--attr-source', '--config-env']);
+// A -c setting that makes git run a program or an alias; the kit's own -c core.fsmonitor=false and quotePath stay readable.
+const GIT_EXEC_CONFIG = /^(?:core\.(?:hookspath|sshcommand|pager|editor|askpass|gitproxy)|core\.fsmonitor(?!=false$)|diff\.external|credential\.|alias\.|filter\.|include\.|includeif\.|sequence\.editor|gpg\.|merge\.[^=]*\.driver|[^=]*\.(?:textconv|command|cmd|program|tool|driver)=)/i;
+// PowerShell and shell evaluators that run their argument as a command line.
+const EVALS = new Set(['eval', 'iex', 'invoke-expression']);
+// Commands that write the paths they are piped when they name none.
+const PIPE_WRITERS = new Set(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', 'rmdir', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content', 'clc', 'move-item', 'mi', 'mv', 'move', 'copy-item', 'cpi', 'cp', 'copy', 'rename-item', 'rni', 'ren', 'new-item', 'ni', 'tee', 'tee-object', 'set-itemproperty', 'sp']);
+// A .NET static call that writes or deletes a file, as PowerShell runs it: [IO.File]::WriteAllText("a", "x").
+const DOTNET_WRITE = /\]::\s*(?:Write|Append|Delete|Move|Copy|Replace|Create|Open|SetAttributes|Encrypt|Decrypt)\w*\s*\(/i;
+// Calls in an inline script that write or delete a file.
+const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
+
+/**
+ * The files and folders a shell command may write or delete, as absolute paths: redirect targets, the words of a
+ * command that is not a plain reader, the paths of git's writing subcommands, and the quoted paths an inline script
+ * (node -e, python -c, bash -c, cmd /c, pwsh -Command) writes. A cd, pushd or Set-Location moves the folder the later
+ * words are read from. A script file run by node or python is not a target, so running scripts/recall.mjs is never
+ * read as writing it. A target only the shell knows (a variable, a substitution) is listed in the result's dynamic.
+ *
+ * Args:
+ *     cmd: the command text
+ *     cwd: the folder it runs in
+ *     depth: the nesting of inline shells (internal)
+ *
+ * Returns:
+ *     the absolute target paths, with .dynamic: the targets the guard cannot read
+ */
+function shellWriteTargets(cmd, cwd, depth = 0) {
+	const out = [];
+	out.dynamic = [];
+	let dir = path.resolve(cwd || '.');
+	let dirKnown = true;
+	const at = (w) => {
+		const p = unquote(w);
+		if (!p || p === '&' || p === '--') return;
+		if (DYNAMIC.test(p) || (!dirKnown && !path.isAbsolute(p))) out.dynamic.push(p);
+		else out.push(path.resolve(dir, p));
+	};
+	const nested = (script, shell) => {
+		if (depth >= 3) { out.dynamic.push(script); return; }
+		const inner = shell ? shellWriteTargets(script, dir, depth + 1) : null;
+		if (inner) { out.push(...inner); out.dynamic.push(...inner.dynamic); return; }
+		if (!SCRIPT_WRITE.test(script)) return;
+		const literals = [...script.matchAll(/(['"`])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2].replace(/\\\\/g, '\\'));
+		// A script that writes with no path the guard can read in it writes somewhere it cannot name.
+		if (!literals.length) out.dynamic.push(script);
+		literals.forEach(at);
+	};
+	// A substitution runs its own command wherever it sits, a reader's argument included: $( ), backticks, <( ) and >( ).
+	const text = String(cmd || '');
+	const subs = [...text.matchAll(/\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+	for (const inner of subs) nested(inner, true);
+	if (!subs.length && /\$\(|`|[<>]\(/.test(text)) out.dynamic.push(text);
+	for (const all of shellCommands(text)) {
+		const words = [...all];
+		// Wrappers that run the next word as the program; their own flags, numbers and assignments go with them.
+		let fromStdin = false;
+		for (;;) {
+			while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') : '';
+			if (!WRAPPERS.has(first)) break;
+			if (first === 'xargs') fromStdin = true;
+			words.shift();
+			// A wrapper option may take the next word as its value (sudo -u root, timeout -s KILL), so the program it runs
+			// is not known for sure: the whole command is a target the guard cannot read.
+			if (words.length && /^-/.test(words[0])) out.dynamic.push(all.join(' '));
+			while (words.length && (/^-/.test(words[0]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[0]))) words.shift();
+		}
+		if (!words.length) continue;
+		// A .NET static call names its file in a quoted argument; with none the guard can read, it writes somewhere unknown.
+		if (words.some((w) => DOTNET_WRITE.test(w))) {
+			const literals = [...words.join(' ').matchAll(/(['"])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2]);
+			if (!literals.length) out.dynamic.push(words.join(' '));
+			literals.forEach(at);
+			continue;
+		}
+		// xargs hands the program its arguments from the input, which the guard cannot read.
+		if (fromStdin && !SHELL_READERS.has(unquote(words[0]).toLowerCase())) out.dynamic.push(words.join(' '));
+		const args = [];
+		for (let i = 0; i < words.length; i++) {
+			if (words[i] !== REDIRECT) { if (i > 0) args.push(words[i]); continue; }
+			if (i + 1 < words.length) at(words[++i]);
+		}
+		if (words[0] === REDIRECT) continue;
+		const name = unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+		if (SHELL_DIR.has(name)) {
+			const target = args.find((w) => !/^-/.test(w));
+			if (target && DYNAMIC.test(unquote(target))) dirKnown = false;
+			else if (target) dir = path.resolve(dir, unquote(target));
+			continue;
+		}
+		if (SHELL_READERS.has(name)) continue;
+		if (EVALS.has(name)) {
+			nested(args.map(unquote).join(' '), true);
+			continue;
+		}
+		if (PIPE_WRITERS.has(name) && !args.some((w) => w !== REDIRECT && !/^-/.test(w))) {
+			out.dynamic.push(words.join(' '));
+			continue;
+		}
+		if (SHELL_RUNNERS.has(name) || SCRIPT_RUNNERS.has(name)) {
+			const shell = SHELL_RUNNERS.has(name);
+			const joined = args.map((w) => INLINE_JOINED.exec(unquote(w))).find(Boolean);
+			const flag = args.findIndex((w) => INLINE_FLAG.test(w));
+			// A shell runs every word after its flag as the script; node and python run the one word after it.
+			let script = null;
+			if (joined) script = unquote(joined[1]);
+			else if (flag >= 0 && flag + 1 < args.length) script = shell ? args.slice(flag + 1).map(unquote).join(' ') : unquote(args[flag + 1]);
+			if (shell && args.some((w) => /^-e(ncodedcommand|nc|c)?$/i.test(w) && !/^-e$/i.test(w))) out.dynamic.push(args.join(' '));
+			if (script !== null) nested(script, shell);
+			// perl -i and -pi edit their file arguments in place.
+			if (name === 'perl' && args.some((w) => /^-[a-z]*i/.test(w))) args.filter((w, k) => !/^-/.test(w) && k !== flag + 1).forEach(at);
+			continue;
+		}
+		if (name === 'git') {
+			// git's own options come before the subcommand, some with a value: skip them, and follow -C to its folder.
+			const outer = dir;
+			let k = 0;
+			let runs = false;
+			for (; k < args.length; k++) {
+				const w = unquote(args[k]);
+				const [opt, joinedValue] = w.startsWith('--') && w.includes('=') ? [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)] : [w, null];
+				if (!/^-/.test(w)) break;
+				if (/^--exec-path=/.test(w)) runs = true;
+				if (!GIT_VALUE_OPTS.has(opt)) continue;
+				const value = joinedValue !== null ? joinedValue : unquote(args[++k] || '');
+				if (opt === '-c' && GIT_EXEC_CONFIG.test(value)) runs = true;
+				if (opt === '-C') { if (DYNAMIC.test(value)) dirKnown = false; else dir = path.resolve(dir, value); }
+			}
+			const sub = k < args.length ? unquote(args[k]).toLowerCase() : '';
+			const rest = args.slice(k + 1);
+			const paths = rest.filter((w) => !/^-/.test(w));
+			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
+			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
+			else if (GIT_WRITES.has(sub)) {
+				paths.forEach(at);
+				// clean and restore with no path write the whole tree.
+				if (!paths.length && (sub === 'clean' || sub === 'restore')) out.dynamic.push(words.join(' '));
+			}
+			dir = outer;
+			continue;
+		}
+		args.filter((w) => !/^-/.test(w)).forEach(at);
+	}
+	return out;
+}
+
+// Each path as the worktree names it: forward slashes, relative to top, '.' for top itself. Null for a path outside top.
+function relTo(top, abs) {
+	const rel = path.relative(top, abs).split('\\').join('/');
+	if (rel === '') return '.';
+	return !rel.startsWith('../') && rel !== '..' && !path.isAbsolute(rel) ? rel : null;
+}
+
+// A path with its nearest existing folder resolved through links, so a write through a junction is read where it lands.
+function realNearest(p) {
+	let cur = path.resolve(p);
+	const tail = [];
+	while (!fs.existsSync(cur)) {
+		const up = path.dirname(cur);
+		if (up === cur) break;
+		tail.unshift(path.basename(cur));
+		cur = up;
+	}
+	try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { return path.resolve(p); }
+}
+
+// The worktree a path sits in and its name there: a folder with its own .git entry is its own top.
+function placeOf(p) {
+	const top = fs.existsSync(path.join(p, '.git')) ? p : worktreeTop(path.dirname(p));
+	const rel = top ? relTo(top, p) : null;
+	return rel ? { top, rel } : null;
+}
+
+// Every graded file and gate-lock file by its path, so a folder above one (rules, .kit, the top) is read as holding it.
+const GRADED_ROOTS = ['rules/', 'memory/', 'project/', 'user/claude.md', 'scripts/kit.mjs', 'scripts/recall.mjs', 'scripts/recall-score.mjs', 'scripts/recall-behave.mjs', 'docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', '.kit/gate-lock.json', '.kit/kit-gate-lock.json', '.git/kit-gate-lock.json'];
+
+/**
+ * What a write to one worktree path touches under a gate lock: 'gate-lock' for a gate-lock file, 'graded' for a graded
+ * file, a folder above either one, a project folder (its .md files are graded) or a wildcard that can match one; else
+ * null.
+ *
+ * Args:
+ *     rel: the path relative to its worktree top ('.' for the top)
+ *     abs: the absolute path, to tell a folder from a file
+ *
+ * Returns:
+ *     'gate-lock', 'graded' or null
+ */
+function heldKind(rel, abs) {
+	const r = rel.replace(/\/+$/, '');
+	if (GATE_LOCK_RE.test(r)) return 'gate-lock';
+	if (GRADED_FILES.test(r)) return 'graded';
+	const low = r.toLowerCase();
+	const kindOf = (root) => (/gate-lock\.json$/.test(root) ? 'gate-lock' : 'graded');
+	if (low === '.') return 'graded';
+	const above = GRADED_ROOTS.find((root) => root.startsWith(`${low}/`));
+	if (above) return kindOf(above);
+	if (/[*?[]/.test(r)) {
+		// Part by part: a pattern holds when each part it shares with a graded path can match, so one that can reach a
+		// graded path, a folder above it or a file under it (rules/*/x.md, */memory, r*/core.md) is held. ** can match any depth.
+		const parts = low.split('/');
+		const segRe = (g) => new RegExp(`^${g.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')}$`, 'i');
+		const hit = parts.includes('**') ? GRADED_ROOTS[0] : GRADED_ROOTS.find((root) => {
+			const rp = root.replace(/\/$/, '').split('/');
+			const n = Math.min(parts.length, rp.length);
+			for (let k = 0; k < n; k++) {
+				try { if (!segRe(parts[k]).test(rp[k])) return false; } catch { return true; }
+			}
+			return true;
+		});
+		if (hit) return kindOf(hit);
+	}
+	if (low.startsWith('project/')) {
+		let folder = !/\.[^/.]+$/.test(path.basename(r)) || path.basename(r).startsWith('.');
+		try { folder = fs.statSync(abs).isDirectory(); } catch { /* a new path keeps the name's reading */ }
+		if (folder) return 'graded';
+	}
+	return null;
+}
+
+// The red-run records a tester's hand-back is judged against: only the kit's runner writes them, never a tool call.
+const RED_RECORDS = /(?:^|[\\/])kit-(?:red-runs|handback-reds)\.jsonl$/i;
+const RED_NAMES = ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl'];
+
+/**
+ * Why a write to one absolute path is held, or null: a red-run record always; under an active or corrupt gate lock a
+ * graded file, a gate-lock file or a folder above one. The path is read as spelled and as its links lead, each from its
+ * own worktree, so neither a nested worktree nor a junction hides it.
+ *
+ * Args:
+ *     abs: the path the call writes
+ *
+ * Returns:
+ *     { file, reason } or null
+ */
+function pathHold(abs) {
+	const opened = path.resolve(openedName(path.resolve(abs)));
+	for (const p of new Set([path.resolve(abs), realNearest(abs), opened, realNearest(opened)])) {
+		const red = { file: p, reason: `Held: ${path.basename(p)} is or holds a red-run record that only the kit's test runner writes; stop and ask the lead.` };
+		if (RED_RECORDS.test(p)) return red;
+		// A wildcard that can name a record, or the folder that holds one (the git folder). The worktree top is not
+		// checked here: every `.` argument would be held for good once a record exists.
+		const base = path.basename(p);
+		if (/[*?[]/.test(base)) {
+			let re = null;
+			try { re = new RegExp(`^${base.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'); } catch { return red; }
+			if (RED_NAMES.some((n) => re.test(n))) return red;
+		}
+		if (RED_NAMES.some((n) => fs.existsSync(path.join(p, n)))) return red;
+		const where = placeOf(p);
+		if (!where) continue;
+		const held = gateHold([where.rel], activeGateLock(where.top), p);
+		if (held) return held;
+	}
+	return null;
+}
+
+/**
+ * Why a write to a graded file or a gate-lock file is held under a gate lock, or null. A corrupt lock holds every
+ * such write (fail closed).
+ *
+ * Args:
+ *     rels: the worktree-relative paths the call writes
+ *     state: activeGateLock's answer
+ *     abs: the absolute path of a single rel, to tell a folder from a file (optional)
+ *
+ * Returns:
+ *     { reason, file } or null
+ */
+function gateHold(rels, state, abs = '') {
+	if (!(state.corrupt || lockHolds(state.lock))) return null;
+	const why = state.corrupt ? `the gate-lock file ${state.file} is corrupt or unreadable` : state.lock.startedCommit ? `the score gate started at ${state.lock.startedCommit}` : 'the plan says Score gate: none';
+	for (const rel of rels) {
+		const kind = heldKind(rel, abs);
+		if (kind === 'gate-lock') return { file: rel, reason: `Held: ${rel} is or holds a gate-lock file and ${why}; stop and ask the lead.` };
+		if (kind === 'graded') return { file: rel, reason: `Held: ${rel} is or holds a graded file and ${why}; stop and ask the lead.` };
+	}
+	return null;
+}
+
+// What a test's kind is: an explicit head tag wins over any body or file hint.
+function kindFor(head, body, file = '') {
+	const h = String(head || '');
+	if (/^\s*\/\/\s*(?:why:\s*)?pin:/im.test(h)) return 'pin';
+	if (/^\s*\/\/\s*(?:why:\s*)?guard proof:/im.test(h)) return 'guard';
+	if (/^\s*\/\/\s*(?:why:\s*)?doc claim:/im.test(h)) return 'wiring';
+	if (/(^|[\\/])pin-check\.test\./i.test(String(file || ''))) return 'pin';
+	return 'behavioral';
+}
+
+// Text with its comments taken out and its strings kept.
+function stripComments(text) {
+	const s = String(text || '');
+	let out = '';
+	let q = '';
+	let blk = false;
+	for (let i = 0; i < s.length; i++) {
+		const c = s[i];
+		const d = s[i + 1];
+		if (blk) { if (c === '*' && d === '/') { blk = false; out += ' '; i++; } continue; }
+		if (q) { out += c; if (c === '\\' && i + 1 < s.length) out += s[++i]; else if (c === q) q = ''; continue; }
+		if (c === '/' && d === '/') { while (i < s.length && s[i] !== '\n') i++; if (i < s.length) out += '\n'; continue; }
+		if (c === '/' && d === '*') { blk = true; i++; continue; }
+		if (c === '"' || c === "'" || c === '`') q = c;
+		out += c;
+	}
+	return out;
+}
+
+const ASSERT_CALL = /\b(?:assert\w*(?:\.\w+)?|expect\w*)\s*\(|\b(?:throws|rejects|doesNotThrow|doesNotReject)\s*\(/;
+// An assertion that cannot fail: ok(true), equal(x, x) on two equal literals, ok(a === a).
+const LIT = String.raw`(?:-?\d+(?:\.\d+)?|true|false|null|'[^']*'|"[^"]*")`;
+const MSG = String.raw`(?:\s*,\s*(?:'[^']*'|"[^"]*"|` + '`[^`]*`' + String.raw`))?`;
+const TAUTOLOGY = new RegExp(String.raw`^assert(?:\.(?:ok|equal|strictEqual|deepEqual|deepStrictEqual))?\(\s*(?:(?:true|1)${MSG}|(${LIT})\s*,\s*\1${MSG}|([\w$.]+)\s*===?\s*\2${MSG})\s*\)\s*;?$`);
+
+// Where the callback's body sits in a masked test: inside { } for a block body, or the one expression of an arrow.
+function bodyRange(masked) {
+	const arrow = masked.indexOf('=>');
+	const fn = /\bfunction\b[^(]*\([^)]*\)\s*\{/.exec(masked);
+	if (arrow >= 0 && (!fn || arrow < fn.index)) {
+		const after = arrow + 2;
+		if (/^\s*\{/.test(masked.slice(after))) { const open = masked.indexOf('{', after); return [open + 1, Math.max(open + 1, masked.lastIndexOf('}'))]; }
+		// A one-expression arrow ends at the ) that closes the test call.
+		const call = masked.indexOf('(');
+		let depth = 0;
+		for (let i = call; call >= 0 && i < masked.length; i++) {
+			if (masked[i] === '(') depth++;
+			else if (masked[i] === ')' && --depth === 0) return [after, i];
+		}
+		return [after, masked.length];
+	}
+	if (fn) { const open = fn.index + fn[0].length; return [open, Math.max(open, masked.lastIndexOf('}'))]; }
+	return [0, masked.length];
+}
+
+/**
+ * Why a test's body cannot fail, or null: no assertion at all (a string that says assert does not count), or only
+ * assertions that cannot fail. A trailing block comment and a one-expression arrow are read like any other body.
+ *
+ * Args:
+ *     body: the test's text
+ *     headLines: how many comment lines above the test the text starts with
+ *
+ *     helpers: names of functions in the same file that assert; a call to one counts as an assertion
+ *
+ * Returns:
+ *     the fault in words, or null
+ */
+function hasWeakBody(body, headLines = 0, helpers = null) {
+	const raw = String(body || '').replace(/\r\n/g, '\n').split('\n').slice(headLines);
+	const masked = codeLines(raw).join('\n');
+	const text = raw.join('\n');
+	const [from, to] = bodyRange(masked);
+	const inner = masked.slice(from, to);
+	const viaHelper = helpers && helpers.size ? new RegExp(`(?<![\\w$.])(?:${[...helpers].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`) : null;
+	if (!ASSERT_CALL.test(inner) && !(viaHelper && viaHelper.test(inner))) return 'no assertion in its body';
+	if (viaHelper && viaHelper.test(inner)) return null;
+	const stmts = [];
+	let start = 0;
+	for (let i = 0; i <= inner.length; i++) {
+		if (i < inner.length && inner[i] !== ';' && inner[i] !== '\n') continue;
+		if (ASSERT_CALL.test(inner.slice(start, i))) stmts.push(stripComments(text.slice(from + start, from + i)).replace(/\s+/g, ' ').trim());
+		start = i + 1;
+	}
+	return stmts.length && stmts.every((s) => TAUTOLOGY.test(s)) ? 'its only assertions cannot fail' : null;
+}
+
+// Where a definition's body ends in masked code: the } that closes its block, or the ; or line end that closes a
+// one-expression arrow.
+function definitionEnd(code, from, arrow = false) {
+	let depth = 0;
+	let block = false;
+	for (let i = from; i < code.length; i++) {
+		const c = code[i];
+		if (c === '=' && code[i + 1] === '>' && depth === 0) { arrow = true; i++; continue; }
+		if ('([{'.includes(c)) { if (c === '{' && depth === 0) block = true; depth++; continue; }
+		if (')]}'.includes(c)) { depth--; if (depth === 0 && block && c === '}') return i + 1; continue; }
+		if (depth === 0 && !block && arrow && (c === ';' || c === '\n') && code.slice(from, i).trim()) return i;
+	}
+	return code.length;
+}
+
+// The functions in a file that assert, directly or through another such function: a test that calls one asserts.
+function assertHelpers(src) {
+	const code = codeLines(String(src).split('\n')).join('\n');
+	const defs = [...code.matchAll(/(?:\bfunction\s+([\w$]+)\s*\(|\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>))/g)]
+		.map((m) => ({ name: m[1] || m[2], body: code.slice(m.index, definitionEnd(code, m.index + m[0].length - (m[0].endsWith('(') ? 1 : 0), m[0].endsWith('=>'))) }));
+	// A helper whose only assertions are tautologies cannot fail, so a call to it is no assertion.
+	const realAssert = (body) => body.split(/[;\n]/).some((s) => {
+		const m = ASSERT_CALL.exec(s);
+		return m && !TAUTOLOGY.test(s.slice(m.index).replace(/\s+/g, ' ').replace(/[\s}]+$/, '').trim());
+	});
+	const found = new Set();
+	for (let pass = 0; pass < 3; pass++) {
+		const via = found.size ? new RegExp(`(?<![\\w$.])(?:${[...found].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`) : null;
+		for (const d of defs) if (!found.has(d.name) && (realAssert(d.body) || (via && via.test(d.body)))) found.add(d.name);
+	}
+	return found;
+}
+
+// File-level faults, each with a key so an edit is judged only on the faults it adds.
+function fileFaults(src) {
+	const lines = src.split('\n');
+	const code = codeLines(lines);
+	const faults = [];
+	if (lines.some((l) => /[^\t\x20-\x7e]/.test(l.replace(/\r$/, '')))) faults.push(['non-ascii', 'non-ASCII characters in a test file']);
+	code.forEach((l, i) => {
+		const dot = /(?<![\w$.])(?:describe|suite|it|test)\s*\.\s*(?:skip|only|todo)\s*\(/.test(l);
+		const bracket = /(?<![\w$.])(?:describe|suite|it|test)\s*\[/.test(l) && /(?<![\w$.])(?:describe|suite|it|test)\s*\[\s*(['"`])(?:skip|only|todo)\1\s*\]\s*\(/.test(lines[i]);
+		if (!dot && !bracket) return;
+		let j = i - 1;
+		let reason = false;
+		while (j >= 0 && /^\s*\/\//.test(lines[j])) { if (/\/\/ skip-reason:/.test(lines[j])) reason = true; j--; }
+		if (!reason) faults.push([`skip:${lines[i].trim()}`, `line ${i + 1}: a skipped, only or todo test with no skip-reason line`]);
+	});
+	// A raw temp folder outside comments (rule:test-integrity): tests make temp folders through kit-temp.cjs.
+	if (/(?:\btmpdir|\b(?:mkdtempSync|mkdtemp))\s*\(/.test(code.join('\n')) && !/\bkit-?temp\b|\bkitTemp\b/i.test(stripComments(src))) faults.push(['raw-temp', 'a raw temp folder: use kit-temp.cjs']);
+	for (const name of tests(src).twice) faults.push([`dup:${name}`, `two tests named ${name}`]);
+	return faults;
+}
+
+/**
+ * The test contract for one test file's text: file faults (skips with no reason, raw temp folders, non-ASCII, a name
+ * used twice) and, for each test, its why line and a body that can fail (a call to a function in the file that
+ * asserts counts). With oldText (an edit) only
+ * the faults the edit adds and the tests it adds or changes are judged, so a fault already in the file never holds an
+ * unrelated edit.
+ *
+ * Args:
+ *     text: the file's text after the write
+ *     opts: { file, oldText, onlyNames, knownRules }
+ *
+ * Returns:
+ *     { ok, faults, count, kinds }
+ */
+function lint(text, opts = {}) {
+	const src = String(text || '').replace(/\r\n/g, '\n');
+	const old = typeof opts.oldText === 'string' ? opts.oldText.replace(/\r\n/g, '\n') : null;
+	const had = new Map();
+	if (old !== null) for (const [key] of fileFaults(old)) had.set(key, (had.get(key) || 0) + 1);
+	const faults = [];
+	// A helper under tests/ may build the temp folder the kit-temp rule asks for; only a test file itself is held to it.
+	const helperFile = opts.file && !/\.(?:test|spec)\.[^/\\]+$/i.test(String(opts.file));
+	for (const [key, msg] of fileFaults(src)) {
+		if (helperFile && key === 'raw-temp') continue;
+		const n = had.get(key) || 0;
+		if (n > 0) { had.set(key, n - 1); continue; }
+		faults.push(msg);
+	}
+	const parsed = tests(src);
+	const before = old !== null ? tests(old) : null;
+	const only = opts.onlyNames ? new Set(opts.onlyNames) : null;
+	const kinds = {};
+	const helpers = assertHelpers(src);
+	for (const [name, body] of parsed) {
+		const head = headOf(body);
+		kinds[name] = kindFor(head, body, opts.file);
+		if (only ? !only.has(name) : before && before.get(name) === body) continue;
+		const wf = whyFault(body, opts.knownRules || null);
+		if (wf) faults.push(`${name}: ${wf}`);
+		const weak = hasWeakBody(body, head ? head.split('\n').length : 0, helpers);
+		if (weak) faults.push(`${name}: ${weak}`);
+	}
+	return { ok: faults.length === 0, faults, count: parsed.size, kinds };
+}
+
+// Relative import paths written from the repo root, createRequire(import.meta.url) as one token, comments out and
+// whitespace outside quotes collapsed, so a moved test reads the same from its new folder.
+function normImports(code, file) {
+	const dir = String(file || '').replace(/\\/g, '/').split('/').slice(0, -1);
+	const res = (p) => {
+		const out = [...dir];
+		for (const s of p.split('/')) { if (!s || s === '.') continue; if (s === '..') out.pop(); else out.push(s); }
+		return out.join('/');
+	};
+	const s = stripComments(String(code || '')).replace(/createRequire\s*\(\s*import\.meta\.url\s*\)/g, 'createRequire(META)');
+	const resolved = s.replace(/((?:\bfrom|\bimport|\brequire(?:\.resolve)?|\bcreateRequire\(META\))\s*\(?\s*)(['"])(\.{1,2}\/[^'"]*)\2/g, (_, a, q, p) => `${a}${q}${res(p)}${q}`);
+	let out = '';
+	let q = '';
+	let ws = false;
+	for (let i = 0; i < resolved.length; i++) {
+		const c = resolved[i];
+		if (q) { out += c; if (c === '\\' && i + 1 < resolved.length) out += resolved[++i]; else if (c === q) q = ''; continue; }
+		if (/\s/.test(c)) { ws = true; continue; }
+		if (ws && out) out += ' ';
+		ws = false;
+		if (c === '"' || c === "'" || c === '`') q = c;
+		out += c;
+	}
+	return out.trim();
+}
+
+// The code of a file outside its tests, one normalised line each.
+function outside(text, file) {
+	let rest = text;
+	for (const body of tests(text).values()) rest = rest.split(body).join('');
+	return rest.split('\n').map((l) => normImports(l, file)).filter(Boolean);
+}
+
+/**
+ * The name of the old test that testBody is a move of, or null. A move keeps the test's code (read from each file's
+ * folder) and adds no code outside the tests; a pure deletion, where the new text no longer holds the test, is never
+ * a move.
+ *
+ * Args:
+ *     oldText, oldFile: the file before
+ *     newText, newFile: the file after (the same file or another)
+ *     testBody: the moved test's text in newText
+ *
+ * Returns:
+ *     the old test's name, or null
+ */
+function movedSame(oldText, oldFile, newText, newFile, testBody) {
+	const oldLf = String(oldText || '').replace(/\r\n/g, '\n');
+	const newLf = String(newText || '').replace(/\r\n/g, '\n');
+	const want = normImports(testBody, newFile);
+	if (!want) return null;
+	const now = tests(newLf);
+	const targets = [...now].filter(([, b]) => normImports(b, newFile) === want).map(([n]) => n);
+	if (!targets.length) return null;
+	const was = new Set(outside(oldLf, oldFile));
+	if (!outside(newLf, newFile).every((l) => was.has(l))) return null;
+	for (const [name, body] of tests(oldLf)) {
+		if (normImports(body, oldFile) !== want) continue;
+		if (oldFile === newFile && now.has(name) && targets.every((t) => t === name)) continue;
+		return name;
+	}
+	return null;
+}
+
+// The text a write tool leaves in a file, read with LF line ends (a CRLF file edited with an LF old_string still
+// matches, as the tool matches it). Null when the edit does not apply, so the tool's own error answers.
+function textAfter(tool, given, current) {
+	const lf = (s) => String(s).replace(/\r\n/g, '\n');
+	if (tool === 'Write') return typeof given.content === 'string' ? lf(given.content) : null;
+	if (current === null) return null;
+	const edits = tool === 'MultiEdit' ? (Array.isArray(given.edits) ? given.edits : []) : [given];
+	let text = current;
+	for (const e of edits) {
+		const from = lf((e && e.old_string) || '');
+		if (!from || !text.includes(from)) return null;
+		const to = lf((e && e.new_string) || '');
+		text = e.replace_all === true ? text.split(from).join(to) : text.replace(from, () => to);
+	}
+	return edits.length ? text : null;
+}
+
+const CONTRACT_SHELLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
+const CONTRACT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+/**
+ * The test contract's answer for one tool call, shared by the write guard and the Antigravity adapter: a gate-lock or
+ * graded-file hold under an active or corrupt gate lock (shell writes included: redirects, cd then write, deletes,
+ * sed -i, inline node -e scripts), a test file the write leaves breaking the contract, or a note to keep a twin the same.
+ *
+ * Args:
+ *     call: { tool_name, tool_input, cwd } in Claude Code's shape
+ *
+ * Returns:
+ *     { held: { file, reason } }, { note }, or null
+ */
+function contractCheck(call) {
+	const tool = String((call && call.tool_name) || '');
+	const cwd = call && call.cwd;
+	const given = (call && call.tool_input) || {};
+	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
+	if (CONTRACT_SHELLS.has(tool)) {
+		if (typeof given.command !== 'string') return null;
+		const targets = shellWriteTargets(given.command, cwd);
+		for (const abs of targets) {
+			const held = pathHold(abs);
+			if (held) return { held };
+		}
+		if (targets.dynamic.length) {
+			const state = activeGateLock(cwd);
+			if (state.corrupt || lockHolds(state.lock)) return { held: { file: targets.dynamic[0], reason: `Held: this command writes to ${targets.dynamic[0].slice(0, 80)}, a target the guard cannot read while a gate-lock file is in force; name the file plainly.` } };
+		}
+		return null;
+	}
+	if (!CONTRACT_WRITES.has(tool)) return null;
+	const file = String(given.file_path || given.notebook_path || '');
+	if (!file) return null;
+	const spelled = path.resolve(cwd, file);
+	const held = pathHold(spelled);
+	if (held) return { held };
+	// The contract judges the file the write opens, whatever its spelling.
+	const abs = path.resolve(openedName(spelled));
+	// The file's own worktree, so a write into another worktree is read from that worktree's top.
+	const where = placeOf(abs);
+	const rel = where ? where.rel : null;
+	if (!rel) return null;
+	// The contract judges JavaScript and TypeScript test code; fixtures and other languages keep their own rules.
+	if (isTestFile(rel) && /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(rel)) {
+		if (tool === 'NotebookEdit') return { held: { file: rel, reason: `Held: the test contract cannot read a NotebookEdit of the test file ${rel}; write it with Write or Edit.` } };
+		let current = null;
+		try { current = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'); } catch { /* a new file */ }
+		const next = textAfter(tool, given, current);
+		if (next !== null) {
+			const res = lint(next, { file: rel, ...(current !== null ? { oldText: current } : {}) });
+			if (!res.ok) return { held: { file: rel, reason: `Held: this write breaks the test contract in ${rel}: ${res.faults.slice(0, 3).join('; ')}.` } };
+		}
+	}
+	const twins = TWINS.filter((p) => p.includes(rel)).map((p) => (p[0] === rel ? p[1] : p[0]));
+	return twins.length ? { note: `Kit: ${rel} is a twin; keep ${twins.join(', ')} the same before the commit.` } : null;
+}
+
+module.exports = {
+	NAMED, LOOP, headOf, isTestFile, whyFault, tests, testStarts, codeLines,
+	TWINS, GRADED_FILES, GATE_LOCK_RE, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold,
+	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck,
+};

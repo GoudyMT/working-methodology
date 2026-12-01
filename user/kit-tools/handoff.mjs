@@ -16,6 +16,9 @@ const FINDING_KEYS = ['id', 'severity', 'status', 'where', 'claim', 'proof', 'fi
 // The statuses a test-reviewer may write (K310). Other roles' statuses are not checked here.
 // U20: swap (a test replaced; its replacement names the assertions it keeps), redundant, add (names the break it catches).
 const REVIEW_STATUSES = ['wrong-test', 'uncovered', 'passes-on-base', 'vague', 'open', 'swap', 'redundant', 'add'];
+// A finding's verdict, when it has one, is one of these words (any case, spaces around it ignored). Every value is
+// checked, not only the fail tag, and a bad one is a named fault, never a record read as fine.
+export const VERDICT_WORDS = ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no'];
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
 const swapOk = (r) => isObject(r) && filled(r.test) && Array.isArray(r.keeps) && r.keeps.length > 0 && r.keeps.every(filled);
 // U16: a tester or test-reviewer states whether its spec was clear, asked (a lead answer must follow) or assumed (refused).
@@ -123,6 +126,9 @@ export function check(text, expect = {}) {
 			}
 			if (typeof obj.severity === 'string' && obj.severity && !SEVERITIES.includes(obj.severity)) {
 				errs.push(`bad \`severity\`, want one of ${SEVERITIES.join(', ')}`);
+			}
+			if ('verdict' in obj && (typeof obj.verdict !== 'string' || !VERDICT_WORDS.includes(obj.verdict.trim().toLowerCase()))) {
+				errs.push(`bad \`verdict\` ${JSON.stringify(obj.verdict)}, want one of ${VERDICT_WORDS.join(', ')}`);
 			}
 			if (expect.role === 'test-reviewer' && typeof obj.status === 'string' && obj.status && !REVIEW_STATUSES.includes(obj.status)) {
 				errs.push(`bad \`status\` ${JSON.stringify(obj.status)}, want one of ${REVIEW_STATUSES.join(', ')}`);
