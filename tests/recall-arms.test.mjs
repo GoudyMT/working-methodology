@@ -261,3 +261,151 @@ fs.writeFileSync(path.join(process.env.STUB_DIR, process.argv[2] + '.install.jso
 	assert.equal(stampOf('cand-').version, candVersion, 'the candidate arm install is not from the candidate kit');
 	assert.equal(stampOf('base-').version, releaseVersion, 'the release arm install is not from the release kit');
 });
+
+// why: catches recall-arms cleanControlConfig on a symlink (U3 refused)
+test('recall-arms cleanControlConfig on a symlink', { windows: 'also' }, () => {
+	const root = kitTemp.makeTemp('recall-arms-control-');
+	const at = (...parts) => path.join(root, ...parts);
+	const folder = (...parts) => {
+		fs.mkdirSync(at(...parts), { recursive: true });
+		return at(...parts);
+	};
+	const kept = new Map();
+	const file = (text, ...parts) => {
+		fs.writeFileSync(at(...parts), text);
+		kept.set(at(...parts), text);
+		return at(...parts);
+	};
+	const links = [];
+	const link = (target, ...parts) => {
+		fs.symlinkSync(target, at(...parts), 'junction');
+		links.push(at(...parts));
+		return at(...parts);
+	};
+	// The linked target holds only the login, so being a link is the one thing wrong with the link to it.
+	const target = folder('target');
+	file('target login', 'target', '.credentials.json');
+	const full = folder('target-full');
+	file('keep me', 'target-full', 'keep.txt');
+	const accepted = { empty: folder('empty'), loginOnly: folder('login-only'), missing: at('missing') };
+	file('own login', 'login-only', '.credentials.json');
+	// A folder reached through a linked parent is no link itself; the answer is its real path.
+	folder('real-parent', 'ctl');
+	accepted.linkedParent = path.join(link(folder('real-parent'), 'linked-parent'), 'ctl');
+	const refused = {
+		linkToLoginOnly: link(target, 'link'),
+		linkToFull: link(full, 'link-full'),
+		danglingLink: link(at('gone'), 'dangling'),
+		notAFolder: file('plain', 'a-file'),
+		holdsLink: folder('holds-link'),
+		loginIsLink: folder('login-is-link'),
+		extraFile: folder('extra-file'),
+		otherFileOnly: folder('other-file'),
+		subFolder: folder('sub-folder'),
+		loginIsFolder: folder('login-is-folder'),
+	};
+	link(full, 'holds-link', 'sub');
+	link(target, 'login-is-link', '.credentials.json');
+	file('login', 'extra-file', '.credentials.json');
+	file('{}', 'extra-file', 'settings.json');
+	file('{}', 'other-file', 'settings.json');
+	folder('sub-folder', 'projects');
+	folder('login-is-folder', '.credentials.json');
+
+	// The call runs in a child, so importing the script can never run its command inside the test process.
+	const child = [
+		'const m = await import(process.env.ARMS_URL);',
+		"const out = { exported: typeof m.cleanControlConfig === 'function', results: {} };",
+		'for (const [key, dir] of out.exported ? Object.entries(JSON.parse(process.env.ARMS_CASES)) : []) {',
+		'  try { out.results[key] = { path: m.cleanControlConfig(dir) }; }',
+		'  catch (e) { out.results[key] = { isError: e instanceof Error, message: String(e && e.message) }; }',
+		'}',
+		'console.log(JSON.stringify(out));',
+	].join('\n');
+	const home = folder('home');
+	const res = spawnSync(process.execPath, ['--input-type=module', '-e', child], {
+		encoding: 'utf8',
+		timeout: 60000,
+		env: { ...process.env, HOME: home, USERPROFILE: home, ARMS_URL: new URL('../scripts/recall-arms.mjs', import.meta.url).href, ARMS_CASES: JSON.stringify({ ...accepted, ...refused }) },
+	});
+	const printed = (res.stdout ?? '').split('\n').find((l) => l.startsWith('{"exported"'));
+	assert.ok(printed, `the child printed no result\n${out(res)}`);
+	const got = JSON.parse(printed);
+	assert.equal(got.exported, true, 'cleanControlConfig is not exported');
+	assert.doesNotMatch(res.stderr, /usage:/, 'import ran the command');
+	assert.equal(res.status, 0, `import changed the exit code\n${out(res)}`);
+
+	for (const key of Object.keys(refused)) {
+		const result = got.results[key];
+		assert.equal(result.isError, true, `${key}: not refused: ${JSON.stringify(result)}`);
+		assert.match(result.message, /refused/, `${key}: wrong error text`);
+	}
+	for (const [key, dir] of Object.entries(accepted)) {
+		const result = got.results[key];
+		assert.equal(typeof result.path, 'string', `${key}: expected a path: ${JSON.stringify(result)}`);
+		assert.ok(fs.existsSync(dir) && fs.statSync(dir).isDirectory(), `${key}: no folder there`);
+		assert.equal(fs.realpathSync.native(result.path), fs.realpathSync.native(dir), `${key}: wrong folder returned`);
+	}
+	assert.ok(!got.results.linkedParent.path.includes('linked-parent'), `linked parent: not the real path: ${got.results.linkedParent.path}`);
+	// Nothing is deleted, nothing behind a link is touched, and a dangling link gets no target made for it.
+	for (const [name, text] of kept) {
+		assert.ok(fs.existsSync(name), `deleted: ${name}`);
+		assert.equal(fs.readFileSync(name, 'utf8'), text, `changed: ${name}`);
+	}
+	for (const name of links) {
+		assert.ok(fs.lstatSync(name, { throwIfNoEntry: false })?.isSymbolicLink(), `link gone: ${name}`);
+	}
+	assert.deepEqual(fs.readdirSync(target), ['.credentials.json'], 'the linked target gained an entry');
+	assert.deepEqual(fs.readdirSync(full), ['keep.txt'], 'the full target gained an entry');
+	assert.equal(fs.existsSync(at('gone')), false, 'a dangling link target was made');
+});
+
+// why: catches recall-arms path compare on two letter cases (U3 case-folded)
+test('recall-arms path compare on two letter cases', () => {
+	const root = kitTemp.makeTemp('recall-arms-case-');
+	// Neither spelling exists, so no file system can answer the case question for the code.
+	const upper = path.join(root, 'no-such', 'Folder');
+	const lower = path.join(root, 'no-such', 'folder');
+	// A path that exists is compared by its real name, so a link and its target are one place.
+	const real = path.join(root, 'real');
+	const linked = path.join(root, 'linked');
+	fs.mkdirSync(real);
+	fs.symlinkSync(real, linked, 'junction');
+	const cases = {
+		win32: [upper, lower, 'win32'],
+		linux: [upper, lower, 'linux'],
+		darwin: [upper, lower, 'darwin'],
+		same: [upper, upper, 'linux'],
+		resolved: [`${upper}${path.sep}x${path.sep}..`, upper, 'linux'],
+		different: [upper, path.join(root, 'no-such', 'Other'), 'win32'],
+		linkedReal: [linked, real, 'linux'],
+		byDefault: [upper, lower],
+	};
+	const child = [
+		'const m = await import(process.env.ARMS_URL);',
+		"const out = { exported: typeof m.samePath === 'function', results: {} };",
+		'for (const [key, args] of out.exported ? Object.entries(JSON.parse(process.env.ARMS_CASES)) : []) out.results[key] = m.samePath(...args);',
+		'console.log(JSON.stringify(out));',
+	].join('\n');
+	const res = spawnSync(process.execPath, ['--input-type=module', '-e', child], {
+		encoding: 'utf8',
+		timeout: 60000,
+		env: { ...process.env, HOME: root, USERPROFILE: root, ARMS_URL: new URL('../scripts/recall-arms.mjs', import.meta.url).href, ARMS_CASES: JSON.stringify(cases) },
+	});
+	const printed = (res.stdout ?? '').split('\n').find((l) => l.startsWith('{"exported"'));
+	assert.ok(printed, `the child printed no result\n${out(res)}`);
+	const got = JSON.parse(printed);
+	assert.equal(got.exported, true, 'samePath is not exported');
+	assert.doesNotMatch(res.stderr, /usage:/, 'import ran the command');
+	assert.equal(res.status, 0, `import changed the exit code\n${out(res)}`);
+	assert.deepEqual(got.results, {
+		win32: true,
+		linux: false,
+		darwin: false,
+		same: true,
+		resolved: true,
+		different: false,
+		linkedReal: true,
+		byDefault: process.platform === 'win32',
+	}, 'case folds on win32 only');
+});
