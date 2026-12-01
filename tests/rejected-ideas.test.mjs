@@ -72,8 +72,8 @@ test('checkRejectedIdeas on a title that only shares words with a ledger title',
 // why: catches checkRejectedIdeas on a ledger with a malformed row or a row with no title (U3b throws)
 test('checkRejectedIdeas on a ledger with a malformed row or a row with no title', async () => {
 	const url = new URL('../user/kit-tools/gate-plan.mjs', import.meta.url);
-	const mod = await import(url.href);
-	assert.equal(typeof mod.checkRejectedIdeas, 'function', 'gate-plan.mjs has no checkRejectedIdeas export');
+	const mod = await import(url.href).catch((error) => ({ error }));
+	assert.equal(typeof mod.checkRejectedIdeas, 'function', `gate-plan.mjs has no checkRejectedIdeas export: ${mod.error ?? 'it loaded'}`);
 	const first = '{"id":"L1","title":"Bare approve.mjs at field 11","reason":"r","source":"s"}';
 	const notJson = `${first}\nthis is not json\n`;
 	assert.throws(() => mod.checkRejectedIdeas(['x'], notJson), /line 2/, 'a line that is not JSON: expected a throw naming line 2');
