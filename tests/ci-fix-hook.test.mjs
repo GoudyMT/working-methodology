@@ -682,3 +682,16 @@ test('an interpreter call carrying a write is held as an unclear write under a r
 	// control: the same write with no interpreter is an untracked write and goes through
 	assert.ok(!deny(check(root, 'Bash', { command: 'echo x > out.log' })), 'a plain untracked write goes through');
 });
+
+// planted: {"file":"user/kit-hooks/ci-fix.cjs","was":"baseKeys.has(y.key) || lost.length > 0 || y.kind === 'mixed'","to":"baseKeys.has(y.key) || y.kind === 'mixed'"}
+// why: guard proof: K441 isolating timeout rewrite alongside deleted test in ci-fix hook
+test('K441: timeout rewrite to new key alongside deleted test stays held', () => {
+	const root = mkRepo({ cifix: [cifixLine(ITEM_A, ['tests/foo.test.mjs'])] });
+	write(root, 'tests/foo.test.mjs', "test('old_timed', { timeout: 1000 }, () => {});\ntest('removed', () => {});\n");
+	git(root, ['add', 'tests/foo.test.mjs']);
+	git(root, ['commit', '-qm', 'add timeout rewrite fixture']);
+	const head = git(root, ['rev-parse', 'HEAD']);
+	fs.writeFileSync(path.join(common(root), 'kit-ci-state.json'), JSON.stringify({ sha: head, run: RUN, verdict: 'red', settled: true, failed: [ITEM_A], at: new Date().toISOString() }));
+	const res = check(root, ...editOf(root, 'tests/foo.test.mjs', "test('old_timed', { timeout: 1000 }, () => {});\ntest('removed', () => {});", "test('removed', { label: 'new', timeout: 2000 }, () => {});"));
+	assert.equal(deny(res), true, 'timeout rewrite to new key while deleting another test must be held');
+});
