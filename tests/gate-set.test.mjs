@@ -441,6 +441,7 @@ test('bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path', () 
 
 	// A checkout that git converts to Windows line endings holds no edit, so the runner must not refuse it.
 	git(own, ['config', 'core.autocrlf', 'true']);
+	assert.ok(!committed.includes('\r'), 'fixture: the committed recall.mjs holds CR characters, so a CRLF rewrite changes nothing');
 	fs.writeFileSync(scoreScript, committed.replace(/\r?\n/g, '\r\n'));
 	assert.ok(fs.readFileSync(scoreScript).includes('\r\n'), 'fixture: recall.mjs on disk holds no CR bytes');
 	// The index still holds the size of the LF file, and git status goes by that size. Adding the file records the new one,
