@@ -604,6 +604,50 @@ test('a closeout marked squash gets no trust without a head and a sweep commit t
 
 // why: catches a squashed closeout branch judged without comparing every blob (U2 inside)
 test('a squash holding the closeout commit passes on equal non-record blobs and fails on one that differs', () => {
+	// A branch whose cifix record diagnoses a file it changes. noise() rewrites that record, so the line is written after it.
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const diagnosis = JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: ['scripts/feature.mjs'], attempt: 1 });
+	let branchRoot;
+	const diagnosed = squashed({ extra: (root) => { branchRoot = root; }, mutate: () => write(branchRoot, cifixRel, `${diagnosis}\n`) });
+	// A branch that raised a gate cap before its swept head.
+	const capped = kitTemp.makeTemp('closeout-squash-cap-');
+	git(capped, 'init', '-q', '-b', 'main');
+	git(capped, 'config', 'core.autocrlf', 'false');
+	write(capped, 'VERSION', '1.1.9\n');
+	write(capped, 'tests/a.test.mjs', testFile(['old one']));
+	write(capped, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n');
+	commit(capped, 'base');
+	git(capped, 'switch', '-q', '-c', 'feat');
+	write(capped, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 20;\n');
+	commit(capped, 'raise the cap before the sweep');
+	const cappedHead = git(capped, 'rev-parse', 'HEAD');
+	write(capped, CLOSEOUT_REL, `${JSON.stringify(defaultCloseout(cappedHead), null, 2)}\n`);
+	commit(capped, 'closeout');
+	write(capped, 'VERSION', `${VERSION}\n`);
+	writeRecord(capped, record(cappedHead));
+	commit(capped, 'record');
+	// controls: each branch passes before any squash is judged
+	assert.equal(git(diagnosed.root, 'show', `${diagnosed.squash}:${cifixRel}`), diagnosis, 'the squash holds the diagnosis line');
+	git(diagnosed.root, 'switch', '-q', 'feat');
+	assert.equal(git(diagnosed.root, 'show', `HEAD:${cifixRel}`), diagnosis, 'the swept branch holds the diagnosis line');
+	passes(check(diagnosed.root, { PR_BASE: undefined }), 'the unsquashed branch with a diagnosed file');
+	git(diagnosed.root, 'switch', '-q', 'main');
+	passes(check(capped, { PR_BASE: undefined }), 'the unsquashed branch with a cap raised before its swept head');
+	git(capped, 'switch', '-q', 'main');
+	git(capped, 'merge', '--squash', '-q', 'feat');
+	git(capped, 'commit', '-q', '-m', 'the patch (#1)');
+	// The squash commit is verified by content, so it is read for its cifix lines and is not paired with them.
+	passes(check(diagnosed.root,{ PR_BASE: undefined }), 'an equal squash holding a cifix diagnosis of a file it changes');
+	// With no PR_BASE the gate check starts at the squash commit, so the branch's own earlier raise is not read again.
+	passes(check(capped,{ PR_BASE: undefined }), 'a local check of an equal squash with a cap raised before the swept head');
+	// A later commit still pairs: a change to the diagnosed file that is no CI fix is charged to that commit alone.
+	write(diagnosed.root, 'scripts/feature.mjs', '// changed after the squash\n');
+	commit(diagnosed.root, 'chore: tidy the feature');
+	const later = git(diagnosed.root, 'rev-parse', 'HEAD');
+	const after = check(diagnosed.root, { PR_BASE: undefined });
+	failsNaming(after, 'scripts/feature.mjs', 'a later commit that is no CI fix on the diagnosed file');
+	assert.ok(after.stderr.split('\n').some((l) => l.includes(later.slice(0, 7)) && l.includes('scripts/feature.mjs')), `the later commit is charged with the diagnosed file: ${after.stderr}`);
+	assert.ok(!after.stderr.includes(diagnosed.squash.slice(0, 7)), `the squash commit itself is not charged: ${after.stderr}`);
 	passes(check(squashed().root), 'a squash with equal blobs, its record files unlike the swept head,');
 	passes(check(squashed({ moved: true }).root), 'an equal squash onto a main that moved on in other files');
 	const cases = [
