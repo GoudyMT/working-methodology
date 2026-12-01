@@ -700,6 +700,36 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 	for (const [what, prBase] of [['no PR_BASE', undefined], ["PR_BASE the branch's own HEAD", git(diagnosedRoot, 'rev-parse', 'HEAD')]]) {
 		soft(() => failsNaming(check(diagnosedRoot, { PR_BASE: prBase }), `cifix: commit ${plainTidy.slice(0, 12)} changes ${PARSER_REL}`, `an ordinary commit on the diagnosed file with ${what}`));
 	}
+	// And for the gate numbers: a PR_BASE that holds the swept head does not move where their comparison starts.
+	const CAP_REL = 'scripts/test-run.mjs';
+	const capText = (n) => `const FAST_CAP_MS = ${n};\n`;
+	const CAP_RAISED = `gate: ${CAP_REL} "const FAST_CAP_MS = 20;" raises a cap from 10 to 20`;
+	const raisedRoot = mk({
+		before: (at) => { write(at, CAP_REL, capText(10)); commit(at, 'a gate file'); },
+		after: (at) => { write(at, CAP_REL, capText(20)); commit(at, 'raise the cap'); },
+	});
+	const raising = git(raisedRoot, 'log', '--format=%H', '--fixed-strings', '--grep=raise the cap');
+	assert.equal(git(raisedRoot, 'rev-parse', 'HEAD^'), raising, 'HEAD is one commit past the one that raised the cap');
+	for (const [what, prBase] of [
+		['no PR_BASE', undefined],
+		["PR_BASE the branch's own HEAD", git(raisedRoot, 'rev-parse', 'HEAD')],
+		['PR_BASE the branch commit that raised it, one under HEAD,', raising],
+	]) {
+		soft(() => failsNaming(check(raisedRoot, { PR_BASE: prBase }), CAP_RAISED, `a cap the branch raised with no owner yes, with ${what}`));
+	}
+	// The control: main forks before the swept head and raises the cap itself, so its tip stays the comparison's start.
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, CAP_REL, capText(10)),
+			sweep: (at) => write(at, 'swept.md', 'the sweep\n'),
+			upstream: (at) => write(at, CAP_REL, capText(20)),
+		});
+		const swept = git(root, 'log', '--format=%H', '--fixed-strings', '--grep=the sweep');
+		assert.notEqual(git(root, 'merge-base', mainTip, swept), swept, "main's tip does not hold the swept head");
+		const r = check(root, { PR_BASE: mainTip });
+		assert.ok(!r.stderr.includes(`gate: ${CAP_REL}`), `main's own raised cap is not charged: ${r.stderr}`);
+		passes(r, 'a merge of a main that raised a cap itself');
+	});
 	soft.done();
 });
 
