@@ -494,6 +494,15 @@ test('release-check with a dirty closeout file on disk reads the committed HEAD 
 	const kept = release();
 	dropSweep(kept);
 	passesClean(kept, 'a committed sweep dropped only on disk, with a good committed closeout,');
+	// The other way round: the sweep in the record on disk asks for the closeout before that record is committed.
+	const sweepOnDisk = (t) => put(t.dir, 'docs/builds/1.1.0.json', JSON.stringify({ version: '1.1.0', sweep: { commit: t.merged } }));
+	const uncommittedSweep = release({ committed: null, sweep: false });
+	sweepOnDisk(uncommittedSweep);
+	stepMissing(go(uncommittedSweep), uncommittedSweep, 'a sweep only in the record on disk, with no committed closeout,');
+	sixSteps(uncommittedSweep, 'a sweep only in the record on disk');
+	const closedFirst = release({ sweep: false });
+	sweepOnDisk(closedFirst);
+	passesClean(closedFirst, 'a sweep only in the record on disk, with a good committed closeout,');
 	for (const [what, committed] of [
 		['no committed closeout', null],
 		['a committed closeout that is not JSON', '{ not json'],

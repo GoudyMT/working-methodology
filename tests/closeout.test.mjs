@@ -480,6 +480,34 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	const chk = spawnSync(process.execPath, [path.resolve('user/kit-tools/closeout.mjs'), 'check', '--root', dir], { encoding: 'utf8' });
 	assert.equal(chk.status, 1);
 	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
+
+	// A lost timeout: line in a test file: held while a test that had it may be kept, allowed once each one is gone.
+	const REL = 'tests/u.test.mjs';
+	const fileOf = (...lines) => ["import { test } from './harness.mjs';", ...lines, ''].join('\n');
+	const change = (before, after) => check(mk({
+		before: (root) => { write(root, REL, before); commit(root, 'the test file before'); },
+		after: (root) => { write(root, REL, after); commit(root, 'the test file after'); },
+	}), { PR_BASE: undefined });
+	const held = (before, after, what) => failsNaming(change(before, after), 'removes a timeout line', what);
+	const allowed = (before, after, what) => passes(change(before, after), what);
+
+	// A removed test's name still quoted in a comment, after an apostrophe that would pair with the opening quote.
+	const quotedBefore = fileOf("test('p', { timeout: 1000 }, () => {});", "test('q', () => {});");
+	held(quotedBefore, fileOf("// the suite's old 'p' check moved", "test('q', () => {});"), 'a removed test whose name a comment still quotes');
+	allowed(quotedBefore, fileOf("// the suite's old p check moved", "test('q', () => {});"), 'the same removal with the name unquoted in the comment');
+
+	// Two tests starting on one line both hold its timeout, whichever of the two is kept.
+	const sharedBefore = fileOf("test('a', { timeout: 1000 }, () => {}); test('b', () => {});", "test('c', () => {});");
+	held(sharedBefore, fileOf("test('c', () => {}); test('b', () => {});"), 'the second of two tests on a timeout line kept');
+	held(sharedBefore, fileOf("test('c', () => {}); test('a', () => {});"), 'the first of two tests on a timeout line kept');
+	allowed(sharedBefore, fileOf("test('c', () => {});"), 'both tests of a timeout line removed');
+
+	// A rename written as a spaced or bracketed test.skip is still a new name, though another deleted test fills the count.
+	const renameBefore = fileOf("test('p', { timeout: 1000 }, () => {});", "test('r', () => {});");
+	for (const form of ["test['skip']", 'test . skip ']) {
+		held(renameBefore, fileOf(`${form}('p2', () => {});`), `a test renamed as ${form.trim()} while another is deleted`);
+		allowed(renameBefore, fileOf(`${form}('r', () => {});`), `a test removed while the other is kept under its own name as ${form.trim()}`);
+	}
 });
 
 const CLOSEOUT_REL = `docs/builds/${VERSION}.closeout.json`;
@@ -729,6 +757,18 @@ test('a squash holding the closeout commit passes on equal non-record blobs and 
 	failsNaming(after, 'scripts/feature.mjs', 'a later commit that is no CI fix on the diagnosed file');
 	assert.ok(after.stderr.split('\n').some((l) => l.includes(later.slice(0, 7)) && l.includes('scripts/feature.mjs')), `the later commit is charged with the diagnosed file: ${after.stderr}`);
 	assert.ok(!after.stderr.includes(diagnosed.squash.slice(0, 7)), `the squash commit itself is not charged: ${after.stderr}`);
+	// The squash's own copy of the record is read, so a later commit's added line is the newest run's only one.
+	const secondRun = JSON.stringify({ run: 201, key: 'unit-tests (0)::an old edge', cause: 'code', fix: 'repair the old script so the edge passes', files: ['scripts/old.mjs'], attempt: 1 });
+	const laterCiFix = (...changed) => {
+		let at;
+		const repo = squashed({ extra: (root) => { at = root; }, mutate: () => write(at, cifixRel, `${diagnosis}\n`) });
+		write(repo.root, cifixRel, `${diagnosis}\n${secondRun}\n`);
+		for (const rel of changed) write(repo.root, rel, '// fixed for the second red run\n');
+		commit(repo.root, 'fix(ci): repair the old edge');
+		return check(repo.root, { PR_BASE: undefined });
+	};
+	passes(laterCiFix('scripts/old.mjs'), 'a CI fix after the squash that stays inside its own new line');
+	failsNaming(laterCiFix('scripts/old.mjs', 'scripts/feature.mjs'), "changes scripts/feature.mjs, outside the files of the newest run's cifix lines (2)", 'a CI fix after the squash that also changes the file only the squashed line names');
 	passes(check(squashed().root), 'a squash with equal blobs, its record files unlike the swept head,');
 	passes(check(squashed({ moved: true }).root), 'an equal squash onto a main that moved on in other files');
 	const cases = [
