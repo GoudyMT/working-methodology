@@ -325,6 +325,31 @@ test('a mutation run gives its tests a throwaway home folder, never the owner\'s
 	for (const h of homes) assert.notEqual(path.resolve(h), path.resolve(os.homedir()), `a flipped run saw the real home: ${h}`);
 });
 
+// why: catches every entry of docs/evals/mutation-allow.json (U4d names)
+test('every entry of docs/evals/mutation-allow.json', async () => {
+	const { fileURLToPath } = await import('node:url');
+	const root = fileURLToPath(new URL('..', import.meta.url));
+	const allow = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'evals', 'mutation-allow.json'), 'utf8')).allow;
+	assert.ok(allow.length > 0, 'the allow file holds no entry');
+	for (const e of allow) {
+		const lines = fs.readFileSync(path.join(root, e.file), 'utf8').split(/\r?\n/);
+		assert.ok(lines.includes(e.line), `${e.file} holds no line exactly equal to: ${e.line.slice(0, 40)}`);
+	}
+});
+
+// why: catches enclosingFn on a function with destructured or default parameters, an arrow with a destructured parameter and a method (U4d names)
+test('enclosingFn on a function with destructured or default parameters, an arrow with a destructured parameter and a method', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	assert.equal(mod.enclosingFn('function main() {\n\tfunction helper({ a }) {\n\t\treturn a;\n\t}\n\treturn 1;\n}\n', 3), 'helper', 'destructured parameter');
+	assert.equal(mod.enclosingFn('function main() {\n\tfunction helper({ a }) {\n\t\treturn a;\n\t}\n\treturn 1;\n}\n', 5), 'main', 'after the inner function');
+	assert.equal(mod.enclosingFn('function f(a = {}) {\n\treturn a;\n}\n', 2), 'f', 'default parameter');
+	assert.equal(mod.enclosingFn('const g = ({ x }) => {\n\treturn x;\n};\n', 2), 'g', 'arrow with a destructured parameter');
+	assert.equal(mod.enclosingFn('class K {\n\tm({ a }) {\n\t\treturn a;\n\t}\n}\n', 3), 'm', 'method with a destructured parameter');
+	// Control: a plain function is named.
+	assert.equal(mod.enclosingFn('function plain(a) {\n\treturn a;\n}\n', 2), 'plain');
+});
+
 // why: catches mutation-check with an allow file that has no allow array (U4c exit)
 // planted: {"file":"scripts/mutation-check.mjs","was":"has no allow array","to":"has an allow array"}
 test('mutation-check with an allow file that has no allow array', async () => {

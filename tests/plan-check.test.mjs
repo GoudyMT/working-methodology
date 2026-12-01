@@ -592,3 +592,41 @@ test('plan-check --unlock-gate with a lock of another plan or a corrupt lock bes
 		assert.match(got.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, what);
 	}
 });
+
+// why: catches fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit (U4d the)
+test('fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit', () => {
+	const make = (heldText) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+		if (heldText !== null) fs.writeFileSync(gate, heldText);
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		return { res, gate };
+	};
+	const HELD = '{"plan":"none","startedCommit":"abc"}';
+	const held = make(HELD);
+	assert.equal(fs.readFileSync(held.gate, 'utf8'), HELD, 'a started plan none lock was rewritten');
+	assert.match(held.res.stdout, /^not locked/m, out(held.res));
+	// Control: with no lock file, the plan none lock is written.
+	const fresh = make(null);
+	assert.equal(JSON.parse(fs.readFileSync(fresh.gate, 'utf8')).plan, 'none');
+});
+
+// why: catches repeat: plan-check --lock-rows run twice beside a started plan none lock (U4d the)
+test('repeat: plan-check --lock-rows run twice beside a started plan none lock', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+	const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+	const HELD = '{"plan":"none","startedCommit":"abc"}';
+	fs.writeFileSync(gate, HELD);
+	for (const round of ['first', 'second']) {
+		spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		assert.equal(fs.readFileSync(gate, 'utf8'), HELD, `the started lock changed on the ${round} run`);
+	}
+});

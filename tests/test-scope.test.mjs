@@ -738,3 +738,38 @@ test('test-scope with the platform set to win32, given a Git Bash test path in n
 		Object.defineProperty(process, 'platform', real);
 	}
 });
+
+// why: catches bypass: test-scope measure mode with an extglob such as @(a|b|c) or !(x) in --files (U4d refused)
+test('bypass: test-scope measure mode with an extglob such as @(a|b|c) or !(x) in --files', () => {
+	const repo = fixRepo();
+	const m = 'node scripts/test-run.mjs --measure';
+	const bypasses = [
+		`${m} --files "tests/@(old|first|second).test.mjs" --budget 20`,
+		`${m} --files "tests/!(old).test.mjs" --budget 20`,
+		`${m} --files "tests/+(old|first).test.mjs" --budget 20`,
+		`${m} --files "tests/*(old).test.mjs" --budget 20`,
+		`${m} --files "tests/?(old).test.mjs" --budget 20`,
+	];
+	assert.deepEqual(verdicts(repo, bypasses), all(bypasses, 'deny'));
+	// Control: the plain two-file measure command is allowed.
+	const plain = [`${m} --files tests/old.test.mjs tests/first.test.mjs --budget 20`];
+	assert.deepEqual(verdicts(repo, plain), all(plain, 'allow'));
+});
+
+// why: catches test-run --measure with an extglob in --files (U4d exit)
+test('test-run --measure with an extglob in --files', () => {
+	const dir = tempDir('run-measure-glob-');
+	const g = gitIn(dir);
+	g('init', '-q', '-b', 'main');
+	for (const n of ['a', 'b', 'c']) write(dir, `tests/${n}.test.mjs`, "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => { assert.equal(true, true); });\n");
+	commit(g, 'base');
+	const go = (...args) => spawnSync(process.execPath, [TEST_RUN, '--measure', ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '1', KIT_LOAD_GUARD_OFF: '1' } });
+	for (const glob of ['tests/@(a|b|c).test.mjs', 'tests/!(a).test.mjs']) {
+		const r = go('--files', glob, '--budget', '20');
+		assert.equal(r.status, 2, `${glob}: ${r.stdout}${r.stderr}`);
+		assert.doesNotMatch(r.stdout, /measure/, `${glob}: nothing ran`);
+	}
+	// Control: the plain two-file run exits 0.
+	const ok = go('--files', 'tests/a.test.mjs', 'tests/b.test.mjs', '--budget', '20');
+	assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
