@@ -418,7 +418,7 @@ if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 		// The build 14 sweep: the published body's fix lines, from "High and critical findings" to "Deferred", must be the
 		// ones the record writes; a hand edit after the record wrote them is named.
 		const visualsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.search(/<details>\n<summary>Visuals:|\n### Visuals\n/); return a < 0 ? null : s.slice(a).replace(/\s+/g, ' ').trim(); };
-		const secretsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '').replace(/<!--[\s\S]*$/, ''); const a = s.lastIndexOf('- **Secrets:**'); if (a < 0) return null; const b = s.indexOf('\n', a); return s.slice(a, b < 0 ? undefined : b).replace(/\s+/g, ' ').trim(); };
+		const secretsOf = (t) => { let s = String(t).replace(/\r\n/g, '\n'); for (let o = s.indexOf('<!--'); o >= 0; o = s.indexOf('<!--')) { const e = s.indexOf('-->', o + 4); s = e < 0 ? s.slice(0, o) : s.slice(0, o) + s.slice(e + 3); } const a = s.lastIndexOf('- **Secrets:**'); if (a < 0) return null; const b = s.indexOf('\n', a); return s.slice(a, b < 0 ? undefined : b).replace(/\s+/g, ' ').trim(); };
 		const span = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.indexOf('- **High and critical findings:**'); const b = s.indexOf('- **Deferred:**', a); return a < 0 || b < 0 ? null : s.slice(a, b).replace(/\s+/g, ' ').trim(); };
 		let body = null;
 		try { body = fs.readFileSync(file || '', 'utf8'); } catch { /* named below */ }
