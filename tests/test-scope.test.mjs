@@ -606,7 +606,7 @@ test('test-run on a Node 22 multi-file shard failure', async () => {
 		'1..3',
 	].join('\n');
 	assert.deepEqual(mod.failedFilesOf(tap('file:///C:/repo'), 'C:/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
-	assert.deepEqual(mod.failedFilesOf(tap('file:///home/x/repo'), '/home/x/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
+	assert.deepEqual(mod.failedFilesOf(tap('file:///work/x/repo'), '/work/x/repo'), ['tests/a.test.mjs', 'tests/b.test.mjs']);
 	assert.deepEqual(mod.failedFilesOf('TAP version 13\nok 1 - fine\n  ---\n  duration_ms: 1\n  ...\n1..1\n', 'C:/repo'), []);
 });
 
@@ -631,13 +631,13 @@ test('test-scope measure mode with 2 files and budget 300', () => {
 	assert.deepEqual(verdicts(repo, denied), all(denied, 'deny'));
 });
 
-// why: catches test-scope on win32 given `/c/Users/x` (U4 read)
-test('test-scope on win32 given `/c/Users/x`', () => {
+// why: catches test-scope on win32 given `/c/work/x` (U4 read)
+test('test-scope on win32 given `/c/work/x`', () => {
 	assert.equal(typeof hook.gitBashPath, 'function', 'the hook exports gitBashPath');
 	const win = (p) => hook.gitBashPath(p, 'win32');
-	assert.deepEqual(['/c/Users/x', '/C/Users/x', '/c', '/c/'].map(win), ['C:/Users/x', 'C:/Users/x', 'C:/', 'C:/']);
-	assert.deepEqual(['C:/Users/x', '/cc/x', '/tmp/x', 'src/a.mjs', ''].map(win), ['C:/Users/x', '/cc/x', '/tmp/x', 'src/a.mjs', '']);
-	for (const platform of ['linux', 'darwin']) assert.equal(hook.gitBashPath('/c/Users/x', platform), '/c/Users/x', platform);
+	assert.deepEqual(['/c/work/x', '/C/work/x', '/c', '/c/'].map(win), ['C:/work/x', 'C:/work/x', 'C:/', 'C:/']);
+	assert.deepEqual(['C:/work/x', '/cc/x', '/tmp/x', 'src/a.mjs', ''].map(win), ['C:/work/x', '/cc/x', '/tmp/x', 'src/a.mjs', '']);
+	for (const platform of ['linux', 'darwin']) assert.equal(hook.gitBashPath('/c/work/x', platform), '/c/work/x', platform);
 });
 
 // why: catches bypass: test-scope measure mode with `--budget=301` and a third file through a glob (U4 still)

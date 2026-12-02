@@ -1403,7 +1403,7 @@ test('both ci-digest copies read the gh --log-failed layout, classify the closeo
 		'test-check A1 and A7 findings': { script: scriptOf('Test check'), output: ['Test check: 2 new or changed test(s) since 2adb587bd, 2 finding(s)', '    A1 tests/a.test.mjs::first new test: passes on the base commit: it does not fail first', '    A7 tests/c.test.mjs::second new test: a new test the build record does not name: name it under the item or sweep fix it serves'], details: ['passes on the base commit: it does not fail first', 'a new test the build record does not name'] },
 		'failing sentence pins': { script: testScript, output: pinTap, details: pins },
 		'the kit-tests attempt check': { script: attemptScript, output: [attempt], details: ['job "unit-tests (1)" failed a step'] },
-		'the kit-tests time check': { script: scriptOf("Time budget of the run's jobs"), output: ['ci-budget: --jobs /home/runner/work/_temp/jobs.json lists no jobs'], details: ['/home/runner/work/_temp/jobs.json lists no jobs'] },
+		'the kit-tests time check': { script: scriptOf("Time budget of the run's jobs"), output: ['ci-budget: --jobs /tmp/runner/_temp/jobs.json lists no jobs'], details: ['/tmp/runner/_temp/jobs.json lists no jobs'] },
 		'a job the time budget fails': { script: scriptOf("Time budget of the run's jobs"), output: budgetRed, details: [overdue] },
 	};
 	// a classified message is what the step printed, never the group line or the shell line of its echoed script
