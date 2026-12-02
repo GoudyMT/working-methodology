@@ -334,14 +334,14 @@ function gateLockFiles(plan) {
 	return { files: [path.join(root, '.kit', 'gate-lock.json'), path.join(root, '.kit', 'kit-gate-lock.json'), path.join(commonDir, 'kit-gate-lock.json')], common: commonDir };
 }
 
-// A gate lock that exists must read as a JSON object; anything else (bad JSON, an array, a folder, a read error) is a fault,
-// so a plan is never checked clean beside a lock that cannot be read.
 // The lock this tool writes: {plan:'none'} with at most the branch. Another plan's lock, a started gate's (it carries a
 // startedCommit) or a lock that cannot be read is a guard the tool does not own: it is never replaced or removed here.
 function isPlainGateLock(held) {
 	return held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
 }
 
+// A gate lock that exists must read as a JSON object; anything else (bad JSON, an array, a folder, a read error) is a fault,
+// so a plan is never checked clean beside a lock that cannot be read.
 function gateLockFaults(plan) {
 	const found = [];
 	for (const file of gateLockFiles(plan).files) {

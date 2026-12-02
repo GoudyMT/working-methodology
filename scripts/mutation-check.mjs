@@ -131,8 +131,11 @@ export function enclosingFn(text, line) {
 		for (const c of code[n]) {
 			if (c === '{') {
 				// A brace after ( , = : ? or [ is an object (a destructured or default parameter, a call's argument), no function
-				// body: the head before it is kept and put back at its closing brace, so "function f({ a }) {" still names f.
-				const object = /[(,=:?[]\s*$/.test(head);
+				// body; so is any anonymous brace inside an unclosed ( , such as the body of a function used as a default value.
+				// The head before it is kept and put back at its closing brace, so "function f({ a }) {" and
+				// "function f(cb = () => { ... }) {" still name f.
+				const open = (head.match(/\(/g) || []).length - (head.match(/\)/g) || []).length;
+				const object = /[(,=:?[]\s*$/.test(head) || (open > 0 && blockName(head) === null);
 				stack.push({ name: object ? null : blockName(head), saved: object ? head : null });
 				head = '';
 				note();
