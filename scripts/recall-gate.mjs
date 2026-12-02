@@ -139,7 +139,12 @@ function refuseDirtyRuler() {
 // No lock file is no lock. Anything else at that path must read as a lock for this branch.
 function refuseGateLock() {
   const common = path.resolve(process.cwd(), gitOut(['rev-parse', '--git-common-dir'], 'no git folder').trim());
-  const file = path.join(common, LOCK_FILE);
+  const top = path.resolve(process.cwd(), gitOut(['rev-parse', '--show-toplevel'], 'no git folder').trim());
+  // The three places the write guard reads a lock from, so a lock the guard holds is a lock this refuses on too.
+  for (const file of [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', LOCK_FILE), path.join(common, LOCK_FILE)]) refuseLockAt(file);
+}
+
+function refuseLockAt(file) {
   // lstat, so a link that leads nowhere still counts as a lock. Any other error here reaches main, which refuses.
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return;
   let lock;

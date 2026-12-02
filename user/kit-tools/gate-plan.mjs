@@ -15,6 +15,7 @@ const SCORE_LINE = /^\s*(?:-\s+)?(Score gate:.*)$/;
 const CHECK_ITEM = /^\s*(?:[-*]|\d+\.)\s+\[[ xX]\]\s/;
 const GATE_ITEM = /\b(?:score|recall) gate\b/i;
 const CI_ITEM = /\bCI green\b/i;
+const RUN_GATE_ITEM = /\b(?:run|start|launch|fire|execute)\b[^.]*\b(?:score|recall) gate\b/i;
 const LATE_START = /\bafter CI green\b/i;
 
 /**
@@ -46,7 +47,29 @@ const spelled = (file) => path.posix.normalize(String(file).replace(/\\/g, '/'))
 
 /** Whether the gate grades a path, however the path is spelled. */
 export function isGradedFile(file, graded) {
-	return graded.test(spelled(file));
+	const one = spelled(file);
+	if (graded.test(one)) return true;
+	// An absolute path names a file under some repo root the plan does not give, so any tail of it may be the repo path.
+	// Over-firing only turns the gate on, which is the safe side.
+	if (/^(?:[A-Za-z]:)?\//.test(one)) {
+		const parts = one.split('/');
+		return parts.some((_, i) => i > 0 && graded.test(parts.slice(i).join('/')));
+	}
+	return false;
+}
+
+// The paths a Files cell names. A cell is read the way a person writes it: ticked paths, or plain words, split at commas,
+// semicolons, <br> and spaces; a "(note)" and a ":12" or ":12-30" line suffix are not part of a path. A plain word that is
+// no path (such as "and") only adds a name no graded pattern matches.
+function gateFilesOf(cell) {
+	const text = String(cell).replace(/<br\s*\/?>/gi, ',').replace(/;/g, ',');
+	const names = [];
+	for (const seg of text.match(/(?:`[^`]*`|[^,`])+/g) || []) {
+		const ticked = [...seg.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+		if (ticked.length) names.push(...ticked);
+		else names.push(...seg.replace(/\([^)]*\)/g, ' ').split(/\s+/));
+	}
+	return names.map((n) => n.trim().replace(/(?::\d+(?:-\d+)?|#L\d+.*)$/, '')).filter(Boolean);
 }
 
 /**
@@ -82,7 +105,7 @@ export function extractUnitRows(planText) {
 	const column = (name) => (head ? head.findIndex((h) => h.startsWith(name)) : -1);
 	const [id, files] = [column('id'), column('files')];
 	if (id < 0 || files < 0) return [];
-	return rows.map((cells) => ({ id: cells[id] || '', files: filesOf(cells[files] || '').map(spelled) }));
+	return rows.map((cells) => ({ id: cells[id] || '', files: gateFilesOf(cells[files] || '').map(spelled) }));
 }
 
 /** The "Score gate:" line a plan must carry: "none", or the units whose files the gate grades, in table order. */
@@ -121,7 +144,11 @@ export function gatePlanFaults(planText, graded) {
 		return ids.some((id) => text.startsWith(id) && !/^\w/.test(text.slice(id.length)));
 	};
 	const items = lines.filter((l) => CHECK_ITEM.test(l) && !isUnitLine(l));
-	const gate = items.findIndex((l) => GATE_ITEM.test(l));
+	// The item that runs the gate ("run the score gate") is the one that must come first; a passing mention before it, such as
+	// "rehearse the score gate dry run", is no run, and one after CI green ("read the score gate result") is only a note. With no
+	// item that runs the gate, the first mention stands for it.
+	const runAt = items.findIndex((l) => RUN_GATE_ITEM.test(l));
+	const gate = runAt >= 0 ? runAt : items.findIndex((l) => GATE_ITEM.test(l));
 	const ci = items.findIndex((l) => CI_ITEM.test(l));
 	if (ci >= 0 && gate > ci) faults.push('the checklist puts the score gate item after the CI green item: the gate comes first');
 	return faults;

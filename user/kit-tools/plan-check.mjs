@@ -96,11 +96,11 @@ function rowsLineOf(text) {
 }
 
 // The row ids a Rows line lists: the text after its colon, split at commas, with the markup taken out. Only plain ids
-// (letters and digits) count, so a defer command never carries anything a shell could read.
+// (letters and digits, then "." "_" or "-") count, so a defer command never carries anything a shell could read.
 function rowIdsOf(rowsLine) {
 	if (!rowsLine) return [];
 	const after = rowsLine.slice(rowsLine.indexOf(':') + 1);
-	return after.replace(/[*_`]/g, '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9]+$/.test(s));
+	return after.replace(/[*_`]/g, '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s));
 }
 
 // The locked Rows line text beside the locks file (<plan>.rows.txt), or null when it is missing or does not hash to the
@@ -351,6 +351,18 @@ function isPlainGateLock(held) {
 	return held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
 }
 
+// The branch HEAD is on beside the plan, or null on a detached HEAD or outside a repo.
+function branchOf(plan) {
+	const head = safeSpawn.gitRead(path.dirname(path.resolve(plan)), ['symbolic-ref', '--quiet', '--short', 'HEAD'], { encoding: 'utf8' });
+	return head.status === 0 && head.stdout.trim() ? head.stdout.trim() : null;
+}
+
+// A plain lock this build owns: one with no branch, or one for the branch HEAD is on. A plain lock another branch wrote in the
+// shared git folder is that branch's guard, so it is neither removed nor overwritten here.
+function isOwnGateLock(held, branch) {
+	return isPlainGateLock(held) && (!Object.hasOwn(held, 'branch') || held.branch === branch);
+}
+
 // A gate lock that exists must read as a JSON object; anything else (bad JSON, an array, a folder, a read error) is a fault,
 // so a plan is never checked clean beside a lock that cannot be read.
 function gateLockFaults(plan) {
@@ -375,9 +387,8 @@ function writeGateLock(plan) {
 	const { common } = gateLockFiles(plan);
 	if (common === null) return 'no gate lock written: the plan is not in a git repo\n';
 	const file = path.join(common, 'kit-gate-lock.json');
-	const dir = path.dirname(path.resolve(plan));
-	const head = safeSpawn.gitRead(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { encoding: 'utf8' });
-	const lock = { plan: 'none', ...(head.status === 0 && head.stdout.trim() ? { branch: head.stdout.trim() } : {}) };
+	const branch = branchOf(plan);
+	const lock = { plan: 'none', ...(branch ? { branch } : {}) };
 	if (fs.lstatSync(file, { throwIfNoEntry: false })) {
 		let held = null;
 		try {
@@ -386,6 +397,7 @@ function writeGateLock(plan) {
 			/* a lock that cannot be read was a fault before this point */
 		}
 		if (!isPlainGateLock(held)) return `not locked: gate, ${file} is another lock\n`;
+		if (!isOwnGateLock(held, branch)) return `not locked: gate, ${file} is the lock of branch ${held.branch}\n`;
 	}
 	fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`);
 	return `locked: gate in ${file}\n`;
@@ -689,6 +701,7 @@ function main(argv) {
 			// (another plan, a started commit), a corrupt one or a folder is a guard the tool does not own, so it stays.
 			const gone = [];
 			const kept = [];
+			const branch = branchOf(args.plan);
 			for (const file of gateLockFiles(args.plan).files) {
 				const st = fs.lstatSync(file, { throwIfNoEntry: false });
 				if (!st) continue;
@@ -696,7 +709,7 @@ function main(argv) {
 				try {
 					held = JSON.parse(fs.readFileSync(file, 'utf8'));
 				} catch { /* corrupt: kept below */ }
-				if (!isPlainGateLock(held)) {
+				if (!isOwnGateLock(held, branch)) {
 					kept.push(file);
 					continue;
 				}
