@@ -1,0 +1,33 @@
+{
+  "version": "1.54.0",
+  "head": "dee79dc59a16eea1d38417cc0a8e553189c88655",
+  "findings": [
+    { "id": "F1.1", "severity": "high", "security": true, "owner": false, "text": "why-rule shell write targets skip words that start with a dash, so -Path:file and --output=file write graded files unheld" },
+    { "id": "F1.3", "severity": "high", "security": true, "owner": false, "text": "why-rule does not read git diff --output, git config --file or dd of= as writes, so graded files and the gate lock are written unheld" },
+    { "id": "F1.4", "severity": "medium", "security": true, "owner": false, "text": "an Edit with an empty old_string creates a new test file without the test contract lint" },
+    { "id": "F1.6", "severity": "medium", "security": true, "owner": false, "text": "handoff-gate TESTER_ROLE misses kit:tester, tester1 and tester u1, so a tester hand-back skips the red-run check" },
+    { "id": "F15.1", "severity": "medium", "security": true, "owner": false, "text": "why-rule shell write targets read a Git Bash /c/ path as C:/c/ on win32, so a graded file is missed" },
+    { "id": "F2.1", "severity": "high", "security": true, "owner": false, "text": "a squash equal to the swept head outside the record files skips the branch tip history check, so a closeout and record edited after the sweep pass" },
+    { "id": "F2.2", "severity": "medium", "security": true, "owner": false, "text": "build-record reads the Secrets line at its last occurrence, so a hidden later copy in a comment hides a changed line" },
+    { "id": "F11.1", "severity": "high", "security": false, "owner": false, "text": "gate-plan Files cell split misses paths joined by br, spaces or semicolons, or with a note, line suffix or absolute path, so Score gate none hides a graded file" },
+    { "id": "F11.2", "severity": "high", "security": false, "owner": false, "text": "gate-plan order check reads the first mention, so an early score gate mention hides a gate run placed after CI green" },
+    { "id": "F12.1", "severity": "high", "security": false, "owner": false, "text": "plan-check rowIdsOf keeps only alphanumeric ids, so a Rows id with a hyphen is never checked against the closed-idea ledger" },
+    { "id": "F11.6", "severity": "medium", "security": true, "owner": false, "text": "recall-gate reads one of the three gate lock locations and lets a lock with no branch field through" },
+    { "id": "F12.4", "severity": "medium", "security": true, "owner": false, "text": "plan-check --unlock-gate and --lock-rows remove or overwrite another branch's plain plan none lock in the shared git folder" },
+    { "id": "F3.1", "severity": "medium", "security": true, "owner": false, "text": "ci-digest drops a failed check run named like a job or rollup of the run, whatever its result" },
+    { "id": "F3.2", "severity": "medium", "security": true, "owner": false, "text": "a ::group::Run line printed by a test with no endgroup makes the digest read later failures as script, hiding them" },
+    { "id": "F16.1", "severity": "medium", "security": false, "owner": true, "text": "watch escalate returns false with no log row when an ancestor of the watch folder is a symlink, so the owner ask is never alerted" },
+    { "id": "F6.1", "severity": "high", "security": false, "owner": false, "text": "count-gate all-files test: the end before start check is dead, closeOf always returns a line at or after the start" },
+    { "id": "F6.2", "severity": "high", "security": false, "owner": false, "text": "count-gate all-files test passes when testsIn returns nothing or closes a span early" },
+    { "id": "F8.1", "severity": "high", "security": false, "owner": false, "text": "no test runs mutation-check with an allow file end to end, so ignoring the allow list leaves every test green" },
+    { "id": "F13.1", "severity": "medium", "security": false, "owner": false, "text": "count-gate testsIn hides every test after a backslash-continued string holding a backtick or after a spread regex" },
+    { "id": "F4.3", "severity": "medium", "security": false, "owner": false, "text": "build-record sweep.findings test covers only the over-declared direction" },
+    { "id": "F4.4", "severity": "medium", "security": false, "owner": false, "text": "ci-attempt test pins only the Checkout alternative of the setup step pattern" },
+    { "id": "F4.5", "severity": "medium", "security": false, "owner": false, "text": "ci-audit zero-step failed job test leaves three conditions and the table line unguarded" },
+    { "id": "F5.1", "severity": "medium", "security": false, "owner": false, "text": "closeout K483 test matches any gate line, so a mispaired duplicate line stays green" },
+    { "id": "F7.1", "severity": "medium", "security": false, "owner": false, "text": "gate-set tests never make a dangling link at the lock path, so lstat swapped for stat stays green" },
+    { "id": "F8.2", "severity": "medium", "security": false, "owner": false, "text": "mutation-check readAllow entry validation is untested" },
+    { "id": "F10.1", "severity": "medium", "security": false, "owner": false, "text": "unit-check nesting test passes a depth-flag paren tracker" }
+  ],
+  "tickets": ["F1.1", "F1.3", "F1.4", "F1.6", "F15.1", "F2.1", "F2.2", "F11.1", "F11.2", "F12.1", "F11.6", "F12.4", "F3.1", "F3.2", "F16.1", "F6.1", "F6.2", "F8.1"]
+}
