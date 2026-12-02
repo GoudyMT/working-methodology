@@ -635,6 +635,20 @@ test('parseLog still reads a failing TAP test after a printed ##[group] line tha
 		const items = parseLog(`${lines.join('\n')}\n`);
 		assert.ok(items.some((i) => i.shape === 'test' && i.name === NAME), `${what}: no TAP item named "${NAME}" in ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
 	}
+	// the header of a step as GitHub logs it: its group, the echoed script, the shell line and the group's end
+	const header = ['##[group]Run node --test tests/a.test.mjs', 'node --test tests/a.test.mjs', 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]'];
+	// (A) an exit line while a printed group is open: the TAP failure in the first step is still read, and the open step's plain line is kept as partly covered
+	const itemsA = parseLog([...header, ...tap, '##[group]Run something', 'an unread plain line', '##[error]Process completed with exit code 1.'].join('\n') + '\n');
+	assert.ok(itemsA.some((i) => i.shape === 'test' && i.name === NAME), `(A) the TAP failure in the first step is read as an item: ${JSON.stringify(itemsA.map((i) => [i.shape, i.name]))}`);
+	const partA = itemsA.filter((i) => i.shape === 'unparsed' && i.name === 'partly covered');
+	assert.ok(partA.some((i) => String(i.message).includes('an unread plain line')), `(A) the open step's plain line gives a partly covered item that names it: ${JSON.stringify(itemsA.map((i) => [i.shape, i.name, i.message]))}`);
+	// (B) a printed open group, then a real next step: the TAP failure before it is still read as an item
+	const nextB = ['##[group]Run echo hi', 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]', 'hi'];
+	const itemsB = parseLog([...header, '##[group]Run something', ...tap, ...nextB].join('\n') + '\n');
+	assert.ok(itemsB.some((i) => i.shape === 'test' && i.name === NAME), `(B) the TAP failure before a real next step is read as an item: ${JSON.stringify(itemsB.map((i) => [i.shape, i.name]))}`);
+	// (C) the log ends inside an open printed group with no exit line: the TAP failure is still read as an item
+	const itemsC = parseLog([...header, '##[group]Run something', ...tap].join('\n') + '\n');
+	assert.ok(itemsC.some((i) => i.shape === 'test' && i.name === NAME), `(C) the TAP failure in a log that ends inside an open group is read as an item: ${JSON.stringify(itemsC.map((i) => [i.shape, i.name]))}`);
 });
 
 // why: catches ci-wait reports the first red job before the run ends with settled: false, and --settle writes the full list (K399 S6)
