@@ -182,7 +182,7 @@ test('gate-plan fires for each Files cell that hides a graded path behind a sepa
 	const gp = await import(GATE_PLAN).catch(() => null);
 	assert.ok(gp, MISSING);
 	const graded = gp.gradedFrom(KIT_ROOT);
-	// U1-U8 each hide a graded file in their Files cell; C1-C3 are controls that name no graded file.
+	// U1-U13 each hide a graded file in their Files cell; C1-C5 are controls that name no graded file.
 	const rows = [
 		'| U1 | Two ticked paths | `src/a.js`<br>`rules/core.md` | a call -> fault | done |',
 		'| U2 | Semicolon, unticked | src/a.js; rules/core.md | a call -> fault | done |',
@@ -195,10 +195,17 @@ test('gate-plan fires for each Files cell that hides a graded path behind a sepa
 		'| C1 | Control: note on src | src/a.js; src/b.js (note) | a call -> fault | done |',
 		'| C2 | Control: line suffix on src | src/a.js:12 | a call -> fault | done |',
 		'| C3 | Control: docs only | docs/readme.md | a call -> fault | done |',
+		'| U9 | Line suffix on a path that ends the pattern | scripts/recall.mjs:12 | a call -> fault | done |',
+		'| U10 | Ticked suffix range | `docs/evals/behaviour-scenarios.json:5-9` | a call -> fault | done |',
+		'| U11 | Semicolon, no space | src/a.js;rules/core.md | a call -> fault | done |',
+		'| U12 | Note glued on, no space | user/CLAUDE.md(edited) | a call -> fault | done |',
+		'| U13 | Line break, ticked, end-anchored target | `src/a.js`<br>`scripts/kit.mjs` | a call -> fault | done |',
+		'| C4 | Control: suffixed backup file | scripts/recall.mjs.bak:3 | a call -> fault | done |',
+		'| C5 | Control: semicolon, both src | src/a.js;src/b.js | a call -> fault | done |',
 	];
 	assert.equal(
 		gp.scoreGateLine(planText({ rows }), graded),
-		'Score gate: fires for U1, U2, U3, U4, U5, U6, U7, U8',
+		'Score gate: fires for U1, U2, U3, U4, U5, U6, U7, U8, U9, U10, U11, U12, U13',
 		'a Files cell hiding a graded path, or a control firing, must match this exact line',
 	);
 });
