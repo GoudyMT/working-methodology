@@ -176,3 +176,41 @@ test('gate-plan on a "Score gate:" start after CI green', async () => {
 	const allowed = gp.gatePlanFaults(planText({ gate: `${FIRES}; starts before the first push` }), graded);
 	assert.deepEqual(allowed, [], 'start before first push: expected no fault');
 });
+
+// why: catches a Files cell that hides a graded file behind a separator, a note, a line suffix or a root, so the score gate says none
+test('gate-plan fires for each Files cell that hides a graded path behind a separator, note, line suffix or root', async () => {
+	const gp = await import(GATE_PLAN).catch(() => null);
+	assert.ok(gp, MISSING);
+	const graded = gp.gradedFrom(KIT_ROOT);
+	// U1-U8 each hide a graded file in their Files cell; C1-C3 are controls that name no graded file.
+	const rows = [
+		'| U1 | Two ticked paths | `src/a.js`<br>`rules/core.md` | a call -> fault | done |',
+		'| U2 | Semicolon, unticked | src/a.js; rules/core.md | a call -> fault | done |',
+		'| U3 | Space, unticked | src/a.js rules/core.md | a call -> fault | done |',
+		'| U4 | Trailing note | rules/core.md (edited) | a call -> fault | done |',
+		'| U5 | Line suffix | rules/core.md:12 | a call -> fault | done |',
+		'| U6 | Ticked line range | `rules/core.md:12-30` | a call -> fault | done |',
+		'| U7 | Absolute drive path | C:/work/repo/rules/core.md | a call -> fault | done |',
+		'| U8 | Rooted path | /work/repo/rules/core.md | a call -> fault | done |',
+		'| C1 | Control: note on src | src/a.js; src/b.js (note) | a call -> fault | done |',
+		'| C2 | Control: line suffix on src | src/a.js:12 | a call -> fault | done |',
+		'| C3 | Control: docs only | docs/readme.md | a call -> fault | done |',
+	];
+	assert.equal(
+		gp.scoreGateLine(planText({ rows }), graded),
+		'Score gate: fires for U1, U2, U3, U4, U5, U6, U7, U8',
+		'a Files cell hiding a graded path, or a control firing, must match this exact line',
+	);
+});
+
+// why: catches an early checklist item that mentions the score gate in passing, which hides the real gate item after CI green
+test('gate-plan checklist with an early "score gate" mention still reports the real gate item after CI green', async () => {
+	const gp = await import(GATE_PLAN).catch(() => null);
+	assert.ok(gp, MISSING);
+	const graded = gp.gradedFrom(KIT_ROOT);
+	const orderFault = (faults) => faults.some((f) => f.includes('the checklist puts the score gate item after the CI green item'));
+	const late = gp.gatePlanFaults(planText({ checklist: ['- [ ] Rehearse the score gate dry run', '- [ ] U1 built', '- [ ] CI green on the pushed branch', '- [ ] run the score gate'] }), graded);
+	assert.ok(orderFault(late), `an early mention hid the gate item after CI green: ${JSON.stringify(late)}`);
+	const early = gp.gatePlanFaults(planText({ checklist: ['- [ ] Rehearse the score gate dry run', '- [ ] U1 built', '- [ ] run the score gate', '- [ ] CI green on the pushed branch'] }), graded);
+	assert.deepEqual(early, [], 'the real gate item before CI green, with an early mention: expected no fault');
+});

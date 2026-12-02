@@ -384,6 +384,23 @@ test('recall-gate with a corrupt gate lock or a lock for another branch', () => 
 	}
 });
 
+// why: catches recall-gate passing a lock for another branch kept in the repo's .kit folder, where the hooks also read it
+test('recall-gate refuses a lock for another branch at each .kit lock path the hooks read', () => {
+	assert.ok(fs.existsSync(GATE), NO_GATE);
+	const ctx = fixture();
+	fs.mkdirSync(path.join(ctx.repo, '.kit'));
+	for (const name of ['gate-lock.json', 'kit-gate-lock.json']) {
+		const file = path.join(ctx.repo, '.kit', name);
+		fs.writeFileSync(file, '{"plan":"none","branch":"other-branch"}');
+		assertRefused(runGate(ctx, SMOKE), 'the gate lock is for another branch', `.kit/${name}, a lock for another branch`);
+		fs.writeFileSync(file, '{"plan":"none","branch":"main"}');
+		assertPasses(runGate(ctx, SMOKE), `control, .kit/${name} names the current branch`);
+		fs.writeFileSync(file, '{"plan":"none"}');
+		assertPasses(runGate(ctx, SMOKE), `control, .kit/${name} with no branch field`);
+		fs.rmSync(file);
+	}
+});
+
 // why: catches recall-gate without --smoke and a missing --probe folder or fixtures (U3 exit)
 test('recall-gate without --smoke and a missing --probe folder or fixtures', () => {
 	assert.ok(fs.existsSync(GATE), NO_GATE);

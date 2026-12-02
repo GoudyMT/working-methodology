@@ -593,6 +593,45 @@ test('plan-check --unlock-gate with a lock of another plan or a corrupt lock bes
 	}
 });
 
+// why: catches --unlock-gate or --lock-rows removing or overwriting another branch's plain plan none lock
+test('plan-check leaves another branch\'s plain plan none lock alone under --unlock-gate and --lock-rows', () => {
+	const repo = (branch) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', branch], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, '.kit'));
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		return { dir, file };
+	};
+	const unlock = (r) => spawnSync(process.execPath, [CHECK, r.file, '--unlock-gate'], { cwd: r.dir, encoding: 'utf8' });
+	// a: HEAD is on main, the lock names other-branch: it stays, and the run says so and exits non-zero.
+	const a = repo('main');
+	const aLock = path.join(a.dir, '.kit', 'gate-lock.json');
+	fs.writeFileSync(aLock, '{"plan":"none","branch":"other-branch"}\n');
+	const resA = unlock(a);
+	assert.ok(fs.existsSync(aLock), `another branch's plain lock was removed: ${out(resA)}`);
+	assert.match(resA.stdout, /^not unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, out(resA));
+	assert.notEqual(resA.status, 0, out(resA));
+	// b: controls, a lock of the current branch and a lock with no branch field, are removed and say unlocked.
+	for (const [what, text] of [['the current branch', '{"plan":"none","branch":"main"}\n'], ['no branch field', '{"plan":"none"}\n']]) {
+		const r = repo('main');
+		const lock = path.join(r.dir, '.kit', 'gate-lock.json');
+		fs.writeFileSync(lock, text);
+		const res = unlock(r);
+		assert.equal(fs.existsSync(lock), false, `control, ${what}: the lock stays: ${out(res)}`);
+		assert.match(res.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, `control, ${what}: ${out(res)}`);
+	}
+	// c: --lock-rows on a plan that says Score gate: none leaves another branch's plain lock as its bytes are.
+	const c = repo('main');
+	const cLock = path.join(c.dir, '.git', 'kit-gate-lock.json');
+	const OTHER = '{"plan":"none","branch":"other-branch"}\n';
+	fs.writeFileSync(cLock, OTHER);
+	const resC = spawnSync(process.execPath, [CHECK, c.file, '--lock-rows'], { cwd: c.dir, encoding: 'utf8' });
+	assert.equal(fs.readFileSync(cLock, 'utf8'), OTHER, `--lock-rows overwrote another branch's plain lock: ${out(resC)}`);
+	assert.match(resC.stdout, /not locked: gate/, out(resC));
+});
+
 // why: catches fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit (U4d the)
 test('fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit', () => {
 	const make = (heldText) => {
@@ -680,6 +719,32 @@ test('plan-check --list on a list where a Rows id repeats a closed idea under an
 	const faults = res.stdout.split('\n').filter((l) => l.startsWith('fault:'));
 	assert.ok(faults.some((l) => /K2/.test(l) && /R9/.test(l)), `no fault names K2 and R9: ${out(res)}`);
 	assert.ok(!faults.some((l) => /K1/.test(l)), `a fault names K1: ${out(res)}`);
+});
+
+// why: catches a hyphen or dotted Rows id such as K-12 or K12.1 escaping the --list repeat check, so its repeat passes
+test('plan-check --list reports a hyphen or dotted Rows id that repeats a closed idea, as a plain id does', () => {
+	const run = (rowId, title) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: ${rowId}\n`);
+		const list = path.join(dir, 'list.jsonl');
+		fs.writeFileSync(list, `${JSON.stringify({ id: rowId, title })}\n`);
+		return spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	};
+	const reports = (res, rowId) => res.status === 1 && res.stdout.split('\n').some((l) => l.startsWith('fault:') && l.includes(`row ${rowId} repeats a closed idea`) && l.includes('R9'));
+	const repeated = 'cap every build at one sweep';
+	const plain = run('K12', repeated);
+	assert.ok(reports(plain, 'K12'), `the plain id K12 with a closed title was not reported: ${out(plain)}`);
+	const hyphen = run('K-12', repeated);
+	assert.ok(reports(hyphen, 'K-12'), `the hyphen id K-12 with a closed title was not reported: ${out(hyphen)}`);
+	const dotted = run('K12.1', repeated);
+	assert.ok(reports(dotted, 'K12.1'), `the dotted id K12.1 with a closed title was not reported: ${out(dotted)}`);
+	const control = run('K-13', 'Something new');
+	assert.equal(control.status, 0, `control: a new hyphen id with a new title was refused: ${out(control)}`);
+	assert.doesNotMatch(control.stdout, /^fault:/m, `control: a new hyphen id with a new title was reported: ${out(control)}`);
 });
 
 // why: catches plan-check --list on a list where no Rows id repeats a closed idea (U4b no)
