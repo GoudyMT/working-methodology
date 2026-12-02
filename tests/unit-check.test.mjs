@@ -826,6 +826,10 @@ test('sortRetestExpectation with nested parens in another order', async () => {
 	assert.deepEqual(one, ['a(b, c(d, e))', 'f', 'g(h)']);
 	assert.deepEqual(mod.sortRetestExpectation('g(h), a(b, c(d, e)), f'), one);
 	assert.notDeepEqual(mod.sortRetestExpectation('a(b, c(d, e)), f, g(i)'), one);
+	// Text after an inner call's close is still inside the outer call: a comma there is no split. A tracker that keeps one
+	// inside flag, cleared at the first close, splits this part in two; a depth counter keeps it whole.
+	assert.deepEqual(mod.sortRetestExpectation('a(b(c) x, y), f'), ['a(b(c) x, y)', 'f']);
+	assert.deepEqual(mod.sortRetestExpectation('f, a(b(c) x, y)'), ['a(b(c) x, y)', 'f']);
 });
 
 // why: catches shouldSampleRerun called twice with one seed giving two different answers
