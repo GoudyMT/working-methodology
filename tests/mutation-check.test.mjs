@@ -366,3 +366,22 @@ test('mutation-check with an allow file that has no allow array', async () => {
 	put(empty, '{"allow":[]}');
 	assert.deepEqual(mod.readAllow(empty), []);
 });
+
+// why: catches enclosingFn on a default parameter whose value is a function with a block body, as an arrow, a function expression and over several lines (U4e names)
+test('enclosingFn on a default parameter whose value is a function with a block body, as an arrow, a function expression and over several lines', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	const arrow = 'function outer() {\n\tfunction f(cb = () => {\n\t\treturn 1;\n\t}) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(arrow, 5), 'f', 'arrow default, body of f');
+	assert.equal(mod.enclosingFn(arrow, 7), 'outer', 'arrow default, after f');
+	const expr = 'function outer() {\n\tfunction f(cb = function () {\n\t\treturn 1;\n\t}) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(expr, 5), 'f', 'function expression default, body of f');
+	assert.equal(mod.enclosingFn(expr, 7), 'outer', 'function expression default, after f');
+	const one = 'function outer() {\n\tfunction f(cb = () => { return 1; }) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(one, 3), 'f', 'one-line default, body of f');
+	assert.equal(mod.enclosingFn(one, 5), 'outer', 'one-line default, after f');
+	// Control: a named function expression passed as an argument is named.
+	const helper = 'function outer() {\n\tarr.map(function helper(x) {\n\t\treturn x;\n\t});\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(helper, 3), 'helper');
+	assert.equal(mod.enclosingFn(helper, 5), 'outer');
+});
