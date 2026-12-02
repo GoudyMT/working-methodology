@@ -58,6 +58,9 @@ test('count-gate on every committed test file', async () => {
 	};
 	walk(root.replace(/[\\/]+$/, ''), '');
 	assert.ok(found.length > 0, 'the walk found no test file');
+	// The margin reader is a kit module the loop below imports; a tree without it fails here on this assertion, not on the import.
+	const contract = await import('../user/kit-tools/test-contract.mjs').catch(() => null);
+	assert.ok(contract, 'user/kit-tools/test-contract.mjs does not exist');
 	const bad = [];
 	for (const rel of found) {
 		let text;
