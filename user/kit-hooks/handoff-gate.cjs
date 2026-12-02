@@ -76,8 +76,8 @@ function untestedKeys(cwd, role) {
 	return { missing, unreadable };
 }
 
-// A tester's role, bare, prefixed or suffixed, in any case (Tester, kit-tester, tester-u1).
-const TESTER_ROLE = /^(?:.*[-_])?tester(?:[-_].*)?$/i;
+// A tester's role, bare, prefixed or suffixed, in any case (Tester, kit-tester, kit:tester, tester-u1, tester1, unit tester).
+const TESTER_ROLE = /^(?:.*[-_:\s])?tester(?:[^a-z].*)?$/i;
 const HEX7 = /^[0-9a-f]{7,40}$/;
 
 /**

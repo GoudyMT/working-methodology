@@ -361,8 +361,10 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 	out.dynamic = [];
 	let dir = path.resolve(cwd || '.');
 	let dirKnown = true;
+	// A Git Bash drive path ("/c/work/x") names "C:/work/x" on win32; path.resolve would read it from the current drive.
+	const native = (p) => (process.platform === 'win32' ? p.replace(/^\/([A-Za-z])(\/.*)?$/s, (m, d, rest) => `${d}:${rest || '/'}`) : p);
 	const at = (w) => {
-		const p = unquote(w);
+		const p = native(unquote(w));
 		if (!p || p === '&' || p === '--') return;
 		if (DYNAMIC.test(p) || (!dirKnown && !path.isAbsolute(p))) out.dynamic.push(p);
 		else out.push(path.resolve(dir, p));
@@ -417,7 +419,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		if (SHELL_DIR.has(name)) {
 			const target = args.find((w) => !/^-/.test(w));
 			if (target && DYNAMIC.test(unquote(target))) dirKnown = false;
-			else if (target) dir = path.resolve(dir, unquote(target));
+			else if (target) dir = path.resolve(dir, native(unquote(target)));
 			continue;
 		}
 		if (SHELL_READERS.has(name)) continue;
@@ -461,6 +463,12 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			const sub = k < args.length ? unquote(args[k]).toLowerCase() : '';
 			const rest = args.slice(k + 1);
 			const paths = rest.filter((w) => !/^-/.test(w));
+				// Options that name the file git writes: --output and --file, joined or with the next word.
+				for (let j = 0; j < rest.length; j++) {
+					const opt = /^--(?:output|file)(?:=(.*))?$/s.exec(unquote(rest[j]));
+					if (opt && opt[1] !== undefined) at(opt[1]);
+					else if (opt && j + 1 < rest.length) at(rest[j + 1]);
+				}
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
 			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
 			else if (GIT_WRITES.has(sub)) {
@@ -471,6 +479,13 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			dir = outer;
 			continue;
 		}
+		// An option joined to its value (--output=file, -Path:file) writes that value; a bare option names no file.
+		for (const w of args) {
+			const joinedOpt = /^--?[A-Za-z][\w-]*[=:](.+)$/s.exec(unquote(w));
+			if (joinedOpt) at(joinedOpt[1]);
+		}
+		// dd writes the file its of= word names.
+		if (name === 'dd') for (const w of args) { const of = /^of=(.+)$/s.exec(unquote(w)); if (of) at(of[1]); }
 		args.filter((w) => !/^-/.test(w)).forEach(at);
 	}
 	return out;
@@ -865,10 +880,16 @@ function movedSame(oldText, oldFile, newText, newFile, testBody) {
 function textAfter(tool, given, current) {
 	const lf = (s) => String(s).replace(/\r\n/g, '\n');
 	if (tool === 'Write') return typeof given.content === 'string' ? lf(given.content) : null;
-	if (current === null) return null;
 	const edits = tool === 'MultiEdit' ? (Array.isArray(given.edits) ? given.edits : []) : [given];
 	let text = current;
-	for (const e of edits) {
+	let todo = edits;
+	if (current === null) {
+		// An Edit whose old_string is empty makes the file from its new_string, so the lint reads that text like a Write's.
+		if (!edits.length || !edits[0] || String(edits[0].old_string || '') !== '') return null;
+		text = lf(edits[0].new_string || '');
+		todo = edits.slice(1);
+	}
+	for (const e of todo) {
 		const from = lf((e && e.old_string) || '');
 		if (!from || !text.includes(from)) return null;
 		const to = lf((e && e.new_string) || '');
