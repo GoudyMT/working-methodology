@@ -89,3 +89,63 @@ test('fixture red runs give the right cause class and the minutes from red to th
 	assert.equal(out.mergePath.targetS, 90);
 	assert.equal(audit('reds', ['--pr-target', '45']).mergePath.targetS, 45);
 });
+
+// why: catches ci-audit with control characters before isSetup and a zero-step failed job (U5 sanitized)
+test('ci-audit with control characters before isSetup and a zero-step failed job', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-ctl-');
+	const run = (id) => ({ id, head_branch: 'b', head_sha: `s${id}`, status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:01:00Z' });
+	const job = (steps) => ({ name: 'unit-tests', status: 'completed', conclusion: 'failure', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps });
+	const at = { started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' };
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify([run(1), run(2)]));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({
+		1: { jobs: [job([{ name: '\u001b[0mSet up\u0000 job', conclusion: 'failure', ...at }])] },
+		2: { jobs: [job([])] },
+	}));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	const by = Object.fromEntries(json.reds.map((x) => [String(x.run), x]));
+	assert.equal(by[1].cause, 'CI bug');
+	const table = r.stdout.split(/\r?\n/).filter((l) => !l.startsWith('ci-audit-json: '));
+	assert.ok(!table.some((l) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(l)), 'a control character reached the table');
+	assert.equal(by[2].cause, 'infra');
+	assert.equal(by[2].failedJob, 'unit-tests');
+	assert.ok(table.some((l) => l.startsWith('  run 2  infra  ') && l.includes('no failed step') && l.includes('unit-tests')), `the zero-step table line: ${table.join('\n')}`);
+	// Each condition of the zero-step branch, flipped alone: a failed step elsewhere in the run, a cancelled job, and a
+	// failed job whose steps all passed. Each flip must leave the zero-step job unnamed.
+	const flip = (name, jobsOfRun) => {
+		fs.writeFileSync(path.join(dir, `runs-${name}.json`), JSON.stringify([run(1)]));
+		fs.writeFileSync(path.join(dir, `jobs-${name}.json`), JSON.stringify({ 1: { jobs: jobsOfRun } }));
+		const p = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, `runs-${name}.json`), '--jobs', path.join(dir, `jobs-${name}.json`)], { encoding: 'utf8' });
+		assert.equal(p.status, 0, (p.stderr || '').slice(0, 300));
+		return { red: JSON.parse(p.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length)).reds[0], table: p.stdout };
+	};
+	const failedStep = { name: 'Every test', conclusion: 'failure', ...at };
+	const elsewhere = flip('elsewhere', [job([]), { ...job([failedStep]), name: 'lanes' }]);
+	assert.equal(elsewhere.red.failedJob, null, 'condition 1 flipped (a failed step elsewhere in the run): the zero-step job must not be named');
+	assert.equal(elsewhere.red.failedStep, 'Every test');
+	assert.ok(!elsewhere.table.includes('no failed step (job'), 'condition 1 flipped: the zero-step table text printed for a run with a failed step');
+	const cancelled = flip('cancelled', [{ ...job([]), conclusion: 'cancelled' }]);
+	assert.equal(cancelled.red.failedJob, null, 'condition 2 flipped (the job is cancelled, not failed): a cancelled job with no steps must not be named');
+	const passedSteps = flip('passed', [job([{ name: 'Every test', conclusion: 'success', ...at }])]);
+	assert.equal(passedSteps.red.failedJob, null, 'condition 3 flipped (the job has steps): a failed job whose steps all passed must not be named');
+	assert.equal(passedSteps.red.failedStep, null, 'condition 3 flipped: a run with no failed step must read as no failed step');
+});
+
+// why: catches ci-audit with a control character in a job name and a null step entry (U5 the)
+test('ci-audit with a control character in a job name and a null step entry', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-null-');
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify([{ id: 1, head_branch: 'b', head_sha: 's1', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:01:00Z' }]));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({ 1: { jobs: [{ name: `lint\u001b[31m${String.fromCharCode(0x85)}`, status: 'completed', conclusion: 'success', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps: [null, { name: 'Checkout', conclusion: 'success', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' }] }] } }));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	assert.ok(!r.stdout.split(/\r?\n/).some((l) => l.includes('\u001b')), 'an ESC byte reached the stdout table');
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.deepEqual(Object.keys(json.jobs), ['lint'], 'the whole ANSI sequence is stripped from a job name');
+});

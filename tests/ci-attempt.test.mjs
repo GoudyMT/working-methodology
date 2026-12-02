@@ -107,7 +107,8 @@ test('fail-closed: an unreadable jobs JSON on attempt 2 or more fails, logged', 
 
 // why: catches attempt 2 after a first-attempt job with no failed step exits 0 and logs the retry, and after a failed step still exits 1 (K380 CIFP)
 test('attempt 2 after a first-attempt job with no failed step exits 0 and logs the retry, and after a failed step still exits 1', () => {
-  const lostFile = fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [] }]);
+  const SET_UP_OK = { name: 'Set up job', conclusion: 'success' };
+  const lostFile = fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK] }]);
   const lost = run('2', lostFile);
   assert.equal(lost.status, 0, lost.out);
   assert.match(lost.out, /retry/i);
@@ -118,8 +119,8 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
   assert.equal(failed.status, 1, failed.out);
   // A lost job first and a failed-step job second: the second is the one that still fails the run.
   const mixed = run('2', fixture([
-    { name: 'unit-tests', conclusion: 'failure', steps: [] },
-    { name: 'lanes', conclusion: 'failure', steps: [{ name: 'Set up', conclusion: 'failure' }] },
+    { name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK] },
+    { name: 'lanes', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Every test', conclusion: 'failure' }] },
   ]));
   assert.equal(mixed.status, 1, mixed.out);
   assert.match(mixed.out, /lanes/);
@@ -127,10 +128,50 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
   // runner still gets its one retry.
   for (const rollup of ['kit-tests', 'test-check (all)']) {
     const r = run('2', fixture([
-      { name: 'unit-tests', conclusion: 'failure', steps: [] },
+      { name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK] },
       { name: rollup, conclusion: 'failure', steps: [{ name: 'Every test job passed', conclusion: 'failure' }] },
     ]));
     assert.equal(r.status, 0, `${rollup}: ${r.out}`);
     assert.match(r.out, /retry/i);
   }
+  // A job with no steps at all is no lost runner: nothing proves the runner started, so no retry.
+  // A job that ended in any state but failure is never retried.
+  for (const conclusion of ['cancelled', 'timed_out']) {
+    const ended = run('2', fixture([{ name: 'unit-tests', conclusion, steps: [SET_UP_OK] }]));
+    assert.equal(ended.status, 1, `${conclusion}: ${ended.out}`);
+  }
+  const noSteps = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [] }]));
+  assert.equal(noSteps.status, 1, noSteps.out);
+  // Only a setup step failed after the runner started: that is the lost-runner shape.
+  const setupOnly = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Checkout', conclusion: 'failure' }] }]));
+  assert.equal(setupOnly.status, 0, setupOnly.out);
+  assert.match(setupOnly.out, /retry/i);
+  // Each other setup-step alternative is a lost runner too: "set up ", "post " and "complete job" end a setup step.
+  for (const setup of ['Set up Node', 'Post Checkout', 'Complete job']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: setup, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 0, `${setup}: ${r.out}`);
+    assert.match(r.out, /retry/i, setup);
+  }
+  // The same alternatives are anchored: a name that only starts like one is a code step, so no retry.
+  for (const notSetup of ['Setup Node', 'Checkouts', 'Posted results', 'Complete jobs']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: notSetup, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 1, `${notSetup}: ${r.out}`);
+  }
+  // "set up " needs its space: a code step named "Set upgrade check" that starts with the letters is not retried.
+  for (const glued of ['Set upgrade check']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: glued, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 1, `${glued}: ${r.out}`);
+  }
+  // A real test step failed: not a lost runner.
+  const realStep = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Every test', conclusion: 'failure' }] }]));
+  assert.equal(realStep.status, 1, realStep.out);
+  // The runner never finished starting when Set up job failed or was cancelled.
+  for (const conclusion of ['failure', 'cancelled']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [{ name: 'Set up job', conclusion }] }]));
+    assert.equal(r.status, 1, `Set up job ${conclusion}: ${r.out}`);
+  }
+  // A null entry in a steps list is skipped, never a crash.
+  const nullStep = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [null, SET_UP_OK] }]));
+  assert.equal(nullStep.status, 0, nullStep.out);
+  assert.match(nullStep.out, /retry/i);
 });

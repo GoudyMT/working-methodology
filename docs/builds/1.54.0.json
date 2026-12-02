@@ -1,0 +1,499 @@
+{
+  "version": "1.54.0",
+  "date": "2026-12-02",
+  "level": "minor",
+  "area": "Kit tooling",
+  "title": "feat: build 3 test contract, gate harness and plan checks",
+  "headline": "One test contract is checked at write time by the project guard and the Antigravity adapter, closeout and the CI watcher get harder, a recall gate harness and eval fixtures arrive, and plan, unit and run checks plus honest build records follow.",
+  "alignment": "v1.54.0 is Build 3 of the Kit 2.0 plan: units U1 to U6.",
+  "mustCoverIds": [
+    "G2",
+    "K355",
+    "K414",
+    "K450",
+    "K483",
+    "K498",
+    "K499"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "security",
+      "reach": "projects",
+      "text": "One shared test contract is checked at write time by the project guard and the Antigravity adapter; shell writes, Edit-created tests and tester hand-back spellings are read the way the gate lock needs.",
+      "evidence": "user/kit-tools/test-contract.mjs, user/kit-hooks/why-rule.cjs, project/.claude/guard.cjs, user/kit-tools/agy-adapter.cjs, user/kit-tools/handoff.mjs, user/kit-hooks/handoff-gate.cjs",
+      "where": "Test writes and gate lock holds",
+      "before": "Each guard read test files and shell write targets its own way, and several write forms passed the gate lock",
+      "after": "One contract; dash-joined, git, dd and Git Bash drive writes are held under a gate lock",
+      "tests": [
+        "tests/guard-rows.test.mjs::guard-rows with a `[kind:guard]` prefix before bypass:, repeat: and fail-closed:",
+        "tests/guards-hold.test.mjs::guard Write to a graded file from inside a linked worktree -> held",
+        "tests/guards-hold.test.mjs::guard with a corrupt common gate lock beside a valid worktree lock -> held",
+        "tests/guards-hold.test.mjs::guard MultiEdit edits[] and a CRLF Edit that break the test contract -> held",
+        "tests/guards-hold.test.mjs::guard shell writes to a gated test file (cd then write, Remove-Item, sed -i, node -e) -> held",
+        "tests/guards-hold.test.mjs::agy-adapter given a run_command call on win32 -> checked as PowerShell; a Read in a non-kit folder -> allowed",
+        "tests/guards-hold.test.mjs::agy-adapter given a builder write to a test file -> edit-fence denies with \"test file\" before the contract check runs",
+        "tests/guards-hold.test.mjs::pin: hook-error and hold-mode tier list -> includes security (K450)",
+        "tests/guards-hold.test.mjs::bypass: a graded write through a mixed-case worktree path and a PowerShell Set-Location -> still held",
+        "tests/guards-hold.test.mjs::repeat: guard run twice on one MultiEdit -> same verdict",
+        "tests/guards-hold.test.mjs::fail-closed: guard given an unreadable gate-lock file blocks the write and it is logged",
+        "tests/handoff.test.mjs::handoff role names Tester, kit-tester and tester-u1 -> each read as tester",
+        "tests/handoff.test.mjs::handoff-gate with a malformed kit-red-runs.jsonl -> denied as corrupt; a spoofed role.redRuns -> ignored",
+        "tests/handoff.test.mjs::handoff-gate commit prefix under 7 hex -> denied; a verified run -> appended to kit-handback-reds.jsonl",
+        "tests/handoff.test.mjs::handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)",
+        "tests/kit-agy-install.test.mjs::kit-agy-install run from a consumer project with no skillsDir -> uses the kit's user/skills and exits 0",
+        "tests/kit-agy-install.test.mjs::kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written",
+        "tests/test-contract.test.mjs::why-rule lint on an upper-case path `TESTS/foo.TEST.mjs` -> linted as a test file, never skipped",
+        "tests/test-contract.test.mjs::codeLines on multiline division, `if (x) /re/` and `a++ / 1` -> the test calls stay visible",
+        "tests/test-contract.test.mjs::TWINS has 14 pairs incl canary-phrase, no-attribution, version-bump-check, visuals; GRADED_FILES equals scripts/recall.mjs GRADED",
+        "tests/test-contract.test.mjs::kindFor with a `pin:`, `guard proof:` or `doc claim:` head tag -> the head tag wins over body hints",
+        "tests/test-contract.test.mjs::hasWeakBody on `()=>assert.ok(x)` and on a tautology with a trailing block comment -> flagged weak",
+        "tests/test-contract.test.mjs::lint on `describe.skip`, `it.skip` and `test['skip']` -> each flagged",
+        "tests/test-contract.test.mjs::movedSame on a pure deletion -> not a move; a createRequire import reorder -> a move",
+        "tests/test-contract.test.mjs::test-contract exports GRADED_FILES and GATE_LOCK_RE (case-insensitive) and reads all 3 gate-lock paths -> one unstarted lock never hides a corrupt one"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "Closeout judges a squash by its branch tip, the CI watcher tells the owner twice-red items, and the digest reads CodeQL checks, open printed groups and checks named like jobs.",
+      "evidence": "user/kit-hooks/ci-fix.cjs, user/kit-tools/ci-fix.mjs, user/kit-tools/closeout.mjs, user/kit-tools/ci-digest.mjs, project/.claude/ci-digest.mjs, user/kit-tools/watch.mjs, project/.claude/release-check.mjs",
+      "where": "Closeout and CI failure reading",
+      "before": "A squash equal to the swept head skipped the tip check; some failed checks never reached the digest",
+      "after": "The tip check runs for an equal squash; the digest keeps each failed check",
+      "tests": [
+        "tests/ci-fix-hook.test.mjs::K441: timeout rewrite to new key alongside deleted test stays held",
+        "tests/ci-fix-hook.test.mjs::the hook reads test names and starts past nested templates, regexes with a quote in them and division, in one scan",
+        "tests/ci-fix-hook.test.mjs::a kept test written in a spaced dot form or a bracket form still counts, and one named in a string or comment does not",
+        "tests/ci-fix-hook.test.mjs::a relative KIT_CLAUDE_HOME is ignored by the red-twice escalation and by watch.mjs, and an absolute one is used",
+        "tests/ci-fix-hook.test.mjs::of the red runs on the head the hook takes the failed CI run over a cancelled one, and ci-fix list prints it",
+        "tests/ci-fix-hook.test.mjs::bypass: a relative mixed-case CLAUDE_CONFIG_DIR is still ignored by the red-twice escalation and by watch.mjs",
+        "tests/ci-fix.test.mjs::both ci-digest copies read the gh --log-failed layout, classify the closeout shapes and mark an unread failed step",
+        "tests/closeout.test.mjs::a closeout marked squash gets no trust without a head and a sweep commit that resolve",
+        "tests/closeout.test.mjs::a squash holding the closeout commit passes on equal non-record blobs and fails on one that differs",
+        "tests/closeout.test.mjs::a squash followed by its closeout commit is checked for diff-tree blob equivalence",
+        "tests/closeout.test.mjs::repeat: closeout check run twice on one squashed tree gives the same verdict",
+        "tests/closeout.test.mjs::fail-closed: an unreadable closeout file on a squashed tree fails the check and is logged",
+        "tests/closeout.test.mjs::revokedNow on a revoked grant proof reads as revoked, whichever accepted spelling the later No quotes",
+        "tests/closeout.test.mjs::closeout with accounted findings unequal to rec.sweep.findings fails naming the gap",
+        "tests/watch.test.mjs::escalate refuses a linked folder, writes the seen file past a stale tmp without following it, and alerts each act once",
+        "tests/watch.test.mjs::control characters become a space in the alert, the push and the log, from escalate and from a choice"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "added",
+      "reach": "kit",
+      "text": "A recall gate harness, gate plan check, gate map, ambition scenarios and a rejected-idea ledger arrive, and the gate refuses a lock for another branch at every lock path.",
+      "evidence": "user/kit-tools/gate-plan.mjs, scripts/recall-gate.mjs, docs/evals/gate-map.json, docs/evals/ambition-scenarios.md, docs/evals/rejected-ideas.jsonl, scripts/recall-arms.mjs",
+      "where": "Recall gate and plan score gate lines",
+      "before": "No harness checked a gate before a run",
+      "after": "The harness refuses a bad lock and a score gate line that hides a graded file",
+      "tests": [
+        "tests/gate-plan.test.mjs::gate-plan isGradedFile on a dotted path `./rules/../rules/x.md`",
+        "tests/gate-plan.test.mjs::gate-plan reads only the Units table Files column; a backticked path in prose",
+        "tests/gate-plan.test.mjs::gate-plan checklist with \"score gate\" after \"CI green\"",
+        "tests/gate-plan.test.mjs::gate-plan on a graded unit with no \"Score gate:\" line",
+        "tests/gate-plan.test.mjs::gate-plan on a \"Score gate:\" line that disagrees with the units",
+        "tests/gate-plan.test.mjs::gate-plan on a \"Score gate:\" start after CI green",
+        "tests/gate-set.test.mjs::recall-gate --base given an option-like ref",
+        "tests/gate-set.test.mjs::recall-gate with a rename whose new side matches RULER",
+        "tests/gate-set.test.mjs::recall-gate with a corrupt gate lock or a lock for another branch",
+        "tests/gate-set.test.mjs::recall-gate without --smoke and a missing --probe folder or fixtures",
+        "tests/gate-set.test.mjs::recall-gate run with --smoke and --json flags",
+        "tests/gate-set.test.mjs::bypass: recall-gate given `--base=<ref>` and a mixed-case RULER path",
+        "tests/gate-set.test.mjs::repeat: recall-gate run with --smoke twice in a row",
+        "tests/gate-set.test.mjs::the scenario headings in ambition-scenarios.md read",
+        "tests/gate-set.test.mjs::each gate entry in docs/evals/gate-map.json read",
+        "tests/recall-arms.test.mjs::recall-arms cleanControlConfig on a symlink",
+        "tests/recall-arms.test.mjs::recall-arms path compare on two letter cases",
+        "tests/rejected-ideas.test.mjs::each row of docs/evals/rejected-ideas.jsonl read in turn",
+        "tests/rejected-ideas.test.mjs::checkRejectedIdeas on a proposed title equal to a ledger title, in another case and spacing",
+        "tests/rejected-ideas.test.mjs::checkRejectedIdeas on a title that only shares words with a ledger title",
+        "tests/rejected-ideas.test.mjs::checkRejectedIdeas on a ledger with a malformed row or a row with no title",
+        "tests/rejected-ideas.test.mjs::countRepeatedRows on a list where one row repeats a closed title under a new id, and the ledger's own source row has the same id",
+        "tests/rejected-ideas.test.mjs::gate-plan --check-list on a clean list, a list with a repeat, and a missing file"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "added",
+      "reach": "kit",
+      "text": "Plan, unit and run checks: plan-check locks rows and a plain gate lock, unit-check and count-gate read test spans, mutation-check takes an allow list, and test-run has a scoped measure mode.",
+      "evidence": "user/kit-tools/plan-check.mjs, user/kit-tools/guard-rows.mjs, user/kit-tools/unit-check.mjs, user/kit-tools/count-gate.mjs, scripts/mutation-check.mjs, docs/evals/mutation-allow.json, scripts/flip-plan.mjs, scripts/test-run.mjs, user/kit-hooks/test-scope.cjs",
+      "where": "Plan, unit and run checks",
+      "before": "Plan and unit checks read test spans and gate locks loosely",
+      "after": "Checks read spans, locks and allow lists exactly",
+      "tests": [
+        "tests/count-gate.test.mjs::count-gate on a test call inside a comment or a string",
+        "tests/flip-plan.test.mjs::flip-plan counts only finite ms of 0 or more, and an unknown cost is picked and never deducted",
+        "tests/mutation-check.test.mjs::flip skips a line that starts with a block comment, as it skips // and * lines",
+        "tests/mutation-check.test.mjs::an entry in docs/evals/mutation-allow.json is read and allows only its own file, line, op and function",
+        "tests/mutation-check.test.mjs::enclosingFn names the innermost named function around a line, through division, ++, control headers and one-line functions",
+        "tests/mutation-check.test.mjs::every entry of docs/evals/mutation-allow.json",
+        "tests/mutation-check.test.mjs::enclosingFn on a function with destructured or default parameters, an arrow with a destructured parameter and a method",
+        "tests/mutation-check.test.mjs::mutation-check with an allow file that has no allow array",
+        "tests/mutation-check.test.mjs::enclosingFn on a default parameter whose value is a function with a block body, as an arrow, a function expression and over several lines",
+        "tests/plan-check.test.mjs::plan-check run from another folder",
+        "tests/plan-check.test.mjs::plan-check testOf on Pin, Guard, Doc and Behavioral lines and `bypass+repeat:`",
+        "tests/plan-check.test.mjs::plan-check `[kind:pin]` on a guard line",
+        "tests/plan-check.test.mjs::plan-check with a missing to.planted file",
+        "tests/plan-check.test.mjs::plan-check run with the --lock-rows flag",
+        "tests/plan-check.test.mjs::plan-check run with the --unlock-gate flag",
+        "tests/plan-check.test.mjs::repeat: plan-check --lock-rows run twice in a row",
+        "tests/plan-check.test.mjs::fail-closed: plan-check given an unreadable gate lock refuses and it is logged",
+        "tests/plan-check.test.mjs::plan-check --lock-rows beside a gate lock that does not read plan none",
+        "tests/plan-check.test.mjs::plan-check --unlock-gate with a lock of another plan or a corrupt lock beside a plan none lock",
+        "tests/plan-check.test.mjs::fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit",
+        "tests/plan-check.test.mjs::repeat: plan-check --lock-rows run twice beside a started plan none lock",
+        "tests/plan-check.test.mjs::plan-check on a plan whose units change a graded file and that has no \"Score gate:\" line",
+        "tests/plan-check.test.mjs::plan-check on a plan with \"Score gate: none\" and no graded file in its units",
+        "tests/plan-check.test.mjs::plan-check --list on a list where a Rows id repeats a closed idea under another id",
+        "tests/plan-check.test.mjs::plan-check --list on a list where no Rows id repeats a closed idea",
+        "tests/plan-check.test.mjs::plan-check --list on a list row that has the ledger row's own id",
+        "tests/plan-check.test.mjs::plan-check --list on a list with a line that is not JSON",
+        "tests/plan-check.test.mjs::plan-check on a repo whose scripts/recall.mjs holds no GRADED line",
+        "tests/test-scope.test.mjs::test-run with KIT_ONLY set and a failing map pass, or a leaked temp folder",
+        "tests/test-scope.test.mjs::test-run on a Node 22 multi-file shard failure",
+        "tests/test-scope.test.mjs::test-scope measure mode with 2 files and budget 300",
+        "tests/test-scope.test.mjs::test-scope on win32 given `/c/work/x`",
+        "tests/test-scope.test.mjs::bypass: test-scope measure mode with `--budget=301` and a third file through a glob",
+        "tests/test-scope.test.mjs::test-run --measure with 3 files, with --budget 301 or with no --files",
+        "tests/test-scope.test.mjs::failedFilesOf given a failing frame in a test file under node_modules",
+        "tests/test-scope.test.mjs::test-run --measure runs its file with KIT_MAP_OFF 1 and the outer KIT_ONLY, KIT_SHARD and NODE_TEST_CONTEXT removed",
+        "tests/test-scope.test.mjs::test-scope with the platform set to win32, given a Git Bash test path in node --test",
+        "tests/test-scope.test.mjs::bypass: test-scope measure mode with an extglob such as @(a|b|c) or !(x) in --files",
+        "tests/test-scope.test.mjs::test-run --measure with an extglob in --files",
+        "tests/unit-check.test.mjs::unit-check TAP YAML with ERR_ASSERTION",
+        "tests/unit-check.test.mjs::shouldSampleRerun called twice with one seed",
+        "tests/unit-check.test.mjs::shouldSampleRerun over 300 names with one seed",
+        "tests/unit-check.test.mjs::unit-check TAP YAML with code ERR_ASSERTION and no name line"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "rule-map checks enforcers, build records read the Secrets line honestly, and ci-audit and ci-attempt read zero-step jobs and setup steps exactly.",
+      "evidence": "docs/rule-enforcers.json, scripts/rule-map.mjs, scripts/build-record.mjs, scripts/ci-audit.mjs, scripts/ci-attempt.mjs",
+      "where": "Rule map and build records",
+      "before": "A prose-only rule had no recorded reason; a hidden Secrets line could pass",
+      "after": "Each prose-only rule names its reason; the Secrets line is read from visible text",
+      "tests": [
+        "tests/build-record.test.mjs::build-record body with long retest lines",
+        "tests/build-record.test.mjs::build-record with two Secrets lines",
+        "tests/build-record.test.mjs::build-record notes fields with ANSI, C1 and bidi characters",
+        "tests/build-record.test.mjs::build-record with a unit evidence path not changed in base..HEAD",
+        "tests/ci-audit.test.mjs::ci-audit with a control character in a job name and a null step entry",
+        "tests/release-check.test.mjs::release-check with a dirty closeout file on disk reads the committed HEAD copy",
+        "tests/rule-map.test.mjs::rule-map --enforcers with a missing static check",
+        "tests/rule-map.test.mjs::rule-map --enforcers compared with the why-rule list",
+        "tests/rule-map.test.mjs::rule-map --enforcers with an unexplained prose-only rule"
+      ]
+    }
+  ],
+  "verification": [
+    "Each unit's new tests failed first on the base code or a planted fault; each retest catches a planted fault.",
+    "`scripts/test-integrity.mjs` passes and lists every retest commit for the merge yes.",
+    "`scripts/test-check.mjs --strict` over four slices gave 0 findings. The 41-suite local gate and the release records pass; CI runs the full suite."
+  ],
+  "decisions": [
+    {
+      "decision": "The lead wrote the source commits, with no helper",
+      "why": "The helper file forces an isolated worktree and the host runs helpers in the foreground only; the lead checked each source commit against its red commit."
+    },
+    {
+      "decision": "A watch folder under a link still raises no alert",
+      "why": "An earlier test pins zero alerts for a refused folder; the owner call is under deferred."
+    }
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project. Apply the `owner-approved` label on the Build 3 PR for `scripts/test-run.mjs`.",
+  "limits": "Findings the sweep named but this build did not fix are listed under deferred for the owner; the shell-written test file, the forged red-run row and the script-file hold designs wait for Build 4. The must-cover list names the seven ids that test titles carry; the other plan ids are covered by tests whose titles do not carry the id (the owner narrowed the list, 2026-12-02).",
+  "tests": {
+    "before": 2554,
+    "after": 2692,
+    "flips": "declared tests at main and on this branch; the PR run gives the final count"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "dee79dc59a16eea1d38417cc0a8e553189c88655",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero personal text added; the scrub shows no path hit"
+      },
+      {
+        "name": "Supply chain",
+        "result": "Not touched: no dependencies or action pins added"
+      },
+      {
+        "name": "Legal",
+        "result": "Not touched: no copied content"
+      },
+      {
+        "name": "Code security",
+        "result": "Sixteen contract roles read the build; the holes found are fixed test-first"
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Nine high and seventeen medium findings; test-value ones are retests with a planted fault"
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 9,
+      "medium": 17,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [
+      "high: M2 red-run proof rows a writer can forge stay open",
+      "high: M3 a script file run under a gate lock is not held",
+      "medium: the agy-adapter why-rule loads with no recorded hash when the install record is missing",
+      "medium: CodeQL alerts 64 and 65 at tests/agy-adapter.test.mjs:407",
+      "medium: C2-4 closeout reads a side-branch commit walk in date order",
+      "medium: F16.1 a watch folder under a link raises no alert; a test pins zero alerts (owner call)",
+      "medium: R7 readAllow does not type the why field; the plan-check gate unlock has no owner guard",
+      "low: F6 a rare Windows flake in gate-set; F3 gate-plan unit-id phrasing limits",
+      "low: three unit-check faults on the planted tag (5b3d0caa, e828797b, b44c5664); the other unfixed sweep items are in the closeout card"
+    ],
+    "fixes": [
+      {
+        "id": "fix-F1.1",
+        "finding": "F1.1",
+        "severity": "high",
+        "security": true,
+        "text": "dash-joined shell write targets are held under the gate lock",
+        "commit": "a3d39752",
+        "test": "tests/test-contract.test.mjs::a write target joined to its option with a colon or equals sign is held under the gate lock, a plain one is free"
+      },
+      {
+        "id": "fix-F1.3",
+        "finding": "F1.3",
+        "severity": "high",
+        "security": true,
+        "text": "git, dd, archive, format-patch and bundle write targets are held",
+        "commit": "99f67d2d",
+        "test": "tests/test-contract.test.mjs::git and dd options that write a file are held under the gate lock when they name a graded file, and free otherwise"
+      },
+      {
+        "id": "fix-F1.4",
+        "finding": "F1.4",
+        "severity": "medium",
+        "security": true,
+        "text": "an Edit with an empty old_string on a new test file is read by the test contract",
+        "commit": "a3d39752",
+        "test": "tests/test-contract.test.mjs::an Edit with an empty old_string that creates a bad test file is held by the test contract, like a Write"
+      },
+      {
+        "id": "fix-F1.6",
+        "finding": "F1.6",
+        "severity": "medium",
+        "security": true,
+        "text": "tester role spellings such as kit:tester and tester1 get the red-run check",
+        "commit": "a3d39752",
+        "test": "tests/handoff.test.mjs::handoff role spellings kit:tester, tester1, tester u1 and unit tester are read as tester, and testers, protester and builder are not"
+      },
+      {
+        "id": "fix-F15.1",
+        "finding": "F15.1",
+        "severity": "medium",
+        "security": true,
+        "text": "a Git Bash /c/ path is read as a drive path and as a plain path",
+        "commit": "51eb81fd",
+        "test": "tests/test-contract.test.mjs::a shell write to a graded file spelled as a Git Bash drive path is held under the gate lock, and a plain file is free"
+      },
+      {
+        "id": "fix-F2.1",
+        "finding": "F2.1",
+        "severity": "high",
+        "security": true,
+        "text": "an equal squash is judged by its branch tip",
+        "commit": "e21d81d4",
+        "test": "tests/closeout.test.mjs::a squash equal to the swept head is still refused when the kept branch tip touched the closeout file twice"
+      },
+      {
+        "id": "fix-F2.2",
+        "finding": "F2.2",
+        "severity": "medium",
+        "security": true,
+        "text": "build-record ignores an HTML comment when it reads the Secrets line",
+        "commit": "e21d81d4",
+        "test": "tests/build-record.test.mjs::build-record body whose visible Secrets line is bad but a good copy sits in an HTML comment"
+      },
+      {
+        "id": "fix-F11.1",
+        "finding": "F11.1",
+        "severity": "high",
+        "security": false,
+        "text": "gate-plan reads Files cells in every written form",
+        "commit": "913a144f",
+        "test": "tests/gate-plan.test.mjs::gate-plan fires for each Files cell that hides a graded path behind a separator, note, line suffix or root"
+      },
+      {
+        "id": "fix-F11.2",
+        "finding": "F11.2",
+        "severity": "high",
+        "security": false,
+        "text": "gate-plan order check finds the item that runs the gate",
+        "commit": "913a144f",
+        "test": "tests/gate-plan.test.mjs::gate-plan checklist with an early \"score gate\" mention still reports the real gate item after CI green"
+      },
+      {
+        "id": "fix-F12.1",
+        "finding": "F12.1",
+        "severity": "high",
+        "security": false,
+        "text": "plan-check reads Rows ids with a hyphen, dot or underscore",
+        "commit": "913a144f",
+        "test": "tests/plan-check.test.mjs::plan-check --list reports a hyphen or dotted Rows id that repeats a closed idea, as a plain id does"
+      },
+      {
+        "id": "fix-F11.6",
+        "finding": "F11.6",
+        "severity": "medium",
+        "security": true,
+        "text": "recall-gate reads all three gate lock paths and refuses another branch lock at each",
+        "commit": "913a144f",
+        "test": "tests/gate-set.test.mjs::recall-gate refuses a lock for another branch at each .kit lock path the hooks read"
+      },
+      {
+        "id": "fix-F12.4",
+        "finding": "F12.4",
+        "severity": "medium",
+        "security": true,
+        "text": "plan-check unlock and lock-rows leave another branch plain lock alone",
+        "commit": "913a144f",
+        "test": "tests/plan-check.test.mjs::plan-check leaves another branch's plain plan none lock alone under --unlock-gate and --lock-rows"
+      },
+      {
+        "id": "fix-F3.1",
+        "finding": "F3.1",
+        "severity": "medium",
+        "security": true,
+        "text": "a failed check named like a passing job or a rollup is kept as an item",
+        "commit": "812401fc",
+        "test": "tests/ci-fix.test.mjs::digest keeps a failed check named like a job that passed, and like a rollup no failed job holds; the job and rollup reds stay dropped"
+      },
+      {
+        "id": "fix-F3.2",
+        "finding": "F3.2",
+        "severity": "medium",
+        "security": true,
+        "text": "a printed group line with no end no longer hides later failures in the digest",
+        "commit": "812401fc",
+        "test": "tests/ci-fix.test.mjs::parseLog still reads a failing TAP test after a printed ##[group] line that no ##[endgroup] closes"
+      },
+      {
+        "id": "fix-F6.1",
+        "finding": "F6.1",
+        "severity": "high",
+        "security": false,
+        "text": "count-gate every-file test checks span order and early closes",
+        "commit": "24094377",
+        "test": "tests/count-gate.test.mjs::count-gate on every committed test file"
+      },
+      {
+        "id": "fix-F6.2",
+        "finding": "F6.2",
+        "severity": "high",
+        "security": false,
+        "text": "count-gate every-file test fails when testsIn finds nothing",
+        "commit": "3954f9eb",
+        "test": "tests/count-gate.test.mjs::count-gate on every committed test file"
+      },
+      {
+        "id": "fix-F8.1",
+        "finding": "F8.1",
+        "severity": "high",
+        "security": false,
+        "text": "mutation-check reads an allow entry on a CRLF checkout",
+        "commit": "564397a4",
+        "test": "tests/mutation-check.test.mjs::mutation-check ignores its allow file so a listed line is mutated anyway"
+      },
+      {
+        "id": "fix-F13.1",
+        "finding": "F13.1",
+        "severity": "medium",
+        "security": false,
+        "text": "codeLines carries a string over a backslash line end and reads a regex after a spread",
+        "commit": "564397a4",
+        "test": "tests/count-gate.test.mjs::count-gate on a regex literal that holds a backtick, then a later test",
+        "reason": "no existing count-gate test builds a regex literal holding a backtick"
+      },
+      {
+        "id": "fix-F4.3",
+        "finding": "F4.3",
+        "severity": "medium",
+        "security": false,
+        "text": "the sweep.findings test covers the under-declared direction",
+        "commit": "411642a3",
+        "test": "tests/build-record.test.mjs::build-record with sweep.findings unequal to accounted records",
+        "reason": "no existing build-record test sets unequal sweep counts"
+      },
+      {
+        "id": "fix-F4.4",
+        "finding": "F4.4",
+        "severity": "medium",
+        "security": false,
+        "text": "the ci-attempt test pins every setup step alternative",
+        "commit": "03947a6b",
+        "test": "tests/ci-attempt.test.mjs::attempt 2 after a first-attempt job with no failed step exits 0 and logs the retry, and after a failed step still exits 1"
+      },
+      {
+        "id": "fix-F4.5",
+        "finding": "F4.5",
+        "severity": "medium",
+        "security": false,
+        "text": "the ci-audit zero-step test guards each condition and the table line",
+        "commit": "3e934e6c",
+        "test": "tests/ci-audit.test.mjs::ci-audit with control characters before isSetup and a zero-step failed job",
+        "reason": "no existing ci-audit test puts control characters before isSetup"
+      },
+      {
+        "id": "fix-F5.1",
+        "finding": "F5.1",
+        "severity": "medium",
+        "security": false,
+        "text": "the closeout gate pairing test pins the exact paired line and extras",
+        "commit": "de181640",
+        "test": "tests/closeout.test.mjs::K483: gateProblems multiset pairing holds unpaired duplicate gate line after closeout",
+        "reason": "no existing closeout test builds an unpaired duplicate gate line"
+      },
+      {
+        "id": "fix-F7.1",
+        "finding": "F7.1",
+        "severity": "medium",
+        "security": false,
+        "text": "the gate-set test makes a dangling link at the lock path",
+        "commit": "c12d5979",
+        "test": "tests/gate-set.test.mjs::fail-closed: recall-gate given an unreadable gate lock refuses and it is logged",
+        "reason": "no existing gate-set test reads an unreadable gate lock"
+      },
+      {
+        "id": "fix-F8.2",
+        "finding": "F8.2",
+        "severity": "medium",
+        "security": false,
+        "text": "the allow file shapes are pinned inside the F8.1 test",
+        "commit": "64df26bf",
+        "test": "no test: no real input"
+      },
+      {
+        "id": "fix-F10.1",
+        "finding": "F10.1",
+        "severity": "medium",
+        "security": false,
+        "text": "the unit-check nesting test needs a depth counter",
+        "commit": "7430c2b1",
+        "test": "tests/unit-check.test.mjs::sortRetestExpectation with nested parens in another order",
+        "reason": "no existing unit-check test reaches the nested parens order"
+      }
+    ]
+  }
+}

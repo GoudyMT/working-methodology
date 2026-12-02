@@ -294,6 +294,45 @@ function valve(file, answer, input, mod = null) {
 	}
 }
 
+// The shared test contract, from the user layer's why-rule.cjs with the bytes install user recorded, as every user
+// hook is. A missing, changed or pre-contract copy cannot run the contract: the caller holds the call while a gate lock
+// is in force, and otherwise passes it with this note.
+function contractRule() {
+	const where = path.join(userHooks(), 'why-rule.cjs');
+	if (!fs.existsSync(where)) return { rule: null, note: 'Kit: the kit hook why-rule.cjs is not installed, so the test contract did not run; the owner runs install user.' };
+	let stamp = {};
+	try { stamp = JSON.parse(fs.readFileSync(path.join(path.dirname(userHooks()), 'kit-install.json'), 'utf8')).files || {}; } catch { /* none */ }
+	const bytes = fs.readFileSync(where);
+	if (require('crypto').createHash('sha256').update(bytes).digest('hex') !== stamp['kit-hooks/why-rule.cjs']) return { rule: null, note: 'Kit: the kit hook why-rule.cjs differs from what install user recorded, so the test contract did not run; the owner runs install user to put it back.' };
+	const rule = require(where);
+	if (typeof rule.contractCheck !== 'function') return { rule: null, note: 'Kit: the kit hook why-rule.cjs is from before the test contract, so it did not run; the owner runs install user.' };
+	return { rule, note: null };
+}
+
+// Whether a gate-lock file is at any of the places a lock is written: the common dir, and the call's worktree .kit
+// folder. Read with no child process, so it runs even when the contract cannot load.
+function gateLockPresent(cwd) {
+	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
+	const common = gitCommonDir(cwd);
+	const files = common ? [path.join(common, 'kit-gate-lock.json')] : [];
+	for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, '.git'))) { files.push(path.join(dir, '.kit', 'gate-lock.json'), path.join(dir, '.kit', 'kit-gate-lock.json')); break; }
+		if (path.dirname(dir) === dir) break;
+	}
+	return files.some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+}
+
+// The contract's answer in the hook shape; each hold writes its row to the open log, naming the held file.
+function contractAnswer(rule, input) {
+	const r = rule.contractCheck(input);
+	if (!r) return null;
+	if (r.held) {
+		writeOpenLog(input.cwd, { kind: 'contract-hold', hook: 'test-contract', file: r.held.file, reason: r.held.reason });
+		return refuse(r.held.reason);
+	}
+	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: r.note } };
+}
+
 // Every answer for this call, in order: [name, output or null].
 function answers(called) {
 	const { input, empty } = asRead(called);
@@ -355,6 +394,23 @@ function answers(called) {
 		timed.push({ hook: file, tool, ms: Math.round(Number(process.hrtime.bigint() - began) / 1e4) / 100 });
 	}
 	recordLatency(input.cwd, timed);
+	// The test contract reads the call as written and the shared reader's second reading, as the project guards do.
+	if (WRITES.includes(tool) || SHELLS.includes(tool)) {
+		try {
+			const { rule, note } = contractRule();
+			// A gate lock in force with no contract to read it holds the call (fail closed); with no lock the note is enough.
+			if (!rule && gateLockPresent(input.cwd)) {
+				writeOpenLog(input.cwd, { kind: 'contract-hold', hook: 'test-contract', reason: 'a gate lock is in force and the test contract cannot run' });
+				out.push(['test-contract', refuse(`Held: a gate lock is in force and the test contract cannot run (${note}). The owner runs install user.`)]);
+			} else if (note) out.push(['why-rule.cjs', { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: note } }]);
+			if (rule) {
+				out.push(['test-contract', contractAnswer(rule, input)]);
+				if (second) out.push(['test-contract', contractAnswer(rule, second)]);
+			}
+		} catch (e) {
+			out.push(['test-contract', refuse(`Held: the test contract could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install user.`)]);
+		}
+	}
 	// The kit hooks run only with the bytes install user recorded (B23, and the 1.26.0 sweep: one in the old shape ran
 	// as its own process, past the loader's check). A changed or unrecorded one is skipped, never run.
 	let stamp = {};

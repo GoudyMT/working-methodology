@@ -727,3 +727,129 @@ test('edit-fence lets a builder with a unit list run Bash and PowerShell calls',
 		assert.equal(r.status, 0, `a builder with a list was held on a ${tool} call: ${r.stdout}${r.stderr}`);
 	}
 });
+
+// Build 3 U1: the hand-back gate trusts a tester's red run only from the disk record, never from the hand-back's own words.
+
+// why: catches handoff role names Tester, kit-tester and tester-u1 (U1 each)
+test('handoff role names Tester, kit-tester and tester-u1 -> each read as tester', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const passing = [{ name: 't1', redState: 'pass' }];
+	for (const name of ['Tester', 'kit-tester', 'tester-u1']) {
+		const r = runGate(repo, record(JSON.stringify({ role: name, commit: sha, clarity: 'clear', tests: passing }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+		assert.equal(out && out.permissionDecision, 'deny', `${name} was not read as a tester`);
+		assert.match(out.permissionDecisionReason, /red-run proof invalid/);
+	}
+	const builder = runGate(repo, record(JSON.stringify({ role: 'builder', commit: sha, tests: passing }), finding('K1')));
+	assert.equal(builder.stdout.trim(), '', 'control: a builder was held to the red run rule');
+});
+
+// why: catches a tester role spelled kit:tester, tester1, tester u1 or unit tester escaping the red-run requirement
+test('handoff role spellings kit:tester, tester1, tester u1 and unit tester are read as tester, and testers, protester and builder are not', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const passing = [{ name: 't1', redState: 'pass' }];
+	const send = (role, agentType) => {
+		const message = record(JSON.stringify({ role, commit: sha, clarity: 'clear', tests: passing }), finding('K1'));
+		const input = { hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message }, cwd: repo, ...(agentType ? { agent_type: agentType } : {}) };
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify(input) });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const bare = send('tester');
+	assert.equal(bare && bare.permissionDecision, 'deny', 'control: the bare tester was not held to the red run rule');
+	for (const name of ['kit:tester', 'tester1', 'tester u1', 'unit tester']) {
+		const out = send(name);
+		assert.equal(out && out.permissionDecision, 'deny', `${name} was not read as a tester`);
+		assert.match(out.permissionDecisionReason, /red-run proof invalid/, name);
+	}
+	const typed = send('helper', 'kit:tester');
+	assert.equal(typed && typed.permissionDecision, 'deny', 'agent_type kit:tester was not read as a tester');
+	for (const name of ['testers', 'protester', 'builder']) assert.equal(send(name), null, `control: ${name} was held to the red run rule`);
+});
+
+// why: catches handoff-gate with a malformed kit-red-runs.jsonl (U1 denied)
+test('handoff-gate with a malformed kit-red-runs.jsonl -> denied as corrupt; a spoofed role.redRuns -> ignored', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const sendRed = (tests, extra = {}) => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests, ...extra }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const diskRuns = (...rows) => fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), '{corrupt json line\n');
+	const corrupt = sendRed(claimed);
+	assert.equal(corrupt && corrupt.permissionDecision, 'deny', 'a corrupt record file did not hold the hand-back');
+	assert.match(corrupt.permissionDecisionReason, /kit-red-runs\.jsonl is corrupt/);
+	diskRuns({ commit: sha, short: sha.slice(0, 7), tests: [{ name: 't1', redState: 'crash', crashed: true }], at: new Date().toISOString() });
+	const spoofed = sendRed(claimed, { redRuns: claimed });
+	assert.equal(spoofed && spoofed.permissionDecision, 'deny', 'the hand-back vouched for its own red run');
+	assert.match(spoofed.permissionDecisionReason, /red-run proof invalid/);
+	diskRuns({ commit: sha, short: sha.slice(0, 7), tests: claimed, at: new Date().toISOString() });
+	assert.equal(sendRed(claimed), null, 'control: a recorded assertion failure was held');
+});
+
+// why: catches handoff-gate commit prefix under 7 hex (U1 denied)
+test('handoff-gate commit prefix under 7 hex -> denied; a verified run -> appended to kit-handback-reds.jsonl', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const sendRed = (tests) => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const diskRuns = (...rows) => fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	const reds = path.join(repo, '.git', 'kit-handback-reds.jsonl');
+	// A hand-back with no record on disk is let through as self-reported: a row in the open log, and nothing recorded as a verified run.
+	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-red-runs.jsonl')), false, 'the repo started with a red-run record');
+	assert.equal(sendRed(claimed), null, 'a tester hand-back with no red-run record on disk was held');
+	assert.ok(gateLog(repo).some((row) => row.selfReported === true), JSON.stringify(gateLog(repo)));
+	assert.equal(fs.existsSync(reds), false, 'a self-reported run was recorded as verified');
+	diskRuns({ commit: sha.slice(0, 6), short: sha.slice(0, 6), tests: claimed, at: new Date().toISOString() });
+	const short = sendRed(claimed);
+	assert.equal(short && short.permissionDecision, 'deny', 'a 6 hex commit prefix matched the hand-back');
+	assert.match(short.permissionDecisionReason, /red-run proof invalid/);
+	assert.equal(fs.existsSync(reds), false, 'a refused run was recorded');
+	diskRuns({ commit: sha.slice(0, 7), short: sha.slice(0, 7), tests: claimed, at: new Date().toISOString() });
+	assert.equal(sendRed(claimed), null);
+	const rows = fs.readFileSync(reds, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].commit, sha);
+	assert.ok(rows[0].tests.some((t) => t.name === 't1'), JSON.stringify(rows[0]));
+	assert.ok(!Number.isNaN(Date.parse(rows[0].at)), 'at');
+});
+
+// why: catches handoff.mjs given each verdict value in turn (U1 checked)
+test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
+	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {
+		const r = check(record(ROLE, finding('K1', { verdict })));
+		assert.equal(r.ok, true, `verdict ${JSON.stringify(verdict)}: ${r.errors.join('; ')}`);
+	}
+	for (const verdict of ['unsure', '', 7, null]) {
+		const r = check(record(ROLE, finding('K2', { verdict })));
+		assert.ok(r && Array.isArray(r.errors), `verdict ${JSON.stringify(verdict)} gave no result`);
+		assert.equal(r.ok, false, `verdict ${JSON.stringify(verdict)} passed the check`);
+		assert.ok(r.errors.some((e) => /bad .?verdict/.test(e)), r.errors.join('; '));
+	}
+});

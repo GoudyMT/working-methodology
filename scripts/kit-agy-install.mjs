@@ -124,14 +124,18 @@ function mergeToml(text, header, key, line, entry) {
  *     projectDir: the project folder that gets .agents/
  *     claudeHome: the Claude folder that gets kit-tools/ and kit-agy/ (the adapter and its recorded shas)
  *     grokHome: the Grok folder (config.toml and hooks/)
- *     skillsDir: the user-layer skills folder to copy from
+ *     skillsDir: the user-layer skills folder to copy from; by default the kit's own user/skills beside this script,
+ *         else <claudeHome>/skills, never a folder read from where the command was started
  *     nodePath: the node binary the hook command runs
  *
  * Returns:
  *     { guide }: the push-setup line the owner reads after install
  */
-export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir = path.resolve('user/skills'), nodePath = process.execPath }) {
-  for (const p of [projectDir, claudeHome, grokHome, skillsDir, nodePath, ADAPTER_SOURCE]) refuseLinks(p);
+export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, nodePath = process.execPath }) {
+  const kitSkills = path.resolve(HERE, '..', 'user', 'skills');
+  const skills = skillsDir !== undefined ? skillsDir : fs.existsSync(kitSkills) ? kitSkills : path.join(claudeHome, 'skills');
+  // Every input is checked and every source read before the first write, so a failure never leaves half an install.
+  for (const p of [projectDir, claudeHome, grokHome, skills, nodePath, ADAPTER_SOURCE]) refuseLinks(p);
 
   const nodePosix = posix(nodePath);
   const adapterInstalled = path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs');
@@ -139,23 +143,34 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   if (SHELL_META.test(nodePosix) || SHELL_META.test(adapterPosix)) {
     throw new Error('Held: hook launch failure: metacharacter in path');
   }
-
-  // The adapter: a real copy, with its bytes recorded outside the repo for the adapter's own check.
   const adapterBytes = fs.readFileSync(ADAPTER_SOURCE);
-  writeSafe(adapterInstalled, adapterBytes);
-  writeSafe(path.join(claudeHome, 'kit-agy', 'adapter.sha'), sha256(adapterBytes));
 
   // Skills: a plain skill folder is copied; a rule pack is never copied (the Claude side keeps those).
+  let names;
+  try { names = fs.readdirSync(skills); } catch (e) { throw new Error(`Held: the skills folder ${skills} cannot be read (${e.code || e.message})`); }
   const destSkills = path.join(projectDir, '.agents', 'skills');
-  for (const name of fs.readdirSync(skillsDir)) {
+  const copies = [];
+  for (const name of names) {
     if (!SKILL_NAME.test(name) || name.endsWith('-rules')) continue;
     // A linked skill folder would copy from outside the skills folder.
-    const folder = fs.lstatSync(path.join(skillsDir, name));
+    const folder = fs.lstatSync(path.join(skills, name));
     if (folder.isSymbolicLink() || !folder.isDirectory()) continue;
-    const src = path.join(skillsDir, name, 'SKILL.md');
+    const src = path.join(skills, name, 'SKILL.md');
     if (!fs.existsSync(src) || fs.lstatSync(src).isSymbolicLink()) continue;
-    writeSafe(path.join(destSkills, name, 'SKILL.md'), fs.readFileSync(src));
+    copies.push([path.join(destSkills, name, 'SKILL.md'), fs.readFileSync(src)]);
   }
+  if (copies.length === 0) throw new Error(`Held: the skills folder ${skills} holds no skill to copy`);
+
+  // The Grok config is merged before any write too: a config the merge refuses stops the install with nothing written.
+  const tomlPath = path.join(grokHome, 'config.toml');
+  let toml = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
+  toml = mergeToml(toml, 'compat.claude', 'hooks', COMPAT_LINE);
+  toml = mergeToml(toml, 'skills', 'ignore', SKILLS_LINE, SKILLS_ENTRY);
+
+  // The adapter: a real copy, with its bytes recorded outside the repo for the adapter's own check.
+  writeSafe(adapterInstalled, adapterBytes);
+  writeSafe(path.join(claudeHome, 'kit-agy', 'adapter.sha'), sha256(adapterBytes));
+  for (const [dest, bytes] of copies) writeSafe(dest, bytes);
 
   // The hook file: every event runs the adapter with the recorded node. A PreToolUse failure to launch is a deny.
   // sort reads a fixed deny file in both POSIX sh and Windows cmd.exe; the single-quoted echo backs up POSIX sh.
@@ -179,10 +194,6 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir =
   writeSafe(path.join(claudeHome, 'kit-agy', 'hooks.sha'), sha256(hooksText));
 
   // The Grok config: the Claude hooks stay off and the rule packs are ignored; every other key is kept as it is.
-  const tomlPath = path.join(grokHome, 'config.toml');
-  let toml = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
-  toml = mergeToml(toml, 'compat.claude', 'hooks', COMPAT_LINE);
-  toml = mergeToml(toml, 'skills', 'ignore', SKILLS_LINE, SKILLS_ENTRY);
   writeSafe(tomlPath, toml);
 
   // The Grok hook: one shell-free argument list, so no shell reads it.

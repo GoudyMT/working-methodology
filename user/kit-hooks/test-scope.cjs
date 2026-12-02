@@ -285,6 +285,51 @@ function expandVarToken(token, vars) {
 }
 
 /**
+ * A Git Bash drive path as the folder the machine means: on win32 "/c/work/x" is "C:/work/x" (path.resolve would read
+ * it as a folder of the current drive); a word that is no drive path, and every word on another platform, is unchanged.
+ *
+ * Args:
+ *     p: a path word from a command
+ *     platform: process.platform
+ *
+ * Returns:
+ *     The path, with its Git Bash drive prefix turned into a drive letter on win32
+ */
+function gitBashPath(p, platform) {
+	if (platform !== 'win32') return p;
+	const m = /^\/([A-Za-z])(\/.*)?$/.exec(p);
+	return m ? `${m[1].toUpperCase()}:${m[2] || '/'}` : p;
+}
+
+const MEASURE_MAX_FILES = 2;
+const MEASURE_MAX_BUDGET = 300;
+
+// test-run.mjs --measure --files <f1> [<f2>] --budget <n>: reads the time of one or two named files, so it is allowed for
+// any file (changed or not) inside the limits. Returns null when the command is a valid measure run, else the reason.
+function measureFault(rest) {
+	const files = [];
+	let budget = null;
+	let inFiles = false;
+	for (let k = 0; k < rest.length; k++) {
+		const a = rest[k];
+		if (a === '--measure') { inFiles = false; continue; }
+		if (a === '--files') { inFiles = true; continue; }
+		if (a.startsWith('--files=')) { inFiles = false; files.push(a.slice('--files='.length)); continue; }
+		if (a === '--budget') { inFiles = false; budget = rest[++k] ?? ''; continue; }
+		if (a.startsWith('--budget=')) { inFiles = false; budget = a.slice('--budget='.length); continue; }
+		if (a.startsWith('-')) return `test-run.mjs --measure with the option ${a}`;
+		if (inFiles) files.push(a);
+		else return `test-run.mjs --measure with the word ${a} outside --files`;
+	}
+	if (!files.length) return 'test-run.mjs --measure with no --files';
+	if (files.length > MEASURE_MAX_FILES) return `test-run.mjs --measure with ${files.length} files (at most ${MEASURE_MAX_FILES})`;
+	if (files.some((f) => !f || /[*?[\]{}()|!@+]/.test(f))) return 'test-run.mjs --measure with a wildcard in a file name';
+	if (budget === null || !/^\d+$/.test(budget)) return 'test-run.mjs --measure with no whole-number --budget';
+	if (Number(budget) < 1 || Number(budget) > MEASURE_MAX_BUDGET) return `test-run.mjs --measure with a budget over ${MEASURE_MAX_BUDGET} s`;
+	return null;
+}
+
+/**
  * What one simple command runs, as a test run: null when it is not one; else { what, files, namedOne? } where files is
  * the list of test paths it names (empty: the whole suite), or { what, never } for a run that is always asked.
  */
@@ -351,7 +396,7 @@ function testRun(words, vars = null) {
 	}
 	// A powershell that reaches here still holds an encoded command the unwrap could not read: asked, never run.
 	if ((prog === 'powershell' || prog === 'pwsh') && args.some((a) => isPwshEncFlag(a))) return { what: `${prog} encoded command`, never: true };
-	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1])));
+	const files = (list) => list.filter((a, k) => !a.startsWith('-') && !(k > 0 && VALUED.test(list[k - 1])) && !a.includes('=') && !/^(?:\d*[<>]|&>)/.test(a) && !(k > 0 && REDIRECT.test(list[k - 1]))).map((a) => gitBashPath(a, process.platform));
 	const finish = (r) => (r && r.files && r.files.some((f) => f.includes('{}')) ? { what: `${r.what} via find -exec`, never: true } : r);
 
 	if (prog === 'node') {
@@ -395,6 +440,10 @@ function testRun(words, vars = null) {
 		if (/^(test-check|mutation-check|ci-install-check)\.mjs$/.test(base)) return { what: `${base} (a CI-only check)`, never: true };
 		if (base === 'test-run.mjs') {
 			const rest = args.slice(args.indexOf(script) + 1);
+			if (rest.includes('--measure')) {
+				const fault = measureFault(rest);
+				return fault ? { what: fault, never: true } : null;
+			}
 			if (rest.includes('--changed') && !rest.includes('--pick')) return { what: 'test-run.mjs --changed (it widens to every test the change reaches)', never: true };
 			// --pick only prints with --changed; alone it runs the whole suite (the build 20 sweep).
 			if ((rest.includes('--pick') && rest.includes('--changed')) || rest.includes('--map')) return null;
@@ -872,4 +921,4 @@ function check(input) {
 	}
 }
 
-module.exports = { check, commands, testRun };
+module.exports = { check, commands, testRun, gitBashPath };

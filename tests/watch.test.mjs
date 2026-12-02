@@ -187,3 +187,174 @@ test('schedule prints a PowerShell-ready Task Scheduler line for the owner and r
 	assert.equal(cli.status, 2);
 	assert.match(cli.stdout, /usage: node .*watch\.mjs add/);
 });
+
+// why: catches watch escalation folder that is a junction (U2 refused)
+test('escalate refuses a linked folder, writes the seen file past a stale tmp without following it, and alerts each act once', async () => {
+	const { escalate } = await import('../user/kit-tools/watch.mjs');
+	assert.equal(typeof escalate, 'function', 'watch.mjs exports escalate');
+	const alerts = [];
+	const pushes = [];
+	const go = (dir, act) => escalate({ act, text: `red twice: ${act}` }, { dir, alert: (t) => alerts.push(t), push: (t) => pushes.push(t), now: () => NOW });
+
+	const base = kitTemp.makeTemp('watch-link-');
+	const target = path.join(base, 'target');
+	fs.mkdirSync(target);
+	const linked = path.join(base, 'kit-watch');
+	fs.symlinkSync(target, linked, 'junction');
+	assert.equal(go(linked, 'act one'), false, 'a linked watch folder is refused');
+	assert.deepEqual(fs.readdirSync(target), [], 'nothing is written in the target of the link');
+	const above = path.join(base, 'above');
+	fs.mkdirSync(path.join(target, 'kit-watch'));
+	fs.symlinkSync(target, above, 'junction');
+	assert.equal(go(path.join(above, 'kit-watch'), 'act one'), false, 'a linked folder above the watch folder is refused');
+	assert.deepEqual(fs.readdirSync(path.join(target, 'kit-watch')), [], 'nothing is written under a linked parent');
+	assert.deepEqual([alerts.length, pushes.length], [0, 0], 'a refused folder raises no alert and no push');
+
+	// fakes of their own for each case below, so the shared counts stay those of the shared folder's first four calls
+	const fakes = (to) => ({ dir: to, alerts: [], pushes: [] });
+	const send = (f, act, run = escalate) => run({ act, text: `red twice: ${act}` }, { dir: f.dir, alert: (t) => f.alerts.push(t), push: (t) => f.pushes.push(t), now: () => NOW });
+	const fresh = fakes(path.join(kitTemp.makeTemp('watch-new-'), 'kit-watch'));
+	assert.equal(send(fresh, 'act one'), true, 'a watch folder that does not exist yet takes the escalation');
+	assert.equal(fs.existsSync(path.join(fresh.dir, 'escalations-seen.json')), true, 'and the seen file is made in it');
+
+	const dir = kitTemp.makeTemp('watch-real-');
+	const seen = () => fs.readFileSync(path.join(dir, 'escalations-seen.json'), 'utf8');
+	assert.equal(go(dir, 'act one'), true, 'a real folder takes the first escalation');
+	assert.deepEqual([alerts.length, pushes.length], [1, 1], 'one alert and one push');
+	assert.match(seen(), /act one/);
+	assert.equal(go(dir, 'act one'), false, 'the same act again is deduped');
+	assert.deepEqual([alerts.length, pushes.length], [1, 1], 'no second alert');
+
+	// a new module instance holds nothing in memory, as a new hook process does: only the seen file can dedupe
+	const { escalate: again } = await import('../user/kit-tools/watch.mjs?second-instance');
+	const next = fakes(dir);
+	assert.equal(send(next, 'act one', again), false, 'an act the seen file holds is deduped by a new process too');
+	assert.deepEqual([next.alerts.length, next.pushes.length], [0, 0], 'with no alert');
+	assert.equal(send(next, 'act', again), true, 'an act that is only the start of a recorded one is a new act');
+	assert.deepEqual([next.alerts.length, next.pushes.length], [1, 1], 'and alerts');
+
+	// a .tmp planted again right after the stale one is removed: only an exclusive create refuses to write through it
+	const raced = fakes(kitTemp.makeTemp('watch-race-'));
+	const racedSeen = path.join(raced.dir, 'escalations-seen.json');
+	const racedTmp = `${racedSeen}.tmp`;
+	const bystander = path.join(raced.dir, 'bystander.txt');
+	fs.writeFileSync(bystander, 'keep me');
+	assert.equal(send(raced, 'act base'), true);
+	fs.linkSync(bystander, racedTmp);
+	const real = { rmSync: fs.rmSync, unlinkSync: fs.unlinkSync };
+	let planted = 0;
+	try {
+		for (const name of Object.keys(real)) {
+			fs[name] = (target, ...rest) => {
+				real[name].call(fs, target, ...rest);
+				if (path.basename(String(target)) === path.basename(racedTmp) && !fs.existsSync(racedTmp)) {
+					fs.linkSync(bystander, racedTmp);
+					planted++;
+				}
+			};
+		}
+		try {
+			send(raced, 'act raced');
+		} catch {
+			// a refused write may throw or give false: what it left behind is asserted below
+		}
+	} finally {
+		Object.assign(fs, real);
+	}
+	assert.equal(planted > 0, true, 'the stale tmp was removed, and the link was planted again after it');
+	assert.equal(fs.readFileSync(bystander, 'utf8'), 'keep me', 'the file the planted tmp links to is not written through');
+	assert.equal(fs.readFileSync(racedSeen, 'utf8').includes('act raced'), false, 'the act whose write was refused is not recorded');
+	fs.rmSync(racedTmp, { force: true });
+	// a rename gives the seen file a new file and leaves the old one as it was; a write in place would change both names
+	const secondName = path.join(raced.dir, 'second-name.json');
+	fs.linkSync(racedSeen, secondName);
+	const old = fs.readFileSync(secondName, 'utf8');
+	send(raced, 'act after');
+	assert.equal(fs.readFileSync(secondName, 'utf8'), old, 'the old seen file is replaced, never written in place');
+	assert.match(fs.readFileSync(racedSeen, 'utf8'), /act after/, 'and the new one holds the act');
+
+	// a stale .tmp that is a hard link to another file: writing through it would change that file
+	const victim = path.join(base, 'victim.txt');
+	fs.writeFileSync(victim, 'keep me');
+	fs.linkSync(victim, path.join(dir, 'escalations-seen.json.tmp'));
+	assert.equal(go(dir, 'act two'), true, 'another act is escalated past a stale tmp');
+	assert.equal(fs.readFileSync(victim, 'utf8'), 'keep me', 'the file the stale tmp linked to is unchanged');
+	assert.equal(fs.existsSync(path.join(dir, 'escalations-seen.json.tmp')), false, 'the tmp name is renamed away');
+	assert.match(seen(), /act one/, 'the earlier act stays recorded');
+	assert.match(seen(), /act two/);
+
+	fs.writeFileSync(path.join(dir, 'watch-off'), '');
+	assert.equal(go(dir, 'act three'), false, 'watch-off raises nothing');
+	assert.deepEqual([alerts.length, pushes.length], [2, 2], 'no alert and no push under watch-off');
+	assert.match(seen(), /act three/, 'the act is still recorded');
+	assert.match(fs.readFileSync(path.join(dir, 'watch.log'), 'utf8'), /act three/, 'and logged');
+});
+
+// why: catches alert text with control characters (U2 stripped)
+test('control characters become a space in the alert, the push and the log, from escalate and from a choice', async () => {
+	const { escalate } = await import('../user/kit-tools/watch.mjs');
+	assert.equal(typeof escalate, 'function', 'watch.mjs exports escalate');
+	const codes = [...Array(0x20).keys(), ...Array.from({ length: 0x21 }, (_, i) => 0x7f + i), 0x2028, 0x2029];
+	const dirty = String.fromCharCode(...codes);
+	const banned = new Set(codes);
+	const clean = (s) => ![...String(s)].some((c) => banned.has(c.charCodeAt(0)));
+	const judge = (what, alerts, pushes, dir) => {
+		assert.deepEqual([alerts.length, pushes.length], [1, 1], `${what}: one alert and one push`);
+		for (const [kind, text] of [['alert', alerts[0]], ['push', pushes[0]]]) {
+			assert.equal(clean(text), true, `${what}: the ${kind} holds no control character: ${JSON.stringify(text)}`);
+			assert.match(text, /plain words/, `${what}: the ${kind} keeps its ordinary text`);
+		}
+		const file = path.join(dir, 'watch.log');
+		const rows = (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+		if (what === 'choice') assert.equal(rows.length, 1, 'the choice is logged');
+		const values = rows.flatMap((r) => Object.values(r)).filter((v) => typeof v === 'string');
+		assert.deepEqual(values.filter((v) => !clean(v)), [], `${what}: no logged text holds a control character`);
+	};
+
+	const one = { dir: kitTemp.makeTemp('watch-ctl-'), alerts: [], pushes: [] };
+	const sent = escalate({ act: 'act ctl', text: `plain words red${String.fromCharCode(7)}twice ${dirty} end` }, { dir: one.dir, alert: (t) => one.alerts.push(t), push: (t) => one.pushes.push(t), now: () => NOW });
+	assert.equal(sent, true);
+	judge('escalate', one.alerts, one.pushes, one.dir);
+	assert.match(one.alerts[0], /red twice/, 'a control character becomes a space, so words stay apart');
+
+	const two = { dir: kitTemp.makeTemp('watch-ctl-choice-'), alerts: [], pushes: [] };
+	const code = main(['choice', `act${dirty}x`, '--question', `plain words red${String.fromCharCode(7)}twice ${dirty}?`, '--recommended', `yes${dirty}please`], { dir: two.dir, alert: (t) => two.alerts.push(t), push: (t) => two.pushes.push(t), now: () => NOW, print: () => {} });
+	assert.equal(code, 0);
+	judge('choice', two.alerts, two.pushes, two.dir);
+	for (const text of [two.alerts[0], two.pushes[0]]) assert.match(text, /red twice/, 'in a choice too, a control character becomes a space');
+
+	const logged = (dir) => fs.readFileSync(path.join(dir, 'watch.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	const strings = (rows) => rows.flatMap((r) => Object.values(r)).filter((v) => typeof v === 'string');
+
+	// under watch-off the text is only logged, and it is cleaned there too
+	const off = { dir: kitTemp.makeTemp('watch-ctl-off-'), alerts: [], pushes: [] };
+	fs.writeFileSync(path.join(off.dir, 'watch-off'), '');
+	assert.equal(escalate({ act: 'act off', text: `plain words ${dirty} end` }, { dir: off.dir, alert: (t) => off.alerts.push(t), push: (t) => off.pushes.push(t), now: () => NOW }), false);
+	assert.equal(strings(logged(off.dir)).some((v) => v.includes('plain words')), true, 'the text is logged under watch-off');
+	assert.deepEqual(strings(logged(off.dir)).filter((v) => !clean(v)), [], 'with no control character');
+	assert.deepEqual([off.alerts.length, off.pushes.length], [0, 0], 'and no alert and no push');
+
+	// main()'s other alert: a watch stopped by 3 failed reads carries the read's error text
+	const stopped = { dir: kitTemp.makeTemp('watch-ctl-stop-'), alerts: [], pushes: [] };
+	const lineDirty = dirty.split('\n').join('');
+	const deps = { dir: stopped.dir, read: () => { throw new Error(`plain words red${String.fromCharCode(7)}twice ${lineDirty} end`); }, alert: (t) => stopped.alerts.push(t), push: (t) => stopped.pushes.push(t), now: () => NOW, print: () => {} };
+	assert.equal(main(['add', REPO, '7'], deps), 0);
+	for (let pass = 0; pass < 3; pass++) assert.equal(main(['once'], deps), 0);
+	assert.equal(stopped.alerts.length, 1, 'one stop alert');
+	assert.equal(clean(stopped.alerts[0]), true, `the stop alert holds no control character: ${JSON.stringify(stopped.alerts[0])}`);
+	assert.match(stopped.alerts[0], /plain words red twice/, 'and keeps the error text, with a space for the control character');
+	assert.deepEqual(stopped.pushes.filter((t) => !clean(t)), [], 'no push holds a control character');
+	const triage = logged(stopped.dir).filter((r) => r.event === 'triage');
+	assert.equal(triage.length, 3, 'each failed read is logged');
+	assert.deepEqual(strings(triage).filter((v) => !clean(v)), [], 'no triage text holds a control character');
+
+	// deliver is what the CI hook starts: both ways out are injected here, so nothing reaches the desktop or a phone
+	const given = { dir: kitTemp.makeTemp('watch-ctl-deliver-'), alerts: [], pushes: [] };
+	const out = { dir: given.dir, alert: (t) => given.alerts.push(t), push: (t) => given.pushes.push(t), now: () => NOW, print: () => {} };
+	const spaced = `plain words ${' '.repeat(codes.length)} end`;
+	assert.equal(main(['deliver', `plain words ${dirty} end`], out), 0);
+	assert.deepEqual(given.alerts, [spaced], 'deliver raises the alert once, each control character a space');
+	assert.deepEqual(given.pushes, [spaced], 'deliver sends the phone push once, each control character a space');
+	assert.equal(main(['deliver'], out), 2, 'deliver with no text is a usage error');
+	assert.deepEqual([given.alerts.length, given.pushes.length], [1, 1], 'and it sends nothing');
+});

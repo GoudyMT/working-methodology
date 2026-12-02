@@ -4,6 +4,7 @@
 // row must also say "logged". A wiring: line is accepted beside them and never stands in for one. Whether a bypass line is
 // a real variant proof is for the tester and the reviewer, not this check.
 
+const KIND_TAG = /^\[kind:[a-z]+\]\s*/;
 const FAIL = /^fail-(closed|open):/;
 // A row that starts "fail-" but names neither closed nor open is a typo, not a missing row: it is quoted, so it is fixed.
 const FAIL_TAG = /^fail-/;
@@ -13,15 +14,18 @@ const FAIL_TAG = /^fail-/;
  *
  * Args:
  *     id: the unit's id, for the message.
- *     lines: the unit's Tests lines, trimmed, one per test.
+ *     tagged: the unit's Tests lines, trimmed, one per test; a leading [kind:...] tag is read past.
  *
  * Returns:
  *     The fault lines: a missing bypass: or repeat: row, no fail-closed: or fail-open: row, or a fail row that does not say logged.
  */
-export function guardRowFaults(id, lines) {
+export function guardRowFaults(id, tagged) {
 	const found = [];
+	// An explicit [kind:...] tag at the head of a line (plan-check's testOf reads it) is no part of the row's own tag word.
+	const lines = tagged.map((l) => l.replace(KIND_TAG, ''));
 	for (const tag of ['bypass:', 'repeat:']) {
-		if (!lines.some((l) => l.startsWith(tag))) found.push(`unit ${id} is a guard unit with no ${tag} row (a Tests line that starts with ${tag})`);
+		// One line may hold both rows: "bypass+repeat:".
+		if (!lines.some((l) => l.startsWith(tag) || l.startsWith('bypass+repeat:'))) found.push(`unit ${id} is a guard unit with no ${tag} row (a Tests line that starts with ${tag})`);
 	}
 	for (const l of lines) if (FAIL_TAG.test(l) && !FAIL.test(l)) found.push(`unit ${id} has a guard row that starts fail- but is neither fail-closed: nor fail-open: ${l}`);
 	const fails = lines.filter((l) => FAIL.test(l));

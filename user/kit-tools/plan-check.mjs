@@ -10,7 +10,10 @@
 // --whys prints each unit's test names and their why lines, derived from its Tests cell (K368); a why under six words is a
 // fault in the check. --brief <unit> --role tester|builder prints that unit's brief as markdown: its files, test names,
 // why lines and the lock commands, written from the row so they are never typed by hand.
-//   node plan-check.mjs <plan.md> [--records <folder>] [--lock <unit> | --lock-rows]
+// --list <tracking list> reads the list's JSON-lines rows (id, title): a row the plan's Rows line names whose title equals a
+// closed idea in docs/evals/rejected-ideas.jsonl, under another id, is a fault that names the row and the ledger id.
+// The plan must also carry the "Score gate:" line its units earn (gate-plan.mjs reads the repo's graded pattern).
+//   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
@@ -25,6 +28,8 @@ import { check } from './handoff.mjs';
 import { budget, filesOf, readMap, InputError, CEILING, ORDER } from './test-budget.mjs';
 import { guardRowFaults } from './guard-rows.mjs';
 import { hasRetestLine } from './checklist.mjs';
+import { KINDS } from './test-contract.mjs';
+import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGradedFile } from './gate-plan.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
 const TEST_FOLDER = /^tests\//;
@@ -91,11 +96,11 @@ function rowsLineOf(text) {
 }
 
 // The row ids a Rows line lists: the text after its colon, split at commas, with the markup taken out. Only plain ids
-// (letters and digits) count, so a defer command never carries anything a shell could read.
+// (letters and digits, then "." "_" or "-") count, so a defer command never carries anything a shell could read.
 function rowIdsOf(rowsLine) {
 	if (!rowsLine) return [];
 	const after = rowsLine.slice(rowsLine.indexOf(':') + 1);
-	return after.replace(/[*_`]/g, '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9]+$/.test(s));
+	return after.replace(/[*_`]/g, '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s));
 }
 
 // The locked Rows line text beside the locks file (<plan>.rows.txt), or null when it is missing or does not hash to the
@@ -114,12 +119,33 @@ function lockedRowsOf(plan, locks) {
 // A Tests cell's lines, each one test: split at <br>, trimmed, no empty line.
 export const testLines = (cell) => String(cell || '').split(/<br\s*\/?>/i).map((l) => l.trim()).filter(Boolean);
 
-// A Tests line's test name (the text before "->") and its spec id (the first "-> <id>" after it), null when it has none.
+// A Tests line may start with an explicit "[kind:<k>] " tag and end with a plant "[planted: <file> | <was> | <to>]" (the
+// plan's table cell writes each pipe as \|, which the cell reader takes out).
+const KIND_TAG = /^\[kind:([A-Za-z]+)\]\s*/;
+const PLANT_TAG = /\s*\[planted:\s*([^|\]]*?)\s*\|\s*([^|\]]*?)\s*\|\s*([^\]]*?)\s*\]\s*$/;
+
+// The kind a line reads as from its first words: pin: is a pin, a guard row word is a guard, doc claim: is a wiring
+// claim, anything else a behavioral test.
+function kindOfLine(name) {
+	const n = name.trim().toLowerCase();
+	if (n.startsWith('pin:')) return 'pin';
+	if (/^(?:guard proof:|bypass(?:\+repeat)?:|repeat:|fail-closed:|fail-open:)/.test(n)) return 'guard';
+	if (n.startsWith('doc claim:')) return 'wiring';
+	return 'behavioral';
+}
+
+// A Tests line's test name (the text before "->", without a leading kind tag), its spec id (the first "-> <id>" after
+// it, null when there is none), the kind it reads as, its explicit kind tag (null when none) and its plant (null when none).
 export function testOf(line) {
-	const i = line.indexOf('->');
-	if (i < 0) return { name: line.trim(), rule: null };
-	const m = /->\s*([A-Za-z][\w-]*)/.exec(line.slice(i));
-	return { name: line.slice(0, i).trim(), rule: m ? m[1] : null };
+	const raw = String(line).trim();
+	const tagged = KIND_TAG.exec(raw);
+	const body = tagged ? raw.slice(tagged[0].length) : raw;
+	const plant = PLANT_TAG.exec(body);
+	const planted = plant ? { file: plant[1], was: plant[2], to: plant[3] } : null;
+	const i = body.indexOf('->');
+	const name = (i < 0 ? (plant ? body.slice(0, plant.index) : body) : body.slice(0, i)).trim();
+	const m = i < 0 ? null : /->\s*([A-Za-z][\w-]*)/.exec(body.slice(i));
+	return { name, rule: m ? m[1] : null, kind: kindOfLine(name), tag: tagged ? tagged[1].toLowerCase() : null, planted };
 }
 
 // The why a test line derives: "catches" and the test name. The check counts these words (six at least).
@@ -202,9 +228,38 @@ function specRules(text, id) {
 	return rules;
 }
 
+// The kind-tag and plant faults of a unit's Tests lines. A plant's file is read from the plan's repo root, whatever the
+// folder the check runs from; a file that is missing, outside the repo or holds the text other than once is a fault.
+function tagFaults(id, lines, repoRoot) {
+	const found = [];
+	for (const l of lines) {
+		const t = testOf(l);
+		if (t.tag !== null && !KINDS.includes(t.tag)) found.push(`unit ${id} test line "${t.name}" is tagged [kind:${t.tag}], which names no kind (${KINDS.join(', ')})`);
+		else if (t.tag !== null && t.tag !== t.kind) found.push(`unit ${id} test line "${t.name}" is tagged [kind:${t.tag}] but reads as ${t.kind}`);
+		if (!t.planted) continue;
+		const { file, was } = t.planted;
+		const abs = path.resolve(repoRoot, file);
+		const rel = path.relative(repoRoot, abs);
+		if (file === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+			found.push(`unit ${id} planted file ${file} is outside the repo`);
+			continue;
+		}
+		let text;
+		try {
+			text = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n');
+		} catch (e) {
+			found.push(`unit ${id} planted file ${file} ${e.code === 'ENOENT' ? 'does not exist' : `cannot be read (${e.code || e.message})`}`);
+			continue;
+		}
+		const n = was === '' ? 0 : text.split(was).length - 1;
+		if (n !== 1) found.push(`unit ${id} planted text in ${file} occurs ${n} times, not once`);
+	}
+	return found;
+}
+
 // The test budget checks of one unit row: a Category cell that names no category or is lower than the computed one, a
 // Tests count over the category's ceiling, a test line with no "->", and a spec rule no test line names.
-function budgetFaults(id, cells, at, map, rules) {
+function budgetFaults(id, cells, at, map, rules, repoRoot) {
 	const found = [];
 	const given = (cells[at.Category] || '').trim().toLowerCase();
 	if (given === '') found.push(`unit ${id} has an empty Category cell`);
@@ -215,6 +270,7 @@ function budgetFaults(id, cells, at, map, rules) {
 	if (lines.length === 0) found.push(`unit ${id} has an empty Tests cell`);
 	if (lines.length > CEILING[b.category]) found.push(`unit ${id} has ${lines.length} test lines, over its ${b.category} ceiling of ${CEILING[b.category]}: split the unit`);
 for (const l of lines) if (!l.includes('->')) found.push(`unit ${id} has a test line with no "->": ${l}`);
+	found.push(...tagFaults(id, lines, repoRoot));
 	if (b.category === 'guard') found.push(...guardRowFaults(id, lines));
 	const named = new Set(lines.flatMap((l) => [...l.matchAll(/->\s*([A-Za-z][\w-]*)/g)].map((m) => m[1])));
 	for (const rule of rules) if (!named.has(rule)) found.push(`unit ${id} spec rule ${rule} has no test line with -> ${rule}`);
@@ -223,7 +279,7 @@ for (const l of lines) if (!l.includes('->')) found.push(`unit ${id} has a test 
 
 // The plan's faults, its unit ids and each row's text by id. A missing column, or an empty Files, Runs, Category or
 // Tests cell, is named by unit and column; the budget checks name the unit too.
-function checkPlan(text, map) {
+function checkPlan(text, map, repoRoot = process.cwd()) {
 	const table = unitsTable(text);
 	if (table === null) return { faults: ['the plan has no ## Units table'], ids: new Set(), raw: new Map() };
 	const at = {};
@@ -257,19 +313,100 @@ function checkPlan(text, map) {
 		if (measured) {
 			found.push(`unit ${id} measures the whole branch without naming CI or ci-measure.mjs as its source`);
 		}
-		found.push(...budgetFaults(id, row, at, map, specRules(text, id)));
+		found.push(...budgetFaults(id, row, at, map, specRules(text, id), repoRoot));
 	});
 	if (ids.size === 0) found.push('the Units table has no units');
 	else found.push(...faults(units(text) || []));
+	// The plan must say whether the score gate fires, read from the repo's own graded pattern (null: the repo has none).
+	// A graded pattern that cannot be read is a fault, not a pass, so the gate is never skipped in silence.
+	try {
+		found.push(...gatePlanFaults(text, gradedFrom(repoRoot)));
+	} catch (e) {
+		found.push(`the score gate lines cannot be checked: ${e.message}`);
+	}
 	return { faults: found, ids, raw };
+}
+
+// The plan's repo root (its git top folder), or the plan's own folder outside a repo: never the folder the check runs from.
+function repoRootOf(plan) {
+	const dir = path.dirname(path.resolve(plan));
+	const r = safeSpawn.gitRead(dir, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+	return r.status === 0 ? r.stdout.trim() : dir;
+}
+
+// The gate lock files that hold graded writes (user/kit-hooks/why-rule.cjs reads the same three), or [] outside a repo.
+function gateLockFiles(plan) {
+	const dir = path.dirname(path.resolve(plan));
+	const top = safeSpawn.gitRead(dir, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+	const common = safeSpawn.gitRead(dir, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	if (top.status !== 0 || common.status !== 0) return { files: [], common: null };
+	const commonDir = path.resolve(dir, common.stdout.trim());
+	const root = top.stdout.trim();
+	return { files: [path.join(root, '.kit', 'gate-lock.json'), path.join(root, '.kit', 'kit-gate-lock.json'), path.join(commonDir, 'kit-gate-lock.json')], common: commonDir };
+}
+
+// The lock this tool writes: {plan:'none'} with at most the branch. Another plan's lock, a started gate's (it carries a
+// startedCommit) or a lock that cannot be read is a guard the tool does not own: it is never replaced or removed here.
+function isPlainGateLock(held) {
+	return held !== null && typeof held === 'object' && !Array.isArray(held) && held.plan === 'none' && Object.keys(held).every((k) => k === 'plan' || k === 'branch');
+}
+
+// The branch HEAD is on beside the plan, or null on a detached HEAD or outside a repo.
+function branchOf(plan) {
+	const head = safeSpawn.gitRead(path.dirname(path.resolve(plan)), ['symbolic-ref', '--quiet', '--short', 'HEAD'], { encoding: 'utf8' });
+	return head.status === 0 && head.stdout.trim() ? head.stdout.trim() : null;
+}
+
+// A plain lock this build owns: one with no branch, or one for the branch HEAD is on. A plain lock another branch wrote in the
+// shared git folder is that branch's guard, so it is neither removed nor overwritten here.
+function isOwnGateLock(held, branch) {
+	return isPlainGateLock(held) && (!Object.hasOwn(held, 'branch') || held.branch === branch);
+}
+
+// A gate lock that exists must read as a JSON object; anything else (bad JSON, an array, a folder, a read error) is a fault,
+// so a plan is never checked clean beside a lock that cannot be read.
+function gateLockFaults(plan) {
+	const found = [];
+	for (const file of gateLockFiles(plan).files) {
+		let lock = null;
+		try {
+			if (!fs.lstatSync(file, { throwIfNoEntry: false })) continue;
+			lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			/* named below */
+		}
+		if (lock === null || typeof lock !== 'object' || Array.isArray(lock)) found.push(`the gate lock ${file} is corrupt or unreadable`);
+	}
+	return found;
+}
+
+// Writes {"plan":"none"} (and the branch, when HEAD is on one) as the common git folder's kit-gate-lock.json: the plan says
+// no score gate runs, so graded files are held until the PR. An existing lock that is not a plan-none lock is left alone
+// (another build's gate may have started), and said so. Returns the line to print; nothing is written outside a repo.
+function writeGateLock(plan) {
+	const { common } = gateLockFiles(plan);
+	if (common === null) return 'no gate lock written: the plan is not in a git repo\n';
+	const file = path.join(common, 'kit-gate-lock.json');
+	const branch = branchOf(plan);
+	const lock = { plan: 'none', ...(branch ? { branch } : {}) };
+	if (fs.lstatSync(file, { throwIfNoEntry: false })) {
+		let held = null;
+		try {
+			held = JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			/* a lock that cannot be read was a fault before this point */
+		}
+		if (!isPlainGateLock(held)) return `not locked: gate, ${file} is another lock\n`;
+		if (!isOwnGateLock(held, branch)) return `not locked: gate, ${file} is the lock of branch ${held.branch}\n`;
+	}
+	fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`);
+	return `locked: gate in ${file}\n`;
 }
 
 // The testCategories map of the repo's kit.config.json: the plan's git top folder, or the plan's own folder outside a repo.
 // No kit.config.json means no map, so every file counts as logic.
 function mapOf(plan) {
-	const dir = path.dirname(path.resolve(plan));
-	const r = safeSpawn.gitRead(dir, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-	const file = path.join(r.status === 0 ? r.stdout.trim() : dir, 'kit.config.json');
+	const file = path.join(repoRootOf(plan), 'kit.config.json');
 	if (!fs.existsSync(file)) return {};
 	try {
 		return readMap(file);
@@ -342,7 +479,7 @@ export function unitGate(plan, id) {
 // file throws (a plain Error, or Unreadable's message) for the caller to name.
 export function planFaults(plan) {
 	const text = fs.readFileSync(plan, 'utf8');
-	const p = checkPlan(text, mapOf(plan));
+	const p = checkPlan(text, mapOf(plan), repoRootOf(plan));
 	const locks = readLocks(`${plan}.locks.json`);
 	return [...p.faults, ...lockFaults(locks, p.raw, rowsLineOf(text), lockedRowsOf(plan, locks))];
 }
@@ -413,19 +550,80 @@ function checkRecords(dir, ids) {
 	return { found, warnings, read: names.length };
 }
 
+// --list <tracking list>: the faults of the list rows the plan's Rows line names. A row repeats a closed idea when its
+// title equals a title in the repo's docs/evals/rejected-ideas.jsonl under another id. An unreadable list or ledger, or
+// a line that is no JSON object, throws Unreadable: a list that cannot be read in full must not look clean.
+function listFaults(plan, listFile, rowsLine) {
+	const read = (file, what) => {
+		try {
+			return fs.readFileSync(file, 'utf8');
+		} catch (e) {
+			throw new Unreadable(`cannot read ${what} ${file}: ${e.code || e.message}`);
+		}
+	};
+	const ledgerFile = path.join(repoRootOf(plan), 'docs', 'evals', 'rejected-ideas.jsonl');
+	const listText = read(listFile, '--list file');
+	const ledgerText = read(ledgerFile, 'the rejection ledger');
+	const rowIds = new Set(rowIdsOf(rowsLine));
+	const found = [];
+	try {
+		listText.split(/\r?\n/).forEach((line, i) => {
+			if (line.trim() === '') return;
+			let row = null;
+			try {
+				row = JSON.parse(line);
+			} catch { /* named below */ }
+			if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`${listFile} line ${i + 1}: not a JSON object`);
+			if (!rowIds.has(String(row.id)) || typeof row.title !== 'string') return;
+			const hit = checkRejectedIdeas([row.title], ledgerText)[0];
+			// The ledger's own source row has the ledger row's id, so it never counts against itself.
+			if (hit && hit.id !== row.id) found.push(`row ${row.id} repeats a closed idea: the ledger row ${hit.id} has the same title`);
+		});
+	} catch (e) {
+		throw new Unreadable(e.message);
+	}
+	return found;
+}
+
+// K403, report-only: the last commit the recall scores name, and the planned files in the skills, hooks and tools that the
+// graded set does not cover, so the owner sees what no scored run has measured. Never a fault. null when the repo has no
+// graded pattern or no score file, or the file names no commit. Reads the score file only.
+function scoredNotice(plan, text) {
+	const root = repoRootOf(plan);
+	let graded = null;
+	let scores = '';
+	try {
+		graded = gradedFrom(root);
+		scores = fs.readFileSync(path.join(root, 'docs', 'evals', 'results', 'recall-scores.md'), 'utf8');
+	} catch {
+		return null;
+	}
+	const shas = [...scores.matchAll(/^Candidate: .*?\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b/gm)].map((m) => m[1]);
+	if (graded === null || shas.length === 0) return null;
+	const outside = [...new Set(extractUnitRows(text).flatMap((u) => u.files))]
+		.filter((f) => /^(user\/skills|user\/kit-hooks|user\/kit-tools|project\/\.claude)\//.test(f) && !isGradedFile(f, graded));
+	return `notice: last scored commit ${shas[shas.length - 1]}; ${outside.length} planned file(s) in user/skills, user/kit-hooks, user/kit-tools or project/.claude lie outside the graded set${outside.length ? `: ${outside.join(', ')}` : ''}`;
+}
+
 function parseArgs(argv) {
 	const pos = [];
 	const opt = {};
 	let whys = false;
 	let lockRows = false;
+	let unlockGate = false;
+	let predictRetests = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
 			whys = true;
 		} else if (argv[i] === '--lock-rows') {
 			lockRows = true;
+		} else if (argv[i] === '--unlock-gate') {
+			unlockGate = true;
+		} else if (argv[i] === '--predict-retests') {
+			predictRetests = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -435,18 +633,22 @@ function parseArgs(argv) {
 	const brief = opt.brief ?? null;
 	const records = opt.records ?? null;
 	const lock = opt.lock ?? null;
-	// --whys and --brief print and stop: they take no --records, --lock or --lock-rows, and --role goes with --brief only.
+	const list = opt.list ?? null;
+	// --whys and --brief print and stop: they take no --records, --list, --lock or --lock-rows, and --role goes with --brief only.
 	// --lock and --lock-rows each write the locks file, so they are not given together.
-	if (pos.length !== 1 || (whys && brief !== null) || ((whys || brief !== null) && (records !== null || lock !== null || lockRows))) return null;
+	if (pos.length !== 1 || (whys && brief !== null) || ((whys || brief !== null) && (records !== null || list !== null || lock !== null || lockRows))) return null;
 	if (lockRows && lock !== null) return null;
 	if ((opt.role !== undefined) !== (brief !== null)) return null;
-	return { plan: pos[0], records, lock, lockRows, whys, brief, role: opt.role ?? null };
+	// --unlock-gate and --predict-retests each print and stop, and take no other flag.
+	const alone = [whys, brief !== null, unlockGate, predictRetests].filter(Boolean).length;
+	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--lock <unit> | --lock-rows] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests\n');
 		return 2;
 	}
 	try {
@@ -486,17 +688,57 @@ function main(argv) {
 			process.stdout.write(briefText(unit, args.role, args.plan, lane));
 			return 0;
 		}
-		const plan = checkPlan(text, mapOf(args.plan));
+		if (args.predictRetests) {
+			for (const u of planUnits(text)) {
+				for (const l of testLines(u.tests)) {
+					if (/^retest:/i.test(l)) process.stdout.write(`retest: ${u.id}: ${testOf(l).name.replace(/^retest:\s*/i, '')}\n`);
+				}
+			}
+			return 0;
+		}
+		if (args.unlockGate) {
+			// Only a lock this tool writes comes off: a plain file that reads {plan:'none'} (and the branch). A real gate's lock
+			// (another plan, a started commit), a corrupt one or a folder is a guard the tool does not own, so it stays.
+			const gone = [];
+			const kept = [];
+			const branch = branchOf(args.plan);
+			for (const file of gateLockFiles(args.plan).files) {
+				const st = fs.lstatSync(file, { throwIfNoEntry: false });
+				if (!st) continue;
+				let held = null;
+				try {
+					held = JSON.parse(fs.readFileSync(file, 'utf8'));
+				} catch { /* corrupt: kept below */ }
+				if (!isOwnGateLock(held, branch)) {
+					kept.push(file);
+					continue;
+				}
+				try {
+					fs.unlinkSync(file);
+				} catch (e) {
+					throw new Unreadable(`cannot remove the gate lock ${file}: ${e.code || e.message}`);
+				}
+				gone.push(file);
+			}
+			for (const file of gone) process.stdout.write(`unlocked: ${file}\n`);
+			for (const file of kept) process.stdout.write(`not unlocked: ${file}\n`);
+			if (gone.length === 0 && kept.length === 0) process.stdout.write('no gate lock\n');
+			return kept.length ? 1 : 0;
+		}
+		const plan = checkPlan(text, mapOf(args.plan), repoRootOf(args.plan));
 		const lockFile = `${args.plan}.locks.json`;
 		const locks = readLocks(lockFile);
 		const rec = args.records === null ? { found: [], warnings: [], read: 0 } : checkRecords(args.records, plan.ids);
 		const rowsLine = rowsLineOf(text);
-		const lines = [...plan.faults, ...lockFaults(locks, plan.raw, rowsLine, lockedRowsOf(args.plan, locks)), ...rec.found];
+		const listed = args.list === null ? [] : listFaults(args.plan, args.list, rowsLine);
+		const lines = [...plan.faults, ...lockFaults(locks, plan.raw, rowsLine, lockedRowsOf(args.plan, locks)), ...rec.found, ...gateLockFaults(args.plan), ...listed];
 		if (args.lockRows && rowsLine === null) lines.push('the plan has no Rows line to lock');
 		if (args.lockRows && lines.length === 0) {
 			fs.writeFileSync(lockFile, `${JSON.stringify({ ...locks, [ROWS_KEY]: sha(rowsLine) }, null, 2)}\n`);
-				fs.writeFileSync(`${args.plan}.rows.txt`, rowsLine);
+			fs.writeFileSync(`${args.plan}.rows.txt`, rowsLine);
 			process.stdout.write(`locked: ${ROWS_KEY} in ${lockFile}\n`);
+			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
+			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
 		} else if (args.lockRows) {
 			process.stdout.write('not locked: rows, the plan has faults\n');
 		}
@@ -511,6 +753,8 @@ function main(argv) {
 		}
 		for (const w of rec.warnings) process.stdout.write(`${w}\n`);
 		for (const f of lines) process.stdout.write(`fault: ${f}\n`);
+		const notice = scoredNotice(args.plan, text);
+		if (notice !== null) process.stdout.write(`${notice}\n`);
 		process.stdout.write(`plan check: ${plan.ids.size} units, ${rec.read} records, ${lines.length} fault(s)\n`);
 		return lines.length ? 1 : 0;
 	} catch (e) {

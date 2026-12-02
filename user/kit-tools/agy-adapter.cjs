@@ -23,13 +23,13 @@ const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief|cont
 const SAMPLE_ENV = new Set(['.env.example', '.env.sample', '.env.template']);
 const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc', '.dev.vars', 'credentials.json', '.credentials.json']);
 const SECRET_EXT = /\.(pem|key|p12|pfx)$/i;
-const EDIT_FENCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'PowerShell']);
+const EDIT_FENCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell']);
 // The holds record is the kit's own: a shell command that names it with a write form is refused here, so the refusal
 // does not depend on which Claude folder the guards were pointed at.
 const HOLDS_PATH = /(kit-hooks[\\/]+holds\.json|kit-agy|kit-watch)/i;
 const HOLDS_WRITE = /(>|\b(Set-Content|sc|Out-File|Add-Content|ac|New-Item|ni|Set-Item|si|Clear-Content|clc|Copy-Item|cpi|copy|Move-Item|mi|move|Rename-Item|ren|Remove-Item|ri|Write-Output|tee|cp|mv|rm|del|erase|sed)\b)/i;
 const SHELLS = new Set(['Bash', 'PowerShell']);
-const WRITES = new Set(['Write', 'Edit', 'MultiEdit']);
+const WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const AGENT_TOOLS = new Set(['Agent', 'SendMessage']);
 const CLEAN_ALLOW = new Set(['Read', 'AskUserQuestion', 'ManageTask']);
 const RANK = { deny: 3, ask: 2, allow: 1 };
@@ -389,6 +389,57 @@ function userCheck(hooksDir, name, claudeInput, claudeHome) {
   }
 }
 
+/**
+ * The shared test contract (why-rule.cjs contractCheck) for a write or shell call. It is loaded only for
+ * those calls, so a Read or a question in a folder with no kit never needs it. The copy is the Claude folder's when one
+ * is named there (held to install user's record), else the one beside this file; never the home folder's by default.
+ *
+ * Args:
+ *     n: the mapped call
+ *     opts: { claudeHome }
+ *
+ * Returns:
+ *     a deny answer, or null
+ */
+// Whether any gate-lock file is there, read as the write guard reads it: the git common folder and the worktree's .kit.
+function gateLockPresent(cwd) {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    let st = null;
+    try { st = fs.statSync(dotGit); } catch { /* no .git here: go up */ }
+    if (st) {
+      let common = dotGit;
+      if (st.isFile()) {
+        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+        const gitdir = m ? path.resolve(dir, m[1].trim()) : null;
+        common = gitdir;
+        if (gitdir) { try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { /* a plain gitdir */ } }
+      }
+      const files = [path.join(dir, '.kit', 'gate-lock.json'), path.join(dir, '.kit', 'kit-gate-lock.json')];
+      if (common) files.push(path.join(common, 'kit-gate-lock.json'));
+      return files.some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+    }
+    if (path.dirname(dir) === dir) return false;
+  }
+}
+
+function agyContractCheck(n, opts) {
+  if (!WRITES.has(n.tool_name) && !SHELLS.has(n.tool_name)) return null;
+  const home = (opts && opts.claudeHome) || '';
+  const fault = hookFault(home, 'why-rule.cjs');
+  if (fault) return deny(`Held: ${fault}. The owner reinstalls the kit.`);
+  const installed = home ? path.join(home, 'kit-hooks', 'why-rule.cjs') : '';
+  const file = installed && fs.existsSync(installed) ? installed : path.resolve(__dirname, '..', 'kit-hooks', 'why-rule.cjs');
+  // A rule file that is missing, or one with no contract, holds a write or a shell call while a gate lock is present,
+  // as the write guard does; with no lock there is nothing for it to hold.
+  const rule = fs.existsSync(file) ? require(file) : {};
+  if (typeof rule.contractCheck !== 'function') {
+    return gateLockPresent(path.resolve(n.cwd)) ? deny('Held: a gate lock is in force and the test contract cannot run: why-rule.cjs is missing or has no contract. The owner reinstalls the kit.') : null;
+  }
+  const r = rule.contractCheck({ tool_name: n.tool_name, tool_input: n.tool_input, cwd: path.resolve(n.cwd) });
+  return r && r.held ? deny(r.held.reason) : null;
+}
+
 // Runs every guard that reads this call, and returns [answers] with each guard's own answer.
 function runGuards(n, opts) {
   const projDir = opts.projectDir || n.cwd;
@@ -527,6 +578,17 @@ function preToolUse(input, opts) {
       windowsHide: true,
     });
     if (r.status !== 0) return deny(String(r.stderr || r.stdout || 'Blocked by edit-fence.').trim());
+  }
+  // The edit fence answers first (tests/agy-adapter.test.mjs holds the order); the contract comes next, before the
+  // project guards, so its hold is never hidden behind a guard that could not load.
+  if (!n.outwardHold) {
+    let held;
+    try {
+      held = agyContractCheck(n, opts);
+    } catch (e) {
+      return deny(`Held: the test contract could not run (${String((e && e.message) || e).slice(0, 120)}). The owner reinstalls the kit.`);
+    }
+    if (held) return held;
   }
   let list;
   if (n.outwardHold) list = [{ permissionDecision: 'deny', permissionDecisionReason: n.outwardHold }];

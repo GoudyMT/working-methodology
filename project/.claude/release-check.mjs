@@ -45,6 +45,35 @@ const git = (dir, ...a) => run('git', ['--no-optional-locks', '-C', dir, '-c', '
 const INSTALLED_HOME = "{{CLAUDE_HOME}}";
 const claudeHome = () => (INSTALLED_HOME.startsWith('{' + '{') ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : INSTALLED_HOME);
 
+// K408: a record with a sweep ships only with its closeout file committed beside it. The record on disk and the committed
+// one are both asked, so an edit nobody committed cannot switch this off; the closeout's disk copy is never read.
+// Returns the fault as a plain line, or null.
+function uncommittedCloseout(g, recRoot, ver) {
+	const parsed = (text) => {
+		try {
+			return JSON.parse(text);
+		} catch {
+			return null;
+		}
+	};
+	const committed = (rel) => {
+		const r = g(recRoot, 'show', '--end-of-options', `HEAD:${rel}`);
+		return r.status === 0 ? r.stdout : null;
+	};
+	const record = `docs/builds/${ver}.json`;
+	const onDisk = path.join(recRoot, record);
+	const disk = fs.existsSync(onDisk) ? fs.readFileSync(onDisk, 'utf8') : null;
+	// A record only HEAD still holds was deleted and never committed: no complete release, whatever else is in order.
+	const gone = disk === null ? `${record} is committed at HEAD but not on disk: restore it` : null;
+	if (![disk, committed(record)].some((text) => text !== null && parsed(text)?.sweep)) return gone;
+	const rel = `docs/builds/${ver}.closeout.json`;
+	const text = committed(rel);
+	if (text === null) return `${rel} is not committed at HEAD: a record with a sweep needs its closeout file`;
+	const co = parsed(text);
+	if (!co || !Array.isArray(co.findings) || !Array.isArray(co.tickets)) return `the committed ${rel} needs readable JSON with a findings list and a tickets list`;
+	return co.version === ver ? gone : `the committed ${rel} says version ${co.version}, not ${ver}`;
+}
+
 /** owner/name from a GitHub remote URL (https or ssh), or null. */
 export function repoOf(url) {
 	const m = String(url || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
@@ -126,7 +155,9 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	// Build 20: where the release's build record is (the kit's own flow), its title and notes are compared with the live
 	// release; a project with no record is not asked.
 	const ver = String(tag).replace(/^v/, '');
-	const recRoot = [copy, project].find((d) => d && fs.existsSync(path.join(d, 'docs', 'builds', `${ver}.json`)));
+	// A committed record counts too, so deleting it from disk without a commit cannot switch the step off (K408).
+	const hasRecord = (d) => fs.existsSync(path.join(d, 'docs', 'builds', `${ver}.json`)) || g(d, 'cat-file', '-e', `HEAD:docs/builds/${ver}.json`).status === 0;
+	const recRoot = [copy, project].find((d) => d && hasRecord(d));
 	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0);
 	const missing = [];
 	let n = 0;
@@ -187,10 +218,10 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		const want = (deps.notes || notesOf)(recRoot, ver, scriptRoot);
 		const title = `Methodology Kit v${ver}`;
 		const norm = (t) => String(t || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trimEnd()).join('\n').trim();
-		step('release title and notes from the build record', !rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
+		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
 				: rel.name !== title ? `the release title is "${one(rel.name)}", not "${title}"`
-					: norm(rel.body) !== norm(want) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null);
+					: norm(rel.body) !== norm(want) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
 	}
 
 	const where = installed || project;

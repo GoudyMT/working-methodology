@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// The checks a score gate run makes before it may start, and the seat it would run on. This build starts no session:
+// the script checks, prints and stops, and its output says that no sessions ran.
+//
+// Why both commits are resolved first: a run that scores a name which later moves measures an unknown tree.
+// Why uncommitted score files refuse: the run would be graded by text that no commit holds. Each one HEAD holds is read
+// against the commit, since git status passes over an edit that keeps a file's size and times, or one under an index mark.
+// Why the runner's own recall.mjs must match its commit: the score file pattern, the effort and the model come from it,
+// so an edit there could take that very file out of the pattern.
+// Why the gate lock is read fail-closed: a lock that cannot be read may be another build's gate, so nothing starts.
+// Why the timestamp is the candidate commit's own date: two runs on the same refs print the same tuple.
+//
+// Usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] --base <ref> [--cand <ref>] [--probe <dir>]
+// --smoke makes the checks that need no probe folder. Exit 0 passed, 1 refused (one line on stderr), 2 bad arguments.
+// The repo checked is the one that holds the current folder.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gateModel } from './recall.mjs';
+import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
+
+const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const RECALL = path.join(KIT, 'scripts', 'recall.mjs');
+const LOCK_FILE = 'kit-gate-lock.json';
+const PROVIDER = 'anthropic';
+const MODEL_FAMILY = 'claude';
+const VALUE_FLAGS = ['--base', '--cand', '--probe'];
+const SWITCHES = ['--smoke', '--json'];
+const LABEL = /^\w[\w.-]*$/;
+const USAGE = 'usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] --base <ref> [--cand <ref>] [--probe <dir>]';
+
+class Refused extends Error {}
+
+// Both forms of a value flag. In the spaced form the next argument is the value whatever it looks like, so an
+// option-like ref reaches the ref check and is refused there by name.
+function parseArgs(argv) {
+  const got = {};
+  const labels = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const eq = arg.indexOf('=');
+    const flag = eq > 0 ? arg.slice(0, eq) : arg;
+    if (!arg.startsWith('--')) {
+      labels.push(arg);
+      continue;
+    }
+    if (Object.hasOwn(got, flag)) return null;
+    if (SWITCHES.includes(arg)) {
+      got[arg] = true;
+    } else if (VALUE_FLAGS.includes(flag)) {
+      const value = eq > 0 ? arg.slice(eq + 1) : argv[++i];
+      if (!value) return null;
+      got[flag] = value;
+    } else {
+      return null;
+    }
+  }
+  if (labels.length !== 1 || !LABEL.test(labels[0]) || !got['--base']) return null;
+  return {
+    label: labels[0],
+    smoke: !!got['--smoke'],
+    json: !!got['--json'],
+    base: got['--base'],
+    cand: got['--cand'] ?? 'HEAD',
+    probe: got['--probe'] ?? null,
+  };
+}
+
+// One of recall.mjs's own declarations, read from its source: a copy kept here could drift from the gate's.
+function fromRecall(pattern, what) {
+  const m = pattern.exec(fs.readFileSync(RECALL, 'utf8'));
+  if (!m) throw new Refused(`no readable ${what} line in ${RECALL}`);
+  return m;
+}
+
+const GIT_TEXT = { encoding: 'utf8', maxBuffer: 1 << 28 };
+// A replace ref makes git hand out other content for a committed object, so every read turns replace objects off.
+const gitIn = (dir, args, opts = GIT_TEXT) => safeSpawn.gitRead(dir, ['--no-replace-objects', ...args], opts);
+const git = (args) => gitIn(process.cwd(), args);
+
+function gitOut(args, what) {
+  const r = git(args);
+  if (r.error || r.status !== 0) throw new Refused(`${what}: ${String(r.stderr || r.error?.message || '').trim()}`);
+  return r.stdout;
+}
+
+/** The full commit id a ref names. An option-like value never reaches git as an option. */
+function verifyCommitRef(ref) {
+  if (!ref.startsWith('-')) {
+    const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+    const sha = String(r.stdout || '').trim();
+    if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
+  }
+  throw new Refused(`not a commit: ${ref}`);
+}
+
+// Whether a file on disk reads as HEAD holds it, line endings aside. latin1 keeps one character for each byte, and
+// reading both sides here runs no git filter.
+function readsAsHeld(repo, rel) {
+  const held = gitIn(repo, ['cat-file', 'blob', `HEAD:${rel}`], { ...GIT_TEXT, encoding: 'latin1' });
+  if (held.error || held.status !== 0) return false;
+  let disk;
+  try {
+    disk = fs.readFileSync(path.join(repo, rel), 'latin1');
+  } catch {
+    return false;
+  }
+  const lf = (text) => text.replace(/\r\n/g, '\n');
+  return lf(held.stdout) === lf(disk);
+}
+
+function refuseEditedRecall() {
+  if (!readsAsHeld(KIT, 'scripts/recall.mjs')) {
+    throw new Refused(`scripts/recall.mjs does not read as its commit holds it, and the gate takes its rules from it: ${RECALL}`);
+  }
+}
+
+// With -z a rename is two fields, the new path and then the old one, and no name is quoted. Both sides are read.
+function refuseDirtyRuler() {
+  const [, source, flags] = fromRecall(/^const RULER = \/(.+)\/([a-z]*);/m, 'RULER');
+  const ruler = new RegExp(source, flags);
+  const fields = gitOut(['status', '--porcelain', '-z', '-uall', '--'], 'git status failed').split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    if (!fields[i]) continue;
+    const state = fields[i].slice(0, 2);
+    const paths = [fields[i].slice(3)];
+    if (/[RC]/.test(state)) paths.push(fields[++i]);
+    const hit = paths.find((p) => ruler.test(p));
+    if (hit) throw new Refused(`a score file has uncommitted changes: ${hit}`);
+  }
+  // The status lists new, moved and staged files. This reads every score file HEAD holds, whatever git status says.
+  const top = gitOut(['rev-parse', '--show-toplevel'], 'no work tree').trim();
+  for (const file of gitOut(['ls-tree', '-r', '-z', '--full-tree', '--name-only', 'HEAD'], 'git ls-tree failed').split('\0')) {
+    if (ruler.test(file) && !readsAsHeld(top, file)) throw new Refused(`a score file does not read as HEAD holds it: ${file}`);
+  }
+}
+
+// No lock file is no lock. Anything else at that path must read as a lock for this branch.
+function refuseGateLock() {
+  const common = path.resolve(process.cwd(), gitOut(['rev-parse', '--git-common-dir'], 'no git folder').trim());
+  const top = path.resolve(process.cwd(), gitOut(['rev-parse', '--show-toplevel'], 'no git folder').trim());
+  // The three places the write guard reads a lock from, so a lock the guard holds is a lock this refuses on too.
+  for (const file of [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', LOCK_FILE), path.join(common, LOCK_FILE)]) refuseLockAt(file);
+}
+
+function refuseLockAt(file) {
+  // lstat, so a link that leads nowhere still counts as a lock. Any other error here reaches main, which refuses.
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })) return;
+  let lock;
+  try {
+    lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new Refused(`cannot read the gate lock ${file}: ${e.code || 'it is not JSON'}`);
+  }
+  if (!lock || typeof lock !== 'object' || Array.isArray(lock)) throw new Refused(`the gate lock is not a JSON object: ${file}`);
+  if (!Object.hasOwn(lock, 'branch')) return;
+  const head = git(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = head.status === 0 ? String(head.stdout).trim() : null;
+  if (branch === null || lock.branch !== branch) throw new Refused(`the gate lock is for another branch (${lock.branch}): ${file}`);
+}
+
+function refuseProbe(probe) {
+  if (probe === null) throw new Refused('a run without --smoke needs --probe <folder>');
+  let files = [];
+  try {
+    files = fs.readdirSync(probe, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
+  } catch (e) {
+    throw new Refused(`cannot read the probe folder ${probe}: ${e.code || e.message}`);
+  }
+  if (!files.some((f) => f.endsWith('.md')) || !files.some((f) => f.endsWith('.behave.json'))) {
+    throw new Refused(`the probe folder needs a .md and a .behave.json fixture: ${probe}`);
+  }
+}
+
+// The seat a gate would run on: the model and effort the recall run itself pins.
+function seatOf() {
+  let model;
+  try {
+    model = gateModel();
+  } catch (e) {
+    throw new Refused(e.message);
+  }
+  const effort = fromRecall(/^const RECALL_EFFORT = '([a-z]+)';/m, 'RECALL_EFFORT')[1];
+  const seat = { provider: PROVIDER, modelFamily: MODEL_FAMILY, model, reasoningOption: effort };
+  return { seatHash: crypto.createHash('sha256').update(JSON.stringify(Object.values(seat))).digest('hex'), ...seat };
+}
+
+function check(args) {
+  refuseEditedRecall();
+  const seat = seatOf();
+  const base = verifyCommitRef(args.base);
+  const commitSha = verifyCommitRef(args.cand);
+  refuseDirtyRuler();
+  refuseGateLock();
+  if (!args.smoke) refuseProbe(args.probe);
+  const timestamp = gitOut(['show', '-s', '--format=%cI', '--end-of-options', commitSha], 'no commit date').trim();
+  return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, timestamp, control: 0, sessions: 0 };
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  if (!args) {
+    process.stderr.write(`${USAGE}\n`);
+    return 2;
+  }
+  let tuple;
+  try {
+    tuple = check(args);
+  } catch (e) {
+    // One line, whatever a ref or git's own message holds.
+    process.stderr.write(`recall-gate: refused: ${String(e.message).replace(/[\x00-\x1f\x7f]+/g, ' ')}\n`);
+    return 1;
+  }
+  console.log(args.json
+    ? JSON.stringify(tuple)
+    : `recall-gate: ${tuple.label}: checks passed, base ${tuple.base.slice(0, 7)}, candidate ${tuple.commitSha.slice(0, 7)}, model ${tuple.model}; no sessions ran`);
+  return 0;
+}
+
+process.exitCode = main(process.argv.slice(2));

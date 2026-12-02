@@ -353,3 +353,456 @@ test('F11: a whole-branch measure split by a line break in its cell is not locke
 		assert.equal(clean.res.status, 0, `${done}: ${out(clean.res)}`);
 	}
 });
+
+// why: catches plan-check run from another folder (U4 budgetFaults)
+test('plan-check run from another folder', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'src'));
+	fs.writeFileSync(path.join(dir, 'src', 'dup.mjs'), 'aa\naa\nzz\n');
+	const elsewhere = kitTemp.makeTemp('plan-check-cwd-');
+	const at = (was) => {
+		const file = path.join(dir, `plan-${was}.md`);
+		fs.writeFileSync(file, planText([unit('U1', { Tests: `pin: x -> spec-1 [planted: src/dup.mjs \\| ${was} \\| bb]` })]));
+		return spawnSync(process.execPath, [CHECK, file], { cwd: elsewhere, encoding: 'utf8' });
+	};
+	const twice = at('aa');
+	assert.equal(twice.status, 1, out(twice));
+	assert.match(out(twice), /fault: unit U1 .*src\/dup\.mjs occurs 2 times/);
+	// Control: a was text that occurs once is no fault, from the same folder.
+	const once = at('zz');
+	assert.equal(once.status, 0, out(once));
+	assert.doesNotMatch(out(once), /planted/);
+});
+
+// why: catches plan-check testOf on Pin, Guard, Doc and Behavioral lines and `bypass+repeat:` (U4 each)
+test('plan-check testOf on Pin, Guard, Doc and Behavioral lines and `bypass+repeat:`', async () => {
+	assert.ok(fs.existsSync(CHECK), 'user/kit-tools/plan-check.mjs is missing');
+	const { pathToFileURL } = await import('node:url');
+	const { testOf } = await import(pathToFileURL(CHECK).href);
+	const plain = (name, rule, kind) => ({ name, rule, kind, tag: null, planted: null });
+	assert.deepEqual(testOf('pin: a thing stays -> S1'), plain('pin: a thing stays', 'S1', 'pin'));
+	assert.deepEqual(testOf('Guard proof: a refused call -> S2'), plain('Guard proof: a refused call', 'S2', 'guard'));
+	assert.deepEqual(testOf('bypass: another shell -> S3'), plain('bypass: another shell', 'S3', 'guard'));
+	assert.deepEqual(testOf('repeat: twice the same -> S4'), plain('repeat: twice the same', 'S4', 'guard'));
+	assert.deepEqual(testOf('bypass+repeat: both in one -> S5'), plain('bypass+repeat: both in one', 'S5', 'guard'));
+	assert.deepEqual(testOf('fail-closed: logged -> S6'), plain('fail-closed: logged', 'S6', 'guard'));
+	assert.deepEqual(testOf('fail-open: logged -> S7'), plain('fail-open: logged', 'S7', 'guard'));
+	assert.deepEqual(testOf('doc claim: the doc says it -> S8'), plain('doc claim: the doc says it', 'S8', 'wiring'));
+	assert.deepEqual(testOf('a plain behaviour -> S9'), plain('a plain behaviour', 'S9', 'behavioral'));
+	assert.deepEqual(
+		testOf('[kind:guard] bypass: a case that still holds -> S1 [planted: src/x.mjs | old text | new text]'),
+		{ name: 'bypass: a case that still holds', rule: 'S1', kind: 'guard', tag: 'guard', planted: { file: 'src/x.mjs', was: 'old text', to: 'new text' } },
+	);
+});
+
+// why: catches plan-check `[kind:pin]` on a guard line (U4 mismatch)
+test('plan-check `[kind:pin]` on a guard line', () => {
+	const res = run(planText([unit('U1', { Tests: '[kind:pin] bypass: a case that holds -> spec-1' })]));
+	assert.equal(res.status, 1, out(res));
+	assert.match(out(res), /fault: unit U1 .*is tagged \[kind:pin\] .*reads as guard/);
+	// Control: the matching tag is no fault.
+	const same = run(planText([unit('U1', { Tests: '[kind:guard] bypass: a case that holds -> spec-1' })]));
+	assert.doesNotMatch(out(same), /is tagged/);
+});
+
+// why: catches plan-check with a missing to.planted file (U4 fault)
+test('plan-check with a missing to.planted file', () => {
+	const res = run(planText([unit('U1', { Tests: 'pin: x -> spec-1 [planted: src/nope.mjs \\| aa \\| bb]' })]));
+	assert.equal(res.status, 1, out(res));
+	assert.match(out(res), /fault: unit U1 .*src\/nope\.mjs does not exist/);
+});
+
+// why: catches plan-check run with the --lock-rows flag (U4 writes)
+test('plan-check run with the --lock-rows flag', () => {
+	const make = (extra) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n${extra}`);
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		return { dir, file, res, gate: path.join(dir, '.git', 'kit-gate-lock.json') };
+	};
+	const none = make('\nScore gate: none\n');
+	assert.equal(none.res.status, 0, out(none.res));
+	assert.ok(fs.existsSync(`${none.file}.locks.json`), 'the rows lock is still written');
+	assert.ok(fs.existsSync(none.gate), `the gate lock is written: ${out(none.res)}`);
+	assert.deepEqual(JSON.parse(fs.readFileSync(none.gate, 'utf8')), { plan: 'none', branch: 'main' });
+	// Control: a plan with no such line locks its rows and writes no gate lock.
+	const absent = make('');
+	assert.equal(absent.res.status, 0, out(absent.res));
+	assert.equal(fs.existsSync(absent.gate), false, 'no Score gate: none line, no gate lock');
+});
+
+// why: catches plan-check run with the --unlock-gate flag (U4 removes)
+test('plan-check run with the --unlock-gate flag', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, planText([unit('U1')]));
+	fs.mkdirSync(path.join(dir, '.kit'));
+	const repoLock = path.join(dir, '.kit', 'gate-lock.json');
+	const commonLock = path.join(dir, '.git', 'kit-gate-lock.json');
+	fs.writeFileSync(repoLock, '{"plan":"none"}\n');
+	fs.writeFileSync(commonLock, '{"plan":"none"}\n');
+	const first = spawnSync(process.execPath, [CHECK, file, '--unlock-gate'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(first.status, 0, out(first));
+	assert.match(first.stdout, /unlocked: .*gate-lock\.json/);
+	assert.equal(first.stdout.match(/^unlocked: /gm).length, 2, first.stdout);
+	assert.equal(fs.existsSync(repoLock) || fs.existsSync(commonLock), false, 'both gate lock files are removed');
+	// Control: a second run finds none and still exits 0.
+	const second = spawnSync(process.execPath, [CHECK, file, '--unlock-gate'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(second.status, 0, out(second));
+	assert.match(second.stdout, /no gate lock/);
+	// --predict-retests: one stdout line per retest line, nothing written, and a plan with none prints nothing.
+	const retestFile = path.join(dir, 'retest-plan.md');
+	fs.writeFileSync(retestFile, planText([
+		unit('U7n'),
+		unit('U2r', { Files: '`tests/a.test.mjs`', Tests: 'retest: ci-fix reruns clean -> spec-1' }),
+	]));
+	const listed = fs.readdirSync(dir).sort();
+	const predicted = spawnSync(process.execPath, [CHECK, retestFile, '--predict-retests'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(predicted.status, 0, out(predicted));
+	assert.match(predicted.stdout, /^retest: U2r: .*ci-fix.*$/m);
+	assert.equal(predicted.stdout.match(/^retest: /gm).length, 1, predicted.stdout);
+	assert.doesNotMatch(predicted.stdout, /U7n/);
+	assert.deepEqual(fs.readdirSync(dir).sort(), listed, 'the prediction wrote a file');
+	// Control: a plan with no retest line prints nothing and exits 0.
+	const none = spawnSync(process.execPath, [CHECK, file, '--predict-retests'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(none.status, 0, out(none));
+	assert.equal(none.stdout.trim(), '', 'no retest line, no output');
+});
+
+// why: catches repeat: plan-check --lock-rows run twice in a row (U4 same)
+test('repeat: plan-check --lock-rows run twice in a row', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+	const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+	const lock = () => spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+	const first = lock();
+	assert.equal(first.status, 0, out(first));
+	assert.ok(fs.existsSync(gate), `the gate lock is written: ${out(first)}`);
+	const before = [fs.readFileSync(gate), fs.readFileSync(`${file}.locks.json`)];
+	const second = lock();
+	assert.equal(second.status, 0, out(second));
+	assert.ok(fs.readFileSync(gate).equals(before[0]), 'the gate lock changed on the second run');
+	assert.ok(fs.readFileSync(`${file}.locks.json`).equals(before[1]), 'the rows lock changed on the second run');
+});
+
+// why: catches fail-closed: plan-check given an unreadable gate lock refuses and it is logged (U4 B3-5)
+test('fail-closed: plan-check given an unreadable gate lock refuses and it is logged', () => {
+	const bad = {
+		'bad JSON': (p) => fs.writeFileSync(p, '{not json'),
+		'an array': (p) => fs.writeFileSync(p, '[]'),
+		'a folder': (p) => fs.mkdirSync(p),
+	};
+	for (const [what, plant] of Object.entries(bad)) {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		fs.mkdirSync(path.join(dir, '.kit'));
+		plant(path.join(dir, '.kit', 'gate-lock.json'));
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		assert.equal(res.status, 1, `${what}: ${out(res)}`);
+		assert.match(res.stdout, /fault: the gate lock .*gate-lock\.json is corrupt or unreadable/, what);
+		assert.equal(fs.existsSync(`${file}.locks.json`), false, `${what}: a refused run wrote the rows lock`);
+		assert.equal(fs.existsSync(path.join(dir, '.git', 'kit-gate-lock.json')), false, `${what}: a refused run wrote the gate lock`);
+	}
+});
+
+// why: catches plan-check --lock-rows beside a gate lock that does not read plan none (U4c the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"if (!isPlainGateLock(held)) return","to":"if (false) return"}
+test('plan-check --lock-rows beside a gate lock that does not read plan none', () => {
+	const make = (heldText) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+		if (heldText !== null) fs.writeFileSync(gate, heldText);
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		return { res, gate };
+	};
+	const HELD = '{"plan":"x","startedCommit":"abc"}';
+	const held = make(HELD);
+	assert.equal(held.res.status, 0, out(held.res));
+	assert.match(held.res.stdout, /not locked/);
+	assert.equal(fs.readFileSync(held.gate, 'utf8'), HELD, 'the other plan\'s gate lock was changed');
+	// Control: with no lock file, the plan none lock is written.
+	const fresh = make(null);
+	assert.equal(fresh.res.status, 0, out(fresh.res));
+	assert.equal(JSON.parse(fs.readFileSync(fresh.gate, 'utf8')).plan, 'none');
+});
+
+// why: catches plan-check --unlock-gate with a lock of another plan or a corrupt lock beside a plan none lock (U4c the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"held.plan === 'none' &&","to":"true &&"}
+test('plan-check --unlock-gate with a lock of another plan or a corrupt lock beside a plan none lock', () => {
+	const make = () => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, planText([unit('U1')]));
+		fs.mkdirSync(path.join(dir, '.kit'));
+		return { dir, file };
+	};
+	const run = (r) => spawnSync(process.execPath, [CHECK, r.file, '--unlock-gate'], { cwd: r.dir, encoding: 'utf8' });
+	const r = make();
+	const plain = path.join(r.dir, '.kit', 'gate-lock.json');
+	const other = path.join(r.dir, '.git', 'kit-gate-lock.json');
+	const corrupt = path.join(r.dir, '.kit', 'kit-gate-lock.json');
+	fs.writeFileSync(plain, '{"plan":"none"}\n');
+	fs.writeFileSync(other, '{"plan":"x","startedCommit":"abc"}');
+	fs.writeFileSync(corrupt, '{not json');
+	const before = [fs.readFileSync(other), fs.readFileSync(corrupt)];
+	const res = run(r);
+	assert.equal(fs.existsSync(plain), false, `the plain lock stays: ${out(res)}`);
+	assert.match(res.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m);
+	assert.ok(fs.existsSync(other) && fs.readFileSync(other).equals(before[0]), 'the other plan\'s lock was changed or removed');
+	assert.ok(fs.existsSync(corrupt) && fs.readFileSync(corrupt).equals(before[1]), 'the corrupt lock was changed or removed');
+	assert.equal(res.stdout.match(/^not unlocked: /gm)?.length, 2, out(res));
+	assert.match(res.stdout, /^not unlocked: .*[\\/]\.git[\\/]kit-gate-lock\.json$/m);
+	assert.match(res.stdout, /^not unlocked: .*[\\/]\.kit[\\/]kit-gate-lock\.json$/m);
+	assert.equal(res.status, 1, out(res));
+	// Control: a repo with only the plain lock exits 0 and removes it.
+	const solo = make();
+	const soloLock = path.join(solo.dir, '.kit', 'gate-lock.json');
+	fs.writeFileSync(soloLock, '{"plan":"none"}\n');
+	const done = run(solo);
+	assert.equal(done.status, 0, out(done));
+	assert.equal(fs.existsSync(soloLock), false);
+	// Foreign locks that must be kept: another plan with no startedCommit, and a plan none lock whose gate has started.
+	for (const [what, text] of [['another plan', '{"plan":"x"}'], ['a started gate', '{"plan":"none","startedCommit":"abc"}']]) {
+		const f = make();
+		const keep = path.join(f.dir, '.git', 'kit-gate-lock.json');
+		const plainOne = path.join(f.dir, '.kit', 'gate-lock.json');
+		fs.writeFileSync(keep, text);
+		fs.writeFileSync(plainOne, '{"plan":"none","branch":"main"}\n');
+		const got = run(f);
+		assert.ok(fs.existsSync(keep) && fs.readFileSync(keep, 'utf8') === text, `${what}: the lock was changed or removed: ${out(got)}`);
+		assert.match(got.stdout, /^not unlocked: .*[\\/]\.git[\\/]kit-gate-lock\.json$/m, what);
+		assert.equal(got.status, 1, `${what}: ${out(got)}`);
+		assert.equal(fs.existsSync(plainOne), false, `${what}: the plain lock stays`);
+		assert.match(got.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, what);
+	}
+});
+
+// why: catches --unlock-gate or --lock-rows removing or overwriting another branch's plain plan none lock
+test('plan-check leaves another branch\'s plain plan none lock alone under --unlock-gate and --lock-rows', () => {
+	const repo = (branch) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', branch], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, '.kit'));
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		return { dir, file };
+	};
+	const unlock = (r) => spawnSync(process.execPath, [CHECK, r.file, '--unlock-gate'], { cwd: r.dir, encoding: 'utf8' });
+	// a: HEAD is on main, the lock names other-branch: it stays, and the run says so and exits non-zero.
+	const a = repo('main');
+	const aLock = path.join(a.dir, '.kit', 'gate-lock.json');
+	fs.writeFileSync(aLock, '{"plan":"none","branch":"other-branch"}\n');
+	const resA = unlock(a);
+	assert.ok(fs.existsSync(aLock), `another branch's plain lock was removed: ${out(resA)}`);
+	assert.match(resA.stdout, /^not unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, out(resA));
+	assert.notEqual(resA.status, 0, out(resA));
+	// b: controls, a lock of the current branch and a lock with no branch field, are removed and say unlocked.
+	for (const [what, text] of [['the current branch', '{"plan":"none","branch":"main"}\n'], ['no branch field', '{"plan":"none"}\n']]) {
+		const r = repo('main');
+		const lock = path.join(r.dir, '.kit', 'gate-lock.json');
+		fs.writeFileSync(lock, text);
+		const res = unlock(r);
+		assert.equal(fs.existsSync(lock), false, `control, ${what}: the lock stays: ${out(res)}`);
+		assert.match(res.stdout, /^unlocked: .*[\\/]\.kit[\\/]gate-lock\.json$/m, `control, ${what}: ${out(res)}`);
+	}
+	// c: --lock-rows on a plan that says Score gate: none leaves another branch's plain lock as its bytes are.
+	const c = repo('main');
+	const cLock = path.join(c.dir, '.git', 'kit-gate-lock.json');
+	const OTHER = '{"plan":"none","branch":"other-branch"}\n';
+	fs.writeFileSync(cLock, OTHER);
+	const resC = spawnSync(process.execPath, [CHECK, c.file, '--lock-rows'], { cwd: c.dir, encoding: 'utf8' });
+	assert.equal(fs.readFileSync(cLock, 'utf8'), OTHER, `--lock-rows overwrote another branch's plain lock: ${out(resC)}`);
+	assert.match(resC.stdout, /not locked: gate/, out(resC));
+});
+
+// why: catches fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit (U4d the)
+test('fail-closed: plan-check --lock-rows beside a plan none lock that carries a startedCommit', () => {
+	const make = (heldText) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+		const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+		if (heldText !== null) fs.writeFileSync(gate, heldText);
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		return { res, gate };
+	};
+	const HELD = '{"plan":"none","startedCommit":"abc"}';
+	const held = make(HELD);
+	assert.equal(fs.readFileSync(held.gate, 'utf8'), HELD, 'a started plan none lock was rewritten');
+	assert.match(held.res.stdout, /^not locked/m, out(held.res));
+	// Control: with no lock file, the plan none lock is written.
+	const fresh = make(null);
+	assert.equal(JSON.parse(fs.readFileSync(fresh.gate, 'utf8')).plan, 'none');
+});
+
+// why: catches repeat: plan-check --lock-rows run twice beside a started plan none lock (U4d the)
+// planted: {"file":"user/kit-tools/plan-check.mjs","was":"if (!isPlainGateLock(held)) return","to":"if (false) return"}
+test('repeat: plan-check --lock-rows run twice beside a started plan none lock', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows: R1**\n\nScore gate: none\n`);
+	const gate = path.join(dir, '.git', 'kit-gate-lock.json');
+	const HELD = '{"plan":"none","startedCommit":"abc"}';
+	fs.writeFileSync(gate, HELD);
+	for (const round of ['first', 'second']) {
+		const res = spawnSync(process.execPath, [CHECK, file, '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+		assert.equal(fs.readFileSync(gate, 'utf8'), HELD, `the started lock changed on the ${round} run`);
+		assert.match(res.stdout, /^not locked: gate, .*kit-gate-lock\.json is another lock$/m, `${round} run: ${out(res)}`);
+	}
+});
+
+// why: catches plan-check on a plan whose units change a graded file and that has no "Score gate:" line (U4b fault)
+test('plan-check on a plan whose units change a graded file and that has no "Score gate:" line', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'scripts'));
+	fs.writeFileSync(path.join(dir, 'scripts', 'recall.mjs'), 'const GRADED = /^scripts\\//;\n');
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, planText([unit('U1', { Files: '`scripts/a.mjs`' })]));
+	const res = spawnSync(process.execPath, [CHECK, file], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 1, out(res));
+	assert.match(res.stdout, /^fault: .*Score gate: fires for U1/m, out(res));
+});
+
+// why: catches plan-check on a plan with "Score gate: none" and no graded file in its units (U4b no)
+test('plan-check on a plan with "Score gate: none" and no graded file in its units', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'scripts'));
+	fs.writeFileSync(path.join(dir, 'scripts', 'recall.mjs'), 'const GRADED = /^scripts\\//;\n');
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1', { Files: '`src/a.mjs`' })])}\nScore gate: none\n`);
+	const res = spawnSync(process.execPath, [CHECK, file], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 0, out(res));
+	assert.doesNotMatch(out(res), /score gate/i, out(res));
+	// A none line beside a graded file disagrees with the units.
+	const graded = path.join(dir, 'graded.md');
+	fs.writeFileSync(graded, `${planText([unit('U1', { Files: '`scripts/a.mjs`' })])}\nScore gate: none\n`);
+	const bad = spawnSync(process.execPath, [CHECK, graded], { cwd: dir, encoding: 'utf8' });
+	assert.equal(bad.status, 1, out(bad));
+	assert.match(bad.stdout, /^fault: .*Score gate: fires for U1/m, out(bad));
+});
+
+// why: catches plan-check --list on a list where a Rows id repeats a closed idea under another id (U4b fault)
+test('plan-check --list on a list where a Rows id repeats a closed idea under another id', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: K1, K2\n`);
+	const list = path.join(dir, 'list.jsonl');
+	fs.writeFileSync(list, `${JSON.stringify({ id: 'K1', title: 'Something new' })}\n${JSON.stringify({ id: 'K2', title: 'cap every build at one sweep' })}\n`);
+	const res = spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 1, out(res));
+	const faults = res.stdout.split('\n').filter((l) => l.startsWith('fault:'));
+	assert.ok(faults.some((l) => /K2/.test(l) && /R9/.test(l)), `no fault names K2 and R9: ${out(res)}`);
+	assert.ok(!faults.some((l) => /K1/.test(l)), `a fault names K1: ${out(res)}`);
+});
+
+// why: catches a hyphen or dotted Rows id such as K-12 or K12.1 escaping the --list repeat check, so its repeat passes
+test('plan-check --list reports a hyphen or dotted Rows id that repeats a closed idea, as a plain id does', () => {
+	const run = (rowId, title) => {
+		const dir = kitTemp.makeTemp('plan-check-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: ${rowId}\n`);
+		const list = path.join(dir, 'list.jsonl');
+		fs.writeFileSync(list, `${JSON.stringify({ id: rowId, title })}\n`);
+		return spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	};
+	const reports = (res, rowId) => res.status === 1 && res.stdout.split('\n').some((l) => l.startsWith('fault:') && l.includes(`row ${rowId} repeats a closed idea`) && l.includes('R9'));
+	const repeated = 'cap every build at one sweep';
+	const plain = run('K12', repeated);
+	assert.ok(reports(plain, 'K12'), `the plain id K12 with a closed title was not reported: ${out(plain)}`);
+	const hyphen = run('K-12', repeated);
+	assert.ok(reports(hyphen, 'K-12'), `the hyphen id K-12 with a closed title was not reported: ${out(hyphen)}`);
+	const dotted = run('K12.1', repeated);
+	assert.ok(reports(dotted, 'K12.1'), `the dotted id K12.1 with a closed title was not reported: ${out(dotted)}`);
+	const control = run('K-13', 'Something new');
+	assert.equal(control.status, 0, `control: a new hyphen id with a new title was refused: ${out(control)}`);
+	assert.doesNotMatch(control.stdout, /^fault:/m, `control: a new hyphen id with a new title was reported: ${out(control)}`);
+});
+
+// why: catches plan-check --list on a list where no Rows id repeats a closed idea (U4b no)
+test('plan-check --list on a list where no Rows id repeats a closed idea', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: K1, K2\n`);
+	const list = path.join(dir, 'list.jsonl');
+	// K3 repeats the closed idea but is not in the Rows line, so it is not this build's row.
+	fs.writeFileSync(list, [{ id: 'K1', title: 'Something new' }, { id: 'K2', title: 'Another new thing' }, { id: 'K3', title: 'cap every build at one sweep' }].map((r) => `${JSON.stringify(r)}\n`).join(''));
+	const res = spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 0, out(res));
+	assert.doesNotMatch(res.stdout, /^fault:/m, out(res));
+});
+
+// why: catches plan-check --list on a list row that has the ledger row's own id (U4b no)
+test('plan-check --list on a list row that has the ledger row\'s own id', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: R9, K1\n`);
+	const list = path.join(dir, 'list.jsonl');
+	fs.writeFileSync(list, `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep' })}\n${JSON.stringify({ id: 'K1', title: 'Something new' })}\n`);
+	const res = spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 0, out(res));
+	assert.doesNotMatch(res.stdout, /^fault:/m, out(res));
+});
+
+// why: catches plan-check --list on a list with a line that is not JSON (U4b unreadable)
+test('plan-check --list on a list with a line that is not JSON', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'rejected-ideas.jsonl'), `${JSON.stringify({ id: 'R9', title: 'Cap every build at one sweep', reason: 'x', source: 'x' })}\n`);
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, `${planText([unit('U1')])}\n- **Rows**: K1, K2\n`);
+	const list = path.join(dir, 'list.jsonl');
+	fs.writeFileSync(list, `${JSON.stringify({ id: 'K1', title: 'Something new' })}\nnot json\n`);
+	const res = spawnSync(process.execPath, [CHECK, file, '--list', list], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 2, out(res));
+	assert.match(res.stderr, /line 2/, out(res));
+	assert.match(res.stderr, /not a JSON object/, out(res));
+});
+
+// why: catches plan-check on a repo whose scripts/recall.mjs holds no GRADED line (U4b fault)
+test('plan-check on a repo whose scripts/recall.mjs holds no GRADED line', () => {
+	const dir = kitTemp.makeTemp('plan-check-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'scripts'));
+	fs.writeFileSync(path.join(dir, 'scripts', 'recall.mjs'), 'const OTHER = 1;\n');
+	const file = path.join(dir, 'plan.md');
+	fs.writeFileSync(file, planText([unit('U1')]));
+	const res = spawnSync(process.execPath, [CHECK, file], { cwd: dir, encoding: 'utf8' });
+	assert.equal(res.status, 1, out(res));
+	assert.match(res.stdout, /^fault: .*score gate lines cannot be checked/m, out(res));
+});

@@ -156,3 +156,15 @@ test('G7 spec G7: the tags tester.md names for a guard unit are the rows guardRo
 	const faults = guardRowFaults('U1', rows.filter((r) => !r.startsWith('bypass:')));
 	assert.ok(faults.some((f) => /bypass:/.test(f)), `dropping bypass: is a fault: ${faults.join('; ')}`);
 });
+
+// why: catches guard-rows with a `[kind:guard]` prefix before bypass:, repeat: and fail-closed: (U4 each)
+test('guard-rows with a `[kind:guard]` prefix before bypass:, repeat: and fail-closed:', async () => {
+	const { guardRowFaults } = await import(pathToFileURL(GUARD_ROWS).href);
+	const tagged = ['[kind:guard] bypass: a -> S1', '[kind:guard] repeat: b -> S2', '[kind:guard] fail-closed: c is logged -> S3'];
+	assert.deepEqual(guardRowFaults('U1', tagged), [], 'a leading kind tag is stripped before the row tag is read');
+	// bypass+repeat: counts as both the bypass row and the repeat row.
+	assert.deepEqual(guardRowFaults('U1', ['bypass+repeat: both in one -> S1', 'fail-closed: c is logged -> S3']), []);
+	// Control: the tag does not hide a missing row.
+	const faults = guardRowFaults('U1', tagged.filter((l) => !l.includes('bypass')));
+	assert.ok(faults.some((f) => /bypass:/.test(f)), `dropping the tagged bypass: row is a fault: ${faults.join('; ')}`);
+});

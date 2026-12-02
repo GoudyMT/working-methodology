@@ -26,6 +26,7 @@ import path from 'node:path';
 import { spawnSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
+import { codeLines } from '../user/kit-tools/test-contract.mjs';
 
 const { makeTemp, removeTemp } = kitTemp;
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -44,8 +45,114 @@ const OPS = [
 ];
 export function flip(line) {
 	const t = line.trim();
-	if (!t || t.startsWith('//') || t.startsWith('*') || t.startsWith('import ')) return null;
+	if (!t || t.startsWith('//') || t.startsWith('/*') || t.startsWith('*') || t.startsWith('import ')) return null;
 	for (const [re, to, op] of OPS) if (re.test(line)) return { op, text: line.replace(re, to) };
+	return null;
+}
+
+// The flips the mutation check may leave uncaught, docs/evals/mutation-allow.json: each entry names its file, the text of
+// its line and the flip, and may name the function the line sits in (`in`). A missing file is an empty list; a file that
+// is not JSON, holds no allow array or has an entry without text file, line or flip throws, so a broken list never reads
+// as an empty one.
+export function readAllow(root) {
+	const file = path.join(root, 'docs', 'evals', 'mutation-allow.json');
+	let text;
+	try {
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		if (e.code === 'ENOENT') return [];
+		throw new Error(`cannot read ${file}: ${e.code || e.message}`);
+	}
+	let parsed = null;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new Error(`${file} is not JSON`);
+	}
+	if (!parsed || !Array.isArray(parsed.allow)) throw new Error(`${file} has no allow array`);
+	parsed.allow.forEach((entry, i) => {
+		for (const key of ['file', 'line', 'flip']) if (typeof entry?.[key] !== 'string') throw new Error(`${file}: allow entry ${i + 1} has no text ${key}`);
+	});
+	return parsed.allow;
+}
+
+// Whether a survivor is one the list allows: the same file, the line's text and the flip, and the same enclosing function
+// when the entry names one.
+export function isAllowed(allow, { file, text, op, fn }) {
+	// A checkout with CRLF line ends leaves a "\r" on the line text; the list holds the line without it.
+	const bare = typeof text === 'string' ? text.replace(/\r$/, '') : text;
+	return allow.some((e) => e.file === file && e.line === bare && e.flip === op && (e.in === undefined || e.in === fn));
+}
+
+const CONTROL_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'function', 'else', 'do', 'try', 'finally']);
+const PARENS = String.raw`\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`;
+const FN_HEADS = [
+	new RegExp(String.raw`(?:^|[\s(])function\s*\*?\s*([A-Za-z_$][\w$]*)\s*${PARENS}\s*$`),
+	new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\b[^(]*${PARENS}\s*$`),
+	new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:${PARENS}|[A-Za-z_$][\w$]*)\s*=>\s*$`),
+	new RegExp(String.raw`^(?:(?:static|async|get|set)\s+|\*\s*)*([A-Za-z_$][\w$]*)\s*${PARENS}\s*$`),
+];
+
+// The name a block that opens after this code text belongs to: a function, an arrow function bound to a name or a method.
+// A control header (if, for, while, ...), a class or object body and an unnamed function give null.
+function blockName(head) {
+	const text = head.trim();
+	for (const re of FN_HEADS) {
+		const m = re.exec(text);
+		if (m && !CONTROL_WORDS.has(m[1])) return m[1];
+	}
+	return null;
+}
+
+/**
+ * The name of the innermost named function whose braces enclose a line.
+ *
+ * Args:
+ *     text: a whole source file
+ *     line: the line's number, counted from 1
+ *
+ * Returns:
+ *     The function's name, or null at the top level. A line that opens a one-line function inside another names the inner
+ *     one; braces are read only in code (strings, comments and regex literals are blanked first, so a division sign or a
+ *     brace in a comment hides nothing).
+ */
+export function enclosingFn(text, line) {
+	const code = codeLines(String(text).replace(/\r\n/g, '\n').split('\n'));
+	const stack = [];
+	let head = '';
+	const topNamed = () => {
+		for (let i = stack.length - 1; i >= 0; i--) if (stack[i].name !== null) return { name: stack[i].name, depth: i };
+		return null;
+	};
+	for (let n = 0; n < Math.min(line, code.length); n++) {
+		let best = topNamed();
+		const note = () => {
+			const now = topNamed();
+			if (now && (!best || now.depth > best.depth)) best = now;
+		};
+		for (const c of code[n]) {
+			if (c === '{') {
+				// A brace after ( , = : ? or [ is an object (a destructured or default parameter, a call's argument), no function
+				// body; so is any anonymous brace inside an unclosed ( , such as the body of a function used as a default value.
+				// The head before it is kept and put back at its closing brace, so "function f({ a }) {" and
+				// "function f(cb = () => { ... }) {" still name f.
+				const open = (head.match(/\(/g) || []).length - (head.match(/\)/g) || []).length;
+				const object = /[(,=:?[]\s*$/.test(head) || (open > 0 && blockName(head) === null);
+				stack.push({ name: object ? null : blockName(head), saved: object ? head : null });
+				head = '';
+				note();
+			} else if (c === '}') {
+				const top = stack.pop();
+				head = top && top.saved !== null ? `${top.saved}{}` : '';
+			} else if (c === ';') {
+				head = '';
+			} else {
+				head += c;
+			}
+		}
+		head += ' ';
+		if (n === line - 1) return best ? best.name : null;
+	}
 	return null;
 }
 
@@ -205,6 +312,9 @@ export async function main(argv) {
 	if (o.report && !o.base) return note('--report needs --base <sha>');
 	if (!fs.existsSync(mapFile)) { if (o.report) return note(`no test map for ${head}`); process.stderr.write(`mutation-check: no coverage map (tests/.map.json): ${make}\n`); return 2; }
 	const map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+	// A flip the list allows is no survivor; a list that cannot be read stops the run, never reads as empty.
+	let allow;
+	try { allow = readAllow(root); } catch (e) { process.stderr.write(`mutation-check: ${e.message}\n`); return 2; }
 	// The map's line numbers are its commit's, so a flip is placed only on that commit's lines.
 	if (map.sha !== head) { if (o.report) return note(`no test map for ${head}`); process.stderr.write(`mutation-check: the map is for ${String(map.sha).slice(0, 12)}, not HEAD ${head.slice(0, 12)}: ${make}\n`); return 2; }
 	const scope = o.base ? changedLines(root, o.base) : null;
@@ -243,6 +353,7 @@ export async function main(argv) {
 	try { fs.copyFileSync(path.join(os.homedir(), '.gitconfig'), path.join(userHome, '.gitconfig')); } catch { /* none */ }
 	const home = { KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir, HOME: userHome, USERPROFILE: userHome };
 	let caught = 0;
+	let allowedCount = 0;
 	const survived = [];
 	const record = [];
 	const timing = new Map();
@@ -294,9 +405,11 @@ export async function main(argv) {
 					}
 				}
 				for (const cmd of o.also) if (!r.caught) r = { caught: spawnSync(cmd, { cwd: copy, shell: true, encoding: 'utf8', timeout: o.timeout, env: { ...process.env, ...home } }).status !== 0, caughtBy: [] };
-				record.push({ file: s.file, line: s.line, op: f.op, tests, caughtBy: r.caughtBy || [], caught: r.caught, ...(r.timedOut && !r.caught ? { timedOut: true } : {}) });
+				const listed = !r.caught && isAllowed(allow, { file: s.file, text: original.split('\n')[s.line - 1], op: f.op, fn: enclosingFn(original, s.line) });
+				record.push({ file: s.file, line: s.line, op: f.op, tests, caughtBy: r.caughtBy || [], caught: r.caught, ...(listed ? { allowed: true } : {}), ...(r.timedOut && !r.caught ? { timedOut: true } : {}) });
 				for (const k of r.caughtBy || []) done.add(k);
 				if (r.caught) { caught++; if (!o.report) process.stdout.write(`caught ${s.file}:${s.line} ${f.op}${r.timedOut ? ' (timed out)' : ''}${byWhole ? ' (by the whole file)' : ''}\n`); }
+				else if (listed) { allowedCount++; if (!o.report) process.stdout.write(`allowed ${s.file}:${s.line} ${f.op}: listed in docs/evals/mutation-allow.json\n`); }
 				else { survived.push(s); process.stdout.write(o.report ? `survivor: ${s.file}:${s.line}: missing test or code the tests do not demand\n` : `SURVIVED ${s.file}:${s.line} ${f.op}: ${lines[s.line - 1].trim()} was ${original.split('\n')[s.line - 1].trim()} (tests: ${s.tests.join(', ')})\n`); }
 			} finally {
 				fs.writeFileSync(file, original);
@@ -308,7 +421,7 @@ export async function main(argv) {
 		removeTemp(userHome);
 	}
 	if (o.json) fs.writeFileSync(o.json, JSON.stringify({ sha: head, slice: o.slice, ...(o.base ? { base: o.base } : {}), flips: record }, null, 1) + '\n');
-	if (!o.report) process.stdout.write(`mutation check: ${caught + survived.length} flips, ${caught} caught, ${survived.length} survived\n`);
+	if (!o.report) process.stdout.write(`mutation check: ${caught + survived.length + allowedCount} flips, ${caught} caught, ${survived.length} survived${allowedCount ? `, ${allowedCount} allowed` : ''}\n`);
 	if (o.value) process.stdout.write(valueReport(root, map, record, timing));
 	return survived.length && !o.report ? 1 : 0;
 }

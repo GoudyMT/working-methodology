@@ -88,13 +88,27 @@ function toast(text) {
 	execFileSync(program('powershell'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(SELF), 'watch-toast.ps1'), 'Kit watcher', text], { stdio: 'ignore', timeout: 30000, windowsHide: true });
 }
 
-// Whether the folder or any folder above it is a link or a junction. macOS keeps /var, /tmp and /etc as the system's
-// own links into /private.
+// Whether the folder or any folder above it is a link or a junction; a part not made yet is none. macOS keeps /var,
+// /tmp and /etc as the system's own links into /private.
 function linkedPath(dir) {
 	for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
-		if (fs.lstatSync(cur).isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
+		const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+		if (st && st.isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
 		if (path.dirname(cur) === cur) return false;
 	}
+}
+
+// Text from a PR, a CI item or a failed read reaches a toast, a phone and the log: each control character is a space.
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ');
+
+// A log that is a link (a hard link or a symlink planted in the folder) is dropped, not followed: the watcher writes
+// inside its own folder only (the build 13 sweep).
+function logLine(dir, now, o) {
+	fs.mkdirSync(dir, { recursive: true });
+	const at = path.join(dir, 'watch.log');
+	try { const st = fs.lstatSync(at); if (st.isSymbolicLink() || st.nlink > 1 || !st.isFile()) fs.rmSync(at, { force: true }); } catch { /* none yet */ }
+	const row = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? clean(v) : v]));
+	fs.appendFileSync(at, JSON.stringify({ at: new Date(now()).toISOString(), ...row }) + '\n');
 }
 
 // The phone push: nothing without a plain push.json (no symlink or hard link, no linked folder above it) naming an
@@ -115,10 +129,52 @@ function phonePush(dir, text) {
 	} catch { /* no push.json, or one that cannot be read or used */ }
 }
 
-// A relative CLAUDE_CONFIG_DIR would put the watch folder wherever the command runs (the build 13 sweep).
+// The Claude folder the watcher and the CI hook share: an absolute KIT_CLAUDE_HOME, else an absolute
+// CLAUDE_CONFIG_DIR, else the user's own. A relative value would put the watch folder wherever the command runs (the
+// build 13 sweep).
 function home() {
-	const set = process.env.CLAUDE_CONFIG_DIR;
-	return set && path.isAbsolute(set) ? set : path.join(os.homedir(), '.claude');
+	const set = [process.env.KIT_CLAUDE_HOME, process.env.CLAUDE_CONFIG_DIR].find((v) => v && path.isAbsolute(v));
+	return set || path.join(os.homedir(), '.claude');
+}
+
+/**
+ * Tells the owner once that an item waits for them (K437).
+ *
+ * Args:
+ *     item: { act, text } - act names the item once and for all; text is what the alert says
+ *     deps: { dir, alert, push, now } - the watch folder, and the ways out and clock tests inject
+ *
+ * Returns:
+ *     true when it alerted. false for an act already raised, for a watch folder that is or sits under a link (nothing is
+ *     written there), and under watch-off, where the act is still recorded and logged. A failed write throws.
+ */
+export function escalate({ act, text }, { dir = path.join(home(), 'kit-watch'), alert = toast, push = (t) => phonePush(dir, t), now = Date.now } = {}) {
+	if (linkedPath(dir)) return false;
+	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(dir, 'escalations-seen.json');
+	let acts = [];
+	try {
+		const held = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (Array.isArray(held.acts)) acts = held.acts;
+	} catch (e) {
+		// None yet, or one that is not JSON: it is written anew, at the cost of one repeated alert.
+		if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+	}
+	if (acts.includes(act)) return false;
+	// The new file is made under a name of its own, by an exclusive create, then renamed over the old one: nothing is
+	// written through a link planted at either name.
+	const tmp = `${file}.tmp`;
+	fs.rmSync(tmp, { force: true });
+	fs.writeFileSync(tmp, JSON.stringify({ acts: [...acts, act] }), { flag: 'wx' });
+	fs.renameSync(tmp, file);
+	const off = fs.existsSync(path.join(dir, 'watch-off'));
+	logLine(dir, now, { event: 'owner-ask', act, text, alerted: !off });
+	if (off) return false;
+	const said = clean(text);
+	for (const send of [alert, push]) {
+		try { send(said); } catch { /* one way out failing must not stop the other */ }
+	}
+	return true;
 }
 
 /** The Task Scheduler lines, or a refusal for a path the quoting cannot carry ($, a backtick or a quote). */
@@ -139,16 +195,9 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 	const file = path.join(dir, 'watch.json');
 	const load = () => { try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(j.entries) ? j.entries : []; } catch { return []; } };
 	const save = (entries) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(`${file}.tmp`, JSON.stringify({ entries }, null, 1)); fs.renameSync(`${file}.tmp`, file); };
-	// A log that is a link (a hard link or a symlink planted in the folder) is dropped, not followed: the watcher
-	// writes inside its own folder only (the build 13 sweep).
-	const log = (o) => {
-		fs.mkdirSync(dir, { recursive: true });
-		const at = path.join(dir, 'watch.log');
-		try { const st = fs.lstatSync(at); if (st.isSymbolicLink() || st.nlink > 1 || !st.isFile()) fs.rmSync(at, { force: true }); } catch { /* none yet */ }
-		fs.appendFileSync(at, JSON.stringify({ at: new Date(now()).toISOString(), ...o }) + '\n');
-	};
+	const log = (o) => logLine(dir, now, o);
 	// A desktop alert that fails (a machine with no screen) must not stop the pass or the phone push.
-	const safeAlert = (t) => { try { alert(t); } catch { /* desktop toast failed; log and phone push stand */ } };
+	const safeAlert = (t) => { try { alert(clean(t)); } catch { /* desktop toast failed; log and phone push stand */ } };
 	// What a hand-edited entry carries goes into the log cut short.
 	const shown = (v) => JSON.stringify(v ?? null).slice(0, 120);
 	const usage = () => { print(`usage: node ${posix(SELF)} add <owner/repo> <pr> [--hours <n>] | remove <owner/repo> <pr> | list | once | schedule | choice <act> --question <text> [--recommended <text>] [--non-undoable]`); return 2; };
@@ -230,12 +279,21 @@ export function main(argv, { dir = path.join(home(), 'kit-watch'), read = ghRead
 		const recommended = valueOf('--recommended');
 		const nonUndoable = rest.includes('--non-undoable');
 		log({ event: 'choice', act, question, recommended: recommended || null, nonUndoable });
-		const msg = nonUndoable
+		const msg = clean(nonUndoable
 			? `This step cannot be undone, so work waits on hold for your answer to \`${act}\`. The question: ${question}${recommended ? ` The recommended option: ${recommended}.` : ''}`
-			: `A choice waits for your answer to \`${act}\`. The question: ${question} Work continues ${recommended ? `with the recommended option: ${recommended}.` : 'while it waits.'}`;
+			: `A choice waits for your answer to \`${act}\`. The question: ${question} Work continues ${recommended ? `with the recommended option: ${recommended}.` : 'while it waits.'}`);
 		print(msg);
 		safeAlert(msg);
 		push(msg);
+		return 0;
+	}
+	// What the CI hook starts as a process of its own: one toast, and the phone push the watch folder names. Nothing is
+	// read or kept.
+	if (cmd === 'deliver') {
+		const [text] = rest;
+		if (!text) return usage();
+		safeAlert(text);
+		push(clean(text));
 		return 0;
 	}
 	if (cmd === 'schedule') {

@@ -202,3 +202,17 @@ test('the report names every carried flip', () => {
 		assert.deepEqual(rec.ran, [], JSON.stringify(rec));
 	}
 });
+
+// why: catches flip-plan with empty or corrupt timings (U4 medianMs)
+test('flip-plan counts only finite ms of 0 or more, and an unknown cost is picked and never deducted', async () => {
+	const mod = await import(pathToFileURL(PLAN).href);
+	assert.equal(typeof mod.medianMs, 'function');
+	assert.equal(typeof mod.pickFlips, 'function');
+	assert.ok(Number.isNaN(mod.medianMs({})));
+	assert.ok(Number.isNaN(mod.medianMs({ a: { ms: 'x' }, b: { ms: -5 }, c: { ms: Infinity } })));
+	assert.equal(mod.medianMs({ a: { ms: 10 }, b: { ms: 30 }, c: { ms: 'x' } }), 20);
+	const r = mod.pickFlips([{ seconds: 60 }, { seconds: NaN }, { seconds: 100 }, { seconds: 30 }], 100);
+	assert.deepEqual(r.picked.map((s) => s.seconds), [60, NaN, 30]);
+	assert.deepEqual(r.carried.map((s) => s.seconds), [100]);
+	assert.equal(r.used, 90);
+});

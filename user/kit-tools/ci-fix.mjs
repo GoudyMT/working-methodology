@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
-import { digest, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
+import { digest, FAILED, gitDirs, headSha, readCifix, readText, ghRun, popUpAnswer, popUpFresh, attempt2Acts } from './ci-digest.mjs';
 
 const CAUSES = ['code', 'pin', 'env'];
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -113,6 +113,39 @@ function cmdList(d, root) {
 const LOG_TAIL = 256 * 1024;
 const bounded = (text) => (typeof text === 'string' ? text.slice(-LOG_TAIL) : text);
 
+// The check runs of the run's head commit, so a check that is no job of the run (CodeQL's) reaches the digest (K425):
+// { checks } as the digest reads them, or { checksUnread: why } when any of the reads fails, never an empty list for it.
+// gh api takes no -R, so each of its paths names the repo itself.
+function readChecks(run, repo, jobs) {
+	const ask = (args, what) => {
+		const r = ghRun(args);
+		if (r.status !== 0) throw new Error(`gh could not read ${what}`);
+		try {
+			return JSON.parse(r.stdout);
+		} catch {
+			throw new Error(`gh gave no readable ${what}`);
+		}
+	};
+	try {
+		const sha = String(ask(['run', 'view', run, '-R', repo, '--json', 'headSha'], "the run's head commit")?.headSha || '');
+		if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('gh named no head commit for the run');
+		const list = ask(['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`], 'the check runs');
+		if (!Array.isArray(list?.check_runs)) throw new Error('gh gave no check_runs list');
+		if (list.total_count > list.check_runs.length) throw new Error(`only ${list.check_runs.length} of ${list.total_count} check runs came back`);
+		const jobNames = new Set((Array.isArray(jobs) ? jobs : []).map((j) => j && j.name));
+		const checks = list.check_runs.map((c) => ({ id: c.id, name: c.name, conclusion: c.conclusion, output: c.output || {} }));
+		// Annotations are read only for a failed check the digest will list: one no job of the run names.
+		for (const c of checks) {
+			if (FAILED.includes(c.conclusion) && !jobNames.has(c.name) && Number.isInteger(c.id) && c.output.annotations_count > 0) {
+				c.annotations = ask(['api', `repos/${repo}/check-runs/${c.id}/annotations`], `the annotations of ${c.name}`);
+			}
+		}
+		return { checks };
+	} catch (e) {
+		return { checksUnread: e.message };
+	}
+}
+
 function cmdDigest(root, argv, d) {
 	const { flags } = parse(argv);
 	let prior;
@@ -149,6 +182,7 @@ function cmdDigest(root, argv, d) {
 			doc = null;
 		}
 		if (!doc) return refuse(root, 'digest', 'the jobs of the run could not be read from gh');
+		Object.assign(doc, readChecks(String(run), String(repo), doc.jobs));
 		readLog = (job) => {
 			const g = ghRun(['run', 'view', String(run), '-R', repo, '--log-failed', '--job', String(job.databaseId ?? job.id)]);
 			return g.status === 0 ? bounded(g.stdout) : null;

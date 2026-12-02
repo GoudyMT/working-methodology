@@ -40,6 +40,56 @@ const EXIT_HELD = 3;
 const shown = (p) => p.split(path.sep).join('/');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const realOr = (p) => {
+  const full = path.resolve(p);
+  try {
+    return fs.realpathSync.native(full);
+  } catch {
+    return full;
+  }
+};
+
+/**
+ * Whether two paths name one place, by their real names where they exist. Letter case is ignored on win32 only: on any
+ * other system two spellings can be two folders.
+ */
+export function samePath(a, b, platform = process.platform) {
+  const [x, y] = [a, b].map(realOr);
+  return platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * The config folder of a control run, which holds none of the kit's text: a real folder that is empty or holds only the
+ * login file. It is made when missing, and nothing in it is ever deleted.
+ *
+ * Why a link is refused, as the folder or inside it: a run would read and write whatever the link leads to, so the
+ * "empty" folder could be a live config folder. A linked folder above it is fine, since the real path is returned.
+ *
+ * Args:
+ *     dir: the folder to use
+ *
+ * Returns:
+ *     Its real path. Throws an Error whose message says refused for anything else.
+ */
+export function cleanControlConfig(dir) {
+  const full = path.resolve(dir);
+  const refuse = (why) => new Error(`control config refused: ${why}: ${shown(full)}`);
+  let at = fs.lstatSync(full, { throwIfNoEntry: false });
+  if (!at) {
+    fs.mkdirSync(full, { recursive: true, mode: 0o700 });
+    at = fs.lstatSync(full);
+  }
+  if (at.isSymbolicLink()) throw refuse('it is a link');
+  if (!at.isDirectory()) throw refuse('it is not a folder');
+  for (const name of fs.readdirSync(full)) {
+    const entry = fs.lstatSync(path.join(full, name));
+    if (name !== LOGIN_FILE || !entry.isFile()) throw refuse(`it holds ${name}`);
+    // A second hard link is the same file under another name, so a login linked in from elsewhere is not this folder's own.
+    if (entry.nlink > 1) throw refuse(`${name} has another hard link`);
+  }
+  return fs.realpathSync.native(full);
+}
+
 function parseArgs(argv) {
   const value = (flag) => {
     const at = argv.indexOf(flag);
@@ -262,7 +312,10 @@ async function main(argv) {
   }
 }
 
-main(process.argv.slice(2)).then(
-  (code) => { process.exitCode = code; },
-  (e) => { console.error(`arms: ${e.message}`); process.exitCode = EXIT_FAILED; },
-);
+// Only a run of this file starts the arms: an import of its exports starts nothing.
+if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) {
+  main(process.argv.slice(2)).then(
+    (code) => { process.exitCode = code; },
+    (e) => { console.error(`arms: ${e.message}`); process.exitCode = EXIT_FAILED; },
+  );
+}

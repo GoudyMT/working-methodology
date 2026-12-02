@@ -76,6 +76,81 @@ function untestedKeys(cwd, role) {
 	return { missing, unreadable };
 }
 
+// A tester's role, bare, prefixed or suffixed, in any case (Tester, kit-tester, kit:tester, tester-u1, tester1, unit tester).
+const TESTER_ROLE = /^(?:.*[-_:\s])?tester(?:[^a-z].*)?$/i;
+const HEX7 = /^[0-9a-f]{7,40}$/;
+
+/**
+ * The red runs <common>/kit-red-runs.jsonl records for one commit. A row's commit matches when one is a prefix of the
+ * other and both are 7 or more hex characters, so a 6 hex prefix never matches.
+ *
+ * Args:
+ *     common: the git common dir
+ *     commit: the hand-back's commit
+ *
+ * Returns:
+ *     { corrupt: true } for a file with a line that is not a JSON object; { rows: null } when there is no file;
+ *     else { rows } with the matching rows
+ */
+function recordedRuns(common, commit) {
+	const file = path.join(common, 'kit-red-runs.jsonl');
+	let text;
+	try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? { rows: null } : { corrupt: true }; }
+	const rows = [];
+	for (const line of text.split(/\r?\n/).filter((l) => l.trim())) {
+		let row;
+		try { row = JSON.parse(line); } catch { return { corrupt: true }; }
+		if (!row || typeof row !== 'object' || Array.isArray(row)) return { corrupt: true };
+		rows.push(row);
+	}
+	const sha = String(commit || '').trim().toLowerCase();
+	return {
+		rows: rows.filter((r) => {
+			const rc = String(r.commit || '').trim().toLowerCase();
+			return HEX7.test(sha) && HEX7.test(rc) && (sha.startsWith(rc) || rc.startsWith(sha));
+		}),
+	};
+}
+
+/**
+ * Whether a tester's listed tests each failed on an assertion. With a record file on disk, each test's state comes
+ * from the disk rows only (a hand-back's own redRuns or redState is never its proof); with none, from the listed entry.
+ *
+ * Args:
+ *     tests: the role line's tests
+ *     disk: the matching disk rows, or null when there is no record file
+ *
+ * Returns:
+ *     { ok: true, tests } with the verified runs, or { ok: false, reason }
+ */
+function verifyRedRun(tests, disk) {
+	if (!Array.isArray(tests) || tests.length === 0) return { ok: false, reason: 'the role line lists no red tests' };
+	const recorded = new Map();
+	if (disk) for (const row of disk) for (const t of Array.isArray(row.tests) ? row.tests : []) if (t && typeof t.name === 'string') recorded.set(t.name, t);
+	const verified = [];
+	for (const t of tests) {
+		const name = t && typeof t.name === 'string' ? t.name : '';
+		if (!name) return { ok: false, reason: 'a listed test has no name' };
+		const run = disk ? recorded.get(name) : t;
+		if (!run) return { ok: false, reason: `test ${name} has no recorded red run for this commit` };
+		if (run.crashed === true || run.redState === 'crash') return { ok: false, reason: `test ${name} crashed instead of failing on an assertion` };
+		if (run.redState !== 'assertion-fail') return { ok: false, reason: `test ${name} did not fail on an assertion (${run.redState || 'no state'})` };
+		verified.push({ name, redState: run.redState });
+	}
+	return { ok: true, tests: verified };
+}
+
+// A red run is required of a tester when the hand-back states one, a record file or a gate lock exists, or the
+// environment asks for it.
+function redRequired(role, runs, common, cwd) {
+	const listed = Array.isArray(role.tests) ? role.tests : [];
+	if (Array.isArray(role.redRuns) || listed.some((t) => t && ('redState' in t || 'crashed' in t))) return true;
+	if (process.env.KIT_REQUIRE_RED_RUN === '1' || runs.corrupt || runs.rows !== null) return true;
+	let top = null;
+	try { top = require('./why-rule.cjs').worktreeTop(cwd); } catch { /* an older why rule: the common lock alone */ }
+	return [path.join(common, 'kit-gate-lock.json'), ...(top ? [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', 'kit-gate-lock.json')] : [])].some((f) => fs.existsSync(f));
+}
+
 // Log one row, best effort: the decision is made before it, so a log that cannot be written never lifts a deny.
 function logRow(log, row) {
 	try { fs.appendFileSync(log, `${JSON.stringify(row)}\n`); } catch { /* the decision stands without its row */ }
@@ -110,6 +185,23 @@ function run(input) {
 	// M7: a RECORD that lists tests names a commit the gate must read; under enforce one it cannot read is refused.
 	if (unreadable && hold.mode === 'enforce' && Array.isArray(role.tests) && role.tests.length) errors.push(`the role line's tests cannot be checked: commit ${role.commit} cannot be read (resolve it, or a show of its test files failed)`);
 	if (recordIsCRLF(message)) errors.push('CRLF line endings in the RECORD: block: end each line with LF');
+	let verified = null;
+	let selfReported = null;
+	// The agent's own type counts beside the record's role, so a tester cannot step around the rule by naming another role.
+	const tester = [role.role, input.agent_type].some((r) => typeof r === 'string' && TESTER_ROLE.test(r.trim()));
+	if (tester) {
+		const runs = recordedRuns(common.stdout.trim(), role.commit);
+		if (redRequired(role, runs, common.stdout.trim(), cwd)) {
+			if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
+			else {
+				const v = verifyRedRun(role.tests, runs.rows);
+				if (!v.ok) errors.push(`red-run proof invalid: ${v.reason}`);
+				// With no record on disk the run is the tester's own word: it passes, and is never filed as verified.
+				else if (runs.rows === null) selfReported = v.tests;
+				else verified = v.tests;
+			}
+		}
+	}
 	if (errors.length) {
 		const deny = hold.mode === 'enforce' ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Your hand-back's RECORD: block is broken, so the lead cannot count it. Send it again with the record fixed: ${errors.join('; ')}.` } } : null;
 		logRow(log, { ...row, errors });
@@ -117,6 +209,10 @@ function run(input) {
 	} else if (lines.length) {
 		logRow(log, { ...row, warnings: lines });
 	}
+	// A hand-back that passes with a red run the disk record backs is kept beside that record; a self-reported one only
+	// gets an open-log row that says so.
+	if (verified) logRow(path.join(common.stdout.trim(), 'kit-handback-reds.jsonl'), { at: row.at, commit: role.commit, source: 'disk', tests: verified });
+	else if (selfReported) logRow(log, { ...row, selfReported: true, commit: role.commit, tests: selfReported });
 	return null;
 }
 

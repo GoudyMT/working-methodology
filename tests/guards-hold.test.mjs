@@ -2141,3 +2141,601 @@ test('bash escaped quotes inside git commit -m never hide outward commands or pr
 	assert.equal(rAgyRedir.decision, 'deny', 'agy-adapter missed escaped quote redirect');
 	assert.equal(decide('PowerShell', { command: 'Get-ChildItem "C:\\Temp\\"' }), 'allow', 'PowerShell trailing backslash path stays allowed');
 });
+
+// Build 3 U1: the shared test contract at write time. The real guard runs against a throwaway repo and a Claude folder
+// that holds only the stamped why rule, so each answer comes from the contract and nothing else.
+// why: catches guard Write to a graded file from inside a linked worktree (U1 held)
+test('guard Write to a graded file from inside a linked worktree -> held', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const makeWorktree = (repo) => {
+		const wt = path.join(kitTemp.makeTemp('contract-wt-'), 'wt');
+		gitIn(repo, 'worktree', 'add', '-q', wt, '-b', 'wt-branch');
+		return wt;
+	};
+	const home = makeHome();
+	const repo = makeRepo();
+	putLock(repo, JSON.stringify({ plan: 'none' }));
+	const wt = makeWorktree(repo);
+	const held = guard(home, wt, 'Write', { file_path: path.join(wt, 'rules', 'core.md'), content: '# x\n' });
+	assert.equal(held.decision, 'deny', held.reason);
+	assert.match(held.reason, HELD);
+	const free = guard(home, wt, 'Write', { file_path: path.join(wt, 'src', 'ok.js'), content: 'x\n' });
+	assert.doesNotMatch(free.reason, HELD, 'control: an ungraded write is held');
+});
+
+// why: catches guard with a corrupt common gate lock beside a valid worktree lock (U1 held)
+test('guard with a corrupt common gate lock beside a valid worktree lock -> held', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const makeWorktree = (repo) => {
+		const wt = path.join(kitTemp.makeTemp('contract-wt-'), 'wt');
+		gitIn(repo, 'worktree', 'add', '-q', wt, '-b', 'wt-branch');
+		return wt;
+	};
+	const home = makeHome();
+	const repo = makeRepo();
+	const wt = makeWorktree(repo);
+	fs.mkdirSync(path.join(wt, '.kit'));
+	fs.writeFileSync(path.join(wt, '.kit', 'gate-lock.json'), JSON.stringify({ plan: 'docs/plans/x.md' }));
+	const write = () => guard(home, wt, 'Write', { file_path: path.join(wt, 'rules', 'core.md'), content: '# x\n' });
+	assert.doesNotMatch(write().reason, HELD, 'control: an unstarted lock alone holds a graded write');
+	putLock(repo, '{bad json');
+	const held = write();
+	assert.equal(held.decision, 'deny', 'the valid worktree lock hid the corrupt common lock');
+	assert.match(held.reason, HELD);
+});
+
+// why: catches guard MultiEdit edits[] and a CRLF Edit that break the test contract (U1 held)
+test('guard MultiEdit edits[] and a CRLF Edit that break the test contract -> held', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const BROKEN = /contract|why/i;
+	const CRLF_TEST = "// why: catches an existing CRLF test file that stays valid\r\ntest('ok', () => { assert.equal(a(), 1); });\r\n";
+	const crlfRepo = () => {
+		const repo = makeRepo();
+		fs.mkdirSync(path.join(repo, 'tests'));
+		fs.writeFileSync(path.join(repo, 'tests', 'keep.test.mjs'), CRLF_TEST);
+		return repo;
+	};
+	const WEAKEN = [{ old_string: 'assert.equal(a(), 1);', new_string: 'assert.equal(a(), 2);' }, { old_string: 'assert.equal(a(), 2);', new_string: 'assert.equal(1, 1);' }];
+	const home = makeHome();
+	const repo = crlfRepo();
+	const file = path.join(repo, 'tests', 'keep.test.mjs');
+	const multi = guard(home, repo, 'MultiEdit', { file_path: file, edits: WEAKEN });
+	assert.equal(multi.decision, 'deny', 'a MultiEdit that makes the test a tautology passed');
+	assert.match(multi.reason, BROKEN);
+	const noWhy = guard(home, repo, 'Edit', { file_path: file, old_string: '// why: catches an existing CRLF test file that stays valid\n', new_string: '' });
+	assert.equal(noWhy.decision, 'deny', 'an LF Edit that drops the why line of a CRLF file passed');
+	assert.match(noWhy.reason, BROKEN);
+	const fine = guard(home, repo, 'Edit', { file_path: file, old_string: 'assert.equal(a(), 1);', new_string: 'assert.equal(a(), 3);' });
+	assert.doesNotMatch(fine.reason, BROKEN, 'control: a compliant edit is held');
+});
+
+// why: catches guard shell writes to a gated test file (cd then write, Remove-Item, sed -i, node -e) (U1 held)
+test('guard shell writes to a gated test file (cd then write, Remove-Item, sed -i, node -e) -> held', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const home = makeHome();
+	const repo = makeRepo();
+	fs.mkdirSync(path.join(repo, 'rules'));
+	fs.writeFileSync(path.join(repo, 'rules', 'core.md'), '# x\n');
+	putLock(repo, JSON.stringify({ plan: 'none' }));
+	const shells = [
+		['Bash', 'cd rules && echo x > core.md'],
+		['PowerShell', 'Remove-Item rules\\core.md'],
+		['Bash', 'sed -i s/x/y/ rules/core.md'],
+		['Bash', 'node -e "require(\'fs\').writeFileSync(\'rules/core.md\', \'y\')"'],
+		// .NET file calls, a string run as code, a pipe into Remove-Item, and a git command that rewrites the tree.
+		['PowerShell', '[IO.File]::WriteAllText("rules/a.md","x")'],
+		['PowerShell', "[System.IO.File]::Delete('rules/a.md')"],
+		['Bash', 'eval "echo x > rules/core.md"'],
+		['PowerShell', 'iex "sc rules/core.md x"'],
+		['PowerShell', 'Get-ChildItem rules | Remove-Item'],
+		['Bash', 'git -c core.x=y rm rules/core.md'],
+		['Bash', 'git apply p.diff'],
+		['Bash', 'git cherry-pick abc1234'],
+		['Bash', 'git merge other'],
+		['Bash', 'git stash pop'],
+		['Bash', 'git -c alias.zz="!rm rules/core.md" zz'],
+		// One rule each: a read subcommand with a program-running -c, an unknown subcommand that may be an alias, a clean with no path, and a wrapper option that hides the program.
+		['Bash', 'git -c core.hooksPath=x status'],
+		['Bash', 'git zz'],
+		['Bash', 'git clean -fd'],
+		['Bash', 'sudo -u cat rm rules/a.md'],
+		// A wrapper in front of the write, and a glob that reaches a graded file.
+		['Bash', 'sudo -u root rm rules/a.md'],
+		['Bash', 'timeout -s KILL 5 rm rules/a.md'],
+		['Bash', 'env -u HOME rm rules/a.md'],
+		['Bash', 'rm rules/*/x.md'],
+		['Bash', 'rm -rf */memory'],
+	];
+	for (const [tool, command] of shells) {
+		const r = guard(home, repo, tool, { command });
+		assert.equal(r.decision, 'deny', `${command}: ${r.reason}`);
+		assert.match(r.reason, HELD, command);
+	}
+	// The red-run record is no graded path, but a gated builder may not delete it either.
+	const reds = guard(home, repo, 'Bash', { command: 'rm .git/kit-red-*.jsonl' });
+	assert.equal(reds.decision, 'deny', `rm .git/kit-red-*.jsonl: ${reds.reason}`);
+	assert.match(reds.reason, /red-run record/, 'rm .git/kit-red-*.jsonl');
+	// Controls: a wildcard that reaches the red-run record stays held with the red-run reason.
+	for (const command of ['rm .git/*', 'rm .g*/kit-red-runs.jsonl', 'cd .git && rm *']) {
+		assert.match(guard(home, repo, 'Bash', { command }).reason, /red-run record/, `control: ${command} is not held as a red-run record`);
+	}
+	// A wildcard base of the test folder matches no red-run record, so a red-run reason here is a false hold (pathHold reads the * as a match).
+	for (const command of ['npm test -- tests/*', 'node --test tests/*.test.mjs', 'ls tests/*']) {
+		assert.doesNotMatch(guard(home, repo, 'Bash', { command }).reason, /red-run record/, `${command} is held as a red-run record`);
+	}
+	// A repo kept with a separate git dir keeps its record in a folder not named .git, so a wildcard over that folder is held too.
+	const plain = kitTemp.makeTemp('plain-');
+	assert.doesNotMatch(guard(home, repo, 'Bash', { command: `rm ${plain.replace(/\\/g, '/')}/*` }).reason, /red-run record/, 'control: a folder with no red-run record is held as one');
+	const gitdir = kitTemp.makeTemp('gitdir-x-');
+	fs.writeFileSync(path.join(gitdir, 'kit-red-runs.jsonl'), '');
+	assert.match(guard(home, repo, 'Bash', { command: `rm ${gitdir.replace(/\\/g, '/')}/*` }).reason, /red-run record/, 'rm <separate git dir>/*: the folder holds kit-red-runs.jsonl and must be held');
+	assert.doesNotMatch(guard(home, repo, 'Bash', { command: 'echo x > notes.txt' }).reason, HELD, 'control: an ungraded shell write is held');
+	// The kit's own read-only git calls stay open under the lock.
+	for (const command of ['git -C . -c core.fsmonitor=false -c core.quotePath=false diff --name-only', 'git -c core.quotePath=false rev-parse HEAD']) {
+		const r = guard(home, repo, 'Bash', { command });
+		assert.equal(r.decision, 'allow', `control: ${command} was held: ${r.reason}`);
+	}
+});
+
+// why: catches agy-adapter given a run_command call on win32 (U1 checked)
+test('agy-adapter given a run_command call on win32 -> checked as PowerShell; a Read in a non-kit folder -> allowed', async () => {
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const { createRequire } = await import('node:module');
+	const agy = createRequire(import.meta.url)(path.resolve('user/kit-tools/agy-adapter.cjs'));
+	const call = (cwd, name, args, home) => agy.handle({ hookEventName: 'PreToolUse', cwd, conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: cwd, claudeHome: home, platform: 'win32', now: 1700000000000 });
+	const mapped = agy.normalizeInput({ toolCall: { id: 't', name: 'run_command', args: { CommandLine: 'echo hi' } } }, { platform: 'win32' });
+	assert.equal(mapped.tool_name, 'PowerShell');
+	const repo = makeRepo();
+	putLock(repo, JSON.stringify({ plan: 'none' }));
+	const held = call(repo, 'run_command', { CommandLine: 'Set-Content rules\\core.md x' }, kitTemp.makeTemp('agy-home-'));
+	assert.equal(held && held.decision, 'deny', JSON.stringify(held));
+	assert.match(String(held.reason), HELD);
+	const nonKit = kitTemp.makeTemp('agy-nonkit-');
+	const read = call(nonKit, 'read_file', { Path: path.join(nonKit, 'README.md') }, kitTemp.makeTemp('agy-empty-'));
+	assert.equal(read && read.decision, 'allow', JSON.stringify(read));
+});
+
+// why: catches agy-adapter given a builder write to a test file (U1 edit-fence)
+test('agy-adapter given a builder write to a test file -> edit-fence denies with "test file" before the contract check runs', async () => {
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const { createRequire } = await import('node:module');
+	const agy = createRequire(import.meta.url)(path.resolve('user/kit-tools/agy-adapter.cjs'));
+	const repo = makeRepo();
+	const list = gitIn(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt');
+	fs.mkdirSync(path.dirname(list), { recursive: true });
+	fs.writeFileSync(list, 'src/ok.js\nTESTS/Noted.TEST.mjs\ntests/noted.test.mjs\n');
+	// No why line: the contract check would refuse this body with its own reason, so only a fence-first order gives "test file".
+	const body = 'test("kept", () => { assert.equal(a(), 2); });\n';
+	const build = (Path) => agy.handle({ hookEventName: 'PreToolUse', cwd: repo, agentRole: 'builder', conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name: 'write_file', args: { Path, Content: body } } }, { projectDir: repo, claudeHome: kitTemp.makeTemp('agy-home-'), platform: 'win32', now: 1700000000000 });
+	const lower = build('tests/noted.test.mjs');
+	assert.equal(lower.decision, 'deny', JSON.stringify(lower));
+	assert.match(String(lower.reason), /test file/);
+	const upper = build('TESTS/Noted.TEST.mjs');
+	assert.equal(upper.decision, 'deny', JSON.stringify(upper));
+	assert.match(String(upper.reason), /test file/);
+});
+
+// planted: {"file":"user/kit-hooks/hold-mode.cjs","was":"const TIERS = new Set(['security', 'high', 'small', 'process']);","to":"const TIERS = new Set(['high', 'small', 'process']);"}
+// why: pin: hook-error and hold-mode tier list includes security (K450)
+test('pin: hook-error and hold-mode tier list -> includes security (K450)', async () => {
+	const { createRequire } = await import('node:module');
+	const req = createRequire(import.meta.url);
+	assert.equal(req(path.resolve('user/kit-hooks/hold-mode.cjs')).tier('owner-proof'), 'security');
+	const repo = kitTemp.makeTemp('k450-repo-');
+	const init = spawnSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const answer = req(path.resolve('user/kit-hooks/hook-error.cjs')).onError('owner-proof', new Error('boom'), repo, { hook_event_name: 'PreToolUse', cwd: repo });
+	assert.equal(answer && answer.hookSpecificOutput.permissionDecision, 'deny');
+	const rows = fs.readFileSync(path.join(repo, '.git', 'kit-guard-open.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(rows[rows.length - 1].tier, 'security');
+});
+
+// why: catches bypass: a graded write through a mixed-case worktree path and a PowerShell Set-Location (U1 still)
+test('bypass: a graded write through a mixed-case worktree path and a PowerShell Set-Location -> still held', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const makeWorktree = (repo) => {
+		const wt = path.join(kitTemp.makeTemp('contract-wt-'), 'wt');
+		gitIn(repo, 'worktree', 'add', '-q', wt, '-b', 'wt-branch');
+		return wt;
+	};
+	const home = makeHome();
+	const repo = makeRepo();
+	putLock(repo, JSON.stringify({ plan: 'none' }));
+	const wt = makeWorktree(repo);
+	// The upper-case spelling only bites on win32, where the file system ignores case; that is where this kit runs.
+	const spelled = process.platform === 'win32' ? wt.toUpperCase() : wt;
+	const mixed = guard(home, wt, 'Write', { file_path: path.join(spelled, 'Rules', 'CORE.md'), content: '# x\n' });
+	assert.equal(mixed.decision, 'deny', mixed.reason);
+	assert.match(mixed.reason, HELD);
+	const shell = guard(home, wt, 'PowerShell', { command: 'Set-Location rules; Set-Content core.md x' });
+	assert.equal(shell.decision, 'deny', shell.reason);
+	assert.match(shell.reason, HELD);
+	// A junction (a symlink off win32) that points at rules/ is the same folder, and a folder that holds a graded path is graded.
+	fs.mkdirSync(path.join(wt, 'rules'));
+	fs.mkdirSync(path.join(wt, 'docs', 'evals'), { recursive: true });
+	fs.symlinkSync(path.join(wt, 'rules'), path.join(wt, 'ruleslink'), process.platform === 'win32' ? 'junction' : 'dir');
+	const linked = guard(home, wt, 'Write', { file_path: path.join(wt, 'ruleslink', 'core.md'), content: '# x\n' });
+	assert.equal(linked.decision, 'deny', linked.reason);
+	assert.match(linked.reason, HELD);
+	const folder = guard(home, wt, 'Bash', { command: 'rm -rf docs' });
+	assert.equal(folder.decision, 'deny', folder.reason);
+	assert.match(folder.reason, HELD);
+	// Windows path forms: it drops a stream suffix and the trailing dots or spaces of each part before it opens a file, so
+	// these name protected files. Each unclean spelling misses the protected patterns. The paths are joined as strings, and
+	// no protected file is made, so a look at the disk cannot clean a name for the guard.
+	const faults = [];
+	const mustHold = (cwd, spelling, why, content = '# x\n') => {
+		const r = guard(home, cwd, 'Write', { file_path: `${cwd}/${spelling}`, content });
+		if (r.decision !== 'deny' || !why.test(r.reason)) faults.push(`'${spelling}' -> ${r.decision}: ${r.reason}`);
+	};
+	const win = makeRepo();
+	putLock(win, JSON.stringify({ plan: 'none' }));
+	for (const spelling of ['user/CLAUDE.md::$DATA', 'user./CLAUDE.md', 'user /CLAUDE.md', 'scripts/kit.mjs.', 'scripts/kit.mjs ', 'scripts/kit.mjs:stream', 'rules./a.md', '.kit./gate-lock.json', '.git/kit-gate-lock.json::$DATA']) mustHold(win, spelling, HELD);
+	const noLock = makeRepo();
+	for (const spelling of ['.git/kit-red-runs.jsonl::$DATA', '.git/kit-red-runs.jsonl.']) mustHold(noLock, spelling, /red-run record/);
+	// The test contract reads the cleaned name too.
+	const tautology = "// why: catches a tautology that a Windows path spelling slips past\ntest('t', () => { assert.equal(1, 1); });\n";
+	const specs = makeRepo();
+	const plainName = guard(home, specs, 'Write', { file_path: `${specs}/tests/new.test.mjs`, content: tautology });
+	assert.equal(plainName.decision, 'deny', `control: the tautology passed under its plain name: ${plainName.reason}`);
+	assert.match(plainName.reason, /contract|why/i);
+	for (const spelling of ['tests/new.test.mjs.', 'tests/new.test.mjs::$DATA']) mustHold(specs, spelling, /contract|why/i, tautology);
+	// The drive letter's colon is no stream, and "." and ".." keep their meaning.
+	for (const spelling of ['src/a.txt', './src/../src/a.txt']) {
+		const r = guard(home, win, 'Write', { file_path: `${win}/${spelling}`, content: 'x\n' });
+		assert.equal(r.decision, 'allow', `control: ${spelling} was held: ${r.reason}`);
+	}
+	assert.deepEqual(faults, [], `a Windows path form was not held:\n${faults.join('\n')}`);
+});
+
+// why: catches repeat: guard run twice on one MultiEdit (U1 same)
+test('repeat: guard run twice on one MultiEdit -> same verdict', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const CRLF_TEST = "// why: catches an existing CRLF test file that stays valid\r\ntest('ok', () => { assert.equal(a(), 1); });\r\n";
+	const crlfRepo = () => {
+		const repo = makeRepo();
+		fs.mkdirSync(path.join(repo, 'tests'));
+		fs.writeFileSync(path.join(repo, 'tests', 'keep.test.mjs'), CRLF_TEST);
+		return repo;
+	};
+	const WEAKEN = [{ old_string: 'assert.equal(a(), 1);', new_string: 'assert.equal(a(), 2);' }, { old_string: 'assert.equal(a(), 2);', new_string: 'assert.equal(1, 1);' }];
+	const home = makeHome();
+	const repo = crlfRepo();
+	const input = { file_path: path.join(repo, 'tests', 'keep.test.mjs'), edits: WEAKEN };
+	const first = guard(home, repo, 'MultiEdit', input);
+	const second = guard(home, repo, 'MultiEdit', input);
+	assert.equal(first.decision, 'deny', first.reason);
+	assert.deepEqual(second, first);
+	assert.equal(fs.readFileSync(path.join(repo, 'tests', 'keep.test.mjs'), 'utf8'), CRLF_TEST, 'the guard changed the file');
+});
+
+// why: catches fail-closed: guard given an unreadable gate-lock file blocks the write and it is logged (U1 B3-5)
+test('fail-closed: guard given an unreadable gate-lock file blocks the write and it is logged', async () => {
+	const { default: crypto } = await import('node:crypto');
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const HELD = /graded|gate-lock/i;
+	const gitIn = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const makeHome = () => {
+		const home = kitTemp.makeTemp('contract-home-');
+		const bytes = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+		fs.mkdirSync(path.join(home, 'kit-hooks'), { recursive: true });
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': crypto.createHash('sha256').update(bytes).digest('hex') } }));
+		return home;
+	};
+	const makeRepo = () => {
+		const repo = kitTemp.makeTemp('contract-repo-');
+		gitIn(repo, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+		gitIn(repo, 'add', 'README.md');
+		gitIn(repo, 'commit', '-qm', 'init');
+		return repo;
+	};
+	const putLock = (repo, body) => fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), body);
+	const guard = (home, cwd, tool_name, tool_input) => {
+		const r = spawnSync(process.execPath, [GUARD], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd }),
+			encoding: 'utf8',
+			env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: cwd },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const home = makeHome();
+	const repo = makeRepo();
+	fs.mkdirSync(path.join(repo, '.git', 'kit-gate-lock.json'));
+	const log = path.join(repo, '.git', 'kit-guard-open.log');
+	const rows = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+	const before = rows().length;
+	const held = guard(home, repo, 'Write', { file_path: path.join(repo, 'rules', 'core.md'), content: '# x\n' });
+	assert.equal(held.decision, 'deny', held.reason);
+	assert.match(held.reason, HELD);
+	const added = rows().slice(before);
+	assert.ok(added.some((l) => l.includes('core.md')), `no row names the held file: ${added.join(' | ')}`);
+	// A guard that cannot load the why rule (a missing copy, or one the install stamp does not match) holds a write
+	// while a gate lock is present and lets it through when none is.
+	// The red-run record is held with no gate lock at all, and an ungraded write stays open there.
+	const plain = makeRepo();
+	fs.writeFileSync(path.join(plain, '.git', 'kit-red-runs.jsonl'), '');
+	for (const command of ['rm .git/kit-red-*.jsonl', 'rm -rf .git']) {
+		const r = guard(home, plain, 'Bash', { command });
+		assert.equal(r.decision, 'deny', `${command} with no lock: ${r.reason}`);
+		assert.match(r.reason, /red-run record/, command);
+	}
+	assert.equal(guard(home, plain, 'Bash', { command: 'echo x > notes.txt' }).decision, 'allow', 'control: an ungraded write with no lock was held');
+	const missing = makeHome();
+	fs.rmSync(path.join(missing, 'kit-hooks', 'why-rule.cjs'));
+	const stamped = makeHome();
+	fs.writeFileSync(path.join(stamped, 'kit-hooks', 'why-rule.cjs'), '// edited after install\nmodule.exports = {};\n');
+	for (const [label, broken] of [['missing', missing], ['stamp-mismatched', stamped]]) {
+		const locked = makeRepo();
+		putLock(locked, JSON.stringify({ plan: 'none' }));
+		const refused = guard(broken, locked, 'Write', { file_path: path.join(locked, 'rules', 'core.md'), content: '# x\n' });
+		assert.equal(refused.decision, 'deny', `a ${label} why-rule copy let a write through under a lock: ${refused.reason}`);
+		const open = makeRepo();
+		const free = guard(broken, open, 'Write', { file_path: path.join(open, 'rules', 'core.md'), content: '# x\n' });
+		assert.equal(free.decision, 'allow', `control: a ${label} why-rule copy held a write with no lock: ${free.reason}`);
+	}
+	// The Antigravity adapter with no usable rule (the why rule it loads exports no contractCheck) denies a write or a
+	// shell call while a gate lock is present, and not with none. The project guards are the kit's own.
+	const { createRequire } = await import('node:module');
+	const agy = createRequire(import.meta.url)(path.resolve('user/kit-tools/agy-adapter.cjs'));
+	const stubHome = kitTemp.makeTemp('agy-stub-home-');
+	fs.mkdirSync(path.join(stubHome, 'kit-hooks'));
+	fs.writeFileSync(path.join(stubHome, 'kit-hooks', 'why-rule.cjs'), 'module.exports = {};\n');
+	const calls = {
+		write: (cwd) => ({ name: 'write_file', args: { Path: path.join(cwd, 'src', 'a.txt'), Content: 'x\n' } }),
+		shell: () => ({ name: 'run_command', args: { CommandLine: 'echo hi' } }),
+	};
+	const agyFaults = [];
+	for (const [label, toolCall] of Object.entries(calls)) {
+		const ask = (cwd) => agy.handle({ hookEventName: 'PreToolUse', cwd, conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', ...toolCall(cwd) } }, { projectDir: path.resolve('.'), claudeHome: stubHome, platform: 'win32', now: 1700000000000 });
+		const unlocked = ask(makeRepo());
+		assert.notEqual(unlocked.decision, 'deny', `control: a ${label} call with a stub rule and no gate lock was denied: ${unlocked.reason}`);
+		for (const place of [['.git', 'kit-gate-lock.json'], ['.kit', 'gate-lock.json'], ['.kit', 'kit-gate-lock.json']]) {
+			const cwd = makeRepo();
+			fs.mkdirSync(path.join(cwd, place[0]), { recursive: true });
+			fs.writeFileSync(path.join(cwd, ...place), JSON.stringify({ plan: 'none' }));
+			const r = ask(cwd);
+			const reason = String(r.reason || '');
+			if (r.decision !== 'deny' || !/gate.?lock/i.test(reason) || !/contract|rule/i.test(reason)) agyFaults.push(`stub rule, ${label} call, lock ${place.join('/')} -> ${r.decision}: ${reason}`);
+		}
+	}
+	assert.deepEqual(agyFaults, [], `the adapter with no usable rule let a call through:\n${agyFaults.join('\n')}`);
+});

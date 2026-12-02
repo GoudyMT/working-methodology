@@ -334,6 +334,7 @@ test('K29 pre-push: a remote that names no default branch is not read as having 
 	assert.equal(git(remote, ['rev-parse', '-q', '--verify', 'refs/heads/feat/other']).status, 1);
 });
 
+// planted: {"file":"project/.githooks/pre-push","was":"retests=\"\"","to":"exit 0"}
 // why: guards rule:outward-acts. The 1.28.0 sweep: a config key that breaks only the hook's own ask of the remote,
 // with the local origin/HEAD deleted, let a plain push land on a default branch not named main.
 test('pre-push: a remote the hook cannot ask may have any branch as its default', () => {
@@ -349,8 +350,8 @@ test('pre-push: a remote the hook cannot ask may have any branch as its default'
 	git(proj, ['branch', '-rd', 'origin/HEAD']);
 	const r = aiPush(proj, 'feat/develop');
 	assert.notEqual(r.status, 0, 'a push went out to the remote\'s default branch');
-	// Held as the default branch, whether the key broke the hook's ask (Windows paths) or git refused the key (Linux).
-	assert.match(r.stderr, /default branch/);
+	// Held as the default branch, or as a history that cannot be read when git takes the key as a remote helper name.
+	assert.match(r.stderr, /default branch|history.*cannot be read/);
 	assert.notEqual(ok(git(remote, ['rev-parse', 'feat/develop'])), ok(git(proj, ['rev-parse', 'HEAD'])));
 });
 

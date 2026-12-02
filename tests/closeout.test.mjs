@@ -67,8 +67,8 @@ let rowNo = 0;
 const row = (finding, tests = [], severity = 'high', files) => ({ id: `R${++rowNo}`, kind: 'fixed', text: `A fix for ${finding}.`, evidence: 'commit', finding, severity, ...(tests.length ? { tests } : {}), ...(files ? { files } : {}) });
 const closeoutOf = (findings, tickets) => (head) => ({ version: VERSION, head, findings, tickets });
 
-/** A repo: base commit, the one closeout commit, then the range's changes, then the build record. */
-function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
+/** A repo: base commit, the one closeout commit, then the range's changes, then the build record. extra writes into the closeout commit itself. */
+function mk({ before, between, extra, after, rows = [], closeout, mutate } = {}) {
 	const root = kitTemp.makeTemp('closeout-');
 	git(root, 'init', '-q', '-b', 'main');
 	write(root, 'VERSION', `${VERSION}\n`);
@@ -81,6 +81,7 @@ function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
 	if (closeout !== null) {
 		const body = closeout === undefined ? defaultCloseout(sha) : typeof closeout === 'function' ? closeout(sha) : closeout;
 		write(root, `docs/builds/${VERSION}.closeout.json`, typeof body === 'string' ? body : `${JSON.stringify(body, null, 2)}\n`);
+		if (extra) extra(root);
 		commit(root, 'closeout');
 	}
 	if (after) after(root);
@@ -93,10 +94,54 @@ function mk({ before, between, after, rows = [], closeout, mutate } = {}) {
 	return root;
 }
 const addTests = (...names) => (root) => { write(root, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(root, 'add tests'); };
+// What a closeout commit may try to carry in with the closeout file. The test has its own file, so a later write of
+// tests/a.test.mjs does not take it out again.
+const CLOSING_TEST = 'tests/closing.test.mjs::added by the closeout commit';
+const CLOSING_SCRIPT = 'scripts/in-closeout.mjs';
+const closingTest = (root) => write(root, 'tests/closing.test.mjs', testFile(['added by the closeout commit']));
+const closingScript = (root) => write(root, CLOSING_SCRIPT, '// new\n');
+const UNTICKETED_TEST = `${CLOSING_TEST} is a new test with no ticket`;
+const UNTICKETED_SCRIPT = `${CLOSING_SCRIPT} is a new script, hook or CI file no ticket's fix row names`;
 const logLines = (root) => {
 	const common = path.resolve(root, git(root, 'rev-parse', '--git-common-dir'));
 	const file = path.join(common, 'kit-guard-open.log');
 	return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+
+// Collects assertion failures so one run shows every red row of a group; done() fails the test when there is any. An
+// error that is no assertion still stops the test at once.
+const collector = () => {
+	const faults = [];
+	const row = (fn) => {
+		try {
+			fn();
+		} catch (e) {
+			if (e.code !== 'ERR_ASSERTION') throw e;
+			faults.push(e.message);
+		}
+	};
+	row.done = () => assert.deepEqual(faults, []);
+	return row;
+};
+const NO_TICKET = 'is a new test with no ticket';
+const linesWith = (r, ...tokens) => r.stderr.split('\n').filter((l) => tokens.every((t) => l.includes(t)));
+
+// A diagnosed file long enough that two sides changing its first and its last line merge with no conflict.
+const PARSER_REL = 'scripts/parser.mjs';
+const MAIN_CI_REL = 'scripts/main-runner.mjs';
+const parserText = (first = 'first', last = 'last') => [first, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', last].map((l) => `// ${l}\n`).join('');
+const seedPairing = (root) => { write(root, PARSER_REL, parserText()); write(root, MAIN_CI_REL, '// runner\n'); };
+const PARSER_LINE = `${JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: [PARSER_REL], attempt: 1 })}\n`;
+// Dates main's commits after the build's own, so a log in date order reads them after the build's CI record line.
+const datedLater = (fn) => {
+	const kept = process.env.GIT_COMMITTER_DATE;
+	process.env.GIT_COMMITTER_DATE = `${Math.floor(Date.now() / 1000) + 3600} +0000`;
+	try {
+		return fn();
+	} finally {
+		if (kept === undefined) delete process.env.GIT_COMMITTER_DATE;
+		else process.env.GIT_COMMITTER_DATE = kept;
+	}
 };
 
 // why: catches a build record with a sweep and no closeout file fails (K369 S1)
@@ -186,6 +231,64 @@ test('a ticketless test fails naming the file and the defer command', () => {
 	assert.equal(logged.length, 1);
 	assert.equal(logged[0].hook, 'closeout');
 	assert.ok(typeof logged[0].cause === 'string' && logged[0].cause.length > 0);
+	// The closeout commit comes after the swept head too: what it adds beside the closeout file needs a ticket.
+	passes(check(mk()), 'a closeout commit that writes only the closeout file');
+	passes(check(mk({ extra: (at) => write(at, 'docs/note.md', 'a note\n') })), 'a closeout commit that also writes a docs note');
+	passes(check(mk({ extra: closingTest, rows: [row('F1', [CLOSING_TEST])] })), 'a ticketed new test in the closeout commit');
+	passes(check(mk({ extra: closingScript, rows: [row('F2', [], 'medium', [CLOSING_SCRIPT])] })), 'a ticketed new script in the closeout commit');
+	passes(check(mk({ extra: closingTest, after: addTests('after it'), rows: [row('F1', [CLOSING_TEST]), row('F2', ['tests/a.test.mjs::after it'], 'medium')] })), 'a new test in the closeout commit and one after it, each on its own ticket,');
+	failsNaming(check(mk({ extra: closingTest })), UNTICKETED_TEST, 'an unticketed new test in the closeout commit');
+	failsNaming(check(mk({ extra: closingScript })), UNTICKETED_SCRIPT, 'an unticketed new script in the closeout commit');
+	failsNaming(check(mk({ extra: closingTest, after: addTests('after it'), rows: [row('F1', [CLOSING_TEST]), row('F1', ['tests/a.test.mjs::after it'])] })),
+		'ticket F1 is used by 2 fix rows', 'one ticket for a new test in the closeout commit and one after it');
+
+	const soft = collector();
+	// A new test in any written form needs a ticket: a second start on an existing line, and the skip and only forms.
+	const OLD_LINE = "test('old one', () => {});";
+	const appended = (line) => `${testFile(['old one'])}${line}\n`;
+	const written = [
+		['a second test( on an existing line', 'second on its line', testFile(['old one']).replace(OLD_LINE, `${OLD_LINE} test('second on its line', () => {});`)],
+		['test.only(', 'dot only', appended("test.only('dot only', () => {});")],
+		['test.skip(', 'dot skip', appended("test.skip('dot skip', () => {});")],
+		["test['only'](", 'bracket only', appended("test['only']('bracket only', () => {});")],
+		['test . only (', 'spaced only', appended("test . only ('spaced only', () => {});")],
+	];
+	for (const [form, name, text] of written) {
+		const after = (at) => { write(at, 'tests/a.test.mjs', text); commit(at, 'one more test'); };
+		const key = `tests/a.test.mjs::${name}`;
+		soft(() => passes(check(mk({ after, rows: [row('F1', [key])] })), `a ticketed new test written as ${form}`));
+		soft(() => failsNaming(check(mk({ after })), `${key} ${NO_TICKET}`, `an unticketed new test written as ${form}`));
+	}
+
+	// A name the file already had is no cover for a new test: what counts is how many tests of that name the file holds.
+	const had = (...names) => (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(at, 'the tests before the sweep'); };
+	const now = (...names) => (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', ...names])); commit(at, 'the tests after the closeout'); };
+	const KEPT = 'tests/a.test.mjs::kept one';
+	const reused = { before: had('kept one'), after: now('kept one', 'kept one') };
+	soft(() => failsNaming(check(mk(reused)), `${KEPT} ${NO_TICKET}`, 'a new test that reuses a name the file had'));
+	soft(() => passes(check(mk({ ...reused, rows: [row('F1', [KEPT])] })), 'a ticketed new test that reuses a name the file had'));
+	soft(() => passes(check(mk({ before: had('pair', 'pair'), after: now('pair', 'pair', 'apart'), rows: [row('F1', ['tests/a.test.mjs::apart'])] })), 'two same-named tests the file already had'));
+
+	// Two new tests of one name in one file are a fault on their own: one ticket cannot cover two.
+	const TWIN = 'tests/a.test.mjs::twin';
+	const shared = [
+		['two new tests of one name under one ticket', { after: now('twin', 'twin'), rows: [row('F1', [TWIN])] }, TWIN],
+		['two new tests of one name under two tickets', { after: now('twin', 'twin'), rows: [row('F1', [TWIN]), row('F2', [TWIN], 'medium')] }, TWIN],
+		['two more tests of a name the file had', { before: had('kept one'), after: now('kept one', 'kept one', 'kept one'), rows: [row('F1', [KEPT])] }, KEPT],
+	];
+	for (const [what, opts, key] of shared) {
+		soft(() => {
+			const r = check(mk(opts));
+			assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+			assert.ok(linesWith(r, key, 'share the name').length > 0, `${what}: a line names ${key} and says they share the name: ${r.stderr}`);
+		});
+	}
+	const SAME = 'same in two files';
+	soft(() => passes(check(mk({
+		after: (at) => { for (const f of ['tests/b.test.mjs', 'tests/c.test.mjs']) write(at, f, testFile([SAME])); commit(at, 'two files'); },
+		rows: [row('F1', [`tests/b.test.mjs::${SAME}`]), row('F2', [`tests/c.test.mjs::${SAME}`], 'medium')],
+	})), 'one new test name in each of two files, each ticketed,'));
+	soft.done();
 });
 
 // why: catches a new script, hook or CI file no ticket's fix names fails (K369 S3)
@@ -350,6 +453,284 @@ test('a test added by rename, or in a new test file, is still counted', () => {
 	assert.equal(viaMerge.status, 1);
 	assert.ok(viaMerge.stderr.includes('tests/a.test.mjs::orphan'), viaMerge.stderr);
 	assert.ok(!viaMerge.stderr.includes('m.test.mjs'), viaMerge.stderr);
+
+	const soft = collector();
+	// A "renamed from" tag exempts at most as many new tests as the file lost tests of that name.
+	const HEAD_LINE = "import { test } from './harness.mjs';\n\n";
+	const heir = (name) => `// why: catches ${name} in a fixture file\n// renamed from: old one\ntest('${name}', () => {});\n`;
+	const heirs = [
+		['two tests each tagged with the one lost name', `${HEAD_LINE}${heir('heir a')}\n${heir('heir b')}`],
+		['two starts on one tagged line', `${HEAD_LINE}// why: catches two heirs on one line\n// renamed from: old one\ntest('heir a', () => {}); test('heir b', () => {});\n`],
+	];
+	for (const [what, text] of heirs) {
+		const after = (at) => { write(at, 'tests/a.test.mjs', text); commit(at, 'two heirs'); };
+		soft(() => {
+			const r = check(mk({ after }));
+			assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+			const owing = linesWith(r, NO_TICKET);
+			assert.equal(owing.length, 1, `${what}: exactly one is exempt and the other needs a ticket: ${r.stderr}`);
+			const named = /tests\/a\.test\.mjs::heir [ab]/.exec(owing[0]);
+			assert.ok(named, `${what} names the test that owes a ticket: ${r.stderr}`);
+			passes(check(mk({ after, rows: [row('F1', [named[0]])] })), `${what}, the one that owes a ticket given one,`);
+		});
+	}
+	soft(() => passes(check(mk({
+		before: (at) => { write(at, 'tests/a.test.mjs', testFile(['old one', 'old one'])); commit(at, 'two of one name'); },
+		after: (at) => { write(at, 'tests/a.test.mjs', heirs[0][1]); commit(at, 'two renames'); },
+	})), 'two lost tests of one name and two tagged heirs'));
+
+	// After the closeout commit the branch merges main: the build is charged only for what it adds itself.
+	const SIDE = 'tests/main-side.test.mjs';
+	// sweep is a branch commit up to the swept head that main forks before; without it main forks at the swept head. then
+	// is a branch commit after the merge.
+	const mergedMain = ({ base, sweep, upstream, upstreamSubject = 'main moves on', branch, branchSubject = 'branch work', inMerge, then }) => {
+		let mainTip;
+		let fork = 'HEAD^';
+		const root = mk({
+			before: (at) => {
+				write(at, SIDE, testFile(['main old']));
+				if (base) base(at);
+				commit(at, 'a test file the branch never changes');
+				if (sweep) { fork = git(at, 'rev-parse', 'HEAD'); sweep(at); commit(at, 'the sweep'); }
+			},
+			after: (at) => {
+				git(at, 'switch', '-q', '-c', 'upstream', fork);
+				upstream(at);
+				commit(at, upstreamSubject);
+				mainTip = git(at, 'rev-parse', 'HEAD');
+				git(at, 'switch', '-q', 'main');
+				if (branch) { branch(at); commit(at, branchSubject); }
+				git(at, 'merge', '-q', '--no-ff', '--no-commit', 'upstream');
+				if (inMerge) inMerge(at);
+				commit(at, 'merge main');
+				if (then) { then(at); commit(at, 'after the merge'); }
+			},
+		});
+		return { root, mainTip };
+	};
+	const newFiles = (at) => { write(at, 'tests/m.test.mjs', testFile(['main gained'])); write(at, 'scripts/main-new.mjs', '// main\n'); };
+	const newInOld = (at) => write(at, SIDE, testFile(['main old', 'main added here']));
+	const both = (at) => { newFiles(at); newInOld(at); };
+	for (const [what, upstream] of [['a new test file and a new script', newFiles], ['a new test in a file the branch never changed', newInOld]]) {
+		soft(() => {
+			const { root, mainTip } = mergedMain({ upstream });
+			passes(check(root, { PR_BASE: mainTip }), `a merge of a main that gained ${what}`);
+		});
+	}
+	const own = [
+		['in a normal commit', { branch: (at) => write(at, 'tests/b.test.mjs', testFile(['branch orphan'])) }, [`tests/b.test.mjs::branch orphan ${NO_TICKET}`]],
+		['inside the merge commit', { inMerge: (at) => {
+			write(at, SIDE, testFile(['main old', 'main added here', 'added in the merge']));
+			write(at, 'scripts/in-merge.mjs', '// in the merge\n');
+		} }, [`${SIDE}::added in the merge ${NO_TICKET}`, 'scripts/in-merge.mjs is a new script']],
+	];
+	for (const [what, work, tokens] of own) {
+		soft(() => {
+			const { root, mainTip } = mergedMain({ upstream: both, ...work });
+			const r = check(root, { PR_BASE: mainTip });
+			for (const token of tokens) failsNaming(r, token, `the branch's own addition ${what}`);
+			for (const theirs of ['tests/m.test.mjs', 'scripts/main-new.mjs', '::main added here']) {
+				assert.ok(!r.stderr.includes(theirs), `with the branch's addition ${what}, main's ${theirs} is not charged: ${r.stderr}`);
+			}
+		});
+	}
+
+	// The build has its own correct CI fix and then merges main: main's commits pair with none of the build's cifix lines.
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const pairedMerge = (tidies, inMerge) => {
+		const theirs = [];
+		// Each callback leaves its last change for the helper to commit under the subject given here.
+		const merged = mergedMain({
+			base: seedPairing,
+			upstream: (at) => datedLater(() => {
+				write(at, PARSER_REL, parserText('first', 'last, changed on main'));
+				commit(at, 'chore: reword the parser on main');
+				theirs.push(git(at, 'rev-parse', 'HEAD'));
+				write(at, MAIN_CI_REL, '// runner, repaired on main\n');
+			}),
+			upstreamSubject: 'fix(ci): repair the main runner',
+			branch: (at) => {
+				write(at, cifixRel, PARSER_LINE);
+				commit(at, 'chore: diagnose the red run');
+				write(at, PARSER_REL, parserText('first, fixed for CI'));
+				if (tidies) {
+					commit(at, 'fix(ci): repair the parser edge');
+					write(at, PARSER_REL, parserText('first, fixed for CI and tidied'));
+				}
+			},
+			branchSubject: tidies ? 'chore: tidy the parser' : 'fix(ci): repair the parser edge',
+			inMerge,
+		});
+		theirs.push(merged.mainTip);
+		return { ...merged, theirs };
+	};
+	const namesNoMainCommit = (r, theirs, what) => {
+		for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `${what}: main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+	};
+	{
+		const { root, mainTip, theirs } = pairedMerge(false);
+		const r = check(root, { PR_BASE: mainTip });
+		soft(() => passes(r, 'a correct CI fix followed by a merge of a main with its own commits'));
+		soft(() => namesNoMainCommit(r, theirs, 'a correct CI fix followed by a merge of main'));
+	}
+	{
+		const { root, mainTip, theirs } = pairedMerge(true);
+		const tidy = git(root, 'log', '--format=%H', '--fixed-strings', '--grep=chore: tidy the parser');
+		const r = check(root, { PR_BASE: mainTip });
+		soft(() => failsNaming(r, `commit ${tidy.slice(0, 12)} changes ${PARSER_REL}`, "the branch's own ordinary commit on the diagnosed file, with main merged,"));
+		soft(() => namesNoMainCommit(r, theirs, "the branch's own ordinary commit with main merged"));
+	}
+	// A change the merge commit makes itself, beyond what merging the two sides gives, is the branch's own commit too.
+	soft(() => {
+		const { root, mainTip } = pairedMerge(false, (at) => write(at, PARSER_REL, parserText('first, fixed for CI and changed in the merge', 'last, changed on main')));
+		const merge = git(root, 'rev-parse', 'HEAD^');
+		assert.equal(git(root, 'log', '-1', '--format=%s', merge), 'merge main');
+		assert.equal(git(root, 'log', '-1', '--format=%P', merge).split(' ').length, 2, 'the commit under the record is the merge');
+		failsNaming(check(root, { PR_BASE: mainTip }), `cifix: commit ${merge.slice(0, 12)} changes ${PARSER_REL}`, 'a change to the diagnosed file made inside the merge commit');
+	});
+
+	// Main brings only what it added since the fork: what it had then, and the sweep deleted, is new when the branch puts
+	// it back.
+	const NOTES = (at) => write(at, 'notes.md', 'main moves on\n');
+	// A switch of branch may check a file out with CRLF endings.
+	const textAt = (at, rel) => fs.readFileSync(path.join(at, rel), 'utf8').replace(/\r\n/g, '\n');
+	const KEPT_REL = 'tests/kept.test.mjs';
+	const withKept = testFile(['stays', 'kept on main']);
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, KEPT_REL, withKept),
+			sweep: (at) => write(at, KEPT_REL, testFile(['stays'])),
+			upstream: NOTES,
+			then: (at) => {
+				assert.equal(textAt(at, KEPT_REL), testFile(['stays']), 'the merge keeps the test deleted');
+				write(at, KEPT_REL, withKept);
+			},
+		});
+		failsNaming(check(root, { PR_BASE: mainTip }), `${KEPT_REL}::kept on main ${NO_TICKET}`, "a test of main's the sweep deleted and the branch put back");
+	});
+	const HAD_REL = 'scripts/main-had.mjs';
+	const HAD_TEXT = '// main had this at the fork\n';
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, HAD_REL, HAD_TEXT),
+			sweep: (at) => fs.rmSync(path.join(at, HAD_REL)),
+			upstream: NOTES,
+			then: (at) => {
+				assert.ok(!fs.existsSync(path.join(at, HAD_REL)), 'the merge keeps the script deleted');
+				write(at, HAD_REL, HAD_TEXT);
+			},
+		});
+		assert.equal(git(root, 'rev-parse', `HEAD:${HAD_REL}`), git(root, 'rev-parse', `${mainTip}:${HAD_REL}`), 'the script is back byte for byte');
+		failsNaming(check(root, { PR_BASE: mainTip }), `${HAD_REL} is a new script, hook or CI file no ticket's fix row names`, "a script of main's the sweep deleted and the branch put back");
+	});
+
+	// The sweep and main each add a test of one name: main's copy is the one the build already held, so it pays for no
+	// further one.
+	const holdsTwice = testFile(['main old', 'added twice']);
+	const addedByBoth = (then) => mergedMain({
+		sweep: (at) => write(at, SIDE, holdsTwice),
+		upstream: (at) => write(at, SIDE, holdsTwice),
+		inMerge: (at) => assert.equal(textAt(at, SIDE), holdsTwice, 'the merge holds exactly one added twice'),
+		then,
+	});
+	soft(() => {
+		const { root, mainTip } = addedByBoth();
+		passes(check(root, { PR_BASE: mainTip }), 'a merge of a main that added a test the sweep added too');
+	});
+	soft(() => {
+		const { root, mainTip } = addedByBoth((at) => write(at, SIDE, testFile(['main old', 'added twice', 'added twice'])));
+		failsNaming(check(root, { PR_BASE: mainTip }), `${SIDE}::added twice ${NO_TICKET}`, 'a second test of a name both the sweep and main added');
+	});
+
+	// In CI, PR_BASE is main's newest commit, often past what the branch last merged: what main brought is read from the
+	// newest main commit the branch merged, so a test main gained after that merge covers none of the branch's own.
+	soft(() => {
+		const holdsLater = testFile(['main old', 'later on main']);
+		let laterTip;
+		const { root, mainTip } = mergedMain({
+			upstream: NOTES,
+			then: (at) => {
+				git(at, 'switch', '-q', 'upstream');
+				write(at, SIDE, holdsLater);
+				commit(at, 'main moves on again');
+				laterTip = git(at, 'rev-parse', 'HEAD');
+				git(at, 'switch', '-q', 'main');
+				write(at, SIDE, holdsLater);
+			},
+		});
+		assert.equal(git(root, 'merge-base', laterTip, 'HEAD'), mainTip, "the branch merged main no further than its first commit");
+		assert.equal(git(root, 'rev-parse', `HEAD:${SIDE}`), git(root, 'rev-parse', `${laterTip}:${SIDE}`), "the branch's test file is main's later one byte for byte");
+		failsNaming(check(root, { PR_BASE: laterTip }), `${SIDE}::later on main ${NO_TICKET}`, "the branch's own test of a name main added after the merge");
+	});
+
+	// PR_BASE may name main only: one that already holds the swept head is a commit of the build, so nothing counts as
+	// main's. The merged-main rows above, where PR_BASE is main's tip, are the control that main's own work stays free.
+	const PAST_TEST = `tests/b.test.mjs::branch past the sweep ${NO_TICKET}`;
+	const PAST_SCRIPT = "scripts/past-sweep.mjs is a new script, hook or CI file no ticket's fix row names";
+	let pastAdded;
+	const pastRoot = mk({
+		after: (at) => {
+			write(at, 'tests/b.test.mjs', testFile(['branch past the sweep']));
+			write(at, 'scripts/past-sweep.mjs', '// the branch\n');
+			commit(at, 'branch work');
+			pastAdded = git(at, 'rev-parse', 'HEAD');
+		},
+	});
+	assert.equal(git(pastRoot, 'rev-parse', 'HEAD^'), pastAdded, 'HEAD is one commit past the one that added them');
+	for (const [what, prBase] of [
+		['no PR_BASE', undefined],
+		["PR_BASE the branch's own HEAD", git(pastRoot, 'rev-parse', 'HEAD')],
+		['PR_BASE the branch commit that added them, one under HEAD,', pastAdded],
+	]) {
+		const r = check(pastRoot, { PR_BASE: prBase });
+		soft(() => failsNaming(r, PAST_TEST, `an unticketed test of the branch with ${what}`));
+		soft(() => failsNaming(r, PAST_SCRIPT, `an unticketed script of the branch with ${what}`));
+	}
+	// The same rule holds for the CI fix pairing.
+	const diagnosedRoot = mk({
+		before: (at) => { seedPairing(at); commit(at, 'the diagnosed files'); },
+		after: (at) => {
+			write(at, cifixRel, PARSER_LINE);
+			commit(at, 'chore: diagnose the red run');
+			write(at, PARSER_REL, parserText('first, fixed for CI'));
+			commit(at, 'chore: tidy the parser');
+		},
+	});
+	const plainTidy = git(diagnosedRoot, 'log', '--format=%H', '--fixed-strings', '--grep=chore: tidy the parser');
+	for (const [what, prBase] of [['no PR_BASE', undefined], ["PR_BASE the branch's own HEAD", git(diagnosedRoot, 'rev-parse', 'HEAD')]]) {
+		soft(() => failsNaming(check(diagnosedRoot, { PR_BASE: prBase }), `cifix: commit ${plainTidy.slice(0, 12)} changes ${PARSER_REL}`, `an ordinary commit on the diagnosed file with ${what}`));
+	}
+	// And for the gate numbers: a PR_BASE that holds the swept head does not move where their comparison starts.
+	const CAP_REL = 'scripts/test-run.mjs';
+	const capText = (n) => `const FAST_CAP_MS = ${n};\n`;
+	const CAP_RAISED = `gate: ${CAP_REL} "const FAST_CAP_MS = 20;" raises a cap from 10 to 20`;
+	const raisedRoot = mk({
+		before: (at) => { write(at, CAP_REL, capText(10)); commit(at, 'a gate file'); },
+		after: (at) => { write(at, CAP_REL, capText(20)); commit(at, 'raise the cap'); },
+	});
+	const raising = git(raisedRoot, 'log', '--format=%H', '--fixed-strings', '--grep=raise the cap');
+	assert.equal(git(raisedRoot, 'rev-parse', 'HEAD^'), raising, 'HEAD is one commit past the one that raised the cap');
+	for (const [what, prBase] of [
+		['no PR_BASE', undefined],
+		["PR_BASE the branch's own HEAD", git(raisedRoot, 'rev-parse', 'HEAD')],
+		['PR_BASE the branch commit that raised it, one under HEAD,', raising],
+	]) {
+		soft(() => failsNaming(check(raisedRoot, { PR_BASE: prBase }), CAP_RAISED, `a cap the branch raised with no owner yes, with ${what}`));
+	}
+	// The control: main forks before the swept head and raises the cap itself, so its tip stays the comparison's start.
+	soft(() => {
+		const { root, mainTip } = mergedMain({
+			base: (at) => write(at, CAP_REL, capText(10)),
+			sweep: (at) => write(at, 'swept.md', 'the sweep\n'),
+			upstream: (at) => write(at, CAP_REL, capText(20)),
+		});
+		const swept = git(root, 'log', '--format=%H', '--fixed-strings', '--grep=the sweep');
+		assert.notEqual(git(root, 'merge-base', mainTip, swept), swept, "main's tip does not hold the swept head");
+		const r = check(root, { PR_BASE: mainTip });
+		assert.ok(!r.stderr.includes(`gate: ${CAP_REL}`), `main's own raised cap is not charged: ${r.stderr}`);
+		passes(r, 'a merge of a main that raised a cap itself');
+	});
+	soft.done();
 });
 
 // why: catches M5 a record with its sweep block removed after the closeout commit passing the closeout check unchecked
@@ -456,4 +837,872 @@ test('an unreadable closeout file or a shallow clone fails, logged', () => {
 	assert.equal(log.status, 0, log.stderr);
 	assert.ok(log.stdout.startsWith(`## ${VERSION}`), log.stdout);
 	assert.equal(logLines(unclosed).length, 0);
+});
+
+// planted: {"file":"user/kit-tools/closeout.mjs","was":"for (const g of added) {","to":"for (const g of []) {"}
+// why: guard proof: K483 gateProblems multiset pairing holds unpaired duplicate gate line
+test('K483: gateProblems multiset pairing holds unpaired duplicate gate line after closeout', () => {
+	const dir = kitTemp.makeTemp('co-k483-');
+	const sh = (...a) => { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+	sh('init', '-q', '-b', 'main');
+	sh('config', 'core.autocrlf', 'false');
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.mkdirSync(path.join(dir, 'docs/builds'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'scripts/test-run.mjs'), 'const FAST_CAP_MS = 10;\n');
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.json'), JSON.stringify({ version: '1.2.0' }));
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
+	const swept = sh('rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.json'), JSON.stringify({ version: '1.2.0', sweep: { commit: swept, fixes: [] } }));
+	fs.writeFileSync(path.join(dir, 'docs/builds/1.2.0.closeout.json'), JSON.stringify({ version: '1.2.0', head: swept, findings: [], tickets: [] }));
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'chore: closeout');
+	fs.writeFileSync(path.join(dir, 'scripts/test-run.mjs'), 'const FAST_CAP_MS = 10;\nconst FAST_CAP_MS = 20;\n');
+	sh('add', '.'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fix: add duplicate cap');
+	const chk = spawnSync(process.execPath, [path.resolve('user/kit-tools/closeout.mjs'), 'check', '--root', dir], { encoding: 'utf8' });
+	assert.equal(chk.status, 1);
+	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
+	// The exact pair: the unpaired second line is named with its own key, and the paired first line is not named.
+	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs .*= 20;" .*key: "gate:scripts\/test-run\.mjs:.*= 20;"/);
+	assert.doesNotMatch(chk.stderr, /FAST_CAP_MS = 10;/, 'the paired first line was named');
+
+	// A lost timeout: line in a test file: held while a test that had it may be kept, allowed once each one is gone.
+	const REL = 'tests/u.test.mjs';
+	const fileOf = (...lines) => ["import { test } from './harness.mjs';", ...lines, ''].join('\n');
+	const change = (before, after) => check(mk({
+		before: (root) => { write(root, REL, before); commit(root, 'the test file before'); },
+		after: (root) => { write(root, REL, after); commit(root, 'the test file after'); },
+	}), { PR_BASE: undefined });
+	const held = (before, after, what) => failsNaming(change(before, after), 'removes a timeout line', what);
+	const allowed = (before, after, what) => passes(change(before, after), what);
+
+	// A removed test's name still quoted in a comment, after an apostrophe that would pair with the opening quote.
+	const quotedBefore = fileOf("test('p', { timeout: 1000 }, () => {});", "test('q', () => {});");
+	held(quotedBefore, fileOf("// the suite's old 'p' check moved", "test('q', () => {});"), 'a removed test whose name a comment still quotes');
+	allowed(quotedBefore, fileOf("// the suite's old p check moved", "test('q', () => {});"), 'the same removal with the name unquoted in the comment');
+
+	// Two tests starting on one line both hold its timeout, whichever of the two is kept.
+	const sharedBefore = fileOf("test('a', { timeout: 1000 }, () => {}); test('b', () => {});", "test('c', () => {});");
+	held(sharedBefore, fileOf("test('c', () => {}); test('b', () => {});"), 'the second of two tests on a timeout line kept');
+	held(sharedBefore, fileOf("test('c', () => {}); test('a', () => {});"), 'the first of two tests on a timeout line kept');
+	allowed(sharedBefore, fileOf("test('c', () => {});"), 'both tests of a timeout line removed');
+
+	// A rename written as a spaced or bracketed test.skip is still a new name, though another deleted test fills the count.
+	const renameBefore = fileOf("test('p', { timeout: 1000 }, () => {});", "test('r', () => {});");
+	for (const form of ["test['skip']", 'test . skip ']) {
+		held(renameBefore, fileOf(`${form}('p2', () => {});`), `a test renamed as ${form.trim()} while another is deleted`);
+		allowed(renameBefore, fileOf(`${form}('r', () => {});`), `a test removed while the other is kept under its own name as ${form.trim()}`);
+	}
+	// A second copy of a gate line the base holds once is an unpaired duplicate: the copy is named, the paired line is not.
+	const copied = mk({
+		before: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n'); commit(root, 'the gate file before'); },
+		after: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\nconst FAST_CAP_MS = 10;\n'); commit(root, 'the gate file after'); },
+	});
+	const copy = check(copied, { PR_BASE: undefined });
+	assert.equal(copy.status, 1, copy.stderr);
+	assert.match(copy.stderr, /gate: scripts\/test-run\.mjs .*= 10;" .*no base line/);
+	assert.equal(copy.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:')).length, 1, `one unpaired copy, one named line: ${copy.stderr}`);
+	// Two cap lines with one key and different numbers: pairing is by sorted number, so the problem lines show which
+	// number the pairing took. The gate problem lines of one before and after pair are returned.
+	const caps = (...nums) => nums.map((v) => `const FAST_CAP_MS = ${v};\n`).join('');
+	const pairing = (before, after) => {
+		const r = check(mk({
+			before: (root) => { write(root, 'scripts/test-run.mjs', before); commit(root, 'the gate file before'); },
+			after: (root) => { write(root, 'scripts/test-run.mjs', after); commit(root, 'the gate file after'); },
+		}), { PR_BASE: undefined });
+		return r.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:'));
+	};
+	// The 20 line removed while the 10 line stays: exactly one problem, and it names the removed 20, not the paired 10.
+	const removed = pairing(caps(10, 20), caps(10));
+	assert.equal(removed.length, 1, `one removed cap line, one problem: ${removed.join(' | ')}`);
+	assert.match(removed[0], /"const FAST_CAP_MS = 20;" removes a cap line/);
+	assert.doesNotMatch(removed[0], /"const FAST_CAP_MS = 10;"/);
+	// The same two lines in the other order in the file: the pairing is by number, so nothing changed.
+	assert.deepEqual(pairing(caps(10, 20), caps(20, 10)), [], 'two cap lines swapped in the file read as a change');
+	// The same two lines written 20 then 10 in the base: the pairing is by sorted number on both sides.
+	assert.deepEqual(pairing(caps(20, 10), caps(10, 20)), [], 'base cap lines in file order 20, 10 read as a change');
+	// The 20 cap raised to 30 with the 10 line kept: exactly one problem, naming the raised 30, none naming 10.
+	const raised = pairing(caps(10, 20), caps(10, 30));
+	assert.equal(raised.length, 1, `one raised cap line, one problem: ${raised.join(' | ')}`);
+	assert.match(raised[0], /= 30;" raises a cap .*from 20 to 30/);
+	assert.doesNotMatch(raised.join('\n'), /"const FAST_CAP_MS = 10;"/);
+});
+
+const CLOSEOUT_REL = `docs/builds/${VERSION}.closeout.json`;
+const NO_SUCH_SHA = 'f'.repeat(40);
+// The record files a squash may carry unlike the swept branch (the closeout file and CHANGELOG.md differ in every fixture too).
+const noise = (root, text) => {
+	write(root, 'VERSION', `${VERSION}\n${text}`);
+	for (const rel of [`docs/builds/${VERSION}.cifix.jsonl`, 'docs/rule-map.json', '.kit/project-map.json']) write(root, rel, rel.endsWith('.jsonl') ? `\n${text}` : `{}\n${text}`);
+};
+const writeRecord = (root, rec) => {
+	write(root, `docs/builds/${VERSION}.json`, `${JSON.stringify(rec, null, 2)}\n`);
+	write(root, 'CHANGELOG.md', `${changelog(rec)}\n`);
+};
+
+/**
+ * A repo whose swept branch reaches main only as a real `git merge --squash`; the branch is kept.
+ * Layout 1: squash, then the closeout commit on main. Layout 2: closeout and record on the branch, then the squash.
+ */
+function squashed({ layout = 2, moved = false, seed, work,upstream, tamper, index, between, extra, branch, after, co = (c) => c, mutate } = {}) {
+	const root = kitTemp.makeTemp('closeout-squash-');
+	git(root, 'init', '-q', '-b', 'main');
+	git(root, 'config', 'core.autocrlf', 'false');
+	// A mode set in the index must survive a later add -A on every platform.
+	git(root, 'config', 'core.filemode', 'false');
+	write(root, 'VERSION', '1.1.9\n');
+	write(root, 'tests/a.test.mjs', testFile(['old one']));
+	write(root, 'scripts/old.mjs', '// old\n');
+	write(root, 'scripts/gone.mjs', '// gone\n');
+	write(root, 'scripts/main-only.mjs', '// main only\n');
+	write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n');
+	if (seed) seed(root);
+	commit(root, 'base');
+	const ids = { base: git(root, 'rev-parse', 'HEAD') };
+	git(root, 'switch', '-q', '-c', 'feat');
+	write(root, 'scripts/old.mjs', '// old, edited on the branch\n');
+	write(root, 'scripts/feature.mjs', '// feature\n');
+	fs.rmSync(path.join(root, 'scripts', 'gone.mjs'));
+	if (work) work(root);
+	commit(root, 'work');
+	ids.head = git(root, 'rev-parse', 'HEAD');
+	const sweptRecord = () => {
+		const rec = record(ids.head);
+		if (mutate) mutate(rec, ids);
+		return rec;
+	};
+	const closeoutCommit = () => {
+		write(root, CLOSEOUT_REL, `${JSON.stringify(co(defaultCloseout(ids.head), ids), null, 2)}\n`);
+		if (layout === 1) {
+			noise(root, '\n');
+			write(root, 'CHANGELOG.md', 'written by the closeout commit\n');
+			write(root, `docs/builds/${VERSION}.json`, '{}\n\n');
+		}
+		if (extra) extra(root);
+		commit(root, 'closeout');
+	};
+	if (layout === 2) {
+		if (between) between(root);
+		closeoutCommit();
+		ids.close = git(root, 'rev-parse', 'HEAD');
+		// A real build commits its fixes here: after the closeout commit and before the record commit.
+		if (branch) branch(root);
+		noise(root, '');
+		writeRecord(root, sweptRecord());
+		commit(root, 'record');
+		ids.tip = git(root, 'rev-parse', 'HEAD');
+	}
+	git(root, 'switch', '-q', 'main');
+	if (moved) {
+		// What main gained is not the patch's: another script, a new test and a raised cap in a gate file.
+		write(root, 'scripts/main-only.mjs', '// main moved on\n');
+		write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 20;\n');
+		write(root, 'tests/m.test.mjs', testFile(['main gained']));
+		commit(root, 'main moves on');
+	}
+	// upstream makes its own commits on main, after the branch forked and before the squash.
+	if (upstream) upstream(root);
+	git(root, 'merge', '--squash', '-q', 'feat');
+	if (layout === 1) {
+		noise(root, '');
+		write(root, 'CHANGELOG.md', 'written by the squash\n');
+		write(root, `docs/builds/${VERSION}.json`, '{}\n');
+	}
+	if (tamper) tamper(root);
+	git(root, 'add', '-A');
+	if (index) index(root);
+	git(root, 'commit', '-q', '-m', 'the patch (#1)');
+	ids.squash = git(root, 'rev-parse', 'HEAD');
+	if (layout === 1) {
+		closeoutCommit();
+		if (after) after(root);
+		writeRecord(root, sweptRecord());
+		commit(root, 'record');
+	}
+	return { root, ...ids };
+}
+const edit = (rel, text) => (root) => write(root, rel, text);
+const drop = (rel) => (root) => fs.rmSync(path.join(root, rel));
+const passes = (r, what) => assert.equal(r.status, 0, `${what} passes: ${r.stderr}`);
+const failsNaming = (r, token, what) => {
+	assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+	assert.ok(r.stderr.includes(token), `${what} names ${token}: ${r.stderr}`);
+};
+const flagged = (c) => ({ ...c, squash: true });
+
+const RECORD_REL = `docs/builds/${VERSION}.json`;
+const CIFIX_REL = `docs/builds/${VERSION}.cifix.jsonl`;
+const BRANCH_TEST = 'tests/a.test.mjs::fixed on the branch';
+const TWICE = 'only its one closeout commit may touch it';
+const GAP = 'nothing may land between them';
+const ticketedFix = (root) => {
+	write(root, 'scripts/feature.mjs', '// feature, repaired after the closeout\n');
+	write(root, 'tests/a.test.mjs', testFile(['old one', 'fixed on the branch']));
+	commit(root, 'fix: repair the feature');
+};
+// The squash of a real build: a ticketed fix and its new test follow the closeout commit. then adds more branch commits;
+// cifix replaces the branch's final CI record (null: the branch has none).
+function realFlow({ then, rows = [], cifix, ...opts } = {}) {
+	let at;
+	return squashed({
+		...opts,
+		branch: (root) => { at = root; ticketedFix(root); if (then) then(root); },
+		mutate: (rec) => {
+			rec.items.push(row('F1', [BRANCH_TEST]), ...rows);
+			if (cifix === null) drop(CIFIX_REL)(at);
+			else if (cifix !== undefined) write(at, CIFIX_REL, cifix);
+		},
+	});
+}
+const headAt = (root, name, sha) => git(root, 'update-ref', `refs/heads/${name}`, sha);
+const remoteAt = (root, name, sha) => git(root, 'update-ref', `refs/remotes/origin/${name}`, sha);
+const dropRef = (root, ref) => git(root, 'update-ref', '-d', ref);
+// Today's unsquashed check with that commit checked out: it judges the range from the swept head to the tip.
+const tipCheck = (root, rev) => {
+	git(root, 'switch', '-q', '--detach', rev);
+	const r = check(root, { PR_BASE: undefined });
+	git(root, 'switch', '-q', 'main');
+	return r;
+};
+// A second history from the swept head that ends in the real tip's files; no ref holds it until the caller makes one.
+// gap puts a commit before the closeout commit, twice touches the closeout file again and puts it back, closeText and
+// final change what the made-up tip holds, and cifix: false leaves the CI record out.
+function forge({ root, head, close, tip }, { gap, twice, closeText, cifix = true, final } = {}) {
+	git(root, 'switch', '-q', '--detach', head);
+	if (gap) git(root, 'commit', '-q', '--allow-empty', '-m', 'an empty step');
+	const closeFile = path.join(root, CLOSEOUT_REL);
+	git(root, 'checkout', '-q', close, '--', CLOSEOUT_REL);
+	if (closeText) fs.appendFileSync(closeFile, closeText);
+	commit(root, 'closeout');
+	if (twice) {
+		const kept = fs.readFileSync(closeFile, 'utf8');
+		fs.appendFileSync(closeFile, '\n');
+		commit(root, 'touch the closeout file');
+		fs.writeFileSync(closeFile, kept);
+		commit(root, 'put the closeout file back');
+	}
+	git(root, 'checkout', '-q', tip, '--', 'scripts', 'tests');
+	commit(root, 'fix: repair the feature');
+	git(root, 'checkout', '-q', tip, '--', 'VERSION', 'CHANGELOG.md', 'docs/rule-map.json', '.kit/project-map.json', RECORD_REL);
+	if (cifix && git(root, 'ls-tree', '--name-only', tip, '--', CIFIX_REL) !== '') git(root, 'checkout', '-q', tip, '--', CIFIX_REL);
+	if (final) final(root);
+	commit(root, 'record');
+	const sha = git(root, 'rev-parse', 'HEAD');
+	git(root, 'switch', '-q', 'main');
+	return sha;
+}
+// A later commit on main: one new test, and its fix row added to the record when a finding is named.
+const onMain = (root, name, finding, severity) => {
+	write(root, 'tests/c.test.mjs', testFile([name]));
+	if (finding) {
+		const rec = JSON.parse(fs.readFileSync(path.join(root, RECORD_REL), 'utf8'));
+		rec.items.push(row(finding, [`tests/c.test.mjs::${name}`], severity));
+		writeRecord(root, rec);
+	}
+	commit(root, 'a later commit on main');
+};
+const failsUnmatched = (r, what) => {
+	failsNaming(r, 'differs from the swept head', what);
+	assert.ok(r.stderr.includes('scripts/feature.mjs'), `${what} names a differing path: ${r.stderr}`);
+};
+
+// why: catches a squash flag trusted with no resolvable swept head (U2 trust)
+test('a closeout marked squash gets no trust without a head and a sweep commit that resolve', () => {
+	for (const layout of [1, 2]) passes(check(squashed({ layout, co: flagged }).root), `an equal squash marked squash: true, layout ${layout},`);
+	const noHead = ({ head, ...c }) => flagged(c);
+	const noSweep = (rec) => { delete rec.sweep.commit; };
+	failsNaming(check(squashed({ co: noHead }).root), CLOSEOUT_REL, 'squash: true with no head');
+	failsNaming(check(squashed({ co: flagged, mutate: noSweep }).root), CLOSEOUT_REL, 'squash: true with no sweep commit');
+	failsNaming(check(squashed({ co: noHead, mutate: noSweep }).root), CLOSEOUT_REL, 'squash: true with neither');
+	const unknown = squashed({ co: (c) => flagged({ ...c, head: NO_SUCH_SHA }), mutate: (rec) => { rec.sweep.commit = NO_SUCH_SHA; } });
+	failsNaming(check(unknown.root), NO_SUCH_SHA.slice(0, 7), 'a head and sweep commit that agree and resolve to nothing');
+	const split = squashed({ co: flagged, mutate: (rec, ids) => { rec.sweep.commit = ids.base; } });
+	failsNaming(check(split.root), split.base.slice(0, 7), 'a sweep commit that is not the closeout head');
+	failsNaming(check(squashed({ co: flagged, tamper: edit('scripts/old.mjs', '// not what was swept\n') }).root), 'scripts/old.mjs', 'squash: true over a differing blob');
+	// A clone of main alone lacks the swept commits: nothing can be compared until the branch is fetched.
+	const full = squashed({ co: flagged });
+	const dest = path.join(kitTemp.makeTemp('closeout-main-only-'), 'clone');
+	const cloned = spawnSync('git', ['clone', '-q', '--single-branch', '--branch', 'main', pathToFileURL(full.root).href, dest], { encoding: 'utf8' });
+	assert.equal(cloned.status, 0, cloned.stderr);
+	failsNaming(check(dest), full.head.slice(0, 7), 'a clone without the swept commits');
+	git(dest, 'fetch', '-q', 'origin', 'feat');
+	passes(check(dest), 'the same clone once the swept commits are fetched');
+	// With the head still in history, the flag excuses nothing that landed before the closeout commit.
+	let swept;
+	const ancestor = mk({ between: (root) => { write(root, 'scripts/sneaked.mjs', '// after the sweep\n'); commit(root, 'between'); }, closeout: (head) => { swept = head; return flagged(defaultCloseout(head)); } });
+	failsNaming(check(ancestor), swept.slice(0, 7), 'squash: true with a commit between the head and the closeout');
+});
+
+// why: catches a squashed closeout branch judged without comparing every blob (U2 inside)
+test('a squash holding the closeout commit passes on equal non-record blobs and fails on one that differs', () => {
+	// A branch whose cifix record diagnoses a file it changes. noise() rewrites that record, so the line is written after it.
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const diagnosis = JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: ['scripts/feature.mjs'], attempt: 1 });
+	let branchRoot;
+	const diagnosed = squashed({ extra: (root) => { branchRoot = root; }, mutate: () => write(branchRoot, cifixRel, `${diagnosis}\n`) });
+	// A branch that raised a gate cap before its swept head.
+	const capped = kitTemp.makeTemp('closeout-squash-cap-');
+	git(capped, 'init', '-q', '-b', 'main');
+	git(capped, 'config', 'core.autocrlf', 'false');
+	write(capped, 'VERSION', '1.1.9\n');
+	write(capped, 'tests/a.test.mjs', testFile(['old one']));
+	write(capped, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n');
+	commit(capped, 'base');
+	git(capped, 'switch', '-q', '-c', 'feat');
+	write(capped, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 20;\n');
+	commit(capped, 'raise the cap before the sweep');
+	const cappedHead = git(capped, 'rev-parse', 'HEAD');
+	write(capped, CLOSEOUT_REL, `${JSON.stringify(defaultCloseout(cappedHead), null, 2)}\n`);
+	commit(capped, 'closeout');
+	write(capped, 'VERSION', `${VERSION}\n`);
+	writeRecord(capped, record(cappedHead));
+	commit(capped, 'record');
+	// controls: each branch passes before any squash is judged
+	assert.equal(git(diagnosed.root, 'show', `${diagnosed.squash}:${cifixRel}`), diagnosis, 'the squash holds the diagnosis line');
+	git(diagnosed.root, 'switch', '-q', 'feat');
+	assert.equal(git(diagnosed.root, 'show', `HEAD:${cifixRel}`), diagnosis, 'the swept branch holds the diagnosis line');
+	passes(check(diagnosed.root, { PR_BASE: undefined }), 'the unsquashed branch with a diagnosed file');
+	git(diagnosed.root, 'switch', '-q', 'main');
+	passes(check(capped, { PR_BASE: undefined }), 'the unsquashed branch with a cap raised before its swept head');
+	git(capped, 'switch', '-q', 'main');
+	git(capped, 'merge', '--squash', '-q', 'feat');
+	git(capped, 'commit', '-q', '-m', 'the patch (#1)');
+	// The squash commit is verified by content, so it is read for its cifix lines and is not paired with them.
+	passes(check(diagnosed.root,{ PR_BASE: undefined }), 'an equal squash holding a cifix diagnosis of a file it changes');
+	// With no PR_BASE the gate check starts at the squash commit, so the branch's own earlier raise is not read again.
+	passes(check(capped,{ PR_BASE: undefined }), 'a local check of an equal squash with a cap raised before the swept head');
+	// A later commit still pairs: a change to the diagnosed file that is no CI fix is charged to that commit alone.
+	write(diagnosed.root, 'scripts/feature.mjs', '// changed after the squash\n');
+	commit(diagnosed.root, 'chore: tidy the feature');
+	const later = git(diagnosed.root, 'rev-parse', 'HEAD');
+	const after = check(diagnosed.root, { PR_BASE: undefined });
+	failsNaming(after, 'scripts/feature.mjs', 'a later commit that is no CI fix on the diagnosed file');
+	assert.ok(after.stderr.split('\n').some((l) => l.includes(later.slice(0, 7)) && l.includes('scripts/feature.mjs')), `the later commit is charged with the diagnosed file: ${after.stderr}`);
+	assert.ok(!after.stderr.includes(diagnosed.squash.slice(0, 7)), `the squash commit itself is not charged: ${after.stderr}`);
+	// The squash's own copy of the record is read, so a later commit's added line is the newest run's only one.
+	const secondRun = JSON.stringify({ run: 201, key: 'unit-tests (0)::an old edge', cause: 'code', fix: 'repair the old script so the edge passes', files: ['scripts/old.mjs'], attempt: 1 });
+	const laterCiFix = (...changed) => {
+		let at;
+		const repo = squashed({ extra: (root) => { at = root; }, mutate: () => write(at, cifixRel, `${diagnosis}\n`) });
+		write(repo.root, cifixRel, `${diagnosis}\n${secondRun}\n`);
+		for (const rel of changed) write(repo.root, rel, '// fixed for the second red run\n');
+		commit(repo.root, 'fix(ci): repair the old edge');
+		return check(repo.root, { PR_BASE: undefined });
+	};
+	passes(laterCiFix('scripts/old.mjs'), 'a CI fix after the squash that stays inside its own new line');
+	failsNaming(laterCiFix('scripts/old.mjs', 'scripts/feature.mjs'), "changes scripts/feature.mjs, outside the files of the newest run's cifix lines (2)", 'a CI fix after the squash that also changes the file only the squashed line names');
+	passes(check(squashed().root), 'a squash with equal blobs, its record files unlike the swept head,');
+	passes(check(squashed({ moved: true }).root), 'an equal squash onto a main that moved on in other files');
+	const cases = [
+		['one changed blob', edit('scripts/old.mjs', '// changed in the squash\n'), 'scripts/old.mjs'],
+		['one file only the squash adds', edit('scripts/extra.mjs', '// extra\n'), 'scripts/extra.mjs'],
+		['one added file the squash drops', drop('scripts/feature.mjs'), 'scripts/feature.mjs'],
+		['one deletion the squash drops', edit('scripts/gone.mjs', '// gone\n'), 'scripts/gone.mjs'],
+		// Only the exact record paths are left out: a look-alike elsewhere is compared.
+		['another version\'s record file', edit('docs/builds/1.1.0.json', '{}\n'), 'docs/builds/1.1.0.json'],
+		['a CHANGELOG.md in a sub folder', edit('sub/CHANGELOG.md', 'not the record\n'), 'sub/CHANGELOG.md'],
+	];
+	for (const [what, tamper, rel] of cases) failsNaming(check(squashed({ tamper }).root), rel, what);
+	failsNaming(check(squashed({ moved: true, tamper: edit('scripts/main-only.mjs', '// changed by the squash\n') }).root), 'scripts/main-only.mjs', 'a change the squash adds to a file main also moved');
+
+	// A real build commits fixes after its closeout commit: the squash is then judged by the branch tip it was made from.
+	const real = realFlow();
+	passes(tipCheck(real.root, real.tip), 'control: the unsquashed real-flow tip');
+	passes(check(real.root), 'a real-flow squash with the branch kept as a local head');
+	dropRef(real.root, 'refs/heads/feat');
+	failsUnmatched(check(real.root), 'the same squash once no ref holds the tip');
+	remoteAt(real.root, 'feat', real.tip);
+	passes(check(real.root), 'the same squash with only a remote-tracking ref on the tip');
+	const onward = realFlow({ moved: true });
+	passes(check(onward.root), 'a real-flow squash onto a main that moved on in other files');
+	passes(check(realFlow({ cifix: null }).root), 'a real-flow squash where neither side has a CI record');
+	failsNaming(check(realFlow({ tamper: edit('scripts/old.mjs', '// changed in the squash\n') }).root), 'scripts/old.mjs', 'a real-flow squash with a blob the tip does not have');
+	failsNaming(check(realFlow({ index: (root) => git(root, 'update-index', '--chmod=+x', 'scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a real-flow squash with a file mode the tip does not have');
+
+	// Each fault on the branch: the unsquashed tip shows it is the only fault, and the squash must name it.
+	const faulty = (repo, token, what) => {
+		failsNaming(tipCheck(repo.root, repo.tip), token, `control: the unsquashed tip with ${what}`);
+		failsNaming(check(repo.root), token, `a squash of a branch with ${what}`);
+	};
+	faulty(realFlow({ then: (root) => { write(root, 'tests/b.test.mjs', testFile(['unticketed on the branch'])); commit(root, 'one more test'); } }),
+		'tests/b.test.mjs::unticketed on the branch is a new test with no ticket', 'an unticketed test after the closeout commit');
+	const newScript = (root) => { write(root, 'scripts/branch-new.mjs', '// new\n'); commit(root, 'one more script'); };
+	faulty(realFlow({ then: newScript }), "scripts/branch-new.mjs is a new script, hook or CI file no ticket's fix row names", 'an unticketed script after the closeout commit');
+	passes(check(realFlow({ then: newScript, rows: [row('F2', [], 'medium', ['scripts/branch-new.mjs'])] }).root), 'the same new script named by a ticket');
+	faulty(realFlow({ then: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n'); commit(root, 'raise the cap'); } }),
+		'gate: scripts/test-run.mjs "const FAST_CAP_MS = 30;" raises a cap from 10 to 30', 'a gate cap raised after the closeout commit');
+	faulty(realFlow({ then: (root) => {
+		const file = path.join(root, CLOSEOUT_REL);
+		const kept = fs.readFileSync(file, 'utf8');
+		fs.appendFileSync(file, '\n');
+		commit(root, 'touch the closeout file');
+		fs.writeFileSync(file, kept);
+		commit(root, 'put the closeout file back');
+	} }), TWICE, 'later commits on the closeout file that leave its content unchanged');
+	faulty(realFlow({ between: (root) => { write(root, 'scripts/between.mjs', '// after the sweep\n'); commit(root, 'between'); } }),
+		GAP, 'a commit between the swept head and the closeout commit');
+	const ciLine = `${JSON.stringify({ run: 200, key: 'unit-tests (0)::a parser edge', cause: 'code', fix: 'repair the parser so the edge passes', files: ['scripts/feature.mjs'], attempt: 1 })}\n`;
+	const ciFixed = (outside) => realFlow({ cifix: ciLine, then: (root) => {
+		write(root, CIFIX_REL, ciLine);
+		commit(root, 'chore: diagnose the red run');
+		write(root, 'scripts/feature.mjs', '// feature, fixed for CI\n');
+		if (outside) write(root, 'scripts/old.mjs', '// not in the diagnosis\n');
+		commit(root, 'fix(ci): repair the parser edge');
+	} });
+	passes(check(ciFixed(false).root), 'a squash of a branch whose CI fix stays inside its diagnosis');
+	faulty(ciFixed(true), "changes scripts/old.mjs, outside the files of the newest run's cifix lines", 'a CI fix outside its diagnosis');
+
+	// A made-up tip is used only when its closeout file, build record and CI record are the squash's own.
+	const onlyForged = (repo, shape, what) => {
+		dropRef(repo.root, 'refs/heads/feat');
+		const same = forge(repo);
+		passes(tipCheck(repo.root, same), `control: a made-up tip equal to the real one, for ${what},`);
+		headAt(repo.root, 'made-up', same);
+		passes(check(repo.root), `a made-up tip holding the squash's own record files, for ${what},`);
+		const other = forge(repo, shape);
+		passes(tipCheck(repo.root, other), `control: the made-up tip with ${what} passes the range checks and`);
+		headAt(repo.root, 'made-up', other);
+		failsUnmatched(check(repo.root), `a squash whose one candidate tip has ${what}`);
+		dropRef(repo.root, 'refs/heads/made-up');
+		remoteAt(repo.root, 'made-up', other);
+		failsUnmatched(check(repo.root), `a squash whose one candidate remote tip has ${what}`);
+	};
+	onlyForged(realFlow(), { closeText: '\n' }, 'another closeout file');
+	onlyForged(realFlow(), { final: (root) => {
+		const rec = JSON.parse(fs.readFileSync(path.join(root, RECORD_REL), 'utf8'));
+		writeRecord(root, { ...rec, headline: 'A record the squash does not hold.' });
+	} }, 'another build record');
+	onlyForged(realFlow(), { final: (root) => fs.appendFileSync(path.join(root, CIFIX_REL), '\n') }, 'another CI record');
+	onlyForged(realFlow(), { cifix: false }, 'no CI record where the squash has one');
+	onlyForged(realFlow({ cifix: null }), { final: edit(CIFIX_REL, '\n') }, 'a CI record where the squash has none');
+
+	// Tiers: matching remote tips alone are counted when there is one, else matching local heads; each counted tip passes.
+	const tiers = realFlow();
+	const twiceTip = forge(tiers, { twice: true });
+	const gapTip = forge(tiers, { gap: true });
+	failsNaming(tipCheck(tiers.root, twiceTip), TWICE, 'control: the made-up tip that touches the closeout file again');
+	failsNaming(tipCheck(tiers.root, gapTip), GAP, 'control: the made-up tip with a commit before its closeout commit');
+	remoteAt(tiers.root, 'feat', twiceTip);
+	failsNaming(check(tiers.root), TWICE, 'a failing remote tip beside a passing local head');
+	remoteAt(tiers.root, 'feat', tiers.tip);
+	dropRef(tiers.root, 'refs/heads/feat');
+	headAt(tiers.root, 'backup', twiceTip);
+	passes(check(tiers.root), 'a passing remote tip beside a failing local backup head');
+	remoteAt(tiers.root, 'other', gapTip);
+	failsNaming(check(tiers.root), GAP, 'a passing remote tip beside a failing one');
+	dropRef(tiers.root, 'refs/remotes/origin/other');
+	dropRef(tiers.root, 'refs/remotes/origin/feat');
+	dropRef(tiers.root, 'refs/heads/backup');
+	// The failing head sorts before the passing one, then after it: neither the first nor the last match decides.
+	headAt(tiers.root, 'feat', tiers.tip);
+	for (const name of ['a-backup', 'z-backup']) {
+		headAt(tiers.root, name, twiceTip);
+		failsNaming(check(tiers.root), TWICE, `two matching local heads, the failing one named ${name},`);
+		dropRef(tiers.root, `refs/heads/${name}`);
+	}
+	// A remote ref left behind on an earlier commit matches nothing, so the local head is still counted.
+	remoteAt(tiers.root, 'feat', tiers.close);
+	passes(check(tiers.root), 'a passing local head beside a remote ref that does not match');
+	// Two refs on one commit are one tip: its fault is told once.
+	remoteAt(tiers.root, 'feat', twiceTip);
+	remoteAt(tiers.root, 'copy', twiceTip);
+	const once = check(tiers.root);
+	failsNaming(once, TWICE, 'two remote refs on one failing tip');
+	assert.equal(once.stderr.split('\n').filter((l) => l.includes(TWICE)).length, 1, `one commit under two refs is counted once: ${once.stderr}`);
+
+	// Commits on main after the squash are checked as before, and share the branch's tickets.
+	const spare = realFlow();
+	onMain(spare.root, 'added after the squash', 'F2', 'medium');
+	passes(check(spare.root), 'a test after the squash on a ticket the branch did not use');
+	const reused = realFlow();
+	onMain(reused.root, 'added after the squash', 'F1', 'high');
+	failsNaming(check(reused.root), 'ticket F1 is used by 2 fix rows', 'one ticket for a test on the branch and one after the squash');
+	const bare = realFlow();
+	onMain(bare.root, 'unticketed after the squash');
+	failsNaming(check(bare.root), 'tests/c.test.mjs::unticketed after the squash is a new test with no ticket', 'an unticketed test on main after the squash');
+
+	// The closeout commit on the squashed branch is held too: with commits after it, so the branch tip is judged,
+	passes(check(realFlow({ extra: closingTest, rows: [row('F2', [CLOSING_TEST], 'medium')] }).root), 'a real-flow squash with a ticketed new test in its closeout commit');
+	faulty(realFlow({ extra: closingTest }), UNTICKETED_TEST, 'an unticketed new test in its closeout commit');
+	// and with only the record after it. A real-flow tip is not needed there, but the branch ref is kept.
+	passes(check(squashed({ extra: closingScript, mutate: (rec) => { rec.items.push(row('F1', [], 'high', [CLOSING_SCRIPT])); } }).root), 'a squash whose closeout commit adds a ticketed new script');
+	const rode = squashed({ extra: closingScript });
+	assert.equal(git(rode.root, 'rev-parse', 'refs/heads/feat'), rode.tip, 'the branch ref is kept');
+	failsNaming(check(rode.root), UNTICKETED_SCRIPT, 'a squash whose closeout commit adds an unticketed new script');
+
+	const soft = collector();
+	const local = (root) => check(root, { PR_BASE: undefined });
+	// The branch merges main after its closeout commit and is then squashed onto main.
+	const mergesMain = (upstreamWork, inMerge) => (root) => {
+		git(root, 'switch', '-q', 'main');
+		upstreamWork(root);
+		commit(root, 'main moves on');
+		git(root, 'switch', '-q', 'feat');
+		git(root, 'merge', '-q', '--no-ff', '--no-commit', 'main');
+		if (inMerge) inMerge(root);
+		commit(root, 'merge main');
+	};
+	const mainGains = (root) => { write(root, 'tests/m.test.mjs', testFile(['main gained'])); write(root, 'scripts/main-new.mjs', '// main\n'); };
+	soft(() => passes(local(realFlow({ then: mergesMain(mainGains) }).root), "a squash of a branch that merged a main with a new test and a new script"));
+	soft(() => {
+		const r = local(realFlow({ then: mergesMain(mainGains, (root) => write(root, 'tests/b.test.mjs', testFile(['added in the merge']))) }).root);
+		failsNaming(r, `tests/b.test.mjs::added in the merge ${NO_TICKET}`, "a squash whose branch added a test in its merge of main");
+		for (const theirs of ['tests/m.test.mjs', 'scripts/main-new.mjs']) assert.ok(!r.stderr.includes(theirs), `main's ${theirs} is not charged: ${r.stderr}`);
+	});
+	// The swept head tightened a cap main never touched: a later fix that puts the old value back leaves no trace against
+	// main, so only the branch tip's range can show it.
+	const GATE_REL = 'scripts/test-run.mjs';
+	const tightened = edit(GATE_REL, 'const FAST_CAP_MS = 5;\n');
+	const mergesOther = mergesMain(edit('scripts/main-only.mjs', '// main moved on\n'));
+	soft(() => passes(local(realFlow({ work: tightened, then: mergesOther }).root), 'a squash of a branch whose swept head tightened a cap that stays tightened'));
+	soft(() => failsNaming(local(realFlow({ work: tightened, then: (root) => {
+		write(root, GATE_REL, 'const FAST_CAP_MS = 10;\n');
+		commit(root, 'fix: put the old cap back');
+		mergesOther(root);
+	} }).root), `gate: ${GATE_REL} "const FAST_CAP_MS = 10;" raises a cap from 5 to 10`, 'a squash of a branch that loosened its swept cap again and then merged main'));
+	soft(() => {
+		const r = local(realFlow({ then: mergesMain(edit(GATE_REL, 'const FAST_CAP_MS = 20;\n')) }).root);
+		assert.ok(!r.stderr.includes(`gate: ${GATE_REL}`), `main's own loosened cap is not charged: ${r.stderr}`);
+		passes(r, 'a squash of a branch that merged a main which loosened a cap the sweep never changed');
+	});
+
+	// With no ref on the squashed tip, the hint is a command that still works after GitHub deletes the branch.
+	soft(() => {
+		const gone = realFlow();
+		dropRef(gone.root, 'refs/heads/feat');
+		const r = local(gone.root);
+		failsUnmatched(r, 'the squash with no ref on its tip');
+		assert.ok(r.stderr.includes('git fetch origin pull/'), `the hint names a fetch of the PR's ref: ${r.stderr}`);
+	});
+
+	// An earlier PR of this same version put its own cifix line and fix: commit on main after the branch forked. The
+	// squash's pairing starts at the squash, so neither commit is this build's to pair.
+	soft(() => {
+		const earlierLine = `${JSON.stringify({ run: 150, key: 'unit-tests (0)::a main edge', cause: 'code', fix: 'repair the main script so the edge passes', files: ['scripts/main-only.mjs'], attempt: 1 })}\n`;
+		const theirs = [];
+		let at;
+		const repo = squashed({
+			extra: (root) => { at = root; },
+			// The branch keeps no CI record of its own, so the squash takes main's without a conflict.
+			mutate: () => drop(CIFIX_REL)(at),
+			upstream: (root) => {
+				write(root, CIFIX_REL, earlierLine);
+				commit(root, 'chore: diagnose the earlier red run');
+				theirs.push(git(root, 'rev-parse', 'HEAD'));
+				write(root, 'scripts/main-only.mjs', '// repaired by the earlier PR\n');
+				commit(root, 'fix: repair the main script');
+				theirs.push(git(root, 'rev-parse', 'HEAD'));
+			},
+		});
+		assert.equal(git(repo.root, 'show', `${repo.squash}:${CIFIX_REL}`), earlierLine.trim(), "the squash holds the earlier PR's line");
+		const r = local(repo.root);
+		passes(r, 'a correct squash onto a main that holds an earlier cifix line of this version');
+		for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+	});
+
+	// The branch has its own correct CI fix, then merges a main with its own commits, and is squashed with its tip kept:
+	// the tip's range holds main's commits, and they pair with none of the build's cifix lines.
+	{
+		const theirs = [];
+		const repo = realFlow({
+			seed: seedPairing,
+			cifix: PARSER_LINE,
+			then: (root) => {
+				write(root, CIFIX_REL, PARSER_LINE);
+				commit(root, 'chore: diagnose the red run');
+				write(root, PARSER_REL, parserText('first, fixed for CI'));
+				commit(root, 'fix(ci): repair the parser edge');
+				datedLater(() => {
+					git(root, 'switch', '-q', 'main');
+					write(root, PARSER_REL, parserText('first', 'last, changed on main'));
+					commit(root, 'chore: reword the parser on main');
+					theirs.push(git(root, 'rev-parse', 'HEAD'));
+					write(root, MAIN_CI_REL, '// runner, repaired on main\n');
+					commit(root, 'fix(ci): repair the main runner');
+					theirs.push(git(root, 'rev-parse', 'HEAD'));
+				});
+				git(root, 'switch', '-q', 'feat');
+				git(root, 'merge', '-q', '--no-ff', '-m', 'merge main', 'main');
+			},
+		});
+		const r = local(repo.root);
+		soft(() => passes(r, 'a squash of a branch whose correct CI fix was followed by a merge of a main with its own commits'));
+		soft(() => {
+			for (const sha of theirs) assert.ok(!r.stderr.includes(sha.slice(0, 12)), `a squash of a branch that merged main: main's commit ${sha.slice(0, 12)} is not named: ${r.stderr}`);
+		});
+	}
+
+	// After a squash, every later main commit holds the closeout commit, so holding it cannot disqualify PR_BASE: the
+	// cap another PR raised on main is not this build's, and the gate comparison starts at PR_BASE.
+	{
+		const repo = squashed();
+		write(repo.root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n');
+		commit(repo.root, 'chore: raise the cap in another pr');
+		const raisedOnMain = git(repo.root, 'rev-parse', 'HEAD');
+		write(repo.root, 'scripts/main-only.mjs', '// a later pr\n');
+		commit(repo.root, 'chore: a later pr');
+		assert.equal(git(repo.root, 'log', '--format=%H', raisedOnMain, '--', CLOSEOUT_REL), repo.squash, 'PR_BASE holds the closeout commit, which is the squash');
+		const raisedLine = 'gate: scripts/test-run.mjs "const FAST_CAP_MS = 30;" raises a cap from 10 to 30';
+		soft(() => {
+			const r = check(repo.root, { PR_BASE: raisedOnMain });
+			assert.ok(!r.stderr.includes('gate: scripts/test-run.mjs'), `a cap main raised before PR_BASE is not charged: ${r.stderr}`);
+			passes(r, "a later PR's head after a squash, with PR_BASE the main commit that raised a cap,");
+		});
+		soft(() => failsNaming(local(repo.root), raisedLine, 'the same head with no PR_BASE, whose gate comparison starts at the squash,'));
+	}
+	soft.done();
+});
+
+// why: catches a squash and closeout commit pair accepted without equivalence (U2 pair)
+test('a squash followed by its closeout commit is checked for diff-tree blob equivalence', () => {
+	const good = squashed({ layout: 1 });
+	passes(check(good.root), 'an equal squash with its closeout commit after it');
+	passes(check(squashed({ layout: 1, moved: true }).root), 'the same pair on a main that moved on, its cap raise not charged,');
+	failsNaming(check(squashed({ layout: 1, tamper: edit('scripts/old.mjs', '// changed in the squash\n') }).root), 'scripts/old.mjs', 'a squash with one changed blob');
+	failsNaming(check(squashed({ layout: 1, tamper: drop('scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a squash that drops a file');
+	failsNaming(check(squashed({ layout: 1, index: (root) => git(root, 'update-index', '--chmod=+x', 'scripts/feature.mjs') }).root), 'scripts/feature.mjs', 'a squash with equal content and another file mode');
+	failsNaming(check(squashed({ layout: 1, extra: edit('scripts/late.mjs', '// rides on the closeout\n') }).root), 'scripts/late.mjs', 'a closeout commit that also changes a non-record file');
+	// A passing squash still holds what lands after the closeout commit.
+	const orphan = squashed({ layout: 1, after: addTests('orphan') });
+	failsNaming(check(orphan.root), 'tests/a.test.mjs::orphan', 'a ticketless test after the closeout commit');
+	const raised = squashed({ layout: 1, after: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30;\n'); commit(root, 'raise the cap'); } });
+	failsNaming(check(raised.root), 'gate: scripts/test-run.mjs', 'a cap raised after the closeout commit');
+	// The two tree fields are optional; each one that is present must be the swept head's tree.
+	const treeOf = (sha) => git(good.root, 'rev-parse', `${sha}^{tree}`);
+	const tree = treeOf(good.head);
+	const squashTree = treeOf(good.squash);
+	assert.notEqual(squashTree, tree);
+	// The fixture's file contents are fixed, so every repo it builds has these same two trees.
+	const treed = squashed({ layout: 1, co: (c) => ({ ...c, tree }), mutate: (rec) => { rec.sweep.tree = tree; } });
+	assert.equal(git(treed.root, 'rev-parse', `${treed.head}^{tree}`), tree);
+	passes(check(treed.root), 'both tree fields naming the swept head tree');
+	for (const [what, opts] of [
+		['a closeout tree that is not the swept head tree', { co: (c) => ({ ...c, tree: squashTree }) }],
+		['a sweep tree that is not the swept head tree', { mutate: (rec) => { rec.sweep.tree = squashTree; } }],
+	]) failsNaming(check(squashed({ layout: 1, ...opts }).root), 'tree', what);
+
+	// A closeout commit made after the squash has no branch tip to be judged by, so a fetch is no help and none is asked.
+	const soft = collector();
+	for (const [what, tamper] of [['one changed blob', edit('scripts/old.mjs', '// changed in the squash\n')], ['a dropped file', drop('scripts/feature.mjs')]]) {
+		soft(() => {
+			const r = check(squashed({ layout: 1, tamper }).root);
+			failsNaming(r, 'differs from the swept head', `a squash with ${what} before its closeout commit`);
+			assert.ok(r.stderr.includes('made after the squash'), `${what}: the line says the closeout commit was made after the squash: ${r.stderr}`);
+			assert.ok(!/fetch/i.test(r.stderr), `${what}: nothing is to be fetched: ${r.stderr}`);
+		});
+	}
+	soft.done();
+});
+
+// why: catches a second squash check answering unlike the first (U2 repeat)
+test('repeat: closeout check run twice on one squashed tree gives the same verdict', () => {
+	for (const layout of [1, 2]) {
+		const { root } = squashed({ layout });
+		const tip = git(root, 'rev-parse', 'HEAD');
+		const first = check(root);
+		const second = check(root);
+		passes(first, `the first run on an equal squash, layout ${layout},`);
+		assert.deepEqual(second, first, `the second run on layout ${layout} answers as the first`);
+		assert.equal(git(root, 'rev-parse', 'HEAD'), tip, 'the check moves no ref');
+		assert.equal(git(root, 'status', '--porcelain'), '', 'the check leaves the tree as it was');
+		assert.equal(logLines(root).length, 0, 'a passing run logs nothing');
+	}
+	const { root } = squashed({ tamper: edit('scripts/old.mjs', '// changed in the squash\n') });
+	const a = check(root);
+	const b = check(root);
+	failsNaming(a, 'scripts/old.mjs', 'the first run on an unequal squash');
+	assert.deepEqual(b, a, 'the second failing run answers as the first');
+	const logged = logLines(root);
+	assert.equal(logged.length, 2, 'each failing run logs one line');
+	assert.equal(logged[1].cause, logged[0].cause, 'both runs log the same cause');
+	// A squash judged by its branch tip answers the same way twice and leaves every ref where it was.
+	const real = realFlow();
+	remoteAt(real.root, 'feat', real.tip);
+	const refs = () => git(real.root, 'for-each-ref', '--format=%(refname) %(objectname)');
+	const before = refs();
+	const tip = git(real.root, 'rev-parse', 'HEAD');
+	const first = check(real.root);
+	const second = check(real.root);
+	passes(first, 'the first run on a real-flow squash');
+	assert.deepEqual(second, first, 'the second run on a real-flow squash answers as the first');
+	assert.equal(git(real.root, 'rev-parse', 'HEAD'), tip, 'the check leaves HEAD where it was');
+	assert.equal(git(real.root, 'symbolic-ref', 'HEAD'), 'refs/heads/main', 'the check leaves main checked out');
+	assert.equal(refs(), before, 'the check moves no ref');
+	assert.equal(git(real.root, 'status', '--porcelain'), '', 'the check leaves the tree as it was');
+	assert.equal(logLines(real.root).length, 0, 'a passing run logs nothing');
+});
+
+// why: catches an unreadable closeout file passing on a squashed tree (U2 closed)
+test('fail-closed: an unreadable closeout file on a squashed tree fails the check and is logged', () => {
+	const { root } = squashed({ co: flagged });
+	const file = path.join(root, 'docs', 'builds', `${VERSION}.closeout.json`);
+	const text = fs.readFileSync(file, 'utf8');
+	passes(check(root), 'the squash with a readable closeout file');
+	assert.equal(logLines(root).length, 0, 'a passing run logs nothing');
+	const breaks = [
+		['text that is not JSON', () => fs.writeFileSync(file, '{ "squash": true,')],
+		['a folder where the file belongs', () => { fs.rmSync(file); fs.mkdirSync(file); }],
+		['no findings list', () => { fs.rmdirSync(file); const { findings, ...rest } = JSON.parse(text); fs.writeFileSync(file, JSON.stringify(rest)); }],
+	];
+	breaks.forEach(([what, break_], i) => {
+		break_();
+		failsNaming(check(root), CLOSEOUT_REL, `a closeout file with ${what}`);
+		const logged = logLines(root);
+		assert.equal(logged.length, i + 1, `the failure on ${what} is logged once`);
+		assert.equal(logged[i].hook, 'closeout');
+		assert.ok(logged[i].cause.includes(CLOSEOUT_REL), `the log names the file for ${what}: ${logged[i].cause}`);
+	});
+	fs.writeFileSync(file, text);
+	passes(check(root), 'the same tree with the file restored');
+});
+
+const PROOF_SESSION = '5f1c2d3e-4a5b-4c6d-8e7f-900112233445';
+const NOW_SESSION = '6a2d3e4f-5b6c-4d7e-9f80-a11223344556';
+const GRANT = 'toolu_ask_owner';
+const PROVED_AT = Date.now() - 600000;
+// One answered pop-up quoting act, as a session transcript holds it.
+const popUp = (id, act, answer, at) => {
+	const question = `May I run \`${act}\`?`;
+	const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+	const timestamp = new Date(at).toISOString();
+	return [
+		{ type: 'assistant', isSidechain: false, timestamp, message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+		{ type: 'user', isSidechain: false, timestamp, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: answer } }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] } },
+	];
+};
+// A HOME and Claude folder of the run's own. The proof session holds the Yes to act; the later pop-ups go into the
+// session named current, which is the proof session itself when current is PROOF_SESSION.
+const sessions = (root, act, { current = NOW_SESSION, later = [] } = {}) => {
+	const osHome = kitTemp.makeTemp('closeout-os-home-');
+	const claude = kitTemp.makeTemp('closeout-claude-');
+	const dir = path.join(claude, 'projects', fs.realpathSync.native(root).replace(/[^A-Za-z0-9]/g, '-'));
+	fs.mkdirSync(dir, { recursive: true });
+	const logs = new Map([[PROOF_SESSION, popUp(GRANT, act, 'Yes', PROVED_AT)]]);
+	if (!logs.has(current)) logs.set(current, [{ type: 'system', isSidechain: false }]);
+	later.forEach((l, k) => logs.get(current).push(...popUp(`toolu_ask_later_${k}`, l.act, 'No', l.at)));
+	for (const [sid, lines] of logs) fs.writeFileSync(path.join(dir, `${sid}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+	return { HOME: osHome, USERPROFILE: osHome, CLAUDE_CONFIG_DIR: claude, KIT_CLAUDE_HOME: '', CLAUDE_CODE_SESSION_ID: current, GITHUB_ACTIONS: '', PR_BASE: undefined };
+};
+
+// why: catches a grant proof kept after a later No to its other spelling (U2 revoke)
+test('revokedNow on a revoked grant proof reads as revoked, whichever accepted spelling the later No quotes', () => {
+	const KEY = 'unit-tests (0)::a parser edge';
+	const OTHER_KEY = 'unit-tests (1)::another case';
+	const CAP = 'const FAST_CAP_MS = 60000;';
+	const cifixRel = `docs/builds/${VERSION}.cifix.jsonl`;
+	const fix = 'repair the parser so the edge passes';
+	const proof = (act, extra = {}) => ({ session: PROOF_SESSION, id: GRANT, act, at: PROVED_AT, ...extra });
+	// An attempt-2 grant on a CI item.
+	const itemRepo = (act) => mk({ after: (root) => {
+		write(root, cifixRel, `${JSON.stringify({ run: 200, key: KEY, cause: 'code', fix, files: ['src/a.mjs'], attempt: 2, grant: GRANT, proof: proof(act) })}\n`);
+		commit(root, 'docs: record the diagnosis');
+	} });
+	// An owner yes on a raised gate cap. A bare-line act is bound to its file by proof.file and proof.sha.
+	const gateRepo = (act) => {
+		let sha;
+		return mk({
+			before: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 30000;\n'); commit(root, 'a gate file'); sha = git(root, 'rev-parse', 'HEAD'); },
+			after: (root) => {
+				write(root, cifixRel, `${JSON.stringify({ run: 200, key: `gate:scripts/test-run.mjs:${CAP}`, cause: 'env', fix, files: ['scripts/test-run.mjs'], attempt: 1, grant: GRANT, proof: proof(act, { file: 'scripts/test-run.mjs', sha }) })}\n`);
+				write(root, 'scripts/test-run.mjs', `${CAP}\n`);
+				commit(root, 'chore: raise the cap');
+			},
+		});
+	};
+	const itemFull = `ci-fix attempt-2 ${KEY}`;
+	const gateFull = `ci-fix gate-yes scripts/test-run.mjs:${CAP}`;
+	const cases = [
+		['an attempt-2 proof quoting the bare key', itemRepo, KEY, itemFull, `ci-fix attempt-2 ${OTHER_KEY}`, GRANT],
+		['an attempt-2 proof quoting the full act', itemRepo, itemFull, KEY, OTHER_KEY, GRANT],
+		['a gate proof quoting the bare line', gateRepo, CAP, gateFull, 'ci-fix gate-yes scripts/test-run.mjs:const FAST_CAP_MS = 90000;', 'gate: scripts/test-run.mjs'],
+		['a gate proof quoting the full act', gateRepo, gateFull, CAP, 'const FAST_CAP_MS = 90000;', 'gate: scripts/test-run.mjs'],
+	].map(([what, repo, act, otherSpelling, otherItem, token]) => ({ what, root: repo(act), act, otherSpelling, otherItem, token }));
+	for (const { what, root, act, otherSpelling, otherItem } of cases) {
+		passes(check(root, sessions(root, act, { current: PROOF_SESSION })), `${what}, asked and used in one session,`);
+		passes(check(root, sessions(root, act)), `${what} with no later answer`);
+		passes(check(root, sessions(root, act, { later: [{ act: otherSpelling, at: PROVED_AT - 60000 }] })), `${what} with a No to its other spelling older than the proof`);
+		passes(check(root, sessions(root, act, { later: [{ act: otherItem, at: PROVED_AT + 60000 }] })), `${what} with a later No to another item`);
+	}
+	for (const { what, root, act, otherSpelling, token } of cases) {
+		failsNaming(check(root, sessions(root, act, { later: [{ act: otherSpelling, at: PROVED_AT + 60000 }] })), token, `${what} revoked by a later No to its other spelling`);
+		failsNaming(check(root, sessions(root, act, { later: [{ act, at: PROVED_AT + 60000 }] })), token, `${what} revoked by a later No to its own act`);
+	}
+});
+
+const LEVELS = ['critical', 'high', 'medium', 'low'];
+const counts = (n = {}) => ({ critical: 0, high: 0, medium: 0, low: 0, ...n });
+// A repo whose closeout lists have[level] findings and whose record declares `declared` (null: no findings object).
+const swept = ({ have, declared, accepted, deferred, next }) => {
+	const findings = LEVELS.flatMap((level) => Array.from({ length: have[level] || 0 }, (_, i) => finding(`${level[0].toUpperCase()}${i + 1}`, level)));
+	const tickets = findings.filter((f) => f.severity === 'critical' || f.severity === 'high').map((f) => f.id);
+	return mk({
+		closeout: closeoutOf(findings, tickets),
+		after: next && ((root) => { write(root, `docs/builds/${VERSION}.next.jsonl`, next.map((text) => `${JSON.stringify({ text, at: '2026-11-12T00:00:00.000Z' })}\n`).join('')); commit(root, 'defer'); }),
+		mutate: (rec) => {
+			if (declared === null) delete rec.sweep.findings;
+			else rec.sweep.findings = counts(declared);
+			if (accepted) rec.sweep.accepted = accepted;
+			if (deferred) rec.sweep.deferred = deferred;
+		},
+	});
+};
+// One problem line holds the level and each number; the version is cut out so its digits count for none of them.
+const gapNamed = (r, level, numbers, what) => {
+	assert.equal(r.status, 1, `${what} fails: ${r.stderr}`);
+	const named = r.stderr.split('\n').some((line) => {
+		const text = line.split(VERSION).join('');
+		return new RegExp(`\\b${level}\\b`, 'i').test(text) && numbers.every((n) => new RegExp(`\\b${n}\\b`).test(text));
+	});
+	assert.ok(named, `${what} names the ${level} level and ${numbers.join(', ')} on one line: ${r.stderr}`);
+};
+
+// why: catches sweep findings dropped between the record and the closeout (U2 gap)
+test('closeout with accounted findings unequal to rec.sweep.findings fails naming the gap', () => {
+	const run = (opts) => { const root = swept(opts); return check(root, sessions(root, 'no act', { current: PROOF_SESSION })); };
+	// control: a finding listed in the closeout and deferred too, with a declared count equal to the closeout count
+	passes(run({ have: { high: 3 }, declared: { high: 3 }, deferred: ['high: H1 waits for the next patch'] }), 'a finding both listed and deferred');
+	// The four text forms the severity reader takes, each in an accepted string, a deferred string and an open next row.
+	const forms = [
+		(level) => `sweep ${level[0].toUpperCase()}7`,
+		(level) => `sweep ${level}`,
+		(level) => `A parser edge (${level}, one file)`,
+		(level) => `${level}:`,
+	];
+	const three = Object.fromEntries(LEVELS.map((l) => [l, 3]));
+	const each = (form, source) => LEVELS.map((l) => `${form(l)} ${source}`);
+	const made = (form, declared) => ({ have: three, declared, accepted: each(form, 'accepted'), deferred: each(form, 'deferred'), next: each(form, 'open') });
+	const six = Object.fromEntries(LEVELS.map((l) => [l, 6]));
+	forms.forEach((form, i) => passes(run(made(form, six)), `six declared at each level as three listed, one accepted, one deferred and one open, text form ${i + 1},`));
+	// control: a record with no sweep.findings object is not judged
+	passes(run({ have: { high: 3 }, declared: null }), 'a record with no findings counts');
+
+	for (const level of LEVELS) {
+		gapNamed(run({ have: { [level]: 3 }, declared: { [level]: 11 } }), level, [11, 3, 8], `eight ${level} findings nothing accounts for`);
+		gapNamed(run({ have: { [level]: 7 }, declared: { [level]: 3 } }), level, [3, 7, 4], `a closeout with four more ${level} findings than declared`);
+	}
+	// The three sources add exactly one each, in each text form: a seventh is accounted for by nothing.
+	forms.forEach((form, i) => gapNamed(run(made(form, { ...six, [LEVELS[i]]: 7 })), LEVELS[i], [7, 3], `a seventh ${LEVELS[i]} finding, text form ${i + 1},`));
+	const short = { have: { high: 3 }, declared: { high: 4 } };
+	for (const [what, extra] of [
+		['an accepted string of another level', { accepted: ['low: an edge'] }],
+		['a next row closed by a later fixed: row', { next: ['high: an edge', 'fixed: high: an edge'] }],
+		['a next row that itself starts fixed:', { next: ['fixed: sweep H4 an edge'] }],
+	]) gapNamed(run({ ...short, ...extra }), 'high', [4, 3], what);
+});
+
+// why: catches an equal squash skipping the branch tip history check when its closeout file has two commits
+test('a squash equal to the swept head is still refused when the kept branch tip touched the closeout file twice', () => {
+	const twiceOnBranch = (root) => {
+		const file = path.join(root, CLOSEOUT_REL);
+		fs.writeFileSync(file, `${JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')))}\n`);
+		writeRecord(root, record(git(root, 'rev-parse', 'HEAD~1')));
+		commit(root, 'edit the closeout file again');
+	};
+	const twice = squashed({ branch: twiceOnBranch });
+	failsNaming(tipCheck(twice.root, twice.tip), CLOSEOUT_REL, 'control: the unsquashed branch tip with a second closeout commit');
+	const kept = check(twice.root);
+	failsNaming(kept, CLOSEOUT_REL, 'an equal squash whose kept branch touched the closeout file twice');
+	assert.ok(kept.stderr.includes('2 commits'), `the refusal names the 2 commits: ${kept.stderr}`);
+	passes(check(squashed().root), 'control: an honest branch with one closeout commit, its ref kept,');
+	git(twice.root, 'branch', '-D', 'feat');
+	passes(check(twice.root), 'control: the same squash once the branch ref is deleted');
 });

@@ -98,7 +98,16 @@ function ms(iso) {
 // Milliseconds to seconds, one decimal place.
 const secs = (millis) => Math.round(millis / 100) / 10;
 
-const isSetup = (name) => SETUP_PATTERNS.some((p) => p.re.test(String(name ?? '')));
+// A name from the jobs JSON as plain text: a whole ANSI escape sequence, then every control, C1 and bidi character, taken
+// out before any pattern reads it or the table prints it (a name with a hidden character must not dodge a pattern or
+// move the terminal's cursor). The ranges are code points: controls, C1, the Arabic letter mark, the left and right
+// marks, the line and paragraph separators, and the bidi embeds, overrides and isolates.
+const STRIP = [[0x00, 0x1f], [0x7f, 0x9f], [0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x2029], [0x202a, 0x202e], [0x2066, 0x2069]];
+const ANSI = new RegExp(String.fromCharCode(0x1b) + '\\[[0-9;?]*[ -/]*[@-~]', 'g');
+const clean = (value) => [...String(value ?? '').replace(ANSI, '')]
+  .filter((ch) => !STRIP.some(([from, to]) => ch.codePointAt(0) >= from && ch.codePointAt(0) <= to)).join('');
+
+const isSetup = (name) => SETUP_PATTERNS.some((p) => p.re.test(clean(name)));
 
 // Nearest rank: the p50 of 3 values is the 2nd, the p95 of 3 is the 3rd.
 function pct(values, p) {
@@ -142,7 +151,7 @@ function firstFailed(jobs) {
 
 function causeOf(step) {
   if (step === undefined) return 'infra';
-  const name = String(step.name ?? '');
+  const name = clean(step.name);
   if (isSetup(name)) return 'CI bug';
   const hit = CAUSE_PATTERNS.find((p) => p.re.test(name));
   return hit ? hit.cause : 'code';
@@ -168,8 +177,9 @@ function audit(opts) {
   for (const run of runs) {
     for (const job of jobsOf(byRun, run)) {
       if (typeof job.name !== 'string') continue;
-      if (!perJob.has(job.name)) perJob.set(job.name, { measured: 0, notMeasured: 0, waiting: [], setup: [], running: [] });
-      const rec = perJob.get(job.name);
+      const jobName = clean(job.name);
+      if (!perJob.has(jobName)) perJob.set(jobName, { measured: 0, notMeasured: 0, waiting: [], setup: [], running: [] });
+      const rec = perJob.get(jobName);
       const m = measure(job);
       if (m === null) {
         rec.notMeasured += 1;
@@ -197,14 +207,19 @@ function audit(opts) {
 
   const retried = runs.filter((r) => Number(r.run_attempt) > 1).map((r) => r.id);
   const reds = runs.filter((r) => r.status === 'completed' && !NOT_RED.includes(r.conclusion)).map((run) => {
-    const step = firstFailed(jobsOf(byRun, run));
+    const runJobs = jobsOf(byRun, run);
+    const step = firstFailed(runJobs);
     const end = ms(run.updated_at);
+    // A failed job with no steps at all (the runner never got to its first step) is named, so a red run with no failed
+    // step says which job it was.
+    const empty = step === undefined ? runJobs.find((j) => j.conclusion === 'failure' && (!Array.isArray(j.steps) || j.steps.length === 0)) : undefined;
     return {
       run: run.id,
       branch: run.head_branch ?? null,
       sha: run.head_sha ?? null,
       cause: causeOf(step),
-      failedStep: step === undefined ? null : String(step.name ?? ''),
+      failedStep: step === undefined ? null : clean(step.name),
+      failedJob: empty === undefined ? null : clean(empty.name),
       minutesToNextPush: end === undefined ? null : minutesToNextPush(run, end, runs),
     };
   });
@@ -224,7 +239,8 @@ function audit(opts) {
   lines.push(`red runs: ${reds.length}`);
   for (const r of reds) {
     const next = r.minutesToNextPush === null ? 'no later push' : `${r.minutesToNextPush} min to next push`;
-    lines.push(`  run ${r.run}  ${r.cause}  ${r.failedStep ?? 'no failed step'}  ${next}`);
+    const none = r.failedJob === null ? 'no failed step' : `no failed step (job ${r.failedJob} failed with no steps)`;
+    lines.push(`  run ${r.run}  ${r.cause}  ${r.failedStep ?? none}  ${next}`);
   }
   lines.push('setup patterns (a step whose name matches is setup time):');
   lines.push(`  ${SETUP_PATTERNS.map((p) => p.label).join(', ')}`);

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.54.0 - 2026-12-02
+
+One test contract is checked at write time by the project guard and the Antigravity adapter, closeout and the CI watcher get harder, a recall gate harness and eval fixtures arrive, and plan, unit and run checks plus honest build records follow.
+
+### Added
+- A recall gate harness, gate plan check, gate map, ambition scenarios and a rejected-idea ledger arrive, and the gate refuses a lock for another branch at every lock path.
+- Plan, unit and run checks: plan-check locks rows and a plain gate lock, unit-check and count-gate read test spans, mutation-check takes an allow list, and test-run has a scoped measure mode.
+
+### Changed
+- rule-map checks enforcers, build records read the Secrets line honestly, and ci-audit and ci-attempt read zero-step jobs and setup steps exactly.
+
+### Security
+- One shared test contract is checked at write time by the project guard and the Antigravity adapter; shell writes, Edit-created tests and tester hand-back spellings are read the way the gate lock needs.
+- Closeout judges a squash by its branch tip, the CI watcher tells the owner twice-red items, and the digest reads CodeQL checks, open printed groups and checks named like jobs.
+
 ## 1.53.0 - 2026-11-30
 
 Grants bind to provider and conversation with separate tool and push spend, a multi-provider adapter and installer bring guard and file-fence parity, plugins confine review reads and attest worker runs, and test-scope, load-guard and ci-measure gate test runs.

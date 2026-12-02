@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A unit's history proves test-first only with the right commit shape: a red test-only commit before each feat or fix.
 // Usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] (0 pass, 1 fault, 2 bad use)
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,14 +60,77 @@ function removedNames(repo, c) {
 	});
 }
 
-// Each test's state in a run's TAP: pass, skip (SKIP or TODO) or fail.
-function parseTap(out) {
+// Each test's state in a run's TAP: pass, skip (SKIP or TODO) or a failure. A failure whose YAML block holds
+// code ERR_ASSERTION (or name AssertionError) is an 'assertion'; one named TypeError, ReferenceError, RangeError or
+// SyntaxError is a 'crash' (the code broke before any assertion ran); one with no such key stays 'fail'.
+const CRASH_NAME = /^(?:TypeError|ReferenceError|RangeError|SyntaxError)$/;
+const failed = (state) => state === 'fail' || state === 'assertion' || state === 'crash';
+export function parseTap(out) {
 	const states = new Map();
+	let open = null; // the failing test whose YAML block is being read
+	let indent = null; // the indent of that block's "---" line: its keys sit at the same indent
 	for (const line of String(out || '').split(/\r?\n/)) {
 		const m = TAP.exec(line);
-		if (m) states.set(m[2].replace(/\\([\\#])/g, '$1'), m[1] !== 'ok' ? 'fail' : m[3] ? 'skip' : 'pass');
+		if (m) {
+			const name = m[2].replace(/\\([\\#])/g, '$1');
+			states.set(name, m[1] !== 'ok' ? 'fail' : m[3] ? 'skip' : 'pass');
+			open = m[1] !== 'ok' ? name : null;
+			indent = null;
+		} else if (open !== null && /^\s*---\s*$/.test(line)) {
+			indent = line.slice(0, line.indexOf('-'));
+		} else if (open !== null && /^\s*\.\.\.\s*$/.test(line)) {
+			open = null;
+			indent = null;
+		} else if (open !== null && indent !== null && line.startsWith(indent) && line[indent.length] !== ' ') {
+			const kv = /^(code|name):\s*'?([^'\s]*)'?\s*$/.exec(line.slice(indent.length));
+			if (!kv) continue;
+			if (kv[2] === 'ERR_ASSERTION' || kv[2] === 'AssertionError') states.set(open, 'assertion');
+			else if (kv[1] === 'name' && CRASH_NAME.test(kv[2]) && states.get(open) === 'fail') states.set(open, 'crash');
+		}
 	}
 	return states;
+}
+
+/**
+ * A retest expectation as a sorted list of its parts: split at the commas outside every pair of parentheses and trimmed,
+ * so the same parts in another order give the same list and a nested comma never splits a part.
+ *
+ * Args:
+ *     text: the expectation, parts separated by commas
+ *
+ * Returns:
+ *     The parts, sorted in string order.
+ */
+export function sortRetestExpectation(text) {
+	const parts = [];
+	let depth = 0;
+	let from = 0;
+	const s = String(text);
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] === '(') depth++;
+		else if (s[i] === ')') depth = Math.max(0, depth - 1);
+		else if (s[i] === ',' && depth === 0) {
+			parts.push(s.slice(from, i));
+			from = i + 1;
+		}
+	}
+	parts.push(s.slice(from));
+	return parts.map((p) => p.trim()).filter(Boolean).sort();
+}
+
+/**
+ * Whether a test is in the 1-in-10 sample a push reruns. The answer depends on the seed and the name alone (no clock, no
+ * randomness), so asking twice gives the same answer.
+ *
+ * Args:
+ *     seed: the sample's seed, such as a commit sha
+ *     name: the test's name
+ *
+ * Returns:
+ *     True for about one name in ten.
+ */
+export function shouldSampleRerun(seed, name) {
+	return crypto.createHash('sha256').update(`${seed}:${name}`).digest().readUInt32BE(0) % 10 === 0;
 }
 
 // Whether a test name is one a loop's name makes: its literal head and tail, and its middle literals in order, with any
@@ -91,7 +155,7 @@ function stateOf(states = new Map(), name) {
 	if (!name.includes('${')) return states.get(name) || 'fail';
 	const made = [...states].filter(([n]) => fitsSlots(name, n)).map(([, s]) => s);
 	if (made.length === 0) return 'fail';
-	return made.includes('fail') ? 'fail' : made.includes('skip') ? 'skip' : 'pass';
+	return made.some(failed) ? 'fail' : made.includes('skip') ? 'skip' : 'pass';
 }
 
 // The touched names that meet keep in their file's run.
@@ -182,7 +246,7 @@ function check(repo, hashes, ms) {
 					all.set(f, new Set([...names].filter((n) => now.has(n))));
 				}
 				const run = runOn(c, c.hash, [...all.keys()]);
-				const late = pick(all, run, (s) => s === 'fail');
+				const late = pick(all, run, failed);
 				const skipped = pick(all, run, (s) => s === 'skip');
 				if (late.length) fault(c, `still fails after the code: ${late.join(', ')}`);
 				if (skipped.length) fault(c, `skipped after the code: ${skipped.join(', ')}`);

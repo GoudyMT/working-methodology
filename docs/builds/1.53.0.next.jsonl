@@ -1,0 +1,12 @@
+{"text":"OPEN, needs the owner yes before U6 defers it. U1 sec-review M2: red-run proof rows are agent-writable files; sign the rows or store them out of tool reach. BUILD-4-BRIEF.md has no row for this","at":"2026-12-01T06:09:50.129Z"}
+{"text":"OPEN, needs the owner yes before U6 defers it. U1 sec-review M3: a script file run under a gate lock is not held; needs a list of kit-recorded scripts so the gate itself still runs. BUILD-4-BRIEF.md has no row for this","at":"2026-12-01T06:09:50.215Z"}
+{"text":"Base failure (predates U1, fails on 2adb587b): launcher-verify test 21, kit-start.cjs PATH","at":"2026-12-01T06:20:43.454Z"}
+{"text":"Base failure (predates U1): guards-outside 'pre-push: a remote the hook cannot ask may have any branch as its default'","at":"2026-12-01T06:20:43.539Z"}
+{"text":"Kit tool: count-gate.mjs testsIn reads base test spans to end of file (kit-agy-install line 32-249, line 104 dropped; guards-hold 11 tests to EOF), so unit-check reports base tests as 'passed before the code'","at":"2026-12-01T06:20:43.623Z"}
+{"text":"Kit tool: unit-check default per-file timeout 120 s is below guards-hold run time (138 s on Max's PC, base alone ~133 s)","at":"2026-12-01T06:20:43.703Z"}
+{"text":"OPEN, needs the owner yes before U6 defers it. U1 sec-review on c29e4552, medium: agy-adapter requires why-rule.cjs when kit-install.json is absent or has no entry for it; guard.cjs requires a matching recorded sha first. BUILD-4-BRIEF.md row not checked","at":"2026-12-01T07:29:12.813Z"}
+{"kind":"reset","agent":"a9babe37ffd7952f9","role":"tester","tokens":153864,"reason":"over the 150000 warm limit after U4b red commit","at":"2026-12-02T02:27:58.698Z"}
+{"kind":"reset","agent":"a6b4fe775ff224134","role":"tester","tokens":167760,"reason":"over 150000 tokens after batch B","at":"2026-12-02T06:05:41.792Z"}
+{"kind":"reset","agent":"ab722d2e92e9174ae","role":"tester","tokens":178892,"reason":"over 150000 tokens after batch D","at":"2026-12-02T06:26:27.680Z"}
+{"kind":"reset","agent":"a36011451ff54cc09","role":"tester","tokens":160669,"reason":"over 150000 tokens after batch E1","at":"2026-12-02T07:02:21.507Z"}
+{"kind":"reset","agent":"a7a1538535f4997a9","role":"tester","tokens":150360,"reason":"over 150000 tokens after PIN3 retest","at":"2026-12-02T13:20:28.277Z"}

@@ -245,6 +245,68 @@ test('a scoped mutation run reads a branch that deletes a large file as the comm
 	assert.match(added.stdout, /^flips: 1$/m);
 });
 
+// why: catches mutation-check flip() on a line starting with a block comment (U4 skipped)
+test('flip skips a line that starts with a block comment, as it skips // and * lines', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.flip, 'function');
+	assert.equal(mod.flip('/* old: a === b */'), null);
+	assert.equal(mod.flip('  /** note: x === y'), null);
+	assert.equal(mod.flip('// a === b'), null);
+	assert.equal(mod.flip('if (a === b) {').op, '=== to !==');
+});
+
+// why: catches mutation-check with an entry in docs/evals/mutation-allow.json (U4 that)
+test('an entry in docs/evals/mutation-allow.json is read and allows only its own file, line, op and function', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.readAllow, 'function');
+	assert.equal(typeof mod.isAllowed, 'function');
+	const root = kitTemp.makeTemp('mutallow-');
+	const OP = 'return x to return void x';
+	const put = (dir, text) => {
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), text);
+	};
+	put(root, JSON.stringify({ allow: [
+		{ file: 'src/a.mjs', line: '\treturn 0;', in: 'create', flip: OP, why: "main's result is the exit code" },
+		{ file: 'src/b.mjs', line: '\treturn 1;', flip: OP, why: 'no function named' },
+	] }));
+	const allow = mod.readAllow(root);
+	assert.equal(allow.length, 2);
+	const hit = { file: 'src/a.mjs', text: '\treturn 0;', op: OP, fn: 'create' };
+	assert.equal(mod.isAllowed(allow, hit), true);
+	assert.equal(mod.isAllowed(allow, { ...hit, file: 'src/c.mjs' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, text: 'return 0;' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, op: '=== to !==' }), false);
+	assert.equal(mod.isAllowed(allow, { ...hit, fn: 'other' }), false);
+	const free = { file: 'src/b.mjs', text: '\treturn 1;', op: OP };
+	assert.equal(mod.isAllowed(allow, { ...free, fn: 'other' }), true);
+	assert.equal(mod.isAllowed(allow, { ...free, fn: 'create' }), true);
+	const bad = kitTemp.makeTemp('mutallow-bad-');
+	put(bad, '{ not json');
+	assert.throws(() => mod.readAllow(bad), /mutation-allow\.json/);
+	assert.deepEqual(mod.readAllow(kitTemp.makeTemp('mutallow-none-')), []);
+});
+
+// why: catches enclosingFn with division, postfix ++, control-header parens and a nested one-line function (U4 names)
+test('enclosingFn names the innermost named function around a line, through division, ++, control headers and one-line functions', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	const at = (text) => text.split('\n').findIndex((l) => l.includes('// X')) + 1;
+	const div = 'function f() {\n  const r = a / b;\n  x = c / d; // }\n  y = 1; // X\n}\n';
+	assert.equal(mod.enclosingFn(div, at(div)), 'f');
+	const post = 'function g() {\n  i++ / 2;\n  y = 1; // X\n}\n';
+	assert.equal(mod.enclosingFn(post, at(post)), 'g');
+	const ifs = 'function run() {\n  if (a) {\n    b();\n  }\n}\n';
+	assert.equal(mod.enclosingFn(ifs, 3), 'run');
+	const fors = 'function run() {\n  for (;;) {\n    b();\n  }\n}\n';
+	assert.equal(mod.enclosingFn(fors, 3), 'run');
+	const nested = 'function outer() {\n  const inner = () => { return 1; };\n  return 2;\n}\n';
+	assert.equal(mod.enclosingFn(nested, 3), 'outer');
+	assert.equal(mod.enclosingFn(nested, 2), 'inner');
+	const top = 'const a = 1; // X\nfunction f() {\n}\n';
+	assert.equal(mod.enclosingFn(top, at(top)), null);
+});
+
 // The build 14 audit (2026-11-16): a flip in the kit's home lookup skipped the two Claude-folder settings and a test
 // rewrote the owner's real install record. Every run now also gets a throwaway home folder, so a code path that falls
 // back to the user's home lands there too.
@@ -261,4 +323,114 @@ test('a mutation run gives its tests a throwaway home folder, never the owner\'s
 	const homes = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean);
 	assert.ok(homes.length > 0, 'the flipped runs never ran the test');
 	for (const h of homes) assert.notEqual(path.resolve(h), path.resolve(os.homedir()), `a flipped run saw the real home: ${h}`);
+});
+
+// why: pin: every allow entry names a line its file still holds exactly
+test('every entry of docs/evals/mutation-allow.json', async () => {
+	const { fileURLToPath } = await import('node:url');
+	const root = fileURLToPath(new URL('..', import.meta.url));
+	const allow = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'evals', 'mutation-allow.json'), 'utf8')).allow;
+	assert.ok(allow.length > 0, 'the allow file holds no entry');
+	for (const e of allow) {
+		const lines = fs.readFileSync(path.join(root, e.file), 'utf8').split(/\r?\n/);
+		assert.ok(lines.includes(e.line), `${e.file} holds no line exactly equal to: ${e.line.slice(0, 40)}`);
+	}
+});
+
+// why: catches enclosingFn on a function with destructured or default parameters, an arrow with a destructured parameter and a method (U4d names)
+test('enclosingFn on a function with destructured or default parameters, an arrow with a destructured parameter and a method', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	assert.equal(mod.enclosingFn('function main() {\n\tfunction helper({ a }) {\n\t\treturn a;\n\t}\n\treturn 1;\n}\n', 3), 'helper', 'destructured parameter');
+	assert.equal(mod.enclosingFn('function main() {\n\tfunction helper({ a }) {\n\t\treturn a;\n\t}\n\treturn 1;\n}\n', 5), 'main', 'after the inner function');
+	assert.equal(mod.enclosingFn('function f(a = {}) {\n\treturn a;\n}\n', 2), 'f', 'default parameter');
+	assert.equal(mod.enclosingFn('const g = ({ x }) => {\n\treturn x;\n};\n', 2), 'g', 'arrow with a destructured parameter');
+	assert.equal(mod.enclosingFn('class K {\n\tm({ a }) {\n\t\treturn a;\n\t}\n}\n', 3), 'm', 'method with a destructured parameter');
+	// Control: a plain function is named.
+	assert.equal(mod.enclosingFn('function plain(a) {\n\treturn a;\n}\n', 2), 'plain');
+});
+
+// why: catches mutation-check with an allow file that has no allow array (U4c exit)
+// planted: {"file":"scripts/mutation-check.mjs","was":"has no allow array","to":"has an allow array"}
+test('mutation-check with an allow file that has no allow array', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	const put = (dir, text) => {
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), text);
+	};
+	const bare = kitTemp.makeTemp('mutallow-bare-');
+	put(bare, '{}');
+	assert.throws(() => mod.readAllow(bare), (e) => e instanceof Error && /mutation-allow\.json has no allow array/.test(e.message));
+	// Control: an empty allow array is a valid, empty list.
+	const empty = kitTemp.makeTemp('mutallow-empty-');
+	put(empty, '{"allow":[]}');
+	assert.deepEqual(mod.readAllow(empty), []);
+});
+
+// why: catches enclosingFn on a default parameter whose value is a function with a block body, as an arrow, a function expression and over several lines (U4e names)
+test('enclosingFn on a default parameter whose value is a function with a block body, as an arrow, a function expression and over several lines', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.enclosingFn, 'function');
+	const arrow = 'function outer() {\n\tfunction f(cb = () => {\n\t\treturn 1;\n\t}) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(arrow, 5), 'f', 'arrow default, body of f');
+	assert.equal(mod.enclosingFn(arrow, 7), 'outer', 'arrow default, after f');
+	const expr = 'function outer() {\n\tfunction f(cb = function () {\n\t\treturn 1;\n\t}) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(expr, 5), 'f', 'function expression default, body of f');
+	assert.equal(mod.enclosingFn(expr, 7), 'outer', 'function expression default, after f');
+	const one = 'function outer() {\n\tfunction f(cb = () => { return 1; }) {\n\t\treturn cb();\n\t}\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(one, 3), 'f', 'one-line default, body of f');
+	assert.equal(mod.enclosingFn(one, 5), 'outer', 'one-line default, after f');
+	// Control: a named function expression passed as an argument is named.
+	const helper = 'function outer() {\n\tarr.map(function helper(x) {\n\t\treturn x;\n\t});\n\treturn 2;\n}\n';
+	assert.equal(mod.enclosingFn(helper, 3), 'helper');
+	assert.equal(mod.enclosingFn(helper, 5), 'outer');
+});
+
+// why: catches mutation-check ignoring its allow file so a listed line is mutated anyway
+test('mutation-check ignores its allow file so a listed line is mutated anyway', () => {
+	const { dir } = repo();
+	const tmp = kitTemp.makeTemp('mutallow-e2e-');
+	const lines = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).flips.map((f) => f.line).sort();
+	// without the allow file both flips run, and the one no test catches (line 2) is a survivor
+	const without = path.join(tmp, 'without.json');
+	const r0 = check(dir, ['src/a.cjs', '--json', without]);
+	assert.equal(r0.status, 1, `without the allow file: ${r0.stdout}${r0.stderr}`);
+	assert.match(r0.stdout, /SURVIVED src\/a\.cjs:2 > to <=/, 'without the allow file the uncaught flip on line 2 is a survivor');
+	assert.deepEqual(lines(without), [1, 2], 'without the allow file both flips are made');
+	// the same repo with line 2 listed: line 2 is not a survivor, and line 1 is still caught
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), JSON.stringify({ allow: [{ file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'fixture: the test only checks a boolean' }] }));
+	const withList = path.join(tmp, 'with.json');
+	const r1 = check(dir, ['src/a.cjs', '--json', withList]);
+	assert.equal(r1.status, 0, `with the allow file: ${r1.stdout}${r1.stderr}`);
+	assert.doesNotMatch(r1.stdout, /SURVIVED/, 'with the allow file the listed line is not a survivor');
+	assert.match(r1.stdout, /allowed src\/a\.cjs:2 > to <=: .*mutation-allow\.json/, 'the listed flip is reported as allowed');
+	assert.match(r1.stdout, /caught src\/a\.cjs:1 /, 'the flip on line 1, which a test catches, is still caught');
+	const line2 = JSON.parse(fs.readFileSync(withList, 'utf8')).flips.find((f) => f.line === 2);
+	assert.equal(line2?.allowed, true, 'the record marks the listed flip allowed');
+	assert.equal(line2?.caught, false, 'the listed flip is still uncaught in the record');
+	// Malformed allow files: each shape is refused with its message and exit 2, and one valid entry is read after them.
+	const allowFile = path.join(dir, 'docs', 'evals', 'mutation-allow.json');
+	fs.mkdirSync(path.dirname(allowFile), { recursive: true });
+	const entry = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'fixture' };
+	const shapes = [
+		['a file that is not JSON', '{ not json', 'is not JSON'],
+		['a file with no allow key', '{}', 'has no allow array'],
+		['an allow value that is not an array', '{"allow":{}}', 'has no allow array'],
+		['an entry with no file', JSON.stringify({ allow: [{ line: entry.line, flip: entry.flip }] }), 'allow entry 1 has no text file'],
+		['an entry with no line', JSON.stringify({ allow: [{ file: entry.file, flip: entry.flip }] }), 'allow entry 1 has no text line'],
+		['an entry whose line is a number', JSON.stringify({ allow: [{ ...entry, line: 10 }] }), 'allow entry 1 has no text line'],
+		['an entry with no flip', JSON.stringify({ allow: [{ file: entry.file, line: entry.line }] }), 'allow entry 1 has no text flip'],
+		['an entry that is null', JSON.stringify({ allow: [null] }), 'allow entry 1 has no text file'],
+	];
+	for (const [shape, text, message] of shapes) {
+		fs.writeFileSync(allowFile, text);
+		const r = check(dir, ['src/a.cjs']);
+		assert.equal(r.status, 2, `${shape}: exit ${r.status}, expected 2: ${r.stdout}${r.stderr}`);
+		assert.ok(r.stderr.includes(message), `${shape}: stderr names "${message}": ${r.stderr}`);
+	}
+	// Control: one valid entry is read, and its listed survivor is allowed, so the run exits 0
+	fs.writeFileSync(allowFile, JSON.stringify({ allow: [entry] }));
+	const ok = check(dir, ['src/a.cjs']);
+	assert.equal(ok.status, 0, `control: a valid entry: ${ok.stdout}${ok.stderr}`);
 });

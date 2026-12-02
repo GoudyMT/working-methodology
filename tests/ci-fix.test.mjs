@@ -88,6 +88,9 @@ if (/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) {
 	const dir = process.env.CI_FIX_FIXTURES;
 	const jobs = JSON.parse(fs.readFileSync(path.join(dir, 'jobs.json'), 'utf8')).jobs;
 	if (a[0] === 'run' && a[1] === 'view' && a[a.indexOf('--json') + 1] === 'jobs') { process.stdout.write(JSON.stringify({ jobs: jobs.map((j) => ({ ...j, databaseId: j.id })) })); process.exit(0); }
+	const sha = 'a'.repeat(40);
+	if (a[0] === 'run' && a[1] === 'view' && a[3] === '-R' && a[4] === 'o/r' && a[a.indexOf('--json') + 1] === 'headSha') { process.stdout.write(JSON.stringify({ headSha: sha })); process.exit(0); }
+	if (a[0] === 'api' && a[1] === 'repos/o/r/commits/' + sha + '/check-runs?per_page=100') { process.stdout.write(JSON.stringify({ check_runs: [] })); process.exit(0); }
 	if (a[0] === 'run' && a[1] === 'view' && a.includes('--job')) { const j = jobs.find((x) => x.id === Number(a[a.indexOf('--job') + 1])); process.stdout.write(j && j.log ? fs.readFileSync(path.join(dir, j.log), 'utf8') : ''); process.exit(0); }
 	process.stderr.write('unexpected gh call\\n');
 	process.exit(1);
@@ -509,6 +512,7 @@ test('closeout.mjs check fails a gate-file number that rises on a cap line or fa
 	assert.equal(commented.r.status, 0, `numbers in comment text are not compared: ${commented.r.stderr}`);
 });
 
+// planted: {"file":"user/kit-tools/ci-fix.mjs","was":"'-R', repo, '--json', 'jobs'","to":"'--json', 'jobs'"}
 // why: catches digest: the fixture logs give the expected items (TAP, temp growth, fast cap, crash, CRLF, grouped check, rollup dropped) (K399 S5)
 test('digest: the fixture logs give the expected items (TAP, temp growth, fast cap, crash, CRLF, grouped check, rollup dropped)', () => {
 	const cwd = mkRepo({ state: null });
@@ -566,7 +570,7 @@ test('digest: the fixture logs give the expected items (TAP, temp growth, fast c
 	assert.equal(JSON.parse(noFlags.stdout).items.length, 10, 'the run read through gh gives its ten items');
 	const made = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 	assert.ok(made.length >= 1, 'gh was asked for the run');
-	for (const a of made) assert.equal(a[a.indexOf('-R') + 1], 'o/r', `gh call without -R o/r: ${a.join(' ')}`);
+	for (const a of made) assert.ok(a[a.indexOf('-R') + 1] === 'o/r' || (a[0] === 'api' && a[1].startsWith('repos/o/r/')), `gh call that does not name o/r: ${a.join(' ')}`);
 	assert.ok(made.some((a) => a.includes('200')), 'the run comes from the state (run 200)');
 });
 
@@ -604,6 +608,47 @@ test('digest: a failed job with no known shape gives an unparsed item, never non
 		assert.equal(it.length, 1, `a ${c} job gives one item`);
 		assert.equal(it[0]?.shape, 'unparsed', `a ${c} job gives an unparsed item`);
 	}
+});
+
+// why: catches a failed check run named like a passing job, or like a rollup no failed job holds, dropped from the digest
+test('digest keeps a failed check named like a job that passed, and like a rollup no failed job holds; the job and rollup reds stay dropped', async () => {
+	const { digest: digestDoc } = await import('../user/kit-tools/ci-digest.mjs');
+	const job = (name, conclusion) => ({ id: name.length, name, status: 'completed', conclusion, steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion }] });
+	const check = (name) => ({ name, conclusion: 'failure', output: { title: `${name} red`, summary: `${name} summary` } });
+	const checkNames = (jobs, checks) => digestDoc({ jobs, checks }, () => '').items.filter((i) => i.key.startsWith('check::')).map((i) => i.name);
+	assert.deepEqual(checkNames([job('lint', 'success')], [check('lint')]), ['lint'], '(a) a failed check named like a passing job gives a check item');
+	assert.deepEqual(checkNames([job('unit-tests (1)', 'failure')], [check('unit-tests (1)')]), [], '(b) a failed check named like a failed job gives no check item: the job covers it');
+	assert.deepEqual(checkNames([job('kit-tests', 'success')], [check('kit-tests')]), ['kit-tests'], '(c) a failed check named like a rollup no failed job holds gives a check item');
+	assert.deepEqual(checkNames([job('kit-tests', 'failure')], [check('kit-tests')]), [], '(d) a failed check named like a failed rollup job gives no check item');
+});
+
+// why: catches an unclosed ##[group] line a test prints, which hides the failing test's TAP output from parseLog
+test('parseLog still reads a failing TAP test after a printed ##[group] line that no ##[endgroup] closes', async () => {
+	const { parseLog } = await import('../user/kit-tools/ci-digest.mjs');
+	const NAME = 'a test that fails after the log printed an open group';
+	const tap = [`# Subtest: ${NAME}`, `not ok 1 - ${NAME}`, '  ---', '  duration_ms: 2.5', "  type: 'test'", "  failureType: 'testCodeFailure'", "  error: 'expected 2 got 3'", '  ...', '1..1', '# tests 1', '# fail 1'];
+	// as GitHub logs a failing step: its group, the echoed script, the shell line, the group's end, the output, then the exit line
+	const step = (script, output) => [`##[group]Run ${script[0]}`, ...script, 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]', ...output, '##[error]Process completed with exit code 1.'];
+	const open = step(['node --test tests/a.test.mjs'], ['##[group]Run something', ...tap]);
+	const closed = step(['node --test tests/a.test.mjs'], ['##[group]Run something', '##[endgroup]', ...tap]);
+	for (const [what, lines] of [['an open group', open], ['a group closed right after its Run line', closed]]) {
+		const items = parseLog(`${lines.join('\n')}\n`);
+		assert.ok(items.some((i) => i.shape === 'test' && i.name === NAME), `${what}: no TAP item named "${NAME}" in ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
+	}
+	// the header of a step as GitHub logs it: its group, the echoed script, the shell line and the group's end
+	const header = ['##[group]Run node --test tests/a.test.mjs', 'node --test tests/a.test.mjs', 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]'];
+	// (A) an exit line while a printed group is open: the TAP failure in the first step is still read, and the open step's plain line is kept as partly covered
+	const itemsA = parseLog([...header, ...tap, '##[group]Run something', 'an unread plain line', '##[error]Process completed with exit code 1.'].join('\n') + '\n');
+	assert.ok(itemsA.some((i) => i.shape === 'test' && i.name === NAME), `(A) the TAP failure in the first step is read as an item: ${JSON.stringify(itemsA.map((i) => [i.shape, i.name]))}`);
+	const partA = itemsA.filter((i) => i.shape === 'unparsed' && i.name === 'partly covered');
+	assert.ok(partA.some((i) => String(i.message).includes('an unread plain line')), `(A) the open step's plain line gives a partly covered item that names it: ${JSON.stringify(itemsA.map((i) => [i.shape, i.name, i.message]))}`);
+	// (B) a printed open group, then a real next step: the TAP failure before it is still read as an item
+	const nextB = ['##[group]Run echo hi', 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]', 'hi'];
+	const itemsB = parseLog([...header, '##[group]Run something', ...tap, ...nextB].join('\n') + '\n');
+	assert.ok(itemsB.some((i) => i.shape === 'test' && i.name === NAME), `(B) the TAP failure before a real next step is read as an item: ${JSON.stringify(itemsB.map((i) => [i.shape, i.name]))}`);
+	// (C) the log ends inside an open printed group with no exit line: the TAP failure is still read as an item
+	const itemsC = parseLog([...header, '##[group]Run something', ...tap].join('\n') + '\n');
+	assert.ok(itemsC.some((i) => i.shape === 'test' && i.name === NAME), `(C) the TAP failure in a log that ends inside an open group is read as an item: ${JSON.stringify(itemsC.map((i) => [i.shape, i.name]))}`);
 });
 
 // why: catches ci-wait reports the first red job before the run ends with settled: false, and --settle writes the full list (K399 S6)
@@ -1304,4 +1349,271 @@ test('ci-wait fails on the failed run when a cancelled run sits beside it, and s
 	assert.equal(readState(common).run, 12, 'the state names the failed run, not the cancelled one');
 	const only = await waitWith({ common: kitTemp.makeTemp('cw-cancel-') }, fakeGh({ runs: () => [cancelled], jobs: () => fixtureJobs() }));
 	assert.equal(only.code, 1, 'a cancelled run with no failed one still fails');
+});
+
+// why: catches ci-digest twins byte-identical; the 5 closeout digest shapes classified; an unhandled failed step (U2 B3-5)
+test('both ci-digest copies read the gh --log-failed layout, classify the closeout shapes and mark an unread failed step', async () => {
+	const copies = ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs'];
+	assert.equal(fs.readFileSync(path.join(KIT, copies[0])).equals(fs.readFileSync(path.join(KIT, copies[1]))), true, 'the two copies are byte-identical');
+	const toUrl = (await import('node:url')).pathToFileURL;
+	const BOM = String.fromCharCode(0xfeff);
+	// gh run view --log-failed: job, step and timestamp on every line; gh puts a byte order mark before the first timestamp
+	const ghLog = (lines) => lines.map((l, i) => `unit-tests (4)\tUNKNOWN STEP\t${i === 0 ? BOM : ''}2026-11-30T08:22:18.${1000000 + i}Z ${l}`).join('\n') + '\n';
+	// the run: block of a real workflow step, found by its name, with the block's indent taken off
+	const workflow = fs.readFileSync(path.join(KIT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n').split('\n');
+	const scriptOf = (name) => {
+		const at = workflow.indexOf(`      - name: ${name}`);
+		assert.notEqual(at, -1, `ci.yml has the step ${name}`);
+		const next = workflow.findIndex((l, i) => i > at && l.startsWith('      - '));
+		const run = workflow.findIndex((l, i) => i > at && l === '        run: |');
+		assert.equal(run > at && (next === -1 || run < next), true, `the step ${name} has a run block`);
+		const out = [];
+		for (let i = run + 1; i < workflow.length && (workflow[i] === '' || workflow[i].startsWith('          ')); i++) out.push(workflow[i].slice(10));
+		while (out.length && out[out.length - 1] === '') out.pop();
+		return out;
+	};
+	// as GitHub logs a step: the group is named after the script's first line, then echoes the whole script and the shell
+	const step = (script, output) => [`##[group]Run ${script[0]}`, ...script, 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]', ...output, '##[error]Process completed with exit code 1.'];
+	const NOT_OK = 'a guard beside an older shared reader still holds the command';
+	const tapBlock = (n, name) => [`# Subtest: ${name}`, `not ok ${n} - ${name}`, '  ---', '  duration_ms: 179.096515', "  type: 'test'", "  failureType: 'testCodeFailure'", '  ...'];
+	const tap = tapBlock(42, NOT_OK);
+	const SECOND_NOT_OK = 'a second guard still holds the command after the first one fails';
+	const testScript = scriptOf('Every test');
+	const scrubScript = scriptOf('Scrub');
+	const attemptScript = scriptOf('Attempt check');
+	const attempt = 'attempt 2: the first attempt\'s job "unit-tests (1)" failed a step: fix it by a new push';
+	const unread = step(['node project/.claude/link-scan.cjs .'], ['scan line 1: nothing here is in a known failure shape']);
+	const passing = ['##[group]Run git config --global user.name "kit-ci"', '##[endgroup]', 'configured'];
+	const pins = ['tests/a.test.mjs:12', 'tests/b.test.mjs:40', 'tests/c.test.mjs:7'];
+	const pinTest = 'a test pins a whole sentence only with the case that makes the words the behaviour';
+	const pinMessage = "pin the stable tokens (an ID, a verdict, a path, a number, the command), or name the case: pin: 1 a machine reads it, 2 a stop's order, 3 frozen text, 4 owner-locked words";
+	// the whole TAP node 22 prints for the pin check's assert, captured with node -e and --test-reporter=tap
+	const pinTap = [
+		'TAP version 13',
+		`# Subtest: ${pinTest}`,
+		`not ok 1 - ${pinTest}`,
+		'  ---',
+		'  duration_ms: 1.1631',
+		"  type: 'test'",
+		"  location: '[eval]:1:86'",
+		"  failureType: 'testCodeFailure'",
+		'  error: |-',
+		`    ${pinMessage}`,
+		'    + actual - expected',
+		'    ',
+		'    + [',
+		"    +   'tests/a.test.mjs:12',",
+		"    +   'tests/b.test.mjs:40',",
+		"    +   'tests/c.test.mjs:7'",
+		'    + ]',
+		'    - []',
+		'    ',
+		"  code: 'ERR_ASSERTION'",
+		"  name: 'AssertionError'",
+		'  expected:',
+		'  actual:',
+		"    0: 'tests/a.test.mjs:12'",
+		"    1: 'tests/b.test.mjs:40'",
+		"    2: 'tests/c.test.mjs:7'",
+		"  operator: 'deepStrictEqual'",
+		'  stack: |-',
+		'    TestContext.<anonymous> ([eval]:1:192)',
+		'    Test.runInAsyncScope (node:async_hooks:214:14)',
+		'    Test.run (node:internal/test_runner/test:1047:25)',
+		'    Test.start (node:internal/test_runner/test:944:17)',
+		'    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)',
+		'  ...',
+		'1..1',
+		'# tests 1',
+		'# suites 0',
+		'# pass 0',
+		'# fail 1',
+		'# cancelled 0',
+		'# skipped 0',
+		'# todo 0',
+		'# duration_ms 5.278',
+	];
+	// ci-budget.mjs prints its report with a header, and each failed job as a FAIL line
+	const overdue = 'windows-tests (1): not completed (in_progress)';
+	const budgetRed = ['ci budget: 2 jobs measured, limit 180 s per job', 'unit-tests (0): 94.2 s', "queue wait is not counted: a job's time is completed_at minus started_at", `FAIL ${overdue}`];
+	// each sample copies the format of the code that prints it: kit.mjs scrub, recall.mjs gate, test-check.mjs's report, the
+	// TAP node prints for tests/pin-check.test.mjs, ci-attempt.mjs and ci-budget.mjs
+	const shapes = {
+		'the scrub hits': { script: scrubScript, output: ['docs/CHANGELOG.md:14  path', 'README.md:3  non-ascii', '2 hit(s)'], details: ['docs/CHANGELOG.md:14', 'README.md:3'] },
+		'the recall score gate': { script: scriptOf('Rule changes carry a passing recall score'), output: ['1.54.0: median 12 is under the pass bar of 14 on keys v9'], details: ['median 12 is under the pass bar of 14'] },
+		'test-check A1 and A7 findings': { script: scriptOf('Test check'), output: ['Test check: 2 new or changed test(s) since 2adb587bd, 2 finding(s)', '    A1 tests/a.test.mjs::first new test: passes on the base commit: it does not fail first', '    A7 tests/c.test.mjs::second new test: a new test the build record does not name: name it under the item or sweep fix it serves'], details: ['passes on the base commit: it does not fail first', 'a new test the build record does not name'] },
+		'failing sentence pins': { script: testScript, output: pinTap, details: pins },
+		'the kit-tests attempt check': { script: attemptScript, output: [attempt], details: ['job "unit-tests (1)" failed a step'] },
+		'the kit-tests time check': { script: scriptOf("Time budget of the run's jobs"), output: ['ci-budget: --jobs /tmp/runner/_temp/jobs.json lists no jobs'], details: ['/tmp/runner/_temp/jobs.json lists no jobs'] },
+		'a job the time budget fails': { script: scriptOf("Time budget of the run's jobs"), output: budgetRed, details: [overdue] },
+	};
+	// a classified message is what the step printed, never the group line or the shell line of its echoed script
+	const echoed = (items) => items.filter((i) => i.shape !== 'unparsed' && /##\[group\]|(^|\n)\s*shell: /.test(i.message)).map((i) => i.message);
+	// the head commit's check runs: the jobs' own checks, and others such as CodeQL that no job names
+	const annotations = (count, file) => Array.from({ length: count }, (_, i) => ({ path: file, start_line: 10 + i, message: `alert ${i + 1} in ${file}` }));
+	const check = (name, conclusion, more = {}) => ({ name, conclusion, output: { title: `${name} title`, summary: `${name} summary` }, ...more });
+	const hugeSummary = 'z'.repeat(100000);
+	const checks = [
+		check('CodeQL', 'failure', { annotations: annotations(2, 'src/a.mjs') }),
+		check('many-alerts', 'failure', { annotations: annotations(25, 'src/b.mjs') }),
+		check('license-check', 'failure', { output: { title: 'two licenses are not allowed', summary: 'see the report of the license scan' } }),
+		check('huge-report', 'failure', { output: { title: 'a very long report', summary: hugeSummary } }),
+		check('passing-scan', 'success', { annotations: annotations(1, 'src/c.mjs') }),
+		check('unit-tests (4)', 'failure', { annotations: annotations(1, 'src/d.mjs') }),
+	];
+	const checkDoc = { jobs: [{ id: 1, databaseId: 1, name: 'unit-tests (4)', status: 'completed', conclusion: 'failure', steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion: 'failure' }], log: 'job.log' }], checks };
+	const judgeChecks = (what, items) => {
+		const named = (name) => items.filter((i) => i.key.startsWith('check::') && i.name === name);
+		assert.deepEqual(named('CodeQL').map((i) => [i.shape, i.file, i.line]), [['check', 'src/a.mjs', 10], ['check', 'src/a.mjs', 11]], `${what}: one item per annotation, with its file and line`);
+		assert.deepEqual(named('CodeQL').map((i, k) => i.message.includes(`alert ${k + 1} in src/a.mjs`)), [true, true], `${what}: each item holds its annotation's message`);
+		assert.equal(named('many-alerts').length, 20, `${what}: annotations are capped at 20`);
+		const license = named('license-check');
+		assert.deepEqual(license.map((i) => i.shape), ['check'], `${what}: a failed check with no annotation gives one item`);
+		assert.match(license[0].message, /two licenses are not allowed/);
+		assert.match(license[0].message, /see the report of the license scan/);
+		const huge = named('huge-report');
+		assert.deepEqual(huge.map((i) => [i.shape, i.message.includes('a very long report'), i.message.length < hugeSummary.length]), [['check', true, true]], `${what}: a long summary is bounded`);
+		assert.deepEqual(named('passing-scan'), [], `${what}: a passing check gives no item`);
+		assert.deepEqual(items.filter((i) => i.key.startsWith('check::') && i.name === 'unit-tests (4)'), [], `${what}: a check named as a job is gives no check item`);
+		assert.equal(items.filter((i) => i.key.startsWith('check::')).length, 24, `${what}: no other check item`);
+		assert.equal(new Set(items.map((i) => i.key)).size, items.length, `${what}: every key is its own`);
+		assert.deepEqual(items.map((i) => i.n), items.map((_, i) => i + 1), `${what}: the items are numbered from 1`);
+		assert.equal(items.some((i) => i.job === 'unit-tests (4)' && i.name === NOT_OK), true, `${what}: the job's own item stays`);
+		assert.deepEqual(items.filter((i) => i.name === 'checks unread'), [], `${what}: checks that were read are never unread`);
+	};
+	for (const rel of copies) {
+		const { parseLog, digest: digestOf } = await import(toUrl(path.join(KIT, rel)).href);
+		const read = (lines) => parseLog(ghLog(lines));
+		const partly = (items) => items.filter((i) => i.name === 'partly covered');
+
+		const first = read([`not ok 7 - ${NOT_OK}`]);
+		assert.deepEqual(first.map((i) => [i.shape, i.name]), [['test', NOT_OK]], `${rel}: a prefixed not ok is read, on the line with the byte order mark too`);
+		const led = parseLog(BOM + ghLog([`not ok 7 - ${NOT_OK}`]).replace(BOM, ''));
+		assert.deepEqual(led.map((i) => i.name), [NOT_OK], `${rel}: a byte order mark that leads the log is read past`);
+		const checkLine = read(['test check: could not make the base copy: fatal: invalid reference']);
+		assert.equal(checkLine.some((i) => i.shape === 'check' && i.message.includes('could not make the base copy')), true, `${rel}: a prefixed test check: line is read`);
+
+		const still = read([...tap, 'test-run: temp growth: 0 in /tmp/kit-tests-2470-vkrQ7D']);
+		assert.deepEqual(still.map((i) => i.name), [NOT_OK], `${rel}: a temp growth of 0 gives no item`);
+		const grown = read([...tap, 'test-run: temp growth: 18 in /tmp/kit-tests-2470-vkrQ7D:']);
+		assert.equal(grown.filter((i) => i.name === 'temp-growth').length, 1, `${rel}: a temp growth above 0 gives one item`);
+
+		for (const [what, s] of Object.entries(shapes)) {
+			for (const detail of s.details) assert.equal(s.script.join('\n').includes(detail), false, `${what}: "${detail}" comes from the output, not the echoed script`);
+			const items = read([...passing, ...step(s.script, s.output)]);
+			for (const detail of s.details) {
+				assert.equal(items.some((i) => i.shape !== 'unparsed' && i.message.includes(detail)), true, `${rel}: ${what}: a classified item holds "${detail}": ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
+			}
+			assert.equal(partly(items).length, 0, `${rel}: ${what}: its only failed step was read, so nothing is partly covered`);
+			assert.deepEqual(echoed(items), [], `${rel}: ${what}: no classified message holds the group or shell line`);
+		}
+
+		const mixed = read([...passing, ...step(testScript, tap), ...unread]);
+		assert.deepEqual(partly(mixed).map((i) => i.shape), ['unparsed'], `${rel}: the failed step no shape read gives one partly covered item`);
+		assert.equal(mixed.some((i) => i.name === NOT_OK), true, `${rel}: the read item stays`);
+		assert.deepEqual(echoed(mixed), [], `${rel}: no classified message of the mixed log holds the group or shell line`);
+		// a failed step that runs a script under scripts/ is not read just for that: its output is in no known shape
+		const alone = read(step(testScript, tap));
+		const unknownScrub = read([...step(testScript, tap), ...step(scrubScript, ['the runner stopped before anything in a known failure shape was printed'])]);
+		assert.equal(unknownScrub.length, alone.length + 1, `${rel}: the unread script step adds one item: ${JSON.stringify(unknownScrub.map((i) => [i.shape, i.name]))}`);
+		assert.equal(partly(unknownScrub).length, 1, `${rel}: and that item is the partly covered one`);
+		assert.deepEqual(unknownScrub.filter((i) => i.name !== 'partly covered').map((i) => i.name), alone.map((i) => i.name), `${rel}: no other new item`);
+		// the count is per failed step, not per item read or per log
+		const twoReds = read([...step(testScript, [...tap, ...tapBlock(43, SECOND_NOT_OK)]), ...unread]);
+		assert.deepEqual([NOT_OK, SECOND_NOT_OK].map((name) => twoReds.some((i) => i.name === name)), [true, true], `${rel}: both failing tests of the read step are items`);
+		assert.equal(partly(twoReds).length, 1, `${rel}: two items from one read step and one unread step give one partly covered item`);
+		assert.equal(partly(read([...step(testScript, tap), ...unread, ...unread])).length, 2, `${rel}: each unread failed step gives its own item`);
+		const both = read([...step(testScript, tap), ...step(attemptScript, [attempt])]);
+		assert.equal(partly(both).length, 0, `${rel}: every failed step was read, so there is no partly covered item`);
+		assert.deepEqual(read(unread).map((i) => i.name), ['unparsed'], `${rel}: a log with no other item stays one unparsed item`);
+
+		judgeChecks(rel, digestOf(checkDoc, () => ghLog([`not ok 7 - ${NOT_OK}`])).items);
+
+		// a miss of the recall score gate is the owner's to answer; another gate item read the same way is not
+		const kindsOf = (shape, name) => digestOf({ jobs: checkDoc.jobs }, () => ghLog([...passing, ...step(shape.script, shape.output)])).items.filter((i) => i.name === name).map((i) => i.kind);
+		assert.deepEqual(kindsOf(shapes['the recall score gate'], 'recall-gate'), ['escalate'], `${rel}: the recall score gate's item is the owner's, kind escalate`);
+		assert.deepEqual(kindsOf(shapes['the scrub hits'], 'scrub'), ['diagnose'], `${rel}: control: a gate item that is not the owner's stays diagnose`);
+	}
+
+	// ci-fix.mjs digest passes the jobs file's own checks on
+	const cwd = mkRepo({ state: null });
+	const logs = kitTemp.makeTemp('cifix-checks-');
+	fs.writeFileSync(path.join(logs, 'jobs.json'), JSON.stringify(checkDoc));
+	fs.writeFileSync(path.join(logs, 'job.log'), ghLog([`not ok 7 - ${NOT_OK}`]));
+	const printed = cifix(cwd, 'digest', '--jobs', path.join(logs, 'jobs.json'), '--logs', logs);
+	assert.equal(printed.status, 0, printed.stderr);
+	judgeChecks('ci-fix.mjs digest --jobs', JSON.parse(printed.stdout).items);
+	// this block's own fake gh: it answers only an argv listed in the replies file, and records every argv it gets
+	const ghDir = kitTemp.makeTemp('cifix-checks-gh-');
+	const ghExe = path.join(ghDir, process.platform === 'win32' ? 'gh.exe' : 'gh');
+	try { fs.linkSync(process.execPath, ghExe); } catch { fs.copyFileSync(process.execPath, ghExe); }
+	fs.writeFileSync(path.join(ghDir, 'gh-pre.cjs'), `const path = require('node:path');
+	const fs = require('node:fs');
+	if (/^gh(\\.exe)?$/i.test(path.basename(process.execPath))) {
+		const a = [path.basename(process.argv[1]), ...process.argv.slice(2)];
+		fs.appendFileSync(process.env.CI_FIX_GH_CALLS, JSON.stringify(a) + '\\n');
+		const reply = JSON.parse(fs.readFileSync(process.env.CI_FIX_GH_REPLIES, 'utf8'))[a.join(' ')];
+		if (reply === undefined) { process.stderr.write('unexpected gh call\\n'); process.exit(1); }
+		process.stdout.write(reply);
+		process.exit(0);
+	}
+	`);
+	process.on('exit', () => kitTemp.removeTemp(ghDir));
+	const runWith = (what, replies) => {
+		const repliesFile = path.join(logs, `${what}-replies.json`);
+		const callsFile = path.join(logs, `${what}-calls.jsonl`);
+		fs.writeFileSync(repliesFile, JSON.stringify(replies));
+		const env = { PATH: ghDir + path.delimiter + (process.env.PATH || ''), NODE_OPTIONS: `--require ${path.join(ghDir, 'gh-pre.cjs').split(path.sep).join('/')}`, CI_FIX_GH_CALLS: callsFile, CI_FIX_GH_REPLIES: repliesFile };
+		const r = cifixWith(env, cwd, 'digest', '--run', '200', '--repo', 'o/r');
+		const made = fs.existsSync(callsFile) ? fs.readFileSync(callsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+		return { r, made };
+	};
+	const jobReads = {
+		'run view 200 -R o/r --json jobs': JSON.stringify({ jobs: checkDoc.jobs }),
+		'run view 200 -R o/r --log-failed --job 1': ghLog([`not ok 7 - ${NOT_OK}`]),
+	};
+	// with --run the jobs read through this fake gh, and every other read fails: unread checks are said, never dropped
+	const noChecks = runWith('unread', jobReads).r;
+	assert.equal(noChecks.status, 0, noChecks.stderr);
+	const unreadItems = JSON.parse(noChecks.stdout).items;
+	assert.deepEqual(unreadItems.filter((i) => i.name === 'checks unread').map((i) => i.shape), ['unparsed'], 'a check read that fails gives one checks unread item');
+	assert.equal(unreadItems.some((i) => i.name === NOT_OK), true, 'the job\'s item stays');
+	// with --run and every check read answered: the head sha comes from gh, then its check runs, then a failed one's annotations
+	const headOfRun = 'c'.repeat(40);
+	const apiCheck = (id, name, conclusion, count) => ({ id, name, conclusion, output: { title: `${name} title`, summary: `${name} summary`, annotations_count: count } });
+	const shaRead = 'run view 200 -R o/r --json headSha';
+	const listRead = `api repos/o/r/commits/${headOfRun}/check-runs?per_page=100`;
+	const annotationsRead = (id) => `api repos/o/r/check-runs/${id}/annotations`;
+	const allReads = {
+		...jobReads,
+		[shaRead]: JSON.stringify({ headSha: headOfRun }),
+		[listRead]: JSON.stringify({ check_runs: [apiCheck(501, 'CodeQL', 'failure', 2), apiCheck(502, 'license-check', 'failure', 0), apiCheck(503, 'passing-scan', 'success', 1), apiCheck(504, 'unit-tests (4)', 'failure', 1)] }),
+		[annotationsRead(501)]: JSON.stringify(annotations(2, 'src/a.mjs')),
+		// the job-named check may or may not have its annotations read: it gives no check item either way
+		[annotationsRead(504)]: JSON.stringify(annotations(1, 'src/d.mjs')),
+	};
+	const { r: withChecks, made } = runWith('read', allReads);
+	assert.equal(withChecks.status, 0, withChecks.stderr);
+	const readItems = JSON.parse(withChecks.stdout).items;
+	assert.equal(readItems.some((i) => i.job === 'unit-tests (4)' && i.name === NOT_OK), true, '--run: the job\'s own item stays');
+	const checkItems = readItems.filter((i) => i.key.startsWith('check::'));
+	assert.deepEqual(checkItems.map((i) => i.name).sort(), ['CodeQL', 'CodeQL', 'license-check'], '--run: only the failed checks no job names give items');
+	assert.deepEqual(checkItems.filter((i) => i.name === 'CodeQL').map((i) => [i.shape, i.file, i.line, i.message.includes(`alert ${i.line - 9} in src/a.mjs`)]), [['check', 'src/a.mjs', 10, true], ['check', 'src/a.mjs', 11, true]], '--run: one item per annotation, with its file, line and message');
+	const license = checkItems.find((i) => i.name === 'license-check');
+	assert.deepEqual([license.shape, license.message.includes('license-check title'), license.message.includes('license-check summary')], ['check', true, true], '--run: a failed check with no annotation gives its title and summary');
+	assert.deepEqual(readItems.filter((i) => i.name === 'checks unread'), [], '--run: checks that were read are never unread');
+	const asked = made.map((a) => a.join(' '));
+	assert.deepEqual([shaRead, listRead].map((read) => asked.includes(read)), [true, true], `--run: the head sha and its check runs are read: ${asked.join(' | ')}`);
+	assert.deepEqual(asked.filter((c) => c.includes('annotations') && c !== annotationsRead(504)), [annotationsRead(501)], '--run: annotations are read only for a failed check that has some');
+	assert.deepEqual(asked.filter((c) => allReads[c] === undefined), [], '--run: no read outside the listed ones');
+	for (const a of made) assert.ok(a.includes('-R') ? a[a.indexOf('-R') + 1] === 'o/r' : a[0] === 'api' && a[1].startsWith('repos/o/r/'), `--run: gh call names no o/r: ${a.join(' ')}`);
+	// a reply whose total_count passes the runs it lists is only part of the checks: they are unread, never taken as all
+	const listed = JSON.parse(allReads[listRead]).check_runs;
+	const unreadOf = (what, total) => {
+		const { r } = runWith(what, { ...allReads, [listRead]: JSON.stringify({ total_count: total, check_runs: listed }) });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout).items.filter((i) => i.name === 'checks unread').map((i) => i.shape);
+	};
+	assert.deepEqual(unreadOf('short', listed.length + 1), ['unparsed'], '--run: a check list shorter than total_count gives the checks unread item');
+	assert.deepEqual(unreadOf('whole', listed.length), [], '--run: control: a list as long as total_count is read');
 });
