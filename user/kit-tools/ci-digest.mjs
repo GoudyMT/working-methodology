@@ -170,6 +170,7 @@ function runItems(lines) {
 	return out;
 }
 
+const EXIT_LINE = /^##\[error\]Process completed with exit code \d+\.?$/;
 const readers = (lines) => [tapItems, gateItems, crashItems, checkItems, staleItems, scoreItems, scrubItems, findingItems, runItems].flatMap((read) => read(lines));
 
 // A log as the steps GitHub groups it into: each one's script (echoed inside its group) and its output apart, so a line
@@ -178,23 +179,37 @@ function stepsOf(lines) {
 	const steps = [];
 	let now = { script: [], output: [], failed: false };
 	let echo = false;
+	// A step's own echo always ends with ##[endgroup]. Lines held after a group that never ends were printed by a test that
+	// wrote a ::group:: line, so they are output, not script.
+	let held = [];
+	const unclosed = () => {
+		if (echo) now.output.push(...held);
+		held = [];
+		echo = false;
+	};
 	const close = () => {
 		if (now.script.length || now.output.length) steps.push(now);
 		now = { script: [], output: [], failed: false };
 	};
 	for (const l of lines) {
 		if (l.startsWith('##[group]Run ')) {
+			unclosed();
 			close();
 			echo = true;
 			now.script.push(l.slice('##[group]'.length));
-		} else if (echo) {
-			if (l.startsWith('##[endgroup]')) echo = false;
-			else now.script.push(l);
-		} else if (/^##\[error\]Process completed with exit code \d+\.?$/.test(l)) {
+		} else if (echo && !EXIT_LINE.test(l)) {
+			if (l.startsWith('##[endgroup]')) {
+				now.script.push(...held);
+				held = [];
+				echo = false;
+			} else held.push(l);
+		} else if (EXIT_LINE.test(l)) {
+			unclosed();
 			now.failed = true;
 			close();
 		} else now.output.push(l);
 	}
+	unclosed();
 	close();
 	return steps;
 }
@@ -275,7 +290,9 @@ export function digest(doc, readLog, prior = new Set()) {
 		}
 	}
 	// A failed check that is no job of the run (CodeQL's, another app's) is a red of the commit too (K425).
-	const jobNames = new Set(jobs.map((j) => j && j.name));
+	// A check named like a job that failed is that job's own red, already counted (a rollup job among them); one named like a
+	// job that passed is another check of the commit's.
+	const failedNames = new Set(failed.map((j) => j.name));
 	const push = (base, job, it) => {
 		const k = (seen.get(base) || 0) + 1;
 		seen.set(base, k);
@@ -283,7 +300,7 @@ export function digest(doc, readLog, prior = new Set()) {
 		items.push({ n: items.length + 1, key, shape: it.shape, job, step: '', file: it.file, line: it.line, name: it.name, message: it.message, count: 1, kind: kindOf(it, key, prior) });
 	};
 	for (const c of Array.isArray(doc?.checks) ? doc.checks : []) {
-		if (!c || !FAILED.includes(c.conclusion) || jobNames.has(c.name) || ROLLUP_NAMES.includes(c.name)) continue;
+		if (!c || !FAILED.includes(c.conclusion) || failedNames.has(c.name)) continue;
 		const name = String(c.name);
 		const said = [c.output?.title, c.output?.summary].filter(Boolean).map(String);
 		const marks = (Array.isArray(c.annotations) ? c.annotations : []).slice(0, ANNOTATIONS_MAX);
