@@ -6,3 +6,6 @@
 {"text":"Kit tool: unit-check default per-file timeout 120 s is below guards-hold run time (138 s on Max's PC, base alone ~133 s)","at":"2026-12-01T06:20:43.703Z"}
 {"text":"OPEN, needs the owner yes before U6 defers it. U1 sec-review on c29e4552, medium: agy-adapter requires why-rule.cjs when kit-install.json is absent or has no entry for it; guard.cjs requires a matching recorded sha first. BUILD-4-BRIEF.md row not checked","at":"2026-12-01T07:29:12.813Z"}
 {"kind":"reset","agent":"a9babe37ffd7952f9","role":"tester","tokens":153864,"reason":"over the 150000 warm limit after U4b red commit","at":"2026-12-02T02:27:58.698Z"}
+{"kind":"reset","agent":"a6b4fe775ff224134","role":"tester","tokens":167760,"reason":"over 150000 tokens after batch B","at":"2026-12-02T06:05:41.792Z"}
+{"kind":"reset","agent":"ab722d2e92e9174ae","role":"tester","tokens":178892,"reason":"over 150000 tokens after batch D","at":"2026-12-02T06:26:27.680Z"}
+{"kind":"reset","agent":"a36011451ff54cc09","role":"tester","tokens":160669,"reason":"over 150000 tokens after batch E1","at":"2026-12-02T07:02:21.507Z"}
