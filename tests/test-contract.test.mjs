@@ -209,7 +209,7 @@ test('an Edit with an empty old_string that creates a bad test file is held by t
 	assert.ok(!(plain && plain.held), `control: an Edit creating src/new.js was held: ${JSON.stringify(plain)}`);
 });
 
-// why: catches a Git Bash drive path such as /c/Users/x/repo/rules/core.md slipping past the gate lock
+// why: catches a Git Bash drive path such as /c/work/x/repo/rules/core.md slipping past the gate lock
 test('a shell write to a graded file spelled as a Git Bash drive path is held under the gate lock, and a plain file is free', async () => {
 	need('contractCheck');
 	const { spawnSync } = await import('node:child_process');
