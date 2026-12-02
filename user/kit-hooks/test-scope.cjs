@@ -285,7 +285,7 @@ function expandVarToken(token, vars) {
 }
 
 /**
- * A Git Bash drive path as the folder the machine means: on win32 "/c/Users/x" is "C:/Users/x" (path.resolve would read
+ * A Git Bash drive path as the folder the machine means: on win32 "/c/work/x" is "C:/work/x" (path.resolve would read
  * it as a folder of the current drive); a word that is no drive path, and every word on another platform, is unchanged.
  *
  * Args:
