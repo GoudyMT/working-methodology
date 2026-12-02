@@ -610,6 +610,33 @@ test('digest: a failed job with no known shape gives an unparsed item, never non
 	}
 });
 
+// why: catches a failed check run named like a passing job, or like a rollup no failed job holds, dropped from the digest
+test('digest keeps a failed check named like a job that passed, and like a rollup no failed job holds; the job and rollup reds stay dropped', async () => {
+	const { digest: digestDoc } = await import('../user/kit-tools/ci-digest.mjs');
+	const job = (name, conclusion) => ({ id: name.length, name, status: 'completed', conclusion, steps: [{ name: 'Run tests', number: 1, status: 'completed', conclusion }] });
+	const check = (name) => ({ name, conclusion: 'failure', output: { title: `${name} red`, summary: `${name} summary` } });
+	const checkNames = (jobs, checks) => digestDoc({ jobs, checks }, () => '').items.filter((i) => i.key.startsWith('check::')).map((i) => i.name);
+	assert.deepEqual(checkNames([job('lint', 'success')], [check('lint')]), ['lint'], '(a) a failed check named like a passing job gives a check item');
+	assert.deepEqual(checkNames([job('unit-tests (1)', 'failure')], [check('unit-tests (1)')]), [], '(b) a failed check named like a failed job gives no check item: the job covers it');
+	assert.deepEqual(checkNames([job('kit-tests', 'success')], [check('kit-tests')]), ['kit-tests'], '(c) a failed check named like a rollup no failed job holds gives a check item');
+	assert.deepEqual(checkNames([job('kit-tests', 'failure')], [check('kit-tests')]), [], '(d) a failed check named like a failed rollup job gives no check item');
+});
+
+// why: catches an unclosed ##[group] line a test prints, which hides the failing test's TAP output from parseLog
+test('parseLog still reads a failing TAP test after a printed ##[group] line that no ##[endgroup] closes', async () => {
+	const { parseLog } = await import('../user/kit-tools/ci-digest.mjs');
+	const NAME = 'a test that fails after the log printed an open group';
+	const tap = [`# Subtest: ${NAME}`, `not ok 1 - ${NAME}`, '  ---', '  duration_ms: 2.5', "  type: 'test'", "  failureType: 'testCodeFailure'", "  error: 'expected 2 got 3'", '  ...', '1..1', '# tests 1', '# fail 1'];
+	// as GitHub logs a failing step: its group, the echoed script, the shell line, the group's end, the output, then the exit line
+	const step = (script, output) => [`##[group]Run ${script[0]}`, ...script, 'shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}', '##[endgroup]', ...output, '##[error]Process completed with exit code 1.'];
+	const open = step(['node --test tests/a.test.mjs'], ['##[group]Run something', ...tap]);
+	const closed = step(['node --test tests/a.test.mjs'], ['##[group]Run something', '##[endgroup]', ...tap]);
+	for (const [what, lines] of [['an open group', open], ['a group closed right after its Run line', closed]]) {
+		const items = parseLog(`${lines.join('\n')}\n`);
+		assert.ok(items.some((i) => i.shape === 'test' && i.name === NAME), `${what}: no TAP item named "${NAME}" in ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
+	}
+});
+
 // why: catches ci-wait reports the first red job before the run ends with settled: false, and --settle writes the full list (K399 S6)
 test('ci-wait reports the first red job before the run ends with settled: false, and --settle writes the full list', async () => {
 	const common = kitTemp.makeTemp('cw-early-');
