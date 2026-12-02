@@ -113,6 +113,26 @@ test('ci-audit with control characters before isSetup and a zero-step failed job
 	assert.ok(!table.some((l) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(l)), 'a control character reached the table');
 	assert.equal(by[2].cause, 'infra');
 	assert.equal(by[2].failedJob, 'unit-tests');
+	assert.ok(table.includes('  run 2  infra  no failed step (job unit-tests failed with no steps)  no later push'), `the zero-step table line: ${table.join('\n')}`);
+	// Each condition of the zero-step branch, flipped alone: a failed step elsewhere in the run, a cancelled job, and a
+	// failed job whose steps all passed. Each flip must leave the zero-step job unnamed.
+	const flip = (name, jobsOfRun) => {
+		fs.writeFileSync(path.join(dir, `runs-${name}.json`), JSON.stringify([run(1)]));
+		fs.writeFileSync(path.join(dir, `jobs-${name}.json`), JSON.stringify({ 1: { jobs: jobsOfRun } }));
+		const p = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, `runs-${name}.json`), '--jobs', path.join(dir, `jobs-${name}.json`)], { encoding: 'utf8' });
+		assert.equal(p.status, 0, (p.stderr || '').slice(0, 300));
+		return { red: JSON.parse(p.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length)).reds[0], table: p.stdout };
+	};
+	const failedStep = { name: 'Every test', conclusion: 'failure', ...at };
+	const elsewhere = flip('elsewhere', [job([]), { ...job([failedStep]), name: 'lanes' }]);
+	assert.equal(elsewhere.red.failedJob, null, 'condition 1 flipped (a failed step elsewhere in the run): the zero-step job must not be named');
+	assert.equal(elsewhere.red.failedStep, 'Every test');
+	assert.ok(!elsewhere.table.includes('no failed step (job'), 'condition 1 flipped: the zero-step table text printed for a run with a failed step');
+	const cancelled = flip('cancelled', [{ ...job([]), conclusion: 'cancelled' }]);
+	assert.equal(cancelled.red.failedJob, null, 'condition 2 flipped (the job is cancelled, not failed): a cancelled job with no steps must not be named');
+	const passedSteps = flip('passed', [job([{ name: 'Every test', conclusion: 'success', ...at }])]);
+	assert.equal(passedSteps.red.failedJob, null, 'condition 3 flipped (the job has steps): a failed job whose steps all passed must not be named');
+	assert.equal(passedSteps.red.failedStep, null, 'condition 3 flipped: a run with no failed step must read as no failed step');
 });
 
 // why: catches ci-audit with a control character in a job name and a null step entry (U5 the)
