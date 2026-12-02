@@ -135,6 +135,11 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
     assert.match(r.out, /retry/i);
   }
   // A job with no steps at all is no lost runner: nothing proves the runner started, so no retry.
+  // A job that ended in any state but failure is never retried.
+  for (const conclusion of ['cancelled', 'timed_out']) {
+    const ended = run('2', fixture([{ name: 'unit-tests', conclusion, steps: [SET_UP_OK] }]));
+    assert.equal(ended.status, 1, `${conclusion}: ${ended.out}`);
+  }
   const noSteps = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [] }]));
   assert.equal(noSteps.status, 1, noSteps.out);
   // Only a setup step failed after the runner started: that is the lost-runner shape.

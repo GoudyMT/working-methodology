@@ -122,7 +122,7 @@ test('ci-audit with a control character in a job name and a null step entry', as
 	kitTemp.sessionRoot();
 	const dir = kitTemp.makeTemp('ci-audit-null-');
 	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify([{ id: 1, head_branch: 'b', head_sha: 's1', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:01:00Z' }]));
-	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({ 1: { jobs: [{ name: 'lint\u001b[31m', status: 'completed', conclusion: 'success', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps: [null, { name: 'Checkout', conclusion: 'success', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' }] }] } }));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({ 1: { jobs: [{ name: `lint\u001b[31m${String.fromCharCode(0x85)}`, status: 'completed', conclusion: 'success', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps: [null, { name: 'Checkout', conclusion: 'success', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' }] }] } }));
 	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
 	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
 	assert.ok(!r.stdout.split(/\r?\n/).some((l) => l.includes('\u001b')), 'an ESC byte reached the stdout table');

@@ -83,6 +83,9 @@ test('rule-map --enforcers compared with the why-rule list', async () => {
 	assert.equal(r.status, 1, r.stdout + r.stderr);
 	assert.match(r.stderr, /twins/);
 	assert.ok(r.stderr.includes(TWINS[TWINS.length - 1][0]), `the missing pair's first path is not named: ${r.stderr}`);
+	r = withTwins([...TWINS, ['scripts/zz-a.mjs', 'scripts/zz-b.mjs']]);
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stderr, /zz-a\.mjs/);
 });
 
 // why: catches rule-map --enforcers with an unexplained prose-only rule (U5 exit)
