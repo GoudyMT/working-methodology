@@ -10,7 +10,10 @@
 // --whys prints each unit's test names and their why lines, derived from its Tests cell (K368); a why under six words is a
 // fault in the check. --brief <unit> --role tester|builder prints that unit's brief as markdown: its files, test names,
 // why lines and the lock commands, written from the row so they are never typed by hand.
-//   node plan-check.mjs <plan.md> [--records <folder>] [--lock <unit> | --lock-rows]
+// --list <tracking list> reads the list's JSON-lines rows (id, title): a row the plan's Rows line names whose title equals a
+// closed idea in docs/evals/rejected-ideas.jsonl, under another id, is a fault that names the row and the ledger id.
+// The plan must also carry the "Score gate:" line its units earn (gate-plan.mjs reads the repo's graded pattern).
+//   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
@@ -26,6 +29,7 @@ import { budget, filesOf, readMap, InputError, CEILING, ORDER } from './test-bud
 import { guardRowFaults } from './guard-rows.mjs';
 import { hasRetestLine } from './checklist.mjs';
 import { KINDS } from './test-contract.mjs';
+import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGradedFile } from './gate-plan.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
 const TEST_FOLDER = /^tests\//;
@@ -313,6 +317,13 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 	});
 	if (ids.size === 0) found.push('the Units table has no units');
 	else found.push(...faults(units(text) || []));
+	// The plan must say whether the score gate fires, read from the repo's own graded pattern (null: the repo has none).
+	// A graded pattern that cannot be read is a fault, not a pass, so the gate is never skipped in silence.
+	try {
+		found.push(...gatePlanFaults(text, gradedFrom(repoRoot)));
+	} catch (e) {
+		found.push(`the score gate lines cannot be checked: ${e.message}`);
+	}
 	return { faults: found, ids, raw };
 }
 
@@ -527,6 +538,61 @@ function checkRecords(dir, ids) {
 	return { found, warnings, read: names.length };
 }
 
+// --list <tracking list>: the faults of the list rows the plan's Rows line names. A row repeats a closed idea when its
+// title equals a title in the repo's docs/evals/rejected-ideas.jsonl under another id. An unreadable list or ledger, or
+// a line that is no JSON object, throws Unreadable: a list that cannot be read in full must not look clean.
+function listFaults(plan, listFile, rowsLine) {
+	const read = (file, what) => {
+		try {
+			return fs.readFileSync(file, 'utf8');
+		} catch (e) {
+			throw new Unreadable(`cannot read ${what} ${file}: ${e.code || e.message}`);
+		}
+	};
+	const ledgerFile = path.join(repoRootOf(plan), 'docs', 'evals', 'rejected-ideas.jsonl');
+	const listText = read(listFile, '--list file');
+	const ledgerText = read(ledgerFile, 'the rejection ledger');
+	const rowIds = new Set(rowIdsOf(rowsLine));
+	const found = [];
+	try {
+		listText.split(/\r?\n/).forEach((line, i) => {
+			if (line.trim() === '') return;
+			let row = null;
+			try {
+				row = JSON.parse(line);
+			} catch { /* named below */ }
+			if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`${listFile} line ${i + 1}: not a JSON object`);
+			if (!rowIds.has(String(row.id)) || typeof row.title !== 'string') return;
+			const hit = checkRejectedIdeas([row.title], ledgerText)[0];
+			// The ledger's own source row has the ledger row's id, so it never counts against itself.
+			if (hit && hit.id !== row.id) found.push(`row ${row.id} repeats a closed idea: the ledger row ${hit.id} has the same title`);
+		});
+	} catch (e) {
+		throw new Unreadable(e.message);
+	}
+	return found;
+}
+
+// K403, report-only: the last commit the recall scores name, and the planned files in the skills, hooks and tools that the
+// graded set does not cover, so the owner sees what no scored run has measured. Never a fault. null when the repo has no
+// graded pattern or no score file, or the file names no commit. Reads the score file only.
+function scoredNotice(plan, text) {
+	const root = repoRootOf(plan);
+	let graded = null;
+	let scores = '';
+	try {
+		graded = gradedFrom(root);
+		scores = fs.readFileSync(path.join(root, 'docs', 'evals', 'results', 'recall-scores.md'), 'utf8');
+	} catch {
+		return null;
+	}
+	const shas = [...scores.matchAll(/^Candidate: .*?\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b/gm)].map((m) => m[1]);
+	if (graded === null || shas.length === 0) return null;
+	const outside = [...new Set(extractUnitRows(text).flatMap((u) => u.files))]
+		.filter((f) => /^(user\/skills|user\/kit-hooks|user\/kit-tools|project\/\.claude)\//.test(f) && !isGradedFile(f, graded));
+	return `notice: last scored commit ${shas[shas.length - 1]}; ${outside.length} planned file(s) in user/skills, user/kit-hooks, user/kit-tools or project/.claude lie outside the graded set${outside.length ? `: ${outside.join(', ')}` : ''}`;
+}
+
 function parseArgs(argv) {
 	const pos = [];
 	const opt = {};
@@ -535,7 +601,7 @@ function parseArgs(argv) {
 	let unlockGate = false;
 	let predictRetests = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
@@ -555,21 +621,22 @@ function parseArgs(argv) {
 	const brief = opt.brief ?? null;
 	const records = opt.records ?? null;
 	const lock = opt.lock ?? null;
-	// --whys and --brief print and stop: they take no --records, --lock or --lock-rows, and --role goes with --brief only.
+	const list = opt.list ?? null;
+	// --whys and --brief print and stop: they take no --records, --list, --lock or --lock-rows, and --role goes with --brief only.
 	// --lock and --lock-rows each write the locks file, so they are not given together.
-	if (pos.length !== 1 || (whys && brief !== null) || ((whys || brief !== null) && (records !== null || lock !== null || lockRows))) return null;
+	if (pos.length !== 1 || (whys && brief !== null) || ((whys || brief !== null) && (records !== null || list !== null || lock !== null || lockRows))) return null;
 	if (lockRows && lock !== null) return null;
 	if ((opt.role !== undefined) !== (brief !== null)) return null;
 	// --unlock-gate and --predict-retests each print and stop, and take no other flag.
 	const alone = [whys, brief !== null, unlockGate, predictRetests].filter(Boolean).length;
-	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || lock !== null || lockRows)) return null;
-	return { plan: pos[0], records, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests };
+	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--lock <unit> | --lock-rows] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests\n');
 		return 2;
 	}
 	try {
@@ -650,7 +717,8 @@ function main(argv) {
 		const locks = readLocks(lockFile);
 		const rec = args.records === null ? { found: [], warnings: [], read: 0 } : checkRecords(args.records, plan.ids);
 		const rowsLine = rowsLineOf(text);
-		const lines = [...plan.faults, ...lockFaults(locks, plan.raw, rowsLine, lockedRowsOf(args.plan, locks)), ...rec.found, ...gateLockFaults(args.plan)];
+		const listed = args.list === null ? [] : listFaults(args.plan, args.list, rowsLine);
+		const lines = [...plan.faults, ...lockFaults(locks, plan.raw, rowsLine, lockedRowsOf(args.plan, locks)), ...rec.found, ...gateLockFaults(args.plan), ...listed];
 		if (args.lockRows && rowsLine === null) lines.push('the plan has no Rows line to lock');
 		if (args.lockRows && lines.length === 0) {
 			fs.writeFileSync(lockFile, `${JSON.stringify({ ...locks, [ROWS_KEY]: sha(rowsLine) }, null, 2)}\n`);
@@ -672,6 +740,8 @@ function main(argv) {
 		}
 		for (const w of rec.warnings) process.stdout.write(`${w}\n`);
 		for (const f of lines) process.stdout.write(`fault: ${f}\n`);
+		const notice = scoredNotice(args.plan, text);
+		if (notice !== null) process.stdout.write(`${notice}\n`);
 		process.stdout.write(`plan check: ${plan.ids.size} units, ${rec.read} records, ${lines.length} fault(s)\n`);
 		return lines.length ? 1 : 0;
 	} catch (e) {

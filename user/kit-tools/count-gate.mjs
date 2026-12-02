@@ -9,13 +9,12 @@ import { spawnSync } from 'node:child_process';
 import safeSpawn from './audits/safe-spawn.cjs';
 import kitTemp from './kit-temp.cjs';
 import { unitGate } from './plan-check.mjs';
+import { codeLines } from './test-contract.mjs';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test( or it( call in code (group 1: the char before it; t.test( is no test).
 const TEST_CALL = /(^|[^\w.$])(test|it)\(/gm;
 const NAME = /\s*(['"`])((?:\\.|(?!\1).)*)\1/y;
-// Strings, templates and comments, blanked before the search.
-const MASK = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`(?:\\[\s\S]|[^`\\])*`|'(?:\\[\s\S]|[^'\\\n])*'|"(?:\\[\s\S]|[^"\\\n])*"/g;
 export const BLANK = /^\s*(\/\/|$)/;
 
 // A test file: in a test, tests, __tests__ or spec folder, or named *.test.* or *.spec.*.
@@ -35,32 +34,27 @@ export const gitShow = (repo, rev, file) => {
 	return r.status === 0 ? r.stdout : null;
 };
 
-// The line where the test( call at lines[at], column col, closes.
-function closeOf(lines, at, col) {
+// The line where the test( call at code[at], column col, closes. code is the file's lines with strings, comments and
+// regex literals blanked, so a bracket in any of them never moves the depth.
+function closeOf(code, at, col) {
 	let depth = 0;
-	let quote = null;
-	for (let k = at; k < lines.length; k++) {
-		const s = lines[k];
-		if (quote && quote !== '`') quote = null;
-		for (let c = k === at ? col : 0; c < s.length; c++) {
-			const ch = s[c];
-			if (quote) {
-				if (ch === '\\') c++;
-				else if (ch === quote) quote = null;
-			} else if (ch === '/' && s[c + 1] === '/') break;
-			else if (ch === '"' || ch === "'" || ch === '`') quote = ch;
-			else if (ch === '(') depth++;
-			else if (ch === ')' && --depth === 0) return k;
+	for (let k = at; k < code.length; k++) {
+		for (let c = k === at ? col : 0; c < code[k].length; c++) {
+			if (code[k][c] === '(') depth++;
+			else if (code[k][c] === ')' && --depth === 0) return k;
 		}
 	}
-	return lines.length - 1;
+	return code.length - 1;
 }
 
-// A file's tests in order; each runs from the comment or blank lines above it to its last line.
+// A file's tests in order; each runs from the comment or blank lines above it to its last line. The blanking is the
+// write guard's own reader (codeLines), which knows a regex literal from a division: a backtick in a regex no longer
+// opens a template that hides the tests after it (U4b).
 export function testsIn(text) {
 	const src = String(text);
 	const lines = src.split('\n');
-	const masked = src.replace(MASK, (m) => m.replace(/[^\n]/g, ' '));
+	const code = codeLines(lines);
+	const masked = code.join('\n');
 	const out = [];
 	for (const m of masked.matchAll(TEST_CALL)) {
 		const at = m.index + m[1].length;
@@ -70,7 +64,7 @@ export function testsIn(text) {
 	}
 	let prev = -1;
 	for (const t of out) {
-		t.end = closeOf(lines, t.start, t.col);
+		t.end = closeOf(code, t.start, t.col);
 		t.head = t.start;
 		while (t.head - 1 > prev && BLANK.test(lines[t.head - 1])) t.head--;
 		prev = t.end;
