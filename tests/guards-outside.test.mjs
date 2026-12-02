@@ -334,7 +334,7 @@ test('K29 pre-push: a remote that names no default branch is not read as having 
 	assert.equal(git(remote, ['rev-parse', '-q', '--verify', 'refs/heads/feat/other']).status, 1);
 });
 
-// planted: {"file":"project/.githooks/pre-push","was":"*) printf '%s\\n' \"${held:-","to":"*) exit 0 ;; unused) printf '%s\\n' \"${held:-"}
+// planted: {"file":"project/.githooks/pre-push","was":"retests=\"\"","to":"exit 0"}
 // why: guards rule:outward-acts. The 1.28.0 sweep: a config key that breaks only the hook's own ask of the remote,
 // with the local origin/HEAD deleted, let a plain push land on a default branch not named main.
 test('pre-push: a remote the hook cannot ask may have any branch as its default', () => {
