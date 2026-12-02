@@ -619,7 +619,7 @@ function pathHold(abs) {
 		// Only in a folder that can hold a record (the git folder, or a path whose folder is itself a wildcard): a
 		// wildcard in an ordinary folder such as tests/* names no record, and holding it falsely holds `npm test -- tests/*`.
 		const dirOf = path.dirname(p);
-		if (/[*?[]/.test(base) && (/[\\/]\.git(?:[\\/]|$)/i.test(dirOf) || /[*?[]/.test(dirOf))) {
+		if (/[*?[]/.test(base) && (/[\\/]\.git(?:[\\/]|$)/i.test(dirOf) || /[*?[]/.test(dirOf) || RED_NAMES.some((n) => fs.existsSync(path.join(dirOf, n))))) {
 			let re = null;
 			try { re = new RegExp(`^${base.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'); } catch { return red; }
 			if (RED_NAMES.some((n) => re.test(n))) return red;
