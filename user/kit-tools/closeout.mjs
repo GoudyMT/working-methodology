@@ -398,6 +398,10 @@ function problemsIn(root) {
 			tips = squashedTips(root, { version, head, squash });
 			// GitHub keeps refs/pull/<number>/head after the PR's branch is deleted.
 			if (tips.length === 0) return [...problems, `${found.differs}; no ref under refs/remotes or refs/heads holds the squashed branch tip: fetch it (git fetch origin pull/<PR number>/head:refs/remotes/origin/pr-<PR number>)`];
+		} else if (squash === closeCommit) {
+			// A squash equal to the swept head still hides the branch's history: when the branch is here, it is judged too.
+			// With no branch tip left (a deleted PR branch) content equality is all there is to read, and it passes.
+			tips = squashedTips(root, { version, head, squash });
 		}
 	} else if (parent === null || parent !== head) {
 		// Nothing may land between the swept head and the closeout commit: its parent must be that head.
