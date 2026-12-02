@@ -157,6 +157,11 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
     const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: notSetup, conclusion: 'failure' }] }]));
     assert.equal(r.status, 1, `${notSetup}: ${r.out}`);
   }
+  // "set up " needs its space: a code step named "Set upgrade check" that starts with the letters is not retried.
+  for (const glued of ['Set upgrade check']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: glued, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 1, `${glued}: ${r.out}`);
+  }
   // A real test step failed: not a lost runner.
   const realStep = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Every test', conclusion: 'failure' }] }]));
   assert.equal(realStep.status, 1, realStep.out);
