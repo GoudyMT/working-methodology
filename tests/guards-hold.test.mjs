@@ -2399,6 +2399,12 @@ test('guard shell writes to a gated test file (cd then write, Remove-Item, sed -
 	for (const command of ['npm test -- tests/*', 'node --test tests/*.test.mjs', 'ls tests/*']) {
 		assert.doesNotMatch(guard(home, repo, 'Bash', { command }).reason, /red-run record/, `${command} is held as a red-run record`);
 	}
+	// A repo kept with a separate git dir keeps its record in a folder not named .git, so a wildcard over that folder is held too.
+	const plain = kitTemp.makeTemp('plain-');
+	assert.doesNotMatch(guard(home, repo, 'Bash', { command: `rm ${plain.replace(/\\/g, '/')}/*` }).reason, /red-run record/, 'control: a folder with no red-run record is held as one');
+	const gitdir = kitTemp.makeTemp('gitdir-x-');
+	fs.writeFileSync(path.join(gitdir, 'kit-red-runs.jsonl'), '');
+	assert.match(guard(home, repo, 'Bash', { command: `rm ${gitdir.replace(/\\/g, '/')}/*` }).reason, /red-run record/, 'rm <separate git dir>/*: the folder holds kit-red-runs.jsonl and must be held');
 	assert.doesNotMatch(guard(home, repo, 'Bash', { command: 'echo x > notes.txt' }).reason, HELD, 'control: an ungraded shell write is held');
 	// The kit's own read-only git calls stay open under the lock.
 	for (const command of ['git -C . -c core.fsmonitor=false -c core.quotePath=false diff --name-only', 'git -c core.quotePath=false rev-parse HEAD']) {
