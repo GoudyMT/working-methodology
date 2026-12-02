@@ -409,11 +409,7 @@ test('mutation-check ignores its allow file so a listed line is mutated anyway',
 	const line2 = JSON.parse(fs.readFileSync(withList, 'utf8')).flips.find((f) => f.line === 2);
 	assert.equal(line2?.allowed, true, 'the record marks the listed flip allowed');
 	assert.equal(line2?.caught, false, 'the listed flip is still uncaught in the record');
-});
-
-// why: catches mutation-check readAllow accepting a malformed allow entry such as a missing line number or a non-string reason
-test('mutation-check refuses each malformed allow file shape with its message and exit 2, and reads a valid entry', () => {
-	const { dir } = repo();
+	// Malformed allow files: each shape is refused with its message and exit 2, and one valid entry is read after them.
 	const allowFile = path.join(dir, 'docs', 'evals', 'mutation-allow.json');
 	fs.mkdirSync(path.dirname(allowFile), { recursive: true });
 	const entry = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'fixture' };
