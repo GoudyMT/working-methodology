@@ -2391,6 +2391,14 @@ test('guard shell writes to a gated test file (cd then write, Remove-Item, sed -
 	const reds = guard(home, repo, 'Bash', { command: 'rm .git/kit-red-*.jsonl' });
 	assert.equal(reds.decision, 'deny', `rm .git/kit-red-*.jsonl: ${reds.reason}`);
 	assert.match(reds.reason, /red-run record/, 'rm .git/kit-red-*.jsonl');
+	// Controls: a wildcard that reaches the red-run record stays held with the red-run reason.
+	for (const command of ['rm .git/*', 'rm .g*/kit-red-runs.jsonl', 'cd .git && rm *']) {
+		assert.match(guard(home, repo, 'Bash', { command }).reason, /red-run record/, `control: ${command} is not held as a red-run record`);
+	}
+	// A wildcard base of the test folder matches no red-run record, so a red-run reason here is a false hold (pathHold reads the * as a match).
+	for (const command of ['npm test -- tests/*', 'node --test tests/*.test.mjs', 'ls tests/*']) {
+		assert.doesNotMatch(guard(home, repo, 'Bash', { command }).reason, /red-run record/, `${command} is held as a red-run record`);
+	}
 	assert.doesNotMatch(guard(home, repo, 'Bash', { command: 'echo x > notes.txt' }).reason, HELD, 'control: an ungraded shell write is held');
 	// The kit's own read-only git calls stay open under the lock.
 	for (const command of ['git -C . -c core.fsmonitor=false -c core.quotePath=false diff --name-only', 'git -c core.quotePath=false rev-parse HEAD']) {

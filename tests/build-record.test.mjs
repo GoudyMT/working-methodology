@@ -584,6 +584,12 @@ test('build-record body whose visible Secrets line is bad but a good copy sits i
 	assert.equal(hiddenBad.status, 0, `control: a bad line inside a comment was read: ${hiddenBad.stdout}${hiddenBad.stderr}`);
 	const plain = run(real.replace(good, () => `${bad}\n${good}`));
 	assert.equal(plain.status, 0, `control: the last visible line decides: ${plain.stdout}${plain.stderr}`);
+	// A comment left open hides the good line from GitHub, so the visible bad line must still fail the body.
+	const openBad = run(real.replace(good, () => `${good}\n<!--\n${bad}`));
+	assert.equal(openBad.status, 0, `control: a bad line inside an open comment was read: ${openBad.stdout}${openBad.stderr}`);
+	const openGood = run(real.replace(good, () => `${bad}\n<!--\n${good}`));
+	assert.equal(openGood.status, 1, `open comment hid the visible bad line: ${openGood.stdout}${openGood.stderr}`);
+	assert.match(openGood.stderr, /Secrets/);
 });
 
 // why: catches build-record notes fields with ANSI, C1 and bidi characters (U5 stripped)
