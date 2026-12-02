@@ -189,6 +189,8 @@ test('git and dd options that write a file are held under the gate lock when the
 	const heldBy = (command) => { const r = wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: repo }); return Boolean(r && r.held && /graded|gate-lock/i.test(r.held.reason)); };
 	for (const command of ['git diff HEAD --output=rules/core.md', 'git config --file rules/core.md a.b c', 'echo y | dd of=rules/core.md', 'echo y | dd of=.git/kit-gate-lock.json']) assert.equal(heldBy(command), true, `not held: ${command}`);
 	for (const command of ['git diff HEAD', 'git config --file src/ok.cfg a.b c', 'dd if=src/a of=src/b']) assert.equal(heldBy(command), false, `control held: ${command}`);
+	for (const command of ['git archive -o rules/core.md HEAD', 'git archive -orules/core.md HEAD', 'git archive -ao rules/core.md HEAD', 'git format-patch -o rules/core.md HEAD~1', 'git format-patch -o rules/sub HEAD~1', 'git format-patch --output-directory rules/sub HEAD~1', 'git format-patch --output-directory=rules/sub HEAD~1', 'git format-patch --out=rules/sub HEAD~1', 'git bundle create rules/core.md HEAD', 'git bundle create --progress rules/core.md HEAD', 'git diff HEAD --ou rules/core.md']) assert.equal(heldBy(command), true, `not held: ${command}`);
+	for (const command of ['git archive -o src/ok.js HEAD', 'git archive -osrc/ok.js HEAD', 'git archive -ao src/ok.js HEAD', 'git format-patch -o src/ok.js HEAD~1', 'git format-patch --output-directory src/ok.js HEAD~1', 'git format-patch --output-directory=src/ok.js HEAD~1', 'git format-patch --out=src/ok.js HEAD~1', 'git bundle create src/ok.js HEAD', 'git bundle create --progress src/ok.js HEAD', 'git diff HEAD --ou src/ok.js', 'git log --oneline HEAD', 'git archive HEAD']) assert.equal(heldBy(command), false, `control held: ${command}`);
 });
 
 // why: catches a new test file made with Edit and an empty old_string passing the test contract unread
@@ -222,4 +224,14 @@ test('a shell write to a graded file spelled as a Git Bash drive path is held un
 	if (process.platform === 'win32') assert.equal(heldBy(`echo x > ${gitBash}/rules/core.md`), true, `a drive-path write to rules/core.md was not held: ${gitBash}`);
 	assert.equal(heldBy(`cd ${gitBash}/src && echo x > ok.js`), false, 'control: a cd into a plain folder then a write was held');
 	if (process.platform === 'win32') assert.equal(heldBy(`cd ${gitBash}/rules && echo x > core.md`), true, `a cd by drive path then a write to core.md was not held: ${gitBash}`);
+	// On win32 a /c/... path is read both as C:/... (Git Bash) and on the current drive (PowerShell): both must be targets.
+	const driveCommand = 'echo x > /c/work/x/f.txt';
+	const targets = wr.shellWriteTargets(driveCommand, repo);
+	const plainReading = path.resolve(repo, '/c/work/x/f.txt');
+	if (process.platform === 'win32') {
+		assert.ok([...targets].some((t) => /^c:/i.test(t)), `native C: reading missing for "${driveCommand}": ${JSON.stringify([...targets])}`);
+		assert.ok([...targets].includes(plainReading), `plain reading ${plainReading} missing for "${driveCommand}": ${JSON.stringify([...targets])}`);
+	} else {
+		assert.deepEqual([...targets], [plainReading], `only the plain reading may be a target for "${driveCommand}": ${JSON.stringify([...targets])}`);
+	}
 });
