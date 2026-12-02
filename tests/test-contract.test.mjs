@@ -163,3 +163,61 @@ test('test-contract exports GRADED_FILES and GATE_LOCK_RE (case-insensitive) and
 	assert.equal(active.lock && active.lock.plan, 'none', JSON.stringify(active));
 	assert.ok(/[\\/]\.kit[\\/]gate-lock\.json$/.test(String(active.file)), String(active.file));
 });
+
+// why: catches a dash-joined write target such as -Path:rules/core.md or --output=rules/core.md read as no target under the lock
+test('a write target joined to its option with a colon or equals sign is held under the gate lock, a plain one is free', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-dash-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none' }));
+	const heldBy = (command) => { const r = wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: repo }); return Boolean(r && r.held && /graded|gate-lock/i.test(r.held.reason)); };
+	for (const target of ['Add-Content -Path:rules/core.md -Value y', 'Set-Content -Path:rules/core.md -Value y', 'curl -s --output=rules/core.md http://x.invalid']) {
+		assert.equal(heldBy(target), true, `not held: ${target}`);
+		assert.equal(heldBy(target.replace('rules/core.md', 'src/ok.js')), false, `control held: ${target.replace('rules/core.md', 'src/ok.js')}`);
+	}
+	assert.equal(heldBy('echo hi'), false, 'control: echo hi was held');
+});
+
+// why: catches git --output, git config --file and dd of= writes into a graded file passing under the gate lock
+test('git and dd options that write a file are held under the gate lock when they name a graded file, and free otherwise', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-opts-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none' }));
+	const heldBy = (command) => { const r = wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: repo }); return Boolean(r && r.held && /graded|gate-lock/i.test(r.held.reason)); };
+	for (const command of ['git diff HEAD --output=rules/core.md', 'git config --file rules/core.md a.b c', 'echo y | dd of=rules/core.md', 'echo y | dd of=.git/kit-gate-lock.json']) assert.equal(heldBy(command), true, `not held: ${command}`);
+	for (const command of ['git diff HEAD', 'git config --file src/ok.cfg a.b c', 'dd if=src/a of=src/b']) assert.equal(heldBy(command), false, `control held: ${command}`);
+});
+
+// why: catches a new test file made with Edit and an empty old_string passing the test contract unread
+test('an Edit with an empty old_string that creates a bad test file is held by the test contract, like a Write', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-newtest-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	const bad = "import { test } from './harness.mjs';\ntest('x', () => {});\n";
+	const call = (tool_name, file, tool_input) => wr.contractCheck({ tool_name, tool_input: { file_path: path.join(repo, file), ...tool_input }, cwd: repo });
+	const asWrite = call('Write', 'tests/new.test.mjs', { content: bad });
+	assert.ok(asWrite && asWrite.held && /test contract/i.test(asWrite.held.reason), `parity: a Write of the bad test was not held: ${JSON.stringify(asWrite)}`);
+	const asEdit = call('Edit', 'tests/new.test.mjs', { old_string: '', new_string: bad });
+	assert.ok(asEdit && asEdit.held && /test contract/i.test(asEdit.held.reason), `an Edit that creates the bad test was not held: ${JSON.stringify(asEdit)}`);
+	const plain = call('Edit', 'src/new.js', { old_string: '', new_string: bad });
+	assert.ok(!(plain && plain.held), `control: an Edit creating src/new.js was held: ${JSON.stringify(plain)}`);
+});
+
+// why: catches a Git Bash drive path such as /c/Users/x/repo/rules/core.md slipping past the gate lock
+test('a shell write to a graded file spelled as a Git Bash drive path is held under the gate lock, and a plain file is free', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-drive-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none' }));
+	const slashed = repo.split(path.sep).join('/');
+	const drive = /^([A-Za-z]):\/(.*)$/.exec(slashed);
+	const gitBash = drive ? `/${drive[1].toLowerCase()}/${drive[2]}` : slashed;
+	const heldBy = (command) => { const r = wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: repo }); return Boolean(r && r.held && /graded|gate-lock/i.test(r.held.reason)); };
+	assert.equal(heldBy(`echo x > ${gitBash}/src/ok.js`), false, 'control: a plain file was held');
+	if (process.platform === 'win32') assert.equal(heldBy(`echo x > ${gitBash}/rules/core.md`), true, `a drive-path write to rules/core.md was not held: ${gitBash}`);
+});

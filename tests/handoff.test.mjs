@@ -750,6 +750,34 @@ test('handoff role names Tester, kit-tester and tester-u1 -> each read as tester
 	assert.equal(builder.stdout.trim(), '', 'control: a builder was held to the red run rule');
 });
 
+// why: catches a tester role spelled kit:tester, tester1, tester u1 or unit tester escaping the red-run requirement
+test('handoff role spellings kit:tester, tester1, tester u1 and unit tester are read as tester, and testers, protester and builder are not', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const passing = [{ name: 't1', redState: 'pass' }];
+	const send = (role, agentType) => {
+		const message = record(JSON.stringify({ role, commit: sha, clarity: 'clear', tests: passing }), finding('K1'));
+		const input = { hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message }, cwd: repo, ...(agentType ? { agent_type: agentType } : {}) };
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify(input) });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const bare = send('tester');
+	assert.equal(bare && bare.permissionDecision, 'deny', 'control: the bare tester was not held to the red run rule');
+	for (const name of ['kit:tester', 'tester1', 'tester u1', 'unit tester']) {
+		const out = send(name);
+		assert.equal(out && out.permissionDecision, 'deny', `${name} was not read as a tester`);
+		assert.match(out.permissionDecisionReason, /red-run proof invalid/, name);
+	}
+	const typed = send('helper', 'kit:tester');
+	assert.equal(typed && typed.permissionDecision, 'deny', 'agent_type kit:tester was not read as a tester');
+	for (const name of ['testers', 'protester', 'builder']) assert.equal(send(name), null, `control: ${name} was held to the red run rule`);
+});
+
 // why: catches handoff-gate with a malformed kit-red-runs.jsonl (U1 denied)
 test('handoff-gate with a malformed kit-red-runs.jsonl -> denied as corrupt; a spoofed role.redRuns -> ignored', () => {
 	const repo = gateRepo();
