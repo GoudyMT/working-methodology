@@ -611,6 +611,17 @@ test('fail-closed: recall-gate given an unreadable gate lock refuses and it is l
 	assertRefused(runGate(ctx, ['lab', '--base', 'HEAD~1', '--probe', probe]), LOCK_NAME, 'unreadable lock, full run');
 	fs.rmdirSync(ctx.lock);
 	assertPasses(runGate(ctx, SMOKE_JSON), 'control, lock removed');
+	// A link at the lock path that leads to nothing is still a lock: the gate reads the link itself (lstat), so it refuses
+	// rather than taking the path for absent. A junction is the link a Windows account can make without a privilege.
+	let linked = true;
+	try {
+		fs.symlinkSync(path.join(ctx.root, 'no-such-lock-target'), ctx.lock, process.platform === 'win32' ? 'junction' : 'file');
+	} catch (e) {
+		if (e.code !== 'EPERM') throw e;
+		linked = false;
+		process.stdout.write('skipped: dangling link at the lock path, this Windows account cannot make a link (EPERM)\n');
+	}
+	if (linked) assertRefused(runGate(ctx, SMOKE_JSON), LOCK_NAME, 'a dangling link at the lock path');
 });
 
 // why: pin: each scenario from S1 to H3 heads exactly one section
