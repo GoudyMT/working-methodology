@@ -861,6 +861,9 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	const chk = spawnSync(process.execPath, [path.resolve('user/kit-tools/closeout.mjs'), 'check', '--root', dir], { encoding: 'utf8' });
 	assert.equal(chk.status, 1);
 	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
+	// The exact pair: the unpaired second line is named with its own key, and the paired first line is not named.
+	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs "const FAST_CAP_MS = 20;" is a gate line with no base line[^\n]*key: "gate:scripts\/test-run\.mjs:const FAST_CAP_MS = 20;"/);
+	assert.doesNotMatch(chk.stderr, /FAST_CAP_MS = 10;/, 'the paired first line was named');
 
 	// A lost timeout: line in a test file: held while a test that had it may be kept, allowed once each one is gone.
 	const REL = 'tests/u.test.mjs';
@@ -889,6 +892,15 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 		held(renameBefore, fileOf(`${form}('p2', () => {});`), `a test renamed as ${form.trim()} while another is deleted`);
 		allowed(renameBefore, fileOf(`${form}('r', () => {});`), `a test removed while the other is kept under its own name as ${form.trim()}`);
 	}
+	// A second copy of a gate line the base holds once is an unpaired duplicate: the copy is named, the paired line is not.
+	const copied = mk({
+		before: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\n'); commit(root, 'the gate file before'); },
+		after: (root) => { write(root, 'scripts/test-run.mjs', 'const FAST_CAP_MS = 10;\nconst FAST_CAP_MS = 10;\n'); commit(root, 'the gate file after'); },
+	});
+	const copy = check(copied, { PR_BASE: undefined });
+	assert.equal(copy.status, 1, copy.stderr);
+	assert.match(copy.stderr, /gate: scripts\/test-run\.mjs "const FAST_CAP_MS = 10;" is a gate line with no base line/);
+	assert.equal(copy.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:')).length, 1, `one unpaired copy, one named line: ${copy.stderr}`);
 });
 
 const CLOSEOUT_REL = `docs/builds/${VERSION}.closeout.json`;
