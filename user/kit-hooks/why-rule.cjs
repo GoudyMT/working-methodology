@@ -470,15 +470,21 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			const paths = rest.filter((w) => !/^-/.test(w));
 				// Options that name the file git writes: --output and --file, joined or with the next word.
 				for (let j = 0; j < rest.length; j++) {
-					const opt = /^--(?:output|file)(?:=(.*))?$/s.exec(unquote(rest[j]));
-					if (opt && opt[1] !== undefined) at(opt[1]);
-					else if (opt && j + 1 < rest.length) at(rest[j + 1]);
-					// archive -o <file>, format-patch -o <folder>, in both the joined and the separate spelling.
-					const short = /^-o(.*)$/s.exec(unquote(rest[j]));
-					if (short && (sub === 'archive' || sub === 'format-patch')) { if (short[1]) at(short[1]); else if (j + 1 < rest.length) at(rest[j + 1]); }
+					const word = unquote(rest[j]);
+					// --output, --output-directory and --file (git takes any unique prefix from --ou), joined or with the next word.
+					const opt = /^--([a-z-]+)(?:=(.*))?$/s.exec(word);
+					const named = opt && opt[1].length >= 2 && (opt[1] === 'file' || 'output'.startsWith(opt[1]) || 'output-directory'.startsWith(opt[1]));
+					if (named && opt[2] !== undefined) at(opt[2]);
+					else if (named && j + 1 < rest.length) at(rest[j + 1]);
+					// archive -o <file>, format-patch -o <folder>: joined, separate, or inside a cluster such as -ao.
+					const short = /^-[A-Za-z0-9]*?o(.*)$/s.exec(word);
+					if (short && !/^--/.test(word) && (sub === 'archive' || sub === 'format-patch')) { if (short[1]) at(short[1]); else if (j + 1 < rest.length) at(rest[j + 1]); }
 				}
-				// bundle create writes the file it names.
-				if (sub === 'bundle' && unquote(rest[0] || '') === 'create' && rest.length > 1) at(rest[1]);
+				// bundle create writes the first word after "create" that is not an option.
+				if (sub === 'bundle' && unquote(rest[0] || '') === 'create') {
+					const target = rest.slice(1).find((w) => !/^-/.test(unquote(w)));
+					if (target !== undefined) at(target);
+				}
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
 			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
 			else if (GIT_WRITES.has(sub)) {
