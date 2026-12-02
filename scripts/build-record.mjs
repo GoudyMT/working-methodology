@@ -158,6 +158,8 @@ const BANNED = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\ba
 
 // Prose wrapped to the audit's 110 characters; a bullet's later lines are indented under it.
 function wrap(line, width = 110) {
+	// A retest line ("  - retest: <sha> <subject>") is read by line, so a wrapped one would lose its subject (K438).
+	if (/^\s*- retest:/.test(line)) return line;
 	const lead = /^(\s*- )/.exec(line)?.[1] || '';
 	const pad = ' '.repeat(lead.length);
 	const out = [];
@@ -181,6 +183,13 @@ export function visualsBlock(rec, where) {
 	if (where === 'notes') return `## Visuals\n\n${body}\n`;
 	return v.fold ? `<details>\n<summary>${v.summary}</summary>\n\n${body}\n</details>\n` : `### Visuals\n\n${body}\n`;
 }
+
+// Text for outward notes as plain text (K472, K473): a whole ANSI escape sequence, then each control character (line
+// breaks and tabs stay), C1 character and bidi mark taken out. The ranges are code points, so this file stays ASCII.
+const STRIP = [[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x2029], [0x202a, 0x202e], [0x2066, 0x2069]];
+const ANSI = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+export const clean = (value) => [...String(value ?? '').replace(ANSI, '')]
+	.filter((ch) => !STRIP.some(([from, to]) => ch.codePointAt(0) >= from && ch.codePointAt(0) <= to)).join('');
 
 /** The CHANGELOG entry, items grouped by kind in a fixed order. */
 export function changelog(rec) {
@@ -228,17 +237,17 @@ export function prBody(rec) {
  * the owner's tap; release-check.mjs then reads that they are out.
  */
 export function notes(rec) {
-	const bullet = (it) => `- ${it.text.trim()}`;
+	const bullet = (it) => `- ${clean(it.text).trim()}`;
 	const projects = rec.items.filter((it) => it.reach !== 'kit');
 	const kit = rec.items.filter((it) => it.reach === 'kit');
-	const out = [`# ${releaseTitle(rec)}`, '', rec.headline.trim(), '', `A ${rec.level} release.${rec.alignment ? ` ${rec.alignment.trim()}` : ''}`, ''];
+	const out = [`# ${releaseTitle(rec)}`, '', clean(rec.headline).trim(), '', `A ${rec.level} release.${rec.alignment ? ` ${clean(rec.alignment).trim()}` : ''}`, ''];
 	if (projects.length) out.push('## What changed for projects', '', ...projects.map(bullet), '');
 	if (kit.length) out.push('## What changed in the kit itself', '', 'These stay in the kit and are not installed into projects.', '', ...kit.map(bullet), '');
-	out.push('## Upgrading', '', (rec.upgrading || 'Run `install user` first, then `install project` in each project.').trim(), '');
-	if (rec.limits) out.push(`Known limits: ${rec.limits.trim()}`, '');
+	out.push('## Upgrading', '', clean(rec.upgrading || 'Run `install user` first, then `install project` in each project.').trim(), '');
+	if (rec.limits) out.push(`Known limits: ${clean(rec.limits).trim()}`, '');
 	// E1 (build 21): the kit reports this release closes, so a project that sent one hears back.
-	if (rec.reports && rec.reports.length) out.push(`Kit reports closed: ${rec.reports.join(', ')}`, '');
-	if (rec.visuals) out.push(visualsBlock(rec, 'notes'));
+	if (rec.reports && rec.reports.length) out.push(`Kit reports closed: ${rec.reports.map(clean).join(', ')}`, '');
+	if (rec.visuals) out.push(clean(visualsBlock(rec, 'notes')));
 	// One line per paragraph and bullet, as the published notes are: GitHub keeps a wrapped line's breaks.
 	return out.join('\n');
 }
@@ -263,7 +272,7 @@ function openAboveLow(root, version) {
  * Returns:
  *     {at, rec, problems}
  */
-export function checkRepo(root, file, { closeout = true } = {}) {
+export function checkRepo(root, file, { closeout = true, base = process.env.PR_BASE } = {}) {
 	const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 	const at = file ? path.resolve(file) : path.join(root, 'docs', 'builds', `${version}.json`);
 	let rec;
@@ -280,6 +289,23 @@ export function checkRepo(root, file, { closeout = true } = {}) {
 		const guarded = shown.stdout.split('\n').filter((p) => GUARDED.test(p));
 		if (f.test === NO_TEST && guarded.length) found.push(`fix ${f.id} changes ${guarded.join(', ')}, a guard or gate file: mark it security and name its test`);
 	}
+	// K516: a file path an item names as its evidence must be one the build changed (base..HEAD), or the item cites work
+	// this build did not do. A path the repo does not track, or text that is no path, is not read. Without a base (a
+	// local run outside a pull request) nothing is compared.
+	if (inRepo && base && Array.isArray(rec.items)) {
+		const diff = safeSpawn.gitRead(root, ['diff', '--name-only', '-z', '--end-of-options', `${base}..HEAD`], { encoding: 'utf8' });
+		const tracked = safeSpawn.gitRead(root, ['ls-files', '-z'], { encoding: 'utf8' });
+		if (diff.status !== 0) found.push(`base ${base} is not a commit here, so the evidence paths cannot be compared with base..HEAD`);
+		else {
+			const changed = new Set(diff.stdout.split('\0').filter(Boolean));
+			const held = new Set(tracked.stdout.split('\0').filter(Boolean));
+			for (const it of rec.items) {
+				for (const p of new Set(String((it && it.evidence) || '').match(/[\w.@-]+(?:\/[\w.@-]+)+/g) || [])) {
+					if (held.has(p) && !changed.has(p)) found.push(`item ${it.id} evidence names ${p}, which base..HEAD did not change`);
+				}
+			}
+		}
+	}
 	// K369 S1: a record with a sweep runs the closeout check, and its stderr lines are this check's problems.
 	if (closeout && inRepo && rec.sweep) {
 		const r = spawnSync(process.execPath, [CLOSEOUT, 'check', '--root', root], { cwd: root, encoding: 'utf8' });
@@ -288,6 +314,12 @@ export function checkRepo(root, file, { closeout = true } = {}) {
 	}
 	// K369 S5: a fix row takes its finding's severity from the closeout file, never its own.
 	const co = findingsOf(root, version);
+	// K516: the record's own counts of findings must equal the findings the closeout file lists, so no finding is declared
+	// that nothing accounts for, and none is listed that the record does not count.
+	if (co && rec.sweep && rec.sweep.findings && typeof rec.sweep.findings === 'object') {
+		const declared = SEVERITIES.reduce((n, sev) => n + (Number.isInteger(rec.sweep.findings[sev]) ? rec.sweep.findings[sev] : 0), 0);
+		if (declared !== co.size) found.push(`sweep.findings declares ${declared} finding(s) but the closeout file lists ${co.size}`);
+	}
 	if (co && rec.sweep && Array.isArray(rec.sweep.fixes)) {
 		rec.sweep.fixes.forEach((f, i) => {
 			if (!f) return;
@@ -386,12 +418,15 @@ if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 		// The build 14 sweep: the published body's fix lines, from "High and critical findings" to "Deferred", must be the
 		// ones the record writes; a hand edit after the record wrote them is named.
 		const visualsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.search(/<details>\n<summary>Visuals:|\n### Visuals\n/); return a < 0 ? null : s.slice(a).replace(/\s+/g, ' ').trim(); };
+		const secretsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.lastIndexOf('- **Secrets:**'); if (a < 0) return null; const b = s.indexOf('\n', a); return s.slice(a, b < 0 ? undefined : b).replace(/\s+/g, ' ').trim(); };
 		const span = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.indexOf('- **High and critical findings:**'); const b = s.indexOf('- **Deferred:**', a); return a < 0 || b < 0 ? null : s.slice(a, b).replace(/\s+/g, ' ').trim(); };
 		let body = null;
 		try { body = fs.readFileSync(file || '', 'utf8'); } catch { /* named below */ }
 		const want = r.rec && !problems(r.rec).length ? span(prBody(r.rec)) : null;
 		if (body === null || want === null) { process.stderr.write(`build record body: ${body === null ? `cannot read "${file || ''}"` : 'the record is not whole'}\n`); process.exitCode = 2; }
 		else if (span(body) !== want) { process.stderr.write(`build record body: the body's fix lines differ from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
+		// K438: the Secrets line too, read at its LAST occurrence, so an earlier copy of the line cannot stand in for it.
+		else if (secretsOf(body) !== secretsOf(prBody(r.rec))) { process.stderr.write(`build record body: the body's Secrets line differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
 		// K125: the Visuals section too, from its fold or heading to the end of the body.
 		else if (r.rec.visuals && visualsOf(body) !== visualsOf(prBody(r.rec))) { process.stderr.write(`build record body: the body's Visuals section differs from the build record (run: node scripts/build-record.mjs pr)\n`); process.exitCode = 1; }
 		else process.stdout.write('build record body: the fix lines match the record\n');

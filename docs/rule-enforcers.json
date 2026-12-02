@@ -1,0 +1,106 @@
+{
+ "about": "What holds each rule beyond its code names (K290, K271). twins: the file pairs that must stay identical, equal to TWINS in user/kit-hooks/why-rule.cjs. proseReasons: why each rule no code names is prose only. k271StaticChecks: the scripts CI runs as static checks, which must exist on disk. node scripts/rule-map.mjs --enforcers checks all three.",
+ "twins": [
+  [
+   "project/.claude/safe-spawn.cjs",
+   "user/kit-hooks/safe-spawn.cjs"
+  ],
+  [
+   "project/.claude/safe-spawn.cjs",
+   "user/kit-tools/safe-spawn.cjs"
+  ],
+  [
+   "project/.claude/safe-spawn.cjs",
+   "user/kit-tools/audits/safe-spawn.cjs"
+  ],
+  [
+   "project/.claude/ci-digest.mjs",
+   "user/kit-tools/ci-digest.mjs"
+  ],
+  [
+   "project/.claude/owner-yes.cjs",
+   "user/kit-tools/owner-yes.cjs"
+  ],
+  [
+   "project/.claude/pr-body-audit.mjs",
+   "user/kit-tools/audits/pr-body-audit.mjs"
+  ],
+  [
+   "project/.claude/pr-body-audit-lean.mjs",
+   "user/kit-tools/audits/pr-body-audit-lean.mjs"
+  ],
+  [
+   "project/.claude/kit-temp.cjs",
+   "user/kit-tools/kit-temp.cjs"
+  ],
+  [
+   "project/.claude/canary-phrase.mjs",
+   "user/kit-tools/audits/canary-phrase.mjs"
+  ],
+  [
+   "project/.claude/name-check.mjs",
+   "user/kit-tools/audits/name-check.mjs"
+  ],
+  [
+   "project/.claude/no-attribution.mjs",
+   "user/kit-tools/audits/no-attribution.mjs"
+  ],
+  [
+   "project/.claude/plan-graph.mjs",
+   "user/kit-tools/plan-graph.mjs"
+  ],
+  [
+   "project/.claude/version-bump-check.mjs",
+   "user/kit-tools/audits/version-bump-check.mjs"
+  ],
+  [
+   "project/.claude/visuals.mjs",
+   "user/kit-tools/audits/visuals.mjs"
+  ]
+ ],
+ "proseReasons": {
+  "patterns-and-dispatch": "how the lead splits and routes work between sessions; a choice per task, no script can decide it",
+  "code-standards": "style and naming taste; the linters and word-check hold the checkable parts, the rest is judgement",
+  "critical-rules-priority-index": "a reading order for the rules themselves, not an act a script can check",
+  "edit-discipline": "approval before writing code is held by the edit fence only inside a unit; the general habit is judgement",
+  "what-holds-where": "a map of which layer holds which rule; documentation, not behaviour",
+  "session-workflow": "how a session starts and ends; the closeout and start scripts hold only their own steps",
+  "craft-floor": "a design quality bar judged by looking at the screen",
+  "design-for-human-error": "a design rule judged by walking the flow as a person",
+  "enumerate-before-you-count": "a method for reading numbers; no script knows what should have been counted",
+  "snag-response": "how to react to a blocker; the choice of path is judgement",
+  "dual-horizon": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "goal-before-mechanism": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "success-charter": "a design-time habit for hard work; the plan template asks for it, whether it is good is judgement",
+  "direction-changes": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "re-plan-on-failure": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "simplicity-lens": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "pre-commit": "the commit hooks hold the checkable parts under their own names; the habit around them is judgement",
+  "post-merge-check": "a look at main after a merge; no script runs on the owner's machine after it",
+  "remote-mode": "how to work from a phone; depends on the owner's setup, no script can check it",
+  "correction-loop": "how corrections are captured and learned from; the closeout skill holds the steps, the learning is judgement",
+  "recovery-protocol": "what to do after a failed session; each case differs",
+  "autonomous-fixes": "a judgement rule about how to work: no script can read intent, so it stays as prose",
+  "graduated-loop-lessons": "a history of lessons that moved into code; kept as prose for the record",
+  "cross-tool-mapping": "a file mapping for other tools; documentation only",
+  "features-first": "an ordering choice for a pull request; judgement",
+  "pre-push-op-test": "a check the owner runs by hand before a push; the pre-push hook holds the guarded parts",
+  "mid-design-red-team": "a review done by a person or a reviewer agent, not by code",
+  "session-log-compression": "a writing pattern for session logs; judgement",
+  "status-files-rot-silently": "a warning about status files; the stale-file checks hold some, the habit is judgement",
+  "tracking-file-batching": "when to write tracking files; the closeout holds the batch, the timing is judgement",
+  "decision-documents": "an optional document form for public repos; no script requires it"
+ },
+ "k271StaticChecks": [
+  "scripts/rule-map.mjs",
+  "scripts/build-record.mjs",
+  "scripts/test-check.mjs",
+  "scripts/test-integrity.mjs",
+  "scripts/spawn-check.mjs",
+  "scripts/word-check.mjs",
+  "scripts/kit.mjs",
+  "user/kit-tools/closeout.mjs",
+  "user/kit-tools/plan-check.mjs",
+  "user/kit-tools/unit-check.mjs"
+ ]
+}

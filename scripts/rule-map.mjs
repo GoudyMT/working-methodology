@@ -5,11 +5,14 @@
 // checks it is fresh.
 //   node scripts/rule-map.mjs write    writes docs/rule-map.json and prints the counts
 //   node scripts/rule-map.mjs check    exit 1 when docs/rule-map.json differs from what write would make
+//   node scripts/rule-map.mjs --enforcers  exit 1 when docs/rule-enforcers.json lacks a TWINS pair, a prose-only rule's
+//                                      reason, or a static check file that must exist (K290, K271)
 // A name is not proof the code holds the rule; it is where to look. Rule prose (rules/, the built copies) never counts.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 
 const OUT = 'docs/rule-map.json';
 const SKIP = new Set(['.git', 'node_modules', 'vendor', 'reports']);
@@ -53,11 +56,60 @@ export function build(root) {
 	return { rules, prose };
 }
 
+const ENFORCERS = 'docs/rule-enforcers.json';
+
+/**
+ * The faults of docs/rule-enforcers.json (K290, K271): its twins list equals the kit's TWINS in user/kit-hooks/why-rule.cjs,
+ * every rule no code names has a non-blank reason in proseReasons, and every path in k271StaticChecks exists on disk.
+ * A rule the map no longer calls prose-only may keep its reason: only a missing or blank one is a fault.
+ *
+ * Args:
+ *     root: the repo folder
+ *     map: build(root)'s answer
+ *
+ * Returns:
+ *     The fault lines, none when the file holds.
+ */
+export function enforcerFaults(root, map) {
+	let doc;
+	try {
+		doc = JSON.parse(fs.readFileSync(path.join(root, ENFORCERS), 'utf8'));
+	} catch (e) {
+		return [`${ENFORCERS} cannot be read: ${String(e.message).split('\n')[0]}`];
+	}
+	if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return [`${ENFORCERS} is not a JSON object`];
+	const found = [];
+	const kit = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs').TWINS;
+	const key = (pair) => (Array.isArray(pair) ? pair.join(' <-> ') : String(pair));
+	const listed = Array.isArray(doc.twins) ? doc.twins.map(key) : [];
+	if (!Array.isArray(doc.twins)) found.push(`twins: ${ENFORCERS} has no twins list`);
+	for (const pair of kit) if (!listed.includes(key(pair))) found.push(`twins: ${ENFORCERS} lacks the pair ${key(pair)} that why-rule.cjs holds`);
+	for (const one of listed) if (!kit.some((pair) => key(pair) === one)) found.push(`twins: ${ENFORCERS} lists the pair ${one}, which why-rule.cjs does not hold`);
+	const reasons = doc.proseReasons && typeof doc.proseReasons === 'object' && !Array.isArray(doc.proseReasons) ? doc.proseReasons : {};
+	for (const id of map.prose) {
+		if (typeof reasons[id] !== 'string' || reasons[id].trim() === '') found.push(`prose-only rule ${id} has no reason in ${ENFORCERS} proseReasons`);
+	}
+	const checks = Array.isArray(doc.k271StaticChecks) ? doc.k271StaticChecks : [];
+	if (!Array.isArray(doc.k271StaticChecks)) found.push(`static checks: ${ENFORCERS} has no k271StaticChecks list`);
+	for (const file of checks) {
+		if (typeof file !== 'string' || !fs.existsSync(path.join(root, file))) found.push(`static check ${String(file)} is missing on disk`);
+	}
+	return found;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
 	const cmd = process.argv[2];
 	const root = process.cwd();
 	const text = `${JSON.stringify(build(root), null, 1)}\n`;
-	if (cmd === 'write') {
+	if (cmd === '--enforcers') {
+		const found = enforcerFaults(root, JSON.parse(text));
+		if (found.length) {
+			process.stderr.write(`${found.join('\n')}\n`);
+			process.exitCode = 1;
+		} else {
+			process.stdout.write(`${ENFORCERS} holds: twins, prose reasons and static checks\n`);
+		}
+	} else if (cmd === 'write') {
 		fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
 		fs.writeFileSync(path.join(root, OUT), text);
 		const map = JSON.parse(text);
@@ -71,7 +123,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 		if (now !== text) { process.stderr.write(`${OUT} is stale: run node scripts/rule-map.mjs write\n`); process.exitCode = 1; }
 		else process.stdout.write(`${OUT} is fresh\n`);
 	} else {
-		process.stderr.write('usage: node scripts/rule-map.mjs write | check\n');
+		process.stderr.write('usage: node scripts/rule-map.mjs write | check | --enforcers\n');
 		process.exitCode = 2;
 	}
 }
