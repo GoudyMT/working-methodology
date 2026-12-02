@@ -642,6 +642,7 @@ test('build-record with sweep.findings unequal to accounted records', () => {
 		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
 		return checkRepo(dir, undefined, { closeout: false }).problems.join('\n');
 	};
+	assert.match(found({ critical: 0, high: 1, medium: 0, low: 0 }), /sweep\.findings declares 1[^\n]*closeout file lists 2/);
 	assert.match(found({ critical: 0, high: 1, medium: 1, low: 1 }), /sweep\.findings declares 3[^\n]*closeout file lists 2/);
 	assert.doesNotMatch(found({ critical: 0, high: 1, medium: 0, low: 1 }), /sweep\.findings declares/);
 });
