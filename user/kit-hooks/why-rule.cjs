@@ -147,7 +147,7 @@ function testStarts(text) {
 		for (const m of l.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*test\s*(?:;|$)/g)) names.add(m[1]);
 		for (const m of l.matchAll(/\btest\s+as\s+([\w$]+)/g)) names.add(m[1]);
 	}
-	const call = new RegExp(`(?<![\\w$.])(?<!function\\s+)(?:${[...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\(`);
+	const call = new RegExp(`(?<![\\w$.])(?<!function\\s+)(?:${[...names].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\(`);
 	const nameAt = (i, from) => {
 		const rest = lines[i].slice(from);
 		const lit = /^[\w$]+\(\s*(['"`])((?:\\.|(?!\1).)*)\1/.exec(rest);
@@ -616,7 +616,10 @@ function pathHold(abs) {
 		// A wildcard that can name a record, or the folder that holds one (the git folder). The worktree top is not
 		// checked here: every `.` argument would be held for good once a record exists.
 		const base = path.basename(p);
-		if (/[*?[]/.test(base)) {
+		// Only in a folder that can hold a record (the git folder, or a path whose folder is itself a wildcard): a
+		// wildcard in an ordinary folder such as tests/* names no record, and holding it falsely holds `npm test -- tests/*`.
+		const dirOf = path.dirname(p);
+		if (/[*?[]/.test(base) && (/[\\/]\.git(?:[\\/]|$)/i.test(dirOf) || /[*?[]/.test(dirOf))) {
 			let re = null;
 			try { re = new RegExp(`^${base.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'); } catch { return red; }
 			if (RED_NAMES.some((n) => re.test(n))) return red;
