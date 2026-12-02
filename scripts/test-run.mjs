@@ -396,7 +396,7 @@ async function measure(argv) {
 				process.stdout.write(code === null ? `test-run: measure ${name}: killed at the budget after ${s} s\n` : `test-run: measure ${name}: failed after ${s} s\n`);
 			}
 		}
-		process.stdout.write(`test-run: measure total ${((Date.now() - t0) / 1000).toFixed(1)} s of ${m.budget} s\n`);
+		process.stdout.write('test-run: measure total ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s of ' + m.budget + ' s\n');
 		return ok ? 0 : 1;
 	} finally {
 		removeTemp(work);
