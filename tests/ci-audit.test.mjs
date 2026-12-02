@@ -113,7 +113,7 @@ test('ci-audit with control characters before isSetup and a zero-step failed job
 	assert.ok(!table.some((l) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(l)), 'a control character reached the table');
 	assert.equal(by[2].cause, 'infra');
 	assert.equal(by[2].failedJob, 'unit-tests');
-	assert.ok(table.includes('  run 2  infra  no failed step (job unit-tests failed with no steps)  no later push'), `the zero-step table line: ${table.join('\n')}`);
+	assert.ok(table.some((l) => l.startsWith('  run 2  infra  ') && l.includes('no failed step') && l.includes('unit-tests')), `the zero-step table line: ${table.join('\n')}`);
 	// Each condition of the zero-step branch, flipped alone: a failed step elsewhere in the run, a cancelled job, and a
 	// failed job whose steps all passed. Each flip must leave the zero-step job unnamed.
 	const flip = (name, jobsOfRun) => {

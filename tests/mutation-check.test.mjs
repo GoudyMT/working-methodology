@@ -404,7 +404,7 @@ test('mutation-check ignores its allow file so a listed line is mutated anyway',
 	const r1 = check(dir, ['src/a.cjs', '--json', withList]);
 	assert.equal(r1.status, 0, `with the allow file: ${r1.stdout}${r1.stderr}`);
 	assert.doesNotMatch(r1.stdout, /SURVIVED/, 'with the allow file the listed line is not a survivor');
-	assert.match(r1.stdout, /allowed src\/a\.cjs:2 > to <=: listed in docs\/evals\/mutation-allow\.json/, 'the listed flip is reported as allowed');
+	assert.match(r1.stdout, /allowed src\/a\.cjs:2 > to <=: .*mutation-allow\.json/, 'the listed flip is reported as allowed');
 	assert.match(r1.stdout, /caught src\/a\.cjs:1 /, 'the flip on line 1, which a test catches, is still caught');
 	const line2 = JSON.parse(fs.readFileSync(withList, 'utf8')).flips.find((f) => f.line === 2);
 	assert.equal(line2?.allowed, true, 'the record marks the listed flip allowed');

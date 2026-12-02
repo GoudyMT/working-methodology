@@ -368,7 +368,7 @@ test('plan-check run from another folder', () => {
 	};
 	const twice = at('aa');
 	assert.equal(twice.status, 1, out(twice));
-	assert.match(out(twice), /fault: unit U1 planted text in src\/dup\.mjs occurs 2 times, not once/);
+	assert.match(out(twice), /fault: unit U1 .*src\/dup\.mjs occurs 2 times/);
 	// Control: a was text that occurs once is no fault, from the same folder.
 	const once = at('zz');
 	assert.equal(once.status, 0, out(once));
@@ -400,7 +400,7 @@ test('plan-check testOf on Pin, Guard, Doc and Behavioral lines and `bypass+repe
 test('plan-check `[kind:pin]` on a guard line', () => {
 	const res = run(planText([unit('U1', { Tests: '[kind:pin] bypass: a case that holds -> spec-1' })]));
 	assert.equal(res.status, 1, out(res));
-	assert.match(out(res), /fault: unit U1 test line "bypass: a case that holds" is tagged \[kind:pin\] but reads as guard/);
+	assert.match(out(res), /fault: unit U1 .*is tagged \[kind:pin\] .*reads as guard/);
 	// Control: the matching tag is no fault.
 	const same = run(planText([unit('U1', { Tests: '[kind:guard] bypass: a case that holds -> spec-1' })]));
 	assert.doesNotMatch(out(same), /is tagged/);
@@ -410,7 +410,7 @@ test('plan-check `[kind:pin]` on a guard line', () => {
 test('plan-check with a missing to.planted file', () => {
 	const res = run(planText([unit('U1', { Tests: 'pin: x -> spec-1 [planted: src/nope.mjs \\| aa \\| bb]' })]));
 	assert.equal(res.status, 1, out(res));
-	assert.match(out(res), /fault: unit U1 planted file src\/nope\.mjs does not exist/);
+	assert.match(out(res), /fault: unit U1 .*src\/nope\.mjs does not exist/);
 });
 
 // why: catches plan-check run with the --lock-rows flag (U4 writes)

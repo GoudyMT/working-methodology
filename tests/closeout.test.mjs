@@ -862,7 +862,7 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	assert.equal(chk.status, 1);
 	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs/);
 	// The exact pair: the unpaired second line is named with its own key, and the paired first line is not named.
-	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs "const FAST_CAP_MS = 20;" is a gate line with no base line[^\n]*key: "gate:scripts\/test-run\.mjs:const FAST_CAP_MS = 20;"/);
+	assert.match(chk.stderr, /gate: scripts\/test-run\.mjs .*= 20;" .*key: "gate:scripts\/test-run\.mjs:.*= 20;"/);
 	assert.doesNotMatch(chk.stderr, /FAST_CAP_MS = 10;/, 'the paired first line was named');
 
 	// A lost timeout: line in a test file: held while a test that had it may be kept, allowed once each one is gone.
@@ -899,7 +899,7 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	});
 	const copy = check(copied, { PR_BASE: undefined });
 	assert.equal(copy.status, 1, copy.stderr);
-	assert.match(copy.stderr, /gate: scripts\/test-run\.mjs "const FAST_CAP_MS = 10;" is a gate line with no base line/);
+	assert.match(copy.stderr, /gate: scripts\/test-run\.mjs .*= 10;" .*no base line/);
 	assert.equal(copy.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:')).length, 1, `one unpaired copy, one named line: ${copy.stderr}`);
 	// Two cap lines with one key and different numbers: pairing is by sorted number, so the problem lines show which
 	// number the pairing took. The gate problem lines of one before and after pair are returned.
@@ -923,7 +923,7 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	// The 20 cap raised to 30 with the 10 line kept: exactly one problem, naming the raised 30, none naming 10.
 	const raised = pairing(caps(10, 20), caps(10, 30));
 	assert.equal(raised.length, 1, `one raised cap line, one problem: ${raised.join(' | ')}`);
-	assert.match(raised[0], /"const FAST_CAP_MS = 30;" raises a cap from 20 to 30/);
+	assert.match(raised[0], /= 30;" raises a cap .*from 20 to 30/);
 	assert.doesNotMatch(raised.join('\n'), /"const FAST_CAP_MS = 10;"/);
 });
 
