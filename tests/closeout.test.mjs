@@ -1652,3 +1652,21 @@ test('closeout with accounted findings unequal to rec.sweep.findings fails namin
 		['a next row that itself starts fixed:', { next: ['fixed: sweep H4 an edge'] }],
 	]) gapNamed(run({ ...short, ...extra }), 'high', [4, 3], what);
 });
+
+// why: catches an equal squash skipping the branch tip history check when its closeout file has two commits
+test('a squash equal to the swept head is still refused when the kept branch tip touched the closeout file twice', () => {
+	const twiceOnBranch = (root) => {
+		const file = path.join(root, CLOSEOUT_REL);
+		fs.writeFileSync(file, `${JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')))}\n`);
+		writeRecord(root, record(git(root, 'rev-parse', 'HEAD~1')));
+		commit(root, 'edit the closeout file again');
+	};
+	const twice = squashed({ branch: twiceOnBranch });
+	failsNaming(tipCheck(twice.root, twice.tip), CLOSEOUT_REL, 'control: the unsquashed branch tip with a second closeout commit');
+	const kept = check(twice.root);
+	failsNaming(kept, CLOSEOUT_REL, 'an equal squash whose kept branch touched the closeout file twice');
+	assert.ok(kept.stderr.includes('2 commits'), `the refusal names the 2 commits: ${kept.stderr}`);
+	passes(check(squashed().root), 'control: an honest branch with one closeout commit, its ref kept,');
+	git(twice.root, 'branch', '-D', 'feat');
+	passes(check(twice.root), 'control: the same squash once the branch ref is deleted');
+});

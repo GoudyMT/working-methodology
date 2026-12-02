@@ -565,6 +565,27 @@ test('build-record with two Secrets lines', () => {
 	assert.equal(lastGood.status, 0, lastGood.stdout + lastGood.stderr);
 });
 
+// why: catches a bad visible Secrets line passing because a good copy hides in an HTML comment after it
+test('build-record body whose visible Secrets line is bad but a good copy sits in an HTML comment', () => {
+	const dir = kitTemp.makeTemp('record-secrets-hidden-');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(record()));
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(record())}`);
+	const body = path.join(dir, 'body.md');
+	const run = (text) => { fs.writeFileSync(body, text); return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', body], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } }); };
+	const good = '- **Secrets:** no secrets or account information in the diff.';
+	const bad = '- **Secrets:** a token was found in the diff.';
+	const real = prBody(record());
+	const hiddenGood = run(real.replace(good, () => `${bad}\n<!--\n${good}\n-->`));
+	assert.equal(hiddenGood.status, 1, hiddenGood.stdout + hiddenGood.stderr);
+	assert.match(hiddenGood.stderr, /Secrets/);
+	const hiddenBad = run(real.replace(good, () => `${good}\n<!--\n${bad}\n-->`));
+	assert.equal(hiddenBad.status, 0, `control: a bad line inside a comment was read: ${hiddenBad.stdout}${hiddenBad.stderr}`);
+	const plain = run(real.replace(good, () => `${bad}\n${good}`));
+	assert.equal(plain.status, 0, `control: the last visible line decides: ${plain.stdout}${plain.stderr}`);
+});
+
 // why: catches build-record notes fields with ANSI, C1 and bidi characters (U5 stripped)
 test('build-record notes fields with ANSI, C1 and bidi characters', () => {
 	const rec = record();
