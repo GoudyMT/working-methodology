@@ -9,3 +9,4 @@
 {"kind":"reset","agent":"a6b4fe775ff224134","role":"tester","tokens":167760,"reason":"over 150000 tokens after batch B","at":"2026-12-02T06:05:41.792Z"}
 {"kind":"reset","agent":"ab722d2e92e9174ae","role":"tester","tokens":178892,"reason":"over 150000 tokens after batch D","at":"2026-12-02T06:26:27.680Z"}
 {"kind":"reset","agent":"a36011451ff54cc09","role":"tester","tokens":160669,"reason":"over 150000 tokens after batch E1","at":"2026-12-02T07:02:21.507Z"}
+{"kind":"reset","agent":"a7a1538535f4997a9","role":"tester","tokens":150360,"reason":"over 150000 tokens after PIN3 retest","at":"2026-12-02T13:20:28.277Z"}
