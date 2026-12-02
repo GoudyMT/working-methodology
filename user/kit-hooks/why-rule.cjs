@@ -147,7 +147,7 @@ function testStarts(text) {
 		for (const m of l.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*test\s*(?:;|$)/g)) names.add(m[1]);
 		for (const m of l.matchAll(/\btest\s+as\s+([\w$]+)/g)) names.add(m[1]);
 	}
-	const call = new RegExp(`(?<![\\w$.])(?<!function\\s+)(?:${[...names].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\(`);
+	const call = new RegExp(`(?<![\\w$.])(?<!function\\s+)(?:${[...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\(`);
 	const nameAt = (i, from) => {
 		const rest = lines[i].slice(from);
 		const lit = /^[\w$]+\(\s*(['"`])((?:\\.|(?!\1).)*)\1/.exec(rest);
@@ -730,7 +730,7 @@ function hasWeakBody(body, headLines = 0, helpers = null) {
 	const text = raw.join('\n');
 	const [from, to] = bodyRange(masked);
 	const inner = masked.slice(from, to);
-	const viaHelper = helpers && helpers.size ? new RegExp(`(?<![\\w$.])(?:${[...helpers].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`) : null;
+	const viaHelper = helpers && helpers.size ? new RegExp(`(?<![\\w$.])(?:${[...helpers].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\s*\\(`) : null;
 	if (!ASSERT_CALL.test(inner) && !(viaHelper && viaHelper.test(inner))) return 'no assertion in its body';
 	if (viaHelper && viaHelper.test(inner)) return null;
 	const stmts = [];
@@ -770,7 +770,7 @@ function assertHelpers(src) {
 	});
 	const found = new Set();
 	for (let pass = 0; pass < 3; pass++) {
-		const via = found.size ? new RegExp(`(?<![\\w$.])(?:${[...found].map((n) => n.replace(/\$/g, '\\$')).join('|')})\\s*\\(`) : null;
+		const via = found.size ? new RegExp(`(?<![\\w$.])(?:${[...found].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\s*\\(`) : null;
 		for (const d of defs) if (!found.has(d.name) && (realAssert(d.body) || (via && via.test(d.body)))) found.add(d.name);
 	}
 	return found;
