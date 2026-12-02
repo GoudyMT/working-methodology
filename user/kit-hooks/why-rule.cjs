@@ -364,10 +364,15 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 	// A Git Bash drive path ("/c/work/x") names "C:/work/x" on win32; path.resolve would read it from the current drive.
 	const native = (p) => (process.platform === 'win32' ? p.replace(/^\/([A-Za-z])(\/.*)?$/s, (m, d, rest) => `${d}:${rest || '/'}`) : p);
 	const at = (w) => {
-		const p = native(unquote(w));
+		const raw = unquote(w);
+		const p = native(raw);
 		if (!p || p === '&' || p === '--') return;
 		if (DYNAMIC.test(p) || (!dirKnown && !path.isAbsolute(p))) out.dynamic.push(p);
-		else out.push(path.resolve(dir, p));
+		else {
+			out.push(path.resolve(dir, p));
+			// PowerShell reads "/c/x" as a path on the current drive, Git Bash as C:/x: either reading holds.
+			if (p !== raw) out.push(path.resolve(dir, raw));
+		}
 	};
 	const nested = (script, shell) => {
 		if (depth >= 3) { out.dynamic.push(script); return; }
@@ -468,7 +473,12 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 					const opt = /^--(?:output|file)(?:=(.*))?$/s.exec(unquote(rest[j]));
 					if (opt && opt[1] !== undefined) at(opt[1]);
 					else if (opt && j + 1 < rest.length) at(rest[j + 1]);
+					// archive -o <file>, format-patch -o <folder>, in both the joined and the separate spelling.
+					const short = /^-o(.*)$/s.exec(unquote(rest[j]));
+					if (short && (sub === 'archive' || sub === 'format-patch')) { if (short[1]) at(short[1]); else if (j + 1 < rest.length) at(rest[j + 1]); }
 				}
+				// bundle create writes the file it names.
+				if (sub === 'bundle' && unquote(rest[0] || '') === 'create' && rest.length > 1) at(rest[1]);
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
 			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
 			else if (GIT_WRITES.has(sub)) {
