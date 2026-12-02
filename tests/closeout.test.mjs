@@ -901,6 +901,30 @@ test('K483: gateProblems multiset pairing holds unpaired duplicate gate line aft
 	assert.equal(copy.status, 1, copy.stderr);
 	assert.match(copy.stderr, /gate: scripts\/test-run\.mjs "const FAST_CAP_MS = 10;" is a gate line with no base line/);
 	assert.equal(copy.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:')).length, 1, `one unpaired copy, one named line: ${copy.stderr}`);
+	// Two cap lines with one key and different numbers: pairing is by sorted number, so the problem lines show which
+	// number the pairing took. The gate problem lines of one before and after pair are returned.
+	const caps = (...nums) => nums.map((v) => `const FAST_CAP_MS = ${v};\n`).join('');
+	const pairing = (before, after) => {
+		const r = check(mk({
+			before: (root) => { write(root, 'scripts/test-run.mjs', before); commit(root, 'the gate file before'); },
+			after: (root) => { write(root, 'scripts/test-run.mjs', after); commit(root, 'the gate file after'); },
+		}), { PR_BASE: undefined });
+		return r.stderr.split(/\r?\n/).filter((l) => l.startsWith('closeout: gate:'));
+	};
+	// The 20 line removed while the 10 line stays: exactly one problem, and it names the removed 20, not the paired 10.
+	const removed = pairing(caps(10, 20), caps(10));
+	assert.equal(removed.length, 1, `one removed cap line, one problem: ${removed.join(' | ')}`);
+	assert.match(removed[0], /"const FAST_CAP_MS = 20;" removes a cap line/);
+	assert.doesNotMatch(removed[0], /"const FAST_CAP_MS = 10;"/);
+	// The same two lines in the other order in the file: the pairing is by number, so nothing changed.
+	assert.deepEqual(pairing(caps(10, 20), caps(20, 10)), [], 'two cap lines swapped in the file read as a change');
+	// The same two lines written 20 then 10 in the base: the pairing is by sorted number on both sides.
+	assert.deepEqual(pairing(caps(20, 10), caps(10, 20)), [], 'base cap lines in file order 20, 10 read as a change');
+	// The 20 cap raised to 30 with the 10 line kept: exactly one problem, naming the raised 30, none naming 10.
+	const raised = pairing(caps(10, 20), caps(10, 30));
+	assert.equal(raised.length, 1, `one raised cap line, one problem: ${raised.join(' | ')}`);
+	assert.match(raised[0], /"const FAST_CAP_MS = 30;" raises a cap from 20 to 30/);
+	assert.doesNotMatch(raised.join('\n'), /"const FAST_CAP_MS = 10;"/);
 });
 
 const CLOSEOUT_REL = `docs/builds/${VERSION}.closeout.json`;
