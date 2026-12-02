@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 const GATE = new URL('../user/kit-tools/count-gate.mjs', import.meta.url).href;
 
 // why: pin: a test call inside a comment or a string is never counted
+// planted: {"file":"user/kit-tools/count-gate.mjs","was":"const masked = code.join(","to":"const masked = src; void ("}
 test('count-gate on a test call inside a comment or a string', async () => {
 	const { testsIn } = await import(GATE);
 	const text = [
