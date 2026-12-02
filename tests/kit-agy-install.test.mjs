@@ -212,6 +212,30 @@ test('antigravity install merges keys inside their own grok tables without a dup
 	assert.deepEqual(faults, []);
 });
 
+// why: catches an install that refuses a node path behind a junction or link (fnm, nvm-windows, Volta) while a linked claudeHome stays refused (K517)
+test('antigravity install accepts a nodePath behind a junction and records the real node path in the hook command (K517)', async () => {
+	const installAgy = await load();
+	const realNode = fs.realpathSync(process.execPath);
+	const linkDir = path.join(kitTemp.makeTemp('k517-link-'), 'node-bin');
+	fs.symlinkSync(path.dirname(realNode), linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+	const linkedNode = path.join(linkDir, path.basename(realNode));
+	const claudeHome = kitTemp.makeTemp('k517-claude-');
+	const projectDir = kitTemp.makeTemp('k517-proj-');
+	let failed;
+	try {
+		await installAgy({ projectDir, claudeHome, grokHome: kitTemp.makeTemp('k517-grok-'), skillsDir: skillTree(), nodePath: linkedNode });
+	} catch (e) { failed = e; }
+	assert.equal(failed, undefined, `a junction nodePath was refused: ${failed && failed.message}`);
+	const hooks = fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8');
+	assert.equal(hooks.includes(realNode.split('\\').join('/')), true, 'the hook command does not hold the real node path');
+	assert.equal(hooks.includes(linkDir.split('\\').join('/')), false, 'the hook command holds the link path');
+	// control: a linked claudeHome is still refused with the same node
+	const realHome = kitTemp.makeTemp('k517-real-');
+	const linkHome = path.join(kitTemp.makeTemp('k517-linkhome-'), 'home');
+	fs.symlinkSync(realHome, linkHome, process.platform === 'win32' ? 'junction' : 'dir');
+	await assert.rejects(() => installAgy({ projectDir: kitTemp.makeTemp('k517-proj2-'), claudeHome: linkHome, grokHome: kitTemp.makeTemp('k517-grok2-'), skillsDir: skillTree(), nodePath: linkedNode }), /symlink|junction|link/i);
+});
+
 // Build 3 U1 (K514): the installer is run by hand from a project folder, so nothing may depend on the folder it starts in.
 
 // why: catches kit-agy-install run from a consumer project with no skillsDir (U1 uses)

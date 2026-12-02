@@ -1617,3 +1617,62 @@ test('both ci-digest copies read the gh --log-failed layout, classify the closeo
 	assert.deepEqual(unreadOf('short', listed.length + 1), ['unparsed'], '--run: a check list shorter than total_count gives the checks unread item');
 	assert.deepEqual(unreadOf('whole', listed.length), [], '--run: control: a list as long as total_count is read');
 });
+
+// why: catches a test-check report cut before its count line (A7 and E-4 rows whose time budget ran out) read as one unparsed blob
+test('parseLog reads test-check A7 and E-4 rows cut off from their count line as one item for each rule, not one unparsed item', async () => {
+	const copies = ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs'];
+	const readDigest = async (rel) => (await import((await import('node:url')).pathToFileURL(path.resolve(rel)).href)).parseLog;
+	const tcRow = (rule, key, text) => `    ${rule} ${key}: ${text}`;
+	const rows = [
+		tcRow('A7', 'tests/a.test.mjs::one', 'not checked: the time budget ran out'),
+		tcRow('A7', 'tests/a.test.mjs::two', 'not checked: the time budget ran out'),
+		tcRow('E-4', 'K48', 'not checked: the time budget ran out'),
+	];
+	for (const rel of copies) {
+		const parseLog = await readDigest(rel);
+		const items = parseLog(`${rows.join('\n')}\n`);
+		assert.deepEqual(items.map((i) => [i.shape, i.name, i.count]), [['check', 'test-check A7', 2], ['check', 'test-check E-4', 1]], `${rel}: ${JSON.stringify(items.map((i) => [i.shape, i.name, i.count]))}`);
+		// control: a row cut off from its count line that is no time budget row is not read as a finding
+		assert.deepEqual(parseLog(`${tcRow('A7', 'tests/a.test.mjs::one', 'a real reason')}\n`).map((i) => i.shape), ['unparsed'], `${rel}: control: another reason stays unparsed`);
+	}
+});
+
+// why: catches the A1 and A2 progress lines of test-check read as failing check items beside the real red
+test('parseLog keeps test check A1 and A2 progress lines out of its items and names them as notices', async () => {
+	const copies = ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs'];
+	const readDigest = async (rel) => (await import((await import('node:url')).pathToFileURL(path.resolve(rel)).href)).parseLog;
+	const a1 = 'test check: A1: 12 test(s) on the base commit, 240 s of the budget left';
+	const a2 = 'test check: A2: 3 untagged test(s) in tests/a.test.mjs measured against the flips of this change, 120 s of the budget left';
+	const tap = ['# Subtest: a real red', 'not ok 1 - a real red', '  ---', "  error: 'boom'", '  ...', '1..1', '# tests 1', '# fail 1'];
+	for (const rel of copies) {
+		const parseLog = await readDigest(rel);
+		const items = parseLog(`${[a1, a2, ...tap].join('\n')}\n`);
+		assert.deepEqual(items.map((i) => i.name), ['a real red'], `${rel}: ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
+		assert.deepEqual(items.notices, [a1, a2], `${rel}: the progress lines are the notices`);
+		// control: a test check line that is a real finding is still an item
+		const real = parseLog('test check: could not make the base copy: fatal: invalid reference\n');
+		assert.equal(real.some((i) => i.shape === 'check' && i.message.includes('could not make the base copy')), true, `${rel}: control: a real test check line stays an item`);
+	}
+});
+
+// why: catches the K401 report-only lines (OVER, TREND, ::warning::) mixed into a failed time budget item, or a real failure dropped with them
+test('parseLog splits K401 OVER, TREND and ::warning:: lines into notices and keeps a FAIL and an ci-budget: failure as the time-budget item', async () => {
+	const copies = ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs'];
+	const readDigest = async (rel) => (await import((await import('node:url')).pathToFileURL(path.resolve(rel)).href)).parseLog;
+	const notices = ['OVER unit-tests (0): 190 s, over the 180 s limit (report only)', '::warning::unit-tests (0) ran 190 s, over the 180 s limit', 'TREND unit-tests (0): over the 180 s limit on 3 main runs in a row: open a list row', '::warning::unit-tests (0) ran over the 180 s budget on 3 main runs in a row'];
+	const failed = ['ci budget: 2 jobs measured, limit 180 s per job', notices[0], notices[1], 'static: 12 s', "queue wait is not counted: a job's time is completed_at minus started_at", notices[2], notices[3], 'FAIL static: failure'];
+	for (const rel of copies) {
+		const parseLog = await readDigest(rel);
+		const items = parseLog(`${failed.join('\n')}\n`);
+		assert.deepEqual(items.map((i) => i.name), ['time-budget'], `${rel}: ${JSON.stringify(items.map((i) => [i.shape, i.name]))}`);
+		assert.equal(items[0].message.includes('FAIL static: failure'), true, `${rel}: the FAIL line stays in the item`);
+		assert.equal(/OVER |TREND |::warning::/.test(items[0].message), false, `${rel}: no notice line in the item: ${items[0].message}`);
+		assert.deepEqual(items.notices, notices, `${rel}: the four K401 lines are the notices`);
+		const own = parseLog('ci-budget: --jobs /tmp/jobs.json lists no jobs\n');
+		assert.deepEqual(own.map((i) => i.name), ['time-budget'], `${rel}: a ci-budget: fault stays an item`);
+		// a log of notices alone has no failure in it: it stays one unparsed item, and its lines are still named as notices
+		const only = parseLog(`${notices.join('\n')}\n`);
+		assert.deepEqual(only.map((i) => i.shape), ['unparsed'], `${rel}: notices alone stay unparsed`);
+		assert.deepEqual(only.notices, notices, `${rel}: notices alone are still named`);
+	}
+});
