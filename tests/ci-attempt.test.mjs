@@ -146,6 +146,17 @@ test('attempt 2 after a first-attempt job with no failed step exits 0 and logs t
   const setupOnly = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Checkout', conclusion: 'failure' }] }]));
   assert.equal(setupOnly.status, 0, setupOnly.out);
   assert.match(setupOnly.out, /retry/i);
+  // Each other setup-step alternative is a lost runner too: "set up ", "post " and "complete job" end a setup step.
+  for (const setup of ['Set up Node', 'Post Checkout', 'Complete job']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: setup, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 0, `${setup}: ${r.out}`);
+    assert.match(r.out, /retry/i, setup);
+  }
+  // The same alternatives are anchored: a name that only starts like one is a code step, so no retry.
+  for (const notSetup of ['Setup Node', 'Checkouts', 'Posted results', 'Complete jobs']) {
+    const r = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: notSetup, conclusion: 'failure' }] }]));
+    assert.equal(r.status, 1, `${notSetup}: ${r.out}`);
+  }
   // A real test step failed: not a lost runner.
   const realStep = run('2', fixture([{ name: 'unit-tests', conclusion: 'failure', steps: [SET_UP_OK, { name: 'Every test', conclusion: 'failure' }] }]));
   assert.equal(realStep.status, 1, realStep.out);
