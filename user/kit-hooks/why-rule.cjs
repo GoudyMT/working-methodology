@@ -71,10 +71,23 @@ function codeLines(lines) {
 	let block = false;
 	let prev = '';
 	let tail = '';
+	let cont = null; // the quote of a string that a backslash at the line's end carries onto the next line
 	return lines.map((line) => {
 		let out = '';
 		let k = 0;
 		const put = (s) => { out += stack.length ? ' '.repeat(s.length) : s; tail = (tail + s).slice(-48); };
+		// Blanks the rest of a string up to its closing quote; a backslash as the last character continues it on the next line.
+		const strRest = (q) => {
+			while (k < line.length && line[k] !== q) {
+				if (line[k] === '\\') {
+					if (k + 1 === line.length) { cont = q; out += ' '; k++; return; }
+					out += ' '; k++;
+				}
+				out += ' '; k++;
+			}
+			if (k < line.length) { put(q); k++; }
+		};
+		if (cont !== null) { const q = cont; cont = null; strRest(q); prev = q; }
 		while (k < line.length) {
 			const c = line[k];
 			const d = line[k + 1];
@@ -94,15 +107,14 @@ function codeLines(lines) {
 			}
 			if (c === '"' || c === "'") {
 				put(c); k++;
-				while (k < line.length && line[k] !== c) { if (line[k] === '\\') { out += ' '; k++; } out += ' '; k++; }
-				if (k < line.length) { put(c); k++; }
+				strRest(c);
 				prev = c;
 				continue;
 			}
 			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
 			if (c === ')') { const cond = pStack.length ? pStack.pop() : false; put(c); prev = cond ? ';' : ')'; k++; continue; }
 			if ((c === '+' && d === '+') || (c === '-' && d === '-')) { put(c + d); prev = ')'; k += 2; continue; }
-			if (c === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|await|yield|new|else|do)\s*$/.test(tail))) {
+			if (c === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /\.\.\.\s*$/.test(tail) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|await|yield|new|else|do)\s*$/.test(tail))) {
 				let j = k + 1;
 				let cls = false;
 				while (j < line.length && (cls || line[j] !== '/')) { if (line[j] === '\\') j++; else if (line[j] === '[') cls = true; else if (line[j] === ']') cls = false; j++; }

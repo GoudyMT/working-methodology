@@ -79,7 +79,9 @@ export function readAllow(root) {
 // Whether a survivor is one the list allows: the same file, the line's text and the flip, and the same enclosing function
 // when the entry names one.
 export function isAllowed(allow, { file, text, op, fn }) {
-	return allow.some((e) => e.file === file && e.line === text && e.flip === op && (e.in === undefined || e.in === fn));
+	// A checkout with CRLF line ends leaves a "\r" on the line text; the list holds the line without it.
+	const bare = typeof text === 'string' ? text.replace(/\r$/, '') : text;
+	return allow.some((e) => e.file === file && e.line === bare && e.flip === op && (e.in === undefined || e.in === fn));
 }
 
 const CONTROL_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'function', 'else', 'do', 'try', 'finally']);
