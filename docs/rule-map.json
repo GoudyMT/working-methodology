@@ -848,7 +848,9 @@
    "workflows": []
   },
   "test-integrity": {
-   "guards": [],
+   "guards": [
+    "user/kit-hooks/why-rule.cjs"
+   ],
    "scripts": [
     "project/.claude/test-push-scan.mjs",
     "scripts/test-integrity.mjs"
