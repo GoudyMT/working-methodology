@@ -220,4 +220,6 @@ test('a shell write to a graded file spelled as a Git Bash drive path is held un
 	const heldBy = (command) => { const r = wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: repo }); return Boolean(r && r.held && /graded|gate-lock/i.test(r.held.reason)); };
 	assert.equal(heldBy(`echo x > ${gitBash}/src/ok.js`), false, 'control: a plain file was held');
 	if (process.platform === 'win32') assert.equal(heldBy(`echo x > ${gitBash}/rules/core.md`), true, `a drive-path write to rules/core.md was not held: ${gitBash}`);
+	assert.equal(heldBy(`cd ${gitBash}/src && echo x > ok.js`), false, 'control: a cd into a plain folder then a write was held');
+	if (process.platform === 'win32') assert.equal(heldBy(`cd ${gitBash}/rules && echo x > core.md`), true, `a cd by drive path then a write to core.md was not held: ${gitBash}`);
 });
