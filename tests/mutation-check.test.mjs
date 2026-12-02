@@ -385,3 +385,56 @@ test('enclosingFn on a default parameter whose value is a function with a block 
 	assert.equal(mod.enclosingFn(helper, 3), 'helper');
 	assert.equal(mod.enclosingFn(helper, 5), 'outer');
 });
+
+// why: catches mutation-check ignoring its allow file so a listed line is mutated anyway
+test('mutation-check ignores its allow file so a listed line is mutated anyway', () => {
+	const { dir } = repo();
+	const tmp = kitTemp.makeTemp('mutallow-e2e-');
+	const lines = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).flips.map((f) => f.line).sort();
+	// without the allow file both flips run, and the one no test catches (line 2) is a survivor
+	const without = path.join(tmp, 'without.json');
+	const r0 = check(dir, ['src/a.cjs', '--json', without]);
+	assert.equal(r0.status, 1, `without the allow file: ${r0.stdout}${r0.stderr}`);
+	assert.match(r0.stdout, /SURVIVED src\/a\.cjs:2 > to <=/, 'without the allow file the uncaught flip on line 2 is a survivor');
+	assert.deepEqual(lines(without), [1, 2], 'without the allow file both flips are made');
+	// the same repo with line 2 listed: line 2 is not a survivor, and line 1 is still caught
+	fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), JSON.stringify({ allow: [{ file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'fixture: the test only checks a boolean' }] }));
+	const withList = path.join(tmp, 'with.json');
+	const r1 = check(dir, ['src/a.cjs', '--json', withList]);
+	assert.equal(r1.status, 0, `with the allow file: ${r1.stdout}${r1.stderr}`);
+	assert.doesNotMatch(r1.stdout, /SURVIVED/, 'with the allow file the listed line is not a survivor');
+	assert.match(r1.stdout, /allowed src\/a\.cjs:2 > to <=: listed in docs\/evals\/mutation-allow\.json/, 'the listed flip is reported as allowed');
+	assert.match(r1.stdout, /caught src\/a\.cjs:1 /, 'the flip on line 1, which a test catches, is still caught');
+	const line2 = JSON.parse(fs.readFileSync(withList, 'utf8')).flips.find((f) => f.line === 2);
+	assert.equal(line2?.allowed, true, 'the record marks the listed flip allowed');
+	assert.equal(line2?.caught, false, 'the listed flip is still uncaught in the record');
+});
+
+// why: catches mutation-check readAllow accepting a malformed allow entry such as a missing line number or a non-string reason
+test('mutation-check refuses each malformed allow file shape with its message and exit 2, and reads a valid entry', () => {
+	const { dir } = repo();
+	const allowFile = path.join(dir, 'docs', 'evals', 'mutation-allow.json');
+	fs.mkdirSync(path.dirname(allowFile), { recursive: true });
+	const entry = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'fixture' };
+	const shapes = [
+		['a file that is not JSON', '{ not json', 'is not JSON'],
+		['a file with no allow key', '{}', 'has no allow array'],
+		['an allow value that is not an array', '{"allow":{}}', 'has no allow array'],
+		['an entry with no file', JSON.stringify({ allow: [{ line: entry.line, flip: entry.flip }] }), 'allow entry 1 has no text file'],
+		['an entry with no line', JSON.stringify({ allow: [{ file: entry.file, flip: entry.flip }] }), 'allow entry 1 has no text line'],
+		['an entry whose line is a number', JSON.stringify({ allow: [{ ...entry, line: 10 }] }), 'allow entry 1 has no text line'],
+		['an entry with no flip', JSON.stringify({ allow: [{ file: entry.file, line: entry.line }] }), 'allow entry 1 has no text flip'],
+		['an entry that is null', JSON.stringify({ allow: [null] }), 'allow entry 1 has no text file'],
+	];
+	for (const [shape, text, message] of shapes) {
+		fs.writeFileSync(allowFile, text);
+		const r = check(dir, ['src/a.cjs']);
+		assert.equal(r.status, 2, `${shape}: exit ${r.status}, expected 2: ${r.stdout}${r.stderr}`);
+		assert.ok(r.stderr.includes(message), `${shape}: stderr names "${message}": ${r.stderr}`);
+	}
+	// Control: one valid entry is read, and its listed survivor is allowed, so the run exits 0
+	fs.writeFileSync(allowFile, JSON.stringify({ allow: [entry] }));
+	const ok = check(dir, ['src/a.cjs']);
+	assert.equal(ok.status, 0, `control: a valid entry: ${ok.stdout}${ok.stderr}`);
+});
