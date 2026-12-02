@@ -32,6 +32,13 @@ test('count-gate on a regex literal that holds a backtick, then a later test', a
 		'',
 	].join('\n');
 	assert.deepEqual(testsIn(text).map((t) => t.name), ['first with a template', 'second after it']);
+	// (1) a string continued over a line end with a backslash: the backtick that opens the next line is string text, so every test after it is seen
+	const BS = String.fromCharCode(92);
+	const cont = ["test('a', () => { const s = 'x " + BS, "  `y'; });", "test('b', () => { assert.ok(true); });", "test('c', () => { assert.ok(true); });", ''].join('\n');
+	assert.deepEqual(testsIn(cont).map((t) => t.name), ['a', 'b', 'c'], '(1) a backtick on a continued string line hides the tests after it');
+	// (2) a regex literal right after a spread: legal JS, and every test after it is seen
+	const spread = ["const s = 'a';", 'const r = [.../`/.exec(s)];', "test('p', () => { assert.ok(r); });", "test('q', () => { assert.ok(true); });", ''].join('\n');
+	assert.deepEqual(testsIn(spread).map((t) => t.name), ['p', 'q'], '(2) a backtick in a regex literal after a spread hides the tests after it');
 });
 
 // why: catches count-gate on every committed test file (U4b no)
@@ -60,6 +67,21 @@ test('count-gate on every committed test file', async () => {
 			if (t.end < t.start) bad.push(`${rel}: "${t.name}" ends before it starts`);
 			if (i > 0 && t.head <= spans[i - 1].end) bad.push(`${rel}: "${spans[i - 1].name}" and "${t.name}" overlap`);
 		});
+		// the margin test( lines are read as tests: testsIn may find more (loops, indented tests), never fewer or none
+		// a margin test( inside a fixture string (a template or quoted text) is not a call, so the line is read with its strings blanked
+		const { codeLines } = await import('../user/kit-tools/test-contract.mjs');
+		const lines = text.split('\n');
+		const margin = codeLines(lines).map((l, i) => (/^test\(/.test(l) ? i : -1)).filter((i) => i >= 0);
+		if (spans.length < margin.length) bad.push(`${rel}: testsIn finds ${spans.length} test(s), ${margin.length} margin test( line(s)`);
+		if (margin.length > 0 && spans.length === 0) bad.push(`${rel}: testsIn finds no test in a file with margin test( lines`);
+		// each test starts after the one before it ends, and a margin test closes on its own line or on a margin } or ) (an early close lands on an indented line)
+		spans.forEach((t, i) => {
+			if (i > 0 && t.start <= spans[i - 1].end) bad.push(`${rel}: "${t.name}" starts at line ${t.start + 1}, inside "${spans[i - 1].name}"`);
+			if (t.col === 0 && t.end !== t.start && !/^[})]/.test(lines[t.end])) bad.push(`${rel}: "${t.name}" closes early at line ${t.end + 1}`);
+		});
+		for (const i of margin) {
+			if (!spans.some((t) => t.start <= i && i <= t.end)) bad.push(`${rel}: the margin test( at line ${i + 1} is in no span`);
+		}
 	}
 	assert.deepEqual(bad.slice(0, 10), [], `${bad.length} span fault(s)`);
 });
