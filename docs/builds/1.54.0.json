@@ -56,7 +56,7 @@
       "evidence": "user/kit-tools/test-contract.mjs, user/kit-hooks/why-rule.cjs, project/.claude/guard.cjs, user/kit-tools/agy-adapter.cjs, user/kit-tools/handoff.mjs, user/kit-hooks/handoff-gate.cjs",
       "where": "Test writes and gate lock holds",
       "before": "Each guard read test files and shell write targets its own way, and several write forms passed the gate lock",
-      "after": "One contract, with dash-joined, git, dd and Git Bash drive writes held under a gate lock"
+      "after": "One contract; dash-joined, git, dd and Git Bash drive writes are held under a gate lock"
     },
     {
       "id": "U2",
@@ -65,8 +65,8 @@
       "text": "Closeout judges a squash by its branch tip, the CI watcher tells the owner twice-red items, and the digest reads CodeQL checks, open printed groups and checks named like jobs.",
       "evidence": "user/kit-hooks/ci-fix.cjs, user/kit-tools/ci-fix.mjs, user/kit-tools/closeout.mjs, user/kit-tools/ci-digest.mjs, project/.claude/ci-digest.mjs, user/kit-tools/watch.mjs, project/.claude/release-check.mjs",
       "where": "Closeout and CI failure reading",
-      "before": "A squash equal to the swept head skipped the tip check and some failed checks never reached the digest",
-      "after": "The tip check runs for an equal squash and the digest keeps each failed check and open group"
+      "before": "A squash equal to the swept head skipped the tip check; some failed checks never reached the digest",
+      "after": "The tip check runs for an equal squash; the digest keeps each failed check"
     },
     {
       "id": "U3",
@@ -76,7 +76,7 @@
       "evidence": "user/kit-tools/gate-plan.mjs, scripts/recall-gate.mjs, docs/evals/gate-map.json, docs/evals/ambition-scenarios.md, docs/evals/rejected-ideas.jsonl, scripts/recall-arms.mjs",
       "where": "Recall gate and plan score gate lines",
       "before": "No harness checked a gate before a run",
-      "after": "The harness refuses a bad lock and a plan whose score gate line hides a graded file"
+      "after": "The harness refuses a bad lock and a score gate line that hides a graded file"
     },
     {
       "id": "U4",
@@ -85,8 +85,8 @@
       "text": "Plan, unit and run checks: plan-check locks rows and a plain gate lock, unit-check and count-gate read test spans, mutation-check takes an allow list, and test-run has a scoped measure mode.",
       "evidence": "user/kit-tools/plan-check.mjs, user/kit-tools/guard-rows.mjs, user/kit-tools/unit-check.mjs, user/kit-tools/count-gate.mjs, scripts/mutation-check.mjs, docs/evals/mutation-allow.json, scripts/flip-plan.mjs, scripts/test-run.mjs, user/kit-hooks/test-scope.cjs",
       "where": "Plan, unit and run checks",
-      "before": "A plan or unit check read test spans and gate locks loosely",
-      "after": "Checks read spans, locks and allow lists exactly, and refuse another branch lock"
+      "before": "Plan and unit checks read test spans and gate locks loosely",
+      "after": "Checks read spans, locks and allow lists exactly"
     },
     {
       "id": "U5",
@@ -95,27 +95,23 @@
       "text": "rule-map checks enforcers, build records read the Secrets line honestly, and ci-audit and ci-attempt read zero-step jobs and setup steps exactly.",
       "evidence": "docs/rule-enforcers.json, scripts/rule-map.mjs, scripts/build-record.mjs, scripts/ci-audit.mjs, scripts/ci-attempt.mjs",
       "where": "Rule map and build records",
-      "before": "A prose-only rule had no recorded reason and a hidden Secrets line could pass",
-      "after": "Each prose-only rule names its reason and the Secrets line is read from the visible text"
+      "before": "A prose-only rule had no recorded reason; a hidden Secrets line could pass",
+      "after": "Each prose-only rule names its reason; the Secrets line is read from visible text"
     }
   ],
   "verification": [
-    "Each unit new tests failed on the base code or on their planted fault first; the sweep fixes ran red first where they add a test, and each retest has a planted fault that it catches.",
-    "`scripts/test-integrity.mjs` passes the whole branch and lists every retest commit for the merge yes.",
-    "`scripts/test-check.mjs --strict` over four slices against the base gave 0 findings. The 41-suite local gate and the release records pass here; CI runs the full suite on the PR."
+    "Each unit's new tests failed first on the base code or a planted fault; each retest catches a planted fault.",
+    "`scripts/test-integrity.mjs` passes and lists every retest commit for the merge yes.",
+    "`scripts/test-check.mjs --strict` over four slices gave 0 findings. The 41-suite local gate and the release records pass; CI runs the full suite."
   ],
   "decisions": [
     {
-      "decision": "The lead wrote the source commits itself, with no helper",
-      "why": "The helper file forces an isolated worktree and the host runs helpers in the foreground only, so the lead checked each source commit against its red commit and ran exact-string break checks."
+      "decision": "The lead wrote the source commits, with no helper",
+      "why": "The helper file forces an isolated worktree and the host runs helpers in the foreground only; the lead checked each source commit against its red commit."
     },
     {
       "decision": "A watch folder under a link still raises no alert",
-      "why": "An earlier test pins zero alerts for a refused folder; changing it is the owner call recorded under deferred."
-    },
-    {
-      "decision": "Test-check runs foreground in four slices on an idle machine",
-      "why": "Its A2 step refuses to measure while the CPU or GPU is busy."
+      "why": "An earlier test pins zero alerts for a refused folder; the owner call is under deferred."
     }
   ],
   "upgrading": "Run `install user` first, then `install project` in each project. Apply the `owner-approved` label on the Build 3 PR for `scripts/test-run.mjs`.",
@@ -131,23 +127,23 @@
     "dimensions": [
       {
         "name": "Privacy",
-        "result": "Zero personal text added; home paths in two tests were replaced and the scrub shows no path hit"
+        "result": "Zero personal text added; the scrub shows no path hit"
       },
       {
         "name": "Supply chain",
-        "result": "Not touched: zero dependencies or action pins added"
+        "result": "Not touched: no dependencies or action pins added"
       },
       {
         "name": "Legal",
-        "result": "Not touched: zero copied content"
+        "result": "Not touched: no copied content"
       },
       {
         "name": "Code security",
-        "result": "Sixteen contract roles read the build; the write-gate, closeout and CI-digest holes they found are fixed test-first"
+        "result": "Sixteen contract roles read the build; the holes found are fixed test-first"
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "Nine high and seventeen medium findings listed in the closeout; the test-value ones are retests with a planted fault each"
+        "result": "Nine high and seventeen medium findings; test-value ones are retests with a planted fault"
       },
       {
         "name": "Alignment",
@@ -161,14 +157,24 @@
       "low": 0
     },
     "accepted": [],
-    "deferred": [],
+    "deferred": [
+      "high: M2 red-run proof rows a writer can forge stay open",
+      "high: M3 a script file run under a gate lock is not held",
+      "medium: the agy-adapter why-rule loads with no recorded hash when the install record is missing",
+      "medium: CodeQL alerts 64 and 65 at tests/agy-adapter.test.mjs:407",
+      "medium: C2-4 closeout reads a side-branch commit walk in date order",
+      "medium: F16.1 a watch folder under a link raises no alert; a test pins zero alerts (owner call)",
+      "medium: R7 readAllow does not type the why field; the plan-check gate unlock has no owner guard",
+      "low: F6 a rare Windows flake in gate-set; F3 gate-plan unit-id phrasing limits",
+      "low: three unit-check faults on the planted tag (5b3d0caa, e828797b, b44c5664); the other unfixed sweep items are in the closeout card"
+    ],
     "fixes": [
       {
         "id": "fix-F1.1",
         "finding": "F1.1",
         "severity": "high",
         "security": true,
-        "text": "shell write targets joined to a dash option are held under the gate lock",
+        "text": "dash-joined shell write targets are held under the gate lock",
         "commit": "a3d39752",
         "test": "tests/test-contract.test.mjs::a write target joined to its option with a colon or equals sign is held under the gate lock, a plain one is free"
       },
@@ -177,7 +183,7 @@
         "finding": "F1.3",
         "severity": "high",
         "security": true,
-        "text": "git diff output, git config file, dd of=, archive, format-patch and bundle targets are held",
+        "text": "git, dd, archive, format-patch and bundle write targets are held",
         "commit": "99f67d2d",
         "test": "tests/test-contract.test.mjs::git and dd options that write a file are held under the gate lock when they name a graded file, and free otherwise"
       },
@@ -213,7 +219,7 @@
         "finding": "F2.1",
         "severity": "high",
         "security": true,
-        "text": "a squash equal to the swept head is judged by its branch tip when the branch is kept",
+        "text": "an equal squash is judged by its branch tip",
         "commit": "e21d81d4",
         "test": "tests/closeout.test.mjs::a squash equal to the swept head is still refused when the kept branch tip touched the closeout file twice"
       },
@@ -231,7 +237,7 @@
         "finding": "F11.1",
         "severity": "high",
         "security": false,
-        "text": "gate-plan reads Files cells split by br, semicolons or spaces, notes, line suffixes and absolute paths",
+        "text": "gate-plan reads Files cells in every written form",
         "commit": "913a144f",
         "test": "tests/gate-plan.test.mjs::gate-plan fires for each Files cell that hides a graded path behind a separator, note, line suffix or root"
       },
@@ -240,7 +246,7 @@
         "finding": "F11.2",
         "severity": "high",
         "security": false,
-        "text": "gate-plan order check looks for the item that runs the gate",
+        "text": "gate-plan order check finds the item that runs the gate",
         "commit": "913a144f",
         "test": "tests/gate-plan.test.mjs::gate-plan checklist with an early \"score gate\" mention still reports the real gate item after CI green"
       },
@@ -294,7 +300,7 @@
         "finding": "F6.1",
         "severity": "high",
         "security": false,
-        "text": "count-gate every-file test checks span order and early closes against the margin test calls",
+        "text": "count-gate every-file test checks span order and early closes",
         "commit": "24094377",
         "test": "tests/count-gate.test.mjs::count-gate on every committed test file"
       },
@@ -303,7 +309,7 @@
         "finding": "F6.2",
         "severity": "high",
         "security": false,
-        "text": "count-gate every-file test fails when testsIn finds nothing or closes a span early",
+        "text": "count-gate every-file test fails when testsIn finds nothing",
         "commit": "3954f9eb",
         "test": "tests/count-gate.test.mjs::count-gate on every committed test file"
       },
@@ -312,7 +318,7 @@
         "finding": "F8.1",
         "severity": "high",
         "security": false,
-        "text": "mutation-check reads an allow entry on a CRLF checkout and the test runs it end to end",
+        "text": "mutation-check reads an allow entry on a CRLF checkout",
         "commit": "564397a4",
         "test": "tests/mutation-check.test.mjs::mutation-check ignores its allow file so a listed line is mutated anyway"
       },
