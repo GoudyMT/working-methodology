@@ -89,3 +89,43 @@ test('fixture red runs give the right cause class and the minutes from red to th
 	assert.equal(out.mergePath.targetS, 90);
 	assert.equal(audit('reds', ['--pr-target', '45']).mergePath.targetS, 45);
 });
+
+// why: catches ci-audit with control characters before isSetup and a zero-step failed job (U5 sanitized)
+test('ci-audit with control characters before isSetup and a zero-step failed job', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-ctl-');
+	const run = (id) => ({ id, head_branch: 'b', head_sha: `s${id}`, status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:01:00Z' });
+	const job = (steps) => ({ name: 'unit-tests', status: 'completed', conclusion: 'failure', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps });
+	const at = { started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' };
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify([run(1), run(2)]));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({
+		1: { jobs: [job([{ name: '\u001b[0mSet up\u0000 job', conclusion: 'failure', ...at }])] },
+		2: { jobs: [job([])] },
+	}));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	const by = Object.fromEntries(json.reds.map((x) => [String(x.run), x]));
+	assert.equal(by[1].cause, 'CI bug');
+	const table = r.stdout.split(/\r?\n/).filter((l) => !l.startsWith('ci-audit-json: '));
+	assert.ok(!table.some((l) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(l)), 'a control character reached the table');
+	assert.equal(by[2].cause, 'infra');
+	assert.equal(by[2].failedJob, 'unit-tests');
+});
+
+// why: catches ci-audit with a control character in a job name and a null step entry (U5 the)
+test('ci-audit with a control character in a job name and a null step entry', async () => {
+	const fs = await import('node:fs');
+	const kitTemp = (await import('../project/.claude/kit-temp.cjs')).default;
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('ci-audit-null-');
+	fs.writeFileSync(path.join(dir, 'runs.json'), JSON.stringify([{ id: 1, head_branch: 'b', head_sha: 's1', status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', run_started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:01:00Z' }]));
+	fs.writeFileSync(path.join(dir, 'jobs.json'), JSON.stringify({ 1: { jobs: [{ name: 'lint\u001b[31m', status: 'completed', conclusion: 'success', created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:01:00Z', steps: [null, { name: 'Checkout', conclusion: 'success', started_at: '2026-01-01T00:00:05Z', completed_at: '2026-01-01T00:00:10Z' }] }] } }));
+	const r = spawnSync(process.execPath, [SCRIPT, '--runs', path.join(dir, 'runs.json'), '--jobs', path.join(dir, 'jobs.json')], { encoding: 'utf8' });
+	assert.equal(r.status, 0, (r.stderr || '').slice(0, 300));
+	assert.ok(!r.stdout.split(/\r?\n/).some((l) => l.includes('\u001b')), 'an ESC byte reached the stdout table');
+	const json = JSON.parse(r.stdout.split(/\r?\n/).filter((l) => l.startsWith('ci-audit-json: ')).pop().slice('ci-audit-json: '.length));
+	assert.deepEqual(Object.keys(json.jobs), ['lint'], 'the whole ANSI sequence is stripped from a job name');
+});

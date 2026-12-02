@@ -534,3 +534,93 @@ test('GUARDED names the grant plugin worker measure and antigravity adapter path
 	if (GUARDED.test('user/kit-tools/owner-grant.cjs.bak') !== false) faults.push('a trailing suffix still matched');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches build-record body with long retest lines (U5 B3-5)
+test('build-record body with long retest lines', () => {
+	const rec = record();
+	rec.sweep.deferred = ['retest: 1234567 the planted case now fails first on the old code and passes on the new code, so the line that reads each retest is held by a test that can really fail, ending with sentinelword'];
+	assert.deepEqual(problems(rec), []);
+	const lines = prBody(rec).split('\n').filter((l) => l.startsWith('  - retest:'));
+	assert.equal(lines.length, 1, 'there is not exactly one retest line');
+	assert.ok(lines[0].includes('sentinelword'), `the retest line is cut short: ${lines[0]}`);
+});
+
+// why: catches build-record with two Secrets lines (U5 uses)
+test('build-record with two Secrets lines', () => {
+	const dir = kitTemp.makeTemp('record-secrets-');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(record()));
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(record())}`);
+	const body = path.join(dir, 'body.md');
+	const run = (text) => { fs.writeFileSync(body, text); return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', body], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } }); };
+	const good = '- **Secrets:** no secrets or account information in the diff.';
+	const bad = '- **Secrets:** a token was found in the diff.';
+	const real = prBody(record());
+	assert.ok(real.includes(good), 'the record body has no Secrets line');
+	const lastBad = run(real.replace(good, () => `${good}\n${bad}`));
+	assert.equal(lastBad.status, 1, lastBad.stdout + lastBad.stderr);
+	assert.match(lastBad.stderr, /Secrets/);
+	const lastGood = run(real.replace(good, () => `${bad}\n${good}`));
+	assert.equal(lastGood.status, 0, lastGood.stdout + lastGood.stderr);
+});
+
+// why: catches build-record notes fields with ANSI, C1 and bidi characters (U5 stripped)
+test('build-record notes fields with ANSI, C1 and bidi characters', () => {
+	const rec = record();
+	rec.upgrading = 'Run \u001b[31minstall\u001b[0m user' + String.fromCharCode(0x202e) + ' first';
+	rec.limits = 'alpha\u0085beta' + String.fromCharCode(0x61c, 0x2028, 0x2029) + 'gamma' + String.fromCharCode(0x2028) + 'delta' + String.fromCharCode(0x2029) + 'epsilon';
+	rec.headline = 'Every test' + String.fromCharCode(0x200f) + ' names it.';
+	const text = notes(rec);
+	assert.doesNotMatch(text, new RegExp(`[${[[0x1b], [0x80, 0x9f], [0x61c], [0x200e, 0x200f], [0x2028, 0x2029], [0x202a, 0x202e], [0x2066, 0x2069]].map(([a, b]) => String.fromCharCode(a) + (b ? `-${String.fromCharCode(b)}` : '')).join('')}]`), 'a control or bidi character reached the notes');
+	for (const word of ['install', 'first', 'alpha', 'epsilon', 'Every test']) assert.ok(text.includes(word), `the notes lost the plain word ${word}`);
+});
+
+// why: catches build-record with a unit evidence path not changed in base..HEAD (U5 fault)
+test('build-record with a unit evidence path not changed in base..HEAD', () => {
+	const dir = kitTemp.makeTemp('record-evidence-');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+	git('init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'scripts', 'a.mjs'), 'a1\n');
+	fs.writeFileSync(path.join(dir, 'scripts', 'b.mjs'), 'b1\n');
+	git('add', '.'); git('commit', '-qm', 'one');
+	const base = git('rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, 'scripts', 'a.mjs'), 'a2\n');
+	git('add', '.'); git('commit', '-qm', 'two');
+	const head = git('rev-parse', 'HEAD').stdout.trim().slice(0, 7);
+	const found = (evidence) => {
+		const rec = record();
+		rec.items[0].evidence = evidence;
+		rec.sweep.fixes.forEach((f) => { f.commit = head; });
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		return checkRepo(dir, undefined, { closeout: false, base }).problems;
+	};
+	const lines = found('scripts/b.mjs').filter((l) => /base\.\.HEAD/.test(l));
+	assert.equal(lines.length, 1, `no base..HEAD problem for an unchanged evidence path: ${found('scripts/b.mjs').join(' | ')}`);
+	assert.match(lines[0], /T1/);
+	assert.match(lines[0], /scripts\/b\.mjs/);
+	for (const ok of ['scripts/a.mjs', 'commit abc1234', 'scripts/nowhere.mjs']) assert.doesNotMatch(found(ok).join('\n'), /base\.\.HEAD/, ok);
+});
+
+// why: catches build-record with sweep.findings unequal to accounted records (U5 fault)
+test('build-record with sweep.findings unequal to accounted records', () => {
+	const dir = kitTemp.makeTemp('record-counts-');
+	const found = (findings) => {
+		const rec = record();
+		rec.sweep.findings = findings;
+		rec.sweep.fixes[0].finding = 'S1F1';
+		rec.sweep.fixes[1].finding = 'S1F2';
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.closeout.json'), JSON.stringify({ findings: [{ id: 'S1F1', severity: 'high' }, { id: 'S1F2', severity: 'low' }] }));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		return checkRepo(dir, undefined, { closeout: false }).problems.join('\n');
+	};
+	assert.match(found({ critical: 0, high: 1, medium: 1, low: 1 }), /sweep\.findings declares 3[^\n]*closeout file lists 2/);
+	assert.doesNotMatch(found({ critical: 0, high: 1, medium: 0, low: 1 }), /sweep\.findings declares/);
+});

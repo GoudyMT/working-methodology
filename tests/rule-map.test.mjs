@@ -44,3 +44,70 @@ test('the rule map lists what holds each rule, names the rules nothing holds, an
 	const gate = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	assert.match(gate, /- name: Rule map is fresh\n\s+id: rmap\n\s+if: \$\{\{ !cancelled\(\) \}\}\n\s+shell: bash\n\s+run: \|\n\s+M="\$RUNNER_TEMP\/base\/scripts\/rule-map\.mjs";[^\n]*\n\s+node "\$M" check\n/);
 });
+
+// why: catches rule-map --enforcers with a missing static check (U5 exit)
+test('rule-map --enforcers with a missing static check', async () => {
+	const { createRequire } = await import('node:module');
+	const { TWINS } = createRequire(import.meta.url)(path.resolve('user/kit-hooks/why-rule.cjs'));
+	const dir = kitTemp.makeTemp('rule-map-enf-');
+	put(dir, 'project/standards/INDEX.md', '| Id | Rule | File |\n|---|---|---|\n| plain-words | x | y |\n');
+	put(dir, 'docs/rule-enforcers.json', JSON.stringify({ twins: TWINS, proseReasons: { 'plain-words': 'a judgement rule, no script can hold it' }, k271StaticChecks: ['scripts/there.mjs', 'scripts/gone.mjs'] }));
+	put(dir, 'scripts/there.mjs', '// nothing\n');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+	git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'x');
+	const run = () => spawnSync(process.execPath, [MAP, '--enforcers'], { cwd: dir, encoding: 'utf8' });
+	let r = run();
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stderr, /scripts\/gone\.mjs/);
+	assert.doesNotMatch(r.stderr, /scripts\/there\.mjs/);
+	put(dir, 'scripts/gone.mjs', '// now here\n');
+	r = run();
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+// why: catches rule-map --enforcers compared with the why-rule list (U5 TWINS)
+test('rule-map --enforcers compared with the why-rule list', async () => {
+	const { createRequire } = await import('node:module');
+	const { TWINS } = createRequire(import.meta.url)(path.resolve('user/kit-hooks/why-rule.cjs'));
+	const dir = kitTemp.makeTemp('rule-map-twins-');
+	put(dir, 'project/standards/INDEX.md', '| Id | Rule | File |\n|---|---|---|\n| plain-words | x | y |\n');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+	const withTwins = (twins) => {
+		put(dir, 'docs/rule-enforcers.json', JSON.stringify({ twins, proseReasons: { 'plain-words': 'a judgement rule, no script can hold it' }, k271StaticChecks: [] }));
+		git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'x');
+		return spawnSync(process.execPath, [MAP, '--enforcers'], { cwd: dir, encoding: 'utf8' });
+	};
+	let r = withTwins(TWINS);
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	r = withTwins(TWINS.slice(0, -1));
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stderr, /twins/);
+	assert.ok(r.stderr.includes(TWINS[TWINS.length - 1][0]), `the missing pair's first path is not named: ${r.stderr}`);
+});
+
+// why: catches rule-map --enforcers with an unexplained prose-only rule (U5 exit)
+test('rule-map --enforcers with an unexplained prose-only rule', async () => {
+	const { createRequire } = await import('node:module');
+	const { TWINS } = createRequire(import.meta.url)(path.resolve('user/kit-hooks/why-rule.cjs'));
+	const dir = kitTemp.makeTemp('rule-map-prose-');
+	put(dir, 'project/standards/INDEX.md', '| Id | Rule | File |\n|---|---|---|\n| plain-words | x | y |\n| test-value | x | y |\n');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir, encoding: 'utf8' });
+	git('init', '-q', '-b', 'main');
+	const run = (proseReasons) => {
+		put(dir, 'docs/rule-enforcers.json', JSON.stringify({ twins: TWINS, proseReasons, k271StaticChecks: [] }));
+		git('add', '.'); git('commit', '-qm', 'x');
+		return spawnSync(process.execPath, [MAP, '--enforcers'], { cwd: dir, encoding: 'utf8' });
+	};
+	const reason = 'a judgement rule, no script can hold it';
+	let r = run({ 'test-value': reason });
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stderr, /plain-words/);
+	r = run({ 'plain-words': '   ', 'test-value': reason });
+	assert.equal(r.status, 1, r.stdout + r.stderr);
+	assert.match(r.stderr, /plain-words/);
+	r = run({ 'plain-words': reason, 'test-value': reason });
+	assert.equal(r.status, 0, r.stdout + r.stderr);
+	// The kit's own tree holds its enforcer list whole.
+	const own = spawnSync(process.execPath, [MAP, '--enforcers'], { cwd: path.resolve('.'), encoding: 'utf8' });
+	assert.equal(own.status, 0, own.stdout + own.stderr);
+});
