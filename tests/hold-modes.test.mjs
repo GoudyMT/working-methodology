@@ -614,7 +614,11 @@ test('agent-model reads a plugin role name as its bare role file, refusing a mis
 	const config = roleConfig({ checker: 'opus' });
 	const env = { KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config };
 	const dir = repo();
-	const calls = [{ subagent_type: 'kit:checker', model: 'haiku' }, { subagent_type: 'checker', model: 'haiku' }, { subagent_type: 'kit:checker', model: 'opus' }];
+	const planDir = kitTemp.makeTemp('agent-model-plan-');
+	const plan = path.join(planDir, 'plan.md');
+	fs.writeFileSync(plan, '# plan\n\n## Units\n\n| Id | Files | Risk | Runs |\n|---|---|---|---|\n| U1 | `user/kit-hooks/agent-model.cjs` | high | parallel |\n');
+	const prompt = `Unit: U1\nPlan: ${plan}\n`;
+	const calls = [{ subagent_type: 'kit:checker', model: 'haiku', prompt }, { subagent_type: 'checker', model: 'haiku', prompt }, { subagent_type: 'kit:checker', model: 'opus', prompt }];
 	const run = checkCalls(hookDir, dir, calls, env);
 	assert.equal(run.status, 0, run.stderr);
 	const [plugin, bare, same] = JSON.parse(run.stdout);
