@@ -30,6 +30,7 @@ import { filesOf } from '../user/kit-tools/test-budget.mjs';
 import { findingsOf } from '../user/kit-tools/closeout.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
+import whyRule from '../user/kit-hooks/why-rule.cjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLOSEOUT = path.join(ROOT, 'user', 'kit-tools', 'closeout.mjs');
@@ -488,17 +489,18 @@ function staticParity(root, env) {
 	const blobs = specs.size ? catBatch(root, env, [...specs]) : new Map();
 	if (blobs === null) return ['A7 git cat-file --batch failed, so the test names could not be read'];
 	const namesAt = (spec) => { const t = blobs.get(spec); return t === undefined || t === null ? null : new Set(executingNamesOf(t)); };
-	const has = (names, name) => !!names && (names.has(name) || [...names].some((n) => n.includes('${') && new RegExp(`^${n.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`).test(name)));
+	const parsedAt = (spec) => { const t = blobs.get(spec); return t === undefined || t === null ? null : whyRule.tests(t); };
+	const hasParsed = (m, name) => !!m && (m.has(name) || [...m.loops].some((l) => new RegExp(`^${l.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`).test(name)));
 	const faults = [];
 	for (const f of changed) {
-		const now = namesAt(`HEAD:${f}`);
-		const was = namesAt(`${PARITY_BASE}:${f}`) || new Set();
-		for (const name of now || []) if (!was.has(name) && !named.has(`${f}::${name}`)) faults.push(`A7 ${f}::${name}: a new test the build record does not name: name it under the item or sweep fix it serves`);
+		const now = parsedAt(`HEAD:${f}`);
+		const was = parsedAt(`${PARITY_BASE}:${f}`) || new Map();
+		for (const name of now ? now.keys() : []) if (!was.has(name) && !named.has(`${f}::${name}`)) faults.push(`A7 ${f}::${name}: a new test the build record does not name: name it under the item or sweep fix it serves`);
 	}
 	for (const k of itemKeys) {
 		const s = realKey(k);
-		if (!s || !has(namesAt(`HEAD:${s.file}`), s.name)) { faults.push(`A7 ${k}: names no test at HEAD: name a test the file holds`); continue; }
-		if (sweepSha && !has(namesAt(`${sweepSha}:${s.file}`), s.name)) faults.push(`A7 ${k}: a test added after the sweep: name it under its fix row`);
+		if (!s || !hasParsed(parsedAt(`HEAD:${s.file}`), s.name)) { faults.push(`A7 ${k}: names no test at HEAD: name a test the file holds`); continue; }
+		if (sweepSha && !hasParsed(parsedAt(`${sweepSha}:${s.file}`), s.name)) faults.push(`A7 ${k}: a test added after the sweep: name it under its fix row`);
 	}
 	if (must.length) {
 		const names = allTests.flatMap((f) => [...(namesAt(`HEAD:${f}`) || [])]);
