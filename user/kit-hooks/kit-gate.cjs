@@ -122,6 +122,160 @@ function logRow(common, cause) {
 	} catch { /* the row is lost; the card line still prints */ }
 }
 
+const BLOCKED_PROMPT_RE = /^\/(?:ship|ship-local|steward|claude-approvals)(?:$|\s)|^\/mcp__[^\s]+|^\/(?!kit:)[A-Za-z0-9_.-]+:[^\s]+/i;
+const UNFAMILIAR_NOTICE = 'Kit: this repository has no kit install record; repo-local setup scripts, lifecycle installs, and destructive or outward shell commands require read-first or owner approval.';
+const WIN = process.platform === 'win32';
+
+function realFs(p) {
+	try { return fs.realpathSync.native(path.resolve(String(p))); } catch { return path.resolve(String(p)); }
+}
+
+function sameFsPath(a, b) {
+	const ra = realFs(a);
+	const rb = realFs(b);
+	return WIN ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function isVerifiedSelfHost(root, gateHome) {
+	if (!fs.existsSync(path.join(root, 'scripts', 'kit.mjs')) || !fs.existsSync(path.join(root, 'rules')) || !fs.existsSync(path.join(root, 'kit.config.json'))) return false;
+	let kitDir = null;
+	try { kitDir = JSON.parse(fs.readFileSync(path.join(gateHome, 'kit-install.json'), 'utf8')).kitDir || null; } catch { /* none */ }
+	if (!kitDir) return false;
+	if (sameFsPath(root, kitDir)) return true;
+	const rootCommon = commonDirFs(root);
+	const kitCommon = commonDirFs(kitDir);
+	return Boolean(rootCommon && kitCommon && sameFsPath(rootCommon, kitCommon));
+}
+
+function unfamiliarGateNotice(root, gateHome, input) {
+	const has = (f) => fs.existsSync(path.join(root, f));
+	const isRepo = commonDirFs(root) !== null || has('CLAUDE.md') || has('package.json');
+	if (!isRepo || has('.kit/kit-version.json') || isVerifiedSelfHost(root, gateHome)) return '';
+	const sid = String((input && input.session_id) || 'default').replace(/[^\w.-]/g, '_');
+	// Repo-source runs without KIT_CLAUDE_HOME must not write kit-guard markers into <repo>/user/.
+	const markerBase = path.basename(gateHome) === 'user' && !process.env.KIT_CLAUDE_HOME ? (process.env.CLAUDE_CONFIG_DIR || require('os').tmpdir()) : gateHome;
+	const markerDir = fs.existsSync(markerBase) ? path.join(markerBase, 'kit-guard') : path.dirname(markerBase);
+	const markerFile = path.join(markerDir, 'kit-unfamiliar-sessions.json');
+	const key = `gate:${realFs(root)}\0${sid}`;
+	let seen = {};
+	try { seen = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { seen = {}; }
+	if (!seen || typeof seen !== 'object' || Array.isArray(seen)) seen = {};
+	if (seen[key]) return '';
+	seen[key] = new Date().toISOString();
+	try {
+		const isLink = fs.existsSync(markerDir) && fs.lstatSync(markerDir).isSymbolicLink();
+		if (!isLink) {
+			fs.mkdirSync(markerDir, { recursive: true });
+			fs.writeFileSync(markerFile, JSON.stringify(seen));
+		}
+	} catch { /* best-effort once-per-session marker */ }
+	return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: UNFAMILIAR_NOTICE } });
+}
+
+function normPathItem(p) {
+	let s = String(p || '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
+	while (s.includes('/./')) s = s.replace('/./', '/');
+	return s;
+}
+
+function countDisjointGroups(fileLists) {
+	if (!Array.isArray(fileLists) || fileLists.length < 2) return fileLists ? fileLists.length : 0;
+	const parent = fileLists.map((_, i) => i);
+	const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+	const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+	const owner = new Map();
+	for (let i = 0; i < fileLists.length; i++) {
+		for (const f of fileLists[i]) {
+			if (!f) continue;
+			if (owner.has(f)) union(i, owner.get(f));
+			else owner.set(f, i);
+		}
+	}
+	return new Set(fileLists.map((_, i) => find(i))).size;
+}
+
+function readyWaveDirective(root, rec) {
+	if (!rec || typeof rec.plan !== 'string') return '';
+	const planPath = path.join(root, rec.plan);
+	const lanesPath = path.join(path.dirname(planPath), 'lanes.jsonl');
+	let disjointFileLanes = 0;
+	if (fs.existsSync(lanesPath)) {
+		const laneLists = [];
+		try {
+			for (const line of fs.readFileSync(lanesPath, 'utf8').split(/\r?\n/)) {
+				if (!line.trim()) continue;
+				let row;
+				try { row = JSON.parse(line); } catch { continue; }
+				if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+				if (row.nofile || !Array.isArray(row.files) || row.files.length === 0) continue;
+				const norm = [...new Set(row.files.map(normPathItem).filter(Boolean))];
+				if (norm.length) laneLists.push(norm);
+			}
+		} catch { /* unreadable lanes.jsonl falls back safely */ }
+		if (laneLists.length > 0) disjointFileLanes = countDisjointGroups(laneLists);
+	}
+	let disjointReadyUnits = 0;
+	let planText = '';
+	try { planText = fs.readFileSync(planPath, 'utf8'); } catch { planText = ''; }
+	if (planText) {
+		const lines = planText.split(/\r?\n/);
+		const unitsIdx = lines.findIndex((l) => /^##\s+Units\b/i.test(l.trim()));
+		if (unitsIdx >= 0) {
+			const merged = new Set((Array.isArray(rec.merged) ? rec.merged : []).map((x) => String(x || '').trim()));
+			let colId = -1;
+			let colFiles = -1;
+			let colRuns = -1;
+			const unitLists = [];
+			for (let i = unitsIdx + 1; i < lines.length; i++) {
+				const line = lines[i].trim();
+				if (/^#{1,6}\s/.test(line)) break;
+				if (!line.startsWith('|')) continue;
+				const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+				if (!cells.length) continue;
+				if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+				if (colId < 0) {
+					colId = cells.findIndex((c) => /^id$/i.test(c));
+					colFiles = cells.findIndex((c) => /^files$/i.test(c));
+					colRuns = cells.findIndex((c) => /^runs$/i.test(c));
+					continue;
+				}
+				if (colFiles < 0) continue;
+				const id = (cells[colId] || '').trim();
+				const filesCell = (cells[colFiles] || '').trim();
+				const runsCell = colRuns >= 0 ? (cells[colRuns] || '').trim() : '';
+				if (!id || merged.has(id)) continue;
+				if (/\balone\b/i.test(runsCell)) continue;
+				const deps = /\bafter\b/i.test(runsCell) ? [...runsCell.matchAll(/\b(U\d+[a-z]?)\b/gi)].map((m) => m[1]) : [];
+				if (deps.length && deps.some((d) => !merged.has(d))) continue;
+				const files = [...filesCell.matchAll(/`([^`]+)`/g)].map((m) => normPathItem(m[1])).filter((f) => f && f !== 'no file' && /[./]/.test(f));
+				if (!files.length) continue;
+				unitLists.push([...new Set(files)]);
+			}
+			if (unitLists.length > 0) disjointReadyUnits = countDisjointGroups(unitLists);
+		}
+	}
+	const workers = Math.min(4, Math.max(disjointReadyUnits, disjointFileLanes));
+	return workers >= 2 ? `DISPATCH_MODE: PARALLEL_SWARM (workers=${workers}, hardCap=8, isolation=worktree)` : '';
+}
+
+function isNonGitT3Scratch(cwd) {
+	if (commonDirFs(cwd) !== null) return false;
+	const userHome = process.env.HOME || process.env.USERPROFILE || require('os').homedir();
+	if (!userHome) return false;
+	const scratchRoot = path.join(userHome, '.t3', 'scratch');
+	if (!fs.existsSync(scratchRoot)) return false;
+	let realRoot;
+	let realCwd;
+	try {
+		realRoot = fs.realpathSync.native(scratchRoot);
+		realCwd = fs.realpathSync.native(path.resolve(String(cwd)));
+	} catch {
+		return false;
+	}
+	const rel = path.relative(realRoot, realCwd);
+	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 // The card for this session's first prompt, or '' when there is nothing to show (no record, a later prompt, no session id).
 function phaseCard(root, input) {
 	const file = recordOf(root);
@@ -143,7 +297,9 @@ function phaseCard(root, input) {
 	}
 	const r = require('child_process').spawnSync(process.execPath, [LEAD_STATE, 'check', path.join(root, rec.plan)], { encoding: 'utf8', timeout: 60000, windowsHide: true });
 	const verdict = /^VERDICT: .*$/m.exec(String(r.stdout || ''));
-	return `lead state: phase ${rec.phase || 'none'}; next: ${rec.next || 'none'}; owed: ${rec.owed.length}; ${verdict ? verdict[0] : 'VERDICT: unknown'}`;
+	const base = `lead state: phase ${rec.phase || 'none'}; next: ${rec.next || 'none'}; owed: ${rec.owed.length}; ${verdict ? verdict[0] : 'VERDICT: unknown'}`;
+	const directive = readyWaveDirective(root, rec);
+	return directive ? `${base}\n${directive}` : base;
 }
 
 function main() {
@@ -161,15 +317,39 @@ function main() {
 		}));
 		return;
 	}
-	if (/methodology-kit|kit\.mjs/i.test(String(input.prompt || ''))) return;
+	if (input && input.source === 'poll_event') return;
+	const promptText = String(input.prompt || '').trimStart();
+	if (BLOCKED_PROMPT_RE.test(promptText)) {
+		process.stdout.write(JSON.stringify({
+			decision: 'block',
+			reason: 'Blocked: /ship, /steward, /claude-approvals, /mcp__*, and non-kit /server:skill prompt invocations are disabled by kit policy.',
+		}));
+		return;
+	}
 	const cwd = input.cwd || process.cwd();
+	if (/methodology-kit|kit\.mjs/i.test(String(input.prompt || ''))) {
+		if (!isNonGitT3Scratch(cwd)) {
+			const topPre = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+			const rootPre = topPre.status === 0 ? topPre.stdout.trim() : cwd;
+			const notice = unfamiliarGateNotice(rootPre, gateHome, input);
+			if (notice) process.stdout.write(`${notice}\n`);
+		}
+		return;
+	}
+	if (isNonGitT3Scratch(cwd)) return;
 	// git from node's own folder, never the folder of the prompt (build 23).
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	const root = top.status === 0 ? top.stdout.trim() : cwd;
 	const has = (f) => fs.existsSync(path.join(root, f));
-	const card = phaseCard(root, input);
-	if (card) process.stdout.write(`${card}\n`);
-	if (has('.kit/kit-version.json') || has('.kit/no-kit') || (has('scripts/kit.mjs') && has('rules'))) return;
+	if (has('.kit/kit-version.json') || has('.kit/no-kit') || (has('scripts/kit.mjs') && has('rules'))) {
+		const card = phaseCard(root, input);
+		if (card) process.stdout.write(`${card}\n`);
+		else {
+			const notice = unfamiliarGateNotice(root, gateHome, input);
+			if (notice) process.stdout.write(`${notice}\n`);
+		}
+		return;
+	}
 	const where = root.split(path.sep).join('/');
 	// The kit folder, from this config folder's install record (this file sits in <config folder>/kit-hooks/).
 	const home = process.env.KIT_CLAUDE_HOME || path.dirname(__dirname);

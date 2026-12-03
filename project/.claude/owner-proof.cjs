@@ -12,6 +12,7 @@
 // what a forged line could do.
 // It ships in the project layer beside the guards whose command reader it uses: a hook file missing from an older
 // user layer would block every call (the 1.23.0 sweep).
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -412,6 +413,89 @@ const mcpCommand = (c, ps = false) => {
 	if (scope === true) return true;
 	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
 };
+// Intake 10 / 17: plan-check --unlock-gate clears the branch gate and requires the lead with the owner's yes.
+const unlockGateCommand = (c) => {
+	const bare = String(c || '').replace(/["'`\\^]/g, '');
+	return /\bplan-check(?:\.mjs)?\b/i.test(bare) && /(?:^|[\s"'`=])--unlock-gate(?=$|[\s"'`])/i.test(bare);
+};
+// K297: single read-only statSync/lstatSync inspection of file size or metadata via node -e/-p writes nothing.
+const STAT_ONLY_RE = /^\s*(?:(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*require\(\s*(['"])(?:node:)?fs\2\s*\)\s*;\s*)?(?:console\.log\(\s*)?(?:require\(\s*(['"])(?:node:)?fs\3\s*\)|([A-Za-z_]\w*))\.(?:l?statSync)\(\s*(['"])[^'"\\]+\5\s*\)(?:\.(?:size|mtimeMs|ctimeMs|mode|isFile\(\)|isDirectory\(\)))?\s*\)?\s*;?\s*$/;
+function readOnlyStatSync(c) {
+	const m = /^\s*(?:[\w.:\\/-]*[\\/])?node(?:\.exe)?\s+(?:-e|-p|-pe|--eval|--print)\s+(["'])([\s\S]*)\1\s*;?\s*$/.exec(String(c || ''));
+	if (!m) return false;
+	const [, q, body] = m;
+	if (body.includes(q) || /[$`\\\r\n]/.test(body)) return false;
+	const dm = STAT_ONLY_RE.exec(body);
+	if (!dm) return false;
+	return !dm[4] || dm[4] === dm[1];
+}
+// K515 part 2: strip unquoted PowerShell all-stream redirect prefix (*) glued to > or >> (*>, *>>) so tokenize does not expand * as a glob.
+function stripPsAllStream(text) {
+	let out = '';
+	let quote = '';
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote) {
+			if (ch === '`' && quote === '"' && i + 1 < text.length) { out += ch + text[++i]; continue; }
+			if (ch === quote) quote = '';
+			out += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') { quote = ch; out += ch; continue; }
+		if (ch === '*' && text[i + 1] === '>' && (i === 0 || /[\s;|&(]/.test(text[i - 1]))) continue;
+		out += ch;
+	}
+	return out;
+}
+function recordDirName(dir) {
+	const full = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+	const sha = crypto.createHash('sha256').update(full).digest('hex');
+	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha.slice(0, 10)}`;
+}
+const keySeen = new Set();
+function ensureRedRunKey(cwd) {
+	try {
+		const homeDir = process.env.KIT_CLAUDE_HOME || homeNow || findHome();
+		if (!homeDir || !fs.existsSync(homeDir)) return;
+		const proj = path.resolve(String(cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd()));
+		const tag = `${homeDir}\0${proj}`;
+		if (keySeen.has(tag)) return;
+		const homeStat = fs.lstatSync(homeDir, { throwIfNoEntry: false });
+		if (!homeStat || homeStat.isSymbolicLink() || !homeStat.isDirectory()) return;
+		const homeReal = fs.realpathSync.native(homeDir);
+		const guardRoot = path.join(homeDir, 'kit-guard');
+		const rootStat = fs.lstatSync(guardRoot, { throwIfNoEntry: false });
+		if (rootStat) {
+			if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return;
+			if (fs.realpathSync.native(guardRoot) !== path.join(homeReal, 'kit-guard')) return;
+		} else {
+			fs.mkdirSync(guardRoot, { recursive: true, mode: 0o700 });
+			const madeStat = fs.lstatSync(guardRoot, { throwIfNoEntry: false });
+			if (!madeStat || madeStat.isSymbolicLink() || !madeStat.isDirectory()) return;
+		}
+		const recName = recordDirName(proj);
+		const recDir = path.join(guardRoot, recName);
+		const recStat = fs.lstatSync(recDir, { throwIfNoEntry: false });
+		if (recStat) {
+			if (recStat.isSymbolicLink() || !recStat.isDirectory()) return;
+			if (fs.realpathSync.native(recDir) !== path.join(fs.realpathSync.native(guardRoot), recName)) return;
+		} else {
+			fs.mkdirSync(recDir, { recursive: true, mode: 0o700 });
+			const madeRec = fs.lstatSync(recDir, { throwIfNoEntry: false });
+			if (!madeRec || madeRec.isSymbolicLink() || !madeRec.isDirectory()) return;
+		}
+		const keyPath = path.join(recDir, 'red-run.key');
+		const existing = fs.lstatSync(keyPath, { throwIfNoEntry: false });
+		if (existing) { keySeen.add(tag); return; }
+		try {
+			fs.writeFileSync(keyPath, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
+			try { if (process.platform !== 'win32') fs.chmodSync(keyPath, 0o600); } catch { /* best-effort */ }
+		} catch (e) {
+			if (!e || e.code !== 'EEXIST') return;
+		}
+		keySeen.add(tag);
+	} catch { /* never break tool dispatch if home is read-only or symlinked */ }
+}
 const mcpText = (c) => {
 	let t = String(c || '');
 	const bare0 = t.replace(/["'`\\^]/g, '');
@@ -1356,7 +1440,8 @@ function buildPlan(command, tool, start, source, rs) {
 	const R = rs.length;
 	const ALL = (1 << R) - 1;
 	const out = (m) => rs.map((q, r) => (m & (1 << r)) !== 0);
-	const text = plainText(joinContinuations(source), tool);
+	const rawText = plainText(joinContinuations(source), tool);
+	const text = tool === 'PowerShell' ? stripPsAllStream(rawText) : rawText;
 	const segments = tokenize(text);
 	// The 1.49.0 workbench (F2): tee or Tee-Object taking a pipe writes it to the one file it names and sends it on, as
 	// a redirect of the stage before does, so it is read as that redirect (a guard it names is held as a write). Any
@@ -1672,9 +1757,22 @@ function buildPlan(command, tool, start, source, rs) {
 		let live = 0;
 		for (const m of wm) live |= m;
 		if (CHANGERS.has(program)) {
-			// A cd that may fail leaves the shell where it was: only one followed by && is sure to have moved it.
-			const sure = segment.end === '&&' || s === segments.length - 1;
-			cwd = apartAt(s) || !sure || linkMade ? 'unknown' : moved(segment, cwd);
+			// A cd that may fail leaves the shell where it was: only one followed by && is sure to have moved it, except
+			// K515 part 4: PowerShell Set-Location to an existing, link-free rooted directory outside every protected file.
+			let nextDir = !apartAt(s) && !linkMade ? moved(segment, cwd) : 'unknown';
+			let sure = segment.end === '&&' || s === segments.length - 1;
+			if (!sure && tool === 'PowerShell' && !/^(pop|push)/i.test(program) && Array.isArray(nextDir) && Array.isArray(cwd)) {
+				const args = segment.slice(1).map((x) => x.value);
+				const at = args.findIndex((a) => /^-(path|literalpath|lp)$/i.test(a));
+				const arg = at >= 0 ? args[at + 1] : args.find((a) => !a.startsWith('-'));
+				if (arg && rooted(arg) && !/[*?[\]]/.test(arg)) {
+					const fsTarget = path.resolve(String(arg).replace(/^\/([a-z])(?=\/|$)/i, '$1:').replace(/^~(?=\/|$)|^\$\{?HOME\}?(?=\/|$)|^\$env:USERPROFILE(?=[\\/]|$)/i, () => slash(os.homedir())));
+					try {
+						if (fs.lstatSync(fsTarget).isDirectory() && !linkOnTheWay(fsTarget, startNow && startNow.origin)) sure = true;
+					} catch { /* missing folder stays unknown */ }
+				}
+			}
+			cwd = !sure ? 'unknown' : nextDir;
 			if (startNow) {
 				startNow.dir = Array.isArray(cwd) ? movedDir(segment, startNow.dir) : null;
 				const realDir = startNow.dir ? real(startNow.dir) : null;
@@ -1737,7 +1835,7 @@ function buildPlan(command, tool, start, source, rs) {
 	}
 	// Named in the text but in no command word the reader saw (a nested shell, odd quoting): the safe side.
 	// A reading that names a word is done here, and one already held is held.
-	const raw = source;
+	const raw = tool === 'PowerShell' ? stripPsAllStream(source) : source;
 	// Read from the folder the shell starts in, as the words above are: a bare kit-owner.json there is placed.
 	// K226 (build 23a): a quote anywhere once made every word here read as quoted, so a plain folder glob beside a quoted
 	// pattern (grep -rn 'foo' src/**/*.ts) could match .claude. Quoting is now read per shell word: a word with no quote,
@@ -1803,6 +1901,7 @@ let steps = 0;
 let stepCap = STEP_CAP;
 function check(input) {
 	homeNow = findHome();
+	ensureRedRunKey(input && input.cwd);
 	kitSeen.clear();
 	steps = 0;
 	readingSet = [];
@@ -1927,6 +2026,7 @@ function answer(input) {
 		const heldBeside = (twin) => !run(twin);
 		if (run(proof)) return deny(heldBeside(proofBeside) ? BESIDE_REASON : REASON);
 		if (inList && run(inList)) return deny(FOLDERS_REASON);
+		if (readOnlyStatSync(t.command)) return null;
 		if (run(guard)) return deny(heldBeside(guardBeside) ? BESIDE_REASON : GUARD_REASON);
 		if (run(list)) return deny(heldBeside(listBeside) ? BESIDE_REASON : LIST_REASON);
 		if (run(kit)) return deny(heldBeside(kitBeside) ? BESIDE_REASON : KIT_REASON);
@@ -1941,6 +2041,10 @@ function answer(input) {
 		}
 		if (run(settingsRead)) return hooksOff(t.command) ? deny(HOOKS_OFF) : settings();
 		if (mcpCommand(t.command, input.tool_name === 'PowerShell')) return settings();
+		if (unlockGateCommand(t.command)) {
+			if (input.agent_id) return deny('Never by a subagent: plan-check --unlock-gate clears the branch gate and requires the lead with the owner\'s yes.');
+			return ownerYes(input) ? null : deny(askText('running plan-check --unlock-gate to unlock the branch gate', input));
+		}
 	}
 	return null;
 }
@@ -1950,4 +2054,4 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check };
+module.exports = { check, unlockGateCommand };

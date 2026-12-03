@@ -30,6 +30,31 @@ const AGENT_CALLS = new Set(['invoke_subagent', 'swarm', 'create_threads', 't3_t
 const OPTIONAL_TEXT = new Set(['run_scheduled_task_now', 't3_thread_transfer']);
 // delegate_task names a role where Agent names its agent type.
 const DELEGATE_ROLES = new Map([['review', 'reviewer'], ['implementation', 'builder'], ['test', 'tester'], ['research', 'researcher']]);
+const SWARM_ROLES = new Map([
+	...DELEGATE_ROLES.entries(),
+	['verifier', 'checker'],
+	['docs', 'writer'],
+	['doc', 'writer'],
+	['implementer', 'builder'],
+	['auditor', 'reviewer'],
+	['builder', 'builder'],
+	['checker', 'checker'],
+	['reviewer', 'reviewer'],
+	['tester', 'tester'],
+	['writer', 'writer'],
+	['researcher', 'researcher'],
+	['scanner', 'scanner'],
+]);
+const LISTED_ROLE = /^(?:[\w.-]+:)?(builder|tester|writer|checker|reviewer|implementer|researcher|scanner|auditor|verifier|test-writer|test-reviewer|drafter|explore|plan|general-purpose)$/i;
+function hasAgentCallerFields(obj) {
+	if (!obj || typeof obj !== 'object') return false;
+	if (obj.agent_id || obj.agentId) return true;
+	const role = String(obj.agent_type || obj.agentRole || obj.subagent_type || '').trim();
+	return Boolean(role && LISTED_ROLE.test(role));
+}
+function isSubagentCaller(called, extra) {
+	return hasAgentCallerFields(called) || hasAgentCallerFields(extra);
+}
 const kindOf = (name) => {
 	const bare = name.replace(MCP_PREFIX, '');
 	if (AGENT_CALLS.has(bare)) return 'Agent';
@@ -70,6 +95,21 @@ function asRead(input) {
 		const sub = namedType || (given.Role ? String(given.Role) : '');
 		if (sub) read.subagent_type = DELEGATE_ROLES.get(sub.toLowerCase()) || sub;
 	}
+	if (bare === 'swarm') {
+		const action = given.action ? String(given.action).toLowerCase() : 'add';
+		read._kitSwarmAction = action;
+		const taskArr = Array.isArray(given.tasks) ? given.tasks : [];
+		const count = Math.max(typeof given.n === 'number' ? given.n : 0, taskArr.length, action === 'add' || action === 'fork' ? 1 : 0);
+		if (count > 0) read._kitSwarmCount = count;
+		const firstTask = taskArr.find((tk) => tk && typeof tk === 'object') || {};
+		const rawRole = String(given.subagent_type || given.role || firstTask.role || given.name || firstTask.name || '').trim().replace(/-\d+$/, '').toLowerCase();
+		const mappedRole = SWARM_ROLES.get(rawRole);
+		if (mappedRole) read.subagent_type = mappedRole;
+		const hasIsoWs = (ws) => ws === 'share' || ws === 'branch';
+		if (!read.isolation && (hasIsoWs(given.workspace) || taskArr.some((tk) => tk && typeof tk === 'object' && hasIsoWs(tk.workspace)))) {
+			read.isolation = 'worktree';
+		}
+	}
 	const model = given.model || given.Model || target.model || (given.modelSelection && given.modelSelection.model);
 	if (model) read.model = model;
 	return { input: { ...input, tool_name: kind, tool_input: read }, empty: needsText && !text };
@@ -78,7 +118,7 @@ function asRead(input) {
 // Which guard reads which tool, as the separate hook entries did before.
 const PROJECT = [
 	['owner-proof.cjs', (t) => WRITES.includes(t) || SHELLS.includes(t)],
-	['task-gate.cjs', (t) => SHELLS.includes(t) || AGENTS.includes(t)],
+	['task-gate.cjs', (t) => WRITES.includes(t) || SHELLS.includes(t) || AGENTS.includes(t) || t === 'REPL'],
 	['guard-outward.cjs', (t) => SHELLS.includes(t)],
 	['guard-delete.cjs', (t) => SHELLS.includes(t)],
 ];
@@ -161,7 +201,7 @@ function logMissingHelper(cwd, cause) {
 function ownerYesHold(answer, input) {
 	const h = answer && answer.hookSpecificOutput;
 	if (!h || h.permissionDecision !== 'deny' || !/^Owner's yes needed: /.test(h.permissionDecisionReason || '')) return answer;
-	if (input.agent_id) return answer;
+	if (isSubagentCaller(input)) return answer;
 	return require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input) ? null : answer;
 }
 
@@ -213,10 +253,43 @@ function canonicalArgs(value) {
 	return JSON.stringify(value === undefined ? null : value);
 }
 
+// K494: pick only semantics-bearing tool_input fields per tool so extra display/timeout/background fields never reset strikes.
+function normalizedToolInput(toolName, raw) {
+	const t = raw && typeof raw === 'object' ? raw : {};
+	const name = String(toolName || '');
+	if (SHELLS.includes(name) || name === 'run_command') return { command: t.command ?? t.CommandLine ?? '' };
+	if (name === 'Write') return { file_path: t.file_path ?? '', content: t.content ?? '' };
+	if (name === 'Edit' || name === 'MultiEdit') {
+		return {
+			file_path: t.file_path ?? '',
+			old_string: t.old_string ?? '',
+			new_string: t.new_string ?? '',
+			replace_all: Boolean(t.replace_all),
+			...(Array.isArray(t.edits) ? { edits: t.edits } : {}),
+		};
+	}
+	if (name === 'NotebookEdit') {
+		return {
+			notebook_path: t.notebook_path ?? '',
+			new_source: t.new_source ?? '',
+			cell_id: t.cell_id ?? '',
+			cell_number: t.cell_number ?? null,
+			edit_mode: t.edit_mode ?? '',
+		};
+	}
+	if (name === 'Read') return { file_path: t.file_path ?? t.Path ?? t.AbsolutePath ?? t.TargetFile ?? '' };
+	if (name === 'Grep') return { pattern: t.pattern ?? '', path: t.path ?? '', glob: t.glob ?? '' };
+	if (name === 'Glob') return { pattern: t.pattern ?? '', path: t.path ?? '' };
+	if (AGENTS.includes(name)) return { subagent_type: t.subagent_type ?? '', model: t.model ?? '', isolation: t.isolation ?? '', prompt: t.prompt ?? '' };
+	if (name === 'SendMessage') return { to: t.to ?? t.Recipient ?? '', message: t.message ?? '' };
+	if (name === 'AskUserQuestion') return { questions: t.questions ?? [], answers: t.answers ?? null };
+	return t;
+}
+
 function strikeKey(holdId, input) {
 	const len = (bytes) => { const b = Buffer.alloc(4); b.writeUInt32BE(bytes.length, 0); return b; };
 	const id = Buffer.from(holdId);
-	const args = Buffer.from(canonicalArgs({ tool_name: input.tool_name, tool_input: input.tool_input }));
+	const args = Buffer.from(canonicalArgs({ tool_name: input.tool_name, tool_input: normalizedToolInput(input.tool_name, input.tool_input) }));
 	return require('crypto').createHash('sha256').update(Buffer.concat([len(id), id, len(args), args])).digest('hex');
 }
 
@@ -255,7 +328,7 @@ function valve(file, answer, input, mod = null) {
 	const hold = holdOf(file, answer);
 	if (!hold || hold.tier !== 'process') return answer;
 	const reason = h.permissionDecisionReason || '';
-	if (input.agent_id) {
+	if (isSubagentCaller(input)) {
 		writeOpenLog(input.cwd, { kind: 'pause-card', holdId: hold.id, cause: 'a subagent call', reason });
 		return pauseCard(hold.id, 'a subagent call is not counted', input, reason);
 	}
@@ -309,20 +382,290 @@ function contractRule() {
 	return { rule, note: null };
 }
 
-// Whether a gate-lock file is at any of the places a lock is written: the common dir, and the call's worktree .kit
-// folder. Read with no child process, so it runs even when the contract cannot load.
-function gateLockPresent(cwd) {
-	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return false;
+const threadLaunches = new Map();
+const HIGH_FANOUT_SKILLS = new Set(['workflows', 'workflow-authoring', 'deep-research', 'batch', 'ultraresearch']);
+const BLOCKED_SHIP_SKILLS = new Set(['ship', 'ship-local', 'steward', 'claude-approvals']);
+const SHIP_PATH_RE = /(?:^|[\s"'`=:;(])(?:[^\s"'`=:;(]*\/)?\.claude\/(?:approvals\.ya?ml|hooks\.json|classifiers(?:\/|$|[\s"'`;|&)]))/i;
+const SUBAGENT_LOCK_TARGETS = [
+	['kit-unit-close.jsonl', /\bkit-unit-close\.jsonl\b/i],
+	['kit-unit-locks', /\bkit-unit-locks\b/i],
+	['kit-unit-files.txt', /\bkit-unit-files\.txt\b/i],
+	['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
+	['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
+];
+const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
+const DEFAULT_HOOK_TIERS = {
+	'owner-proof.cjs': 'security',
+	'task-gate.cjs': 'security',
+	'guard-outward.cjs': 'security',
+	'guard-delete.cjs': 'security',
+	'guard-read.cjs': 'security',
+	'call-cap.cjs': 'high',
+	'canary.cjs': 'high',
+	'sweep-guard.cjs': 'high',
+	'agent-model.cjs': 'high',
+	'test-scope.cjs': 'high',
+	'ci-fix.cjs': 'high',
+	'handoff-gate.cjs': 'high',
+	'edit-fence.cjs': 'high',
+	'clean-tree.cjs': 'high',
+	'kit-gate.cjs': 'high',
+	'record-counts.cjs': 'high',
+	'holds.json': 'high',
+	'hook-error.cjs': 'high',
+	'hold-mode.cjs': 'high',
+	'prices.cjs': 'high',
+	'safe-spawn.cjs': 'high',
+	'grounding.cjs': 'process',
+};
+
+function holdWithOwnerYes(input, what) {
+	try {
+		const yes = require(path.join(__dirname, 'owner-yes.cjs'));
+		if (!isSubagentCaller(input) && yes.ownerYes(input)) return null;
+		return refuse(yes.askText(what, input, yes.actText(input)));
+	} catch (e) {
+		return refuse(`Held: the kit guard owner-yes.cjs could not run (${String(e && e.message).slice(0, 120)}).`);
+	}
+}
+
+function isPlainShellRead(command, tool) {
+	const raw = String(command || '');
+	if (/[>`]|\$\(|\|\||&&|Tee-Object|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(raw)) return false;
+	try {
+		const gr = require(path.join(__dirname, 'guard-read.cjs'));
+		const segs = gr.tokenize(gr.plainText(gr.joinContinuations(raw, tool), tool));
+		return segs.length > 0 && segs.every((seg) => {
+			if (seg.some((x) => x.redirect)) return false;
+			const w = seg.filter((x) => !x.redirect).map((x) => x.value);
+			while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
+			if (!w.length) return true;
+			const prog = path.basename(w[0].replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+			if (prog === 'git') return /^(status|diff|log|show|rev-parse)$/.test(w[1] || '') && !w.some((a) => /^--output/.test(a));
+			return PLAIN_SHELL_READERS.has(prog);
+		});
+	} catch {
+		return false;
+	}
+}
+
+function gateLockPaths(cwd) {
+	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return [];
 	const common = gitCommonDir(cwd);
 	const files = common ? [path.join(common, 'kit-gate-lock.json')] : [];
 	for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
 		if (fs.existsSync(path.join(dir, '.git'))) { files.push(path.join(dir, '.kit', 'gate-lock.json'), path.join(dir, '.kit', 'kit-gate-lock.json')); break; }
 		if (path.dirname(dir) === dir) break;
 	}
-	return files.some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+	return files;
+}
+
+// Whether a gate-lock file is at any of the places a lock is written: the common dir, and the call's worktree .kit
+// folder. Read with no child process, so it runs even when the contract cannot load.
+function gateLockPresent(cwd) {
+	return gateLockPaths(cwd).some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+}
+
+function corruptGateLockFault(cwd) {
+	for (const f of gateLockPaths(cwd)) {
+		let st = null;
+		try { st = fs.lstatSync(f); } catch { continue; }
+		if (st.isSymbolicLink() || !st.isFile()) {
+			writeOpenLog(cwd, { kind: 'kit-gate-lock', hook: 'guard.cjs', file: path.basename(f), cause: 'kit-gate-lock is a link or non-file' });
+			return refuse(`Held: ${path.basename(f)} exists as a link or non-file and cannot be trusted.`);
+		}
+		try {
+			const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+		} catch (e) {
+			writeOpenLog(cwd, { kind: 'kit-gate-lock', hook: 'guard.cjs', file: path.basename(f), cause: String((e && e.message) || e).slice(0, 120) });
+			return refuse(`Held: ${path.basename(f)} exists and cannot be read as JSON (${String((e && e.message) || e).slice(0, 80)}).`);
+		}
+	}
+	return null;
+}
+
+function tierForStampedFile(file, holdsData) {
+	const order = ['security', 'high', 'process', 'small'];
+	const defTier = DEFAULT_HOOK_TIERS[file] || 'high';
+	if (holdsData && Array.isArray(holdsData.holds)) {
+		const id = file.replace(/\.cjs$/, '');
+		const rows = holdsData.holds.filter((h) => h && (h.id === id || h.hook === file));
+		const hit = rows.sort((a, b) => (order.indexOf(a.tier) + 1 || 99) - (order.indexOf(b.tier) + 1 || 99))[0];
+		if (hit && hit.tier) {
+			const hitRank = order.indexOf(hit.tier) + 1 || 99;
+			const defRank = order.indexOf(defTier) + 1 || 99;
+			return hitRank <= defRank ? hit.tier : defTier;
+		}
+	}
+	return defTier;
+}
+
+function nextLaunchCount(cwd, sessionId) {
+	const sid = String(sessionId || 'default');
+	const common = gitCommonDir(cwd);
+	const key = `${common || path.resolve(String(cwd || '.'))}\0${sid}`;
+	let count = (threadLaunches.get(key) || 0) + 1;
+	if (common) {
+		const file = path.join(common, 'kit-thread-launches.json');
+		let map = {};
+		try { map = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { map = {}; }
+		if (!map || typeof map !== 'object' || Array.isArray(map)) map = {};
+		count = Math.max(count, (Number(map[sid]) || 0) + 1);
+		map[sid] = count;
+		try { fs.writeFileSync(file, JSON.stringify(map)); } catch { /* in-process count remains active */ }
+	}
+	threadLaunches.set(key, count);
+	return count;
+}
+
+function checkPlatformControls(called, input, out) {
+	const rawTool = String(called.tool_name || '');
+	const tool = String(input.tool_name || '');
+	const t = input.tool_input || {};
+	const given = called.tool_input || {};
+	const bareRaw = rawTool.replace(MCP_PREFIX, '');
+	const isAgent = isSubagentCaller(called, input);
+
+	// Subagent REPL is banned; Lead REPL passes clean unless task-gate holds it.
+	if (tool === 'REPL' && isAgent) {
+		out.push(['guard.cjs', refuse('Held: subagents cannot invoke REPL. Hand back the step to the lead.')]);
+	}
+
+	// Intake 7: block board_* tools for all callers.
+	if (/^board_/i.test(bareRaw)) {
+		out.push(['guard.cjs', refuse(`Held: ${bareRaw} is blocked by kit swarm rules (Intake 7).`)]);
+	}
+
+	// Workflow tool and high-fan-out skills hold behind spend caps.
+	if (tool === 'Workflow') {
+		const r = holdWithOwnerYes(called, 'running a multi-agent Workflow');
+		if (r) out.push(['guard.cjs', r]);
+	}
+	if (tool === 'Skill') {
+		const sk = String(t.skill || '').trim();
+		const low = sk.toLowerCase();
+		if (BLOCKED_SHIP_SKILLS.has(low)) {
+			out.push(['guard.cjs', refuse(`Never by a tool: skill "${sk}" is disabled (Claude Ship / approvals policy).`)]);
+		} else if (HIGH_FANOUT_SKILLS.has(low)) {
+			const r = holdWithOwnerYes(called, `running high-fan-out skill "${sk}"`);
+			if (r) out.push(['guard.cjs', r]);
+		} else if (sk.includes(':') && !/^kit:/i.test(sk)) {
+			const r = isAgent
+				? refuse(`Held: a subagent cannot invoke MCP or external skill "${sk}".`)
+				: holdWithOwnerYes(called, `running external or MCP skill "${sk}"`);
+			if (r) out.push(['guard.cjs', r]);
+		}
+	}
+
+	// MCP skill resources and non-t3-code MCP tools.
+	if (/^ReadMcpResource/i.test(rawTool) && (/^skill:\/\//i.test(String(t.uri || '')) || (t.server && t.server !== 't3-code'))) {
+		const r = holdWithOwnerYes(called, `reading MCP skill resource ${t.uri || t.server || ''}`);
+		if (r) out.push(['guard.cjs', r]);
+	} else if (/^mcp__/i.test(rawTool) && !MCP_PREFIX.test(rawTool) && rawTool !== 'mcp__terminal__run_in_terminal') {
+		const r = holdWithOwnerYes(called, `calling external MCP tool ${rawTool}`);
+		if (r) out.push(['guard.cjs', r]);
+	}
+
+	// Swarm and multi-thread limits + Intake 7 swarm rules.
+	if (bareRaw === 'swarm') {
+		const action = String(given.action || '').toLowerCase();
+		if (action === 'status' || action === 'models') {
+			return;
+		}
+		if (isAgent) {
+			out.push(['guard.cjs', refuse(`Held: a subagent cannot perform swarm action "${action || 'add'}" (Intake 7).`)]);
+		} else if (action === 'fork') {
+			const forkName = `${String(given.name || '')} ${String(given.fork || '')}`;
+			if (/\b(verifier|reviewer|checker|tester|scanner|auditor)\b/i.test(forkName)) {
+				out.push(['guard.cjs', refuse(`Held: checker/reviewer/verifier roles (${given.name || given.fork}) cannot fork in a swarm (Intake 7).`)]);
+			} else {
+				const r = holdWithOwnerYes(called, `forking swarm worker "${given.name || given.fork || 'worker'}"`);
+				if (r) out.push(['guard.cjs', r]);
+			}
+		} else if (action === 'add') {
+			if (Object.prototype.hasOwnProperty.call(given, 'n')) {
+				if (typeof given.n !== 'number' || !Number.isInteger(given.n) || given.n < 1) {
+					out.push(['guard.cjs', refuse('Held: swarm add parameter n must be a whole integer >= 1.')]);
+				}
+			}
+			const count = Math.max(typeof given.n === 'number' ? given.n : 0, Array.isArray(given.tasks) ? given.tasks.length : 0);
+			if (count > 8) {
+				const r = holdWithOwnerYes(called, `spawning ${count} swarm workers (limit 8)`);
+				if (r) out.push(['guard.cjs', r]);
+			}
+			if (Array.isArray(given.tasks) && given.tasks.length >= 2) {
+				const writerHint = /\b(edit|write|modify|patch|create|update|implement|builder|author)\b/i;
+				const topIsolated = given.workspace === 'share' || given.workspace === 'branch';
+				const writers = given.tasks.filter((tk) => tk && typeof tk === 'object' && writerHint.test(`${tk.name || ''} ${tk.role || ''} ${tk.prompt || ''} ${tk.task || ''} ${tk.brief || ''}`));
+				const allWriters = writers.length >= 2 ? writers : (writerHint.test(String(given.prompt || given.brief || '')) ? given.tasks : []);
+				if (allWriters.length >= 2 && !topIsolated && !allWriters.every((tk) => tk && (tk.workspace === 'share' || tk.workspace === 'branch'))) {
+					out.push(['guard.cjs', refuse('Held: parallel writer swarm workers require workspace "share" or "branch" (Intake 7).')]);
+				}
+			}
+		}
+	}
+	if (bareRaw === 'create_threads' && Array.isArray(given.threads) && given.threads.length > 2) {
+		const r = holdWithOwnerYes(called, `creating ${given.threads.length} top-level threads (limit 2)`);
+		if (r) out.push(['guard.cjs', r]);
+	}
+	if (bareRaw === 't3_thread_launch') {
+		const count = nextLaunchCount(called.cwd, called.session_id || input.session_id);
+		if (count > 2) {
+			const r = holdWithOwnerYes(called, `launching thread #${count} in this session (limit 2)`);
+			if (r) out.push(['guard.cjs', r]);
+		}
+	}
+
+	// Ship / approvals writes & shell redirects.
+	if (WRITES.includes(tool)) {
+		const file = String(t.file_path || t.notebook_path || t.TargetFile || t.Path || '').replace(/\\/g, '/');
+		if (SHIP_PATH_RE.test(file)) {
+			out.push(['guard.cjs', refuse(`Never by a tool: "${file}" is blocked (Claude Ship / approvals policy).`)]);
+		}
+		if (isAgent) {
+			for (const [label, re] of SUBAGENT_LOCK_TARGETS) {
+				if (re.test(file)) {
+					out.push(['guard.cjs', refuse(`Held: a subagent cannot write, edit, or modify ${label}.`)]);
+					break;
+				}
+			}
+		}
+	}
+	if (SHELLS.includes(tool) || rawTool === 'run_command') {
+		const cmd = String(t.command ?? given.CommandLine ?? '');
+		const normCmd = cmd.replace(/\\/g, '/');
+		if (SHIP_PATH_RE.test(normCmd) && !isPlainShellRead(cmd, tool)) {
+			out.push(['guard.cjs', refuse('Never by a tool: writing or modifying .claude approvals, hooks.json, or classifiers is blocked (Claude Ship disabled).')]);
+		}
+		if (isAgent) {
+			if (/\bunit-lock\.mjs\b/i.test(cmd)) {
+				out.push(['guard.cjs', refuse('Held: a subagent cannot run unit-lock.mjs to alter its own lock.')]);
+			}
+			for (const [label, re] of SUBAGENT_LOCK_TARGETS) {
+				if (re.test(cmd) && !isPlainShellRead(cmd, tool)) {
+					out.push(['guard.cjs', refuse(`Held: a subagent cannot write, rename, or delete ${label}.`)]);
+					break;
+				}
+			}
+		}
+	}
 }
 
 // The contract's answer in the hook shape; each hold writes its row to the open log, naming the held file.
+const CONTRACT_SENSITIVE_RE = /\bkit-(?:red-runs(?:\.jsonl)?|handback-reds(?:\.jsonl)?|unit-close(?:\.jsonl)?|red-[a-z0-9_.-]+)\b/i;
+function isSensitiveContractWrite(call) {
+	if (!call) return false;
+	const t = String(call.tool_name || '');
+	const ci = call.tool_input || {};
+	if (WRITES.includes(t)) return CONTRACT_SENSITIVE_RE.test(String(ci.file_path || ci.notebook_path || ci.TargetFile || ci.Path || ''));
+	if (SHELLS.includes(t)) {
+		const cmd = String(ci.command ?? '');
+		return CONTRACT_SENSITIVE_RE.test(cmd) && !isPlainShellRead(cmd, t);
+	}
+	return false;
+}
+
 function contractAnswer(rule, input) {
 	const r = rule.contractCheck(input);
 	if (!r) return null;
@@ -337,8 +680,23 @@ function contractAnswer(rule, input) {
 function answers(called) {
 	const { input, empty } = asRead(called);
 	const tool = String(input.tool_name || '');
+	const bareRawCall = String(called.tool_name || '').replace(MCP_PREFIX, '');
+	const swarmAction = bareRawCall === 'swarm' ? String((called.tool_input && called.tool_input.action) || 'add').toLowerCase() : '';
+	const nonSpawnSwarm = bareRawCall === 'swarm' && (swarmAction === 'status' || swarmAction === 'models' || swarmAction === 'title' || swarmAction === 'kill');
 	const out = [];
 	const timed = [];
+	const lockFault = corruptGateLockFault(called.cwd || input.cwd);
+	if (lockFault) out.push(['kit-gate-lock', lockFault]);
+	try {
+		const gr = require(path.join(__dirname, 'guard-read.cjs'));
+		if (typeof gr.checkEnvRead === 'function') {
+			const envAns = gr.checkEnvRead(called);
+			if (envAns) out.push(['guard-read.cjs', envAns]);
+		}
+	} catch (e) {
+		out.push(['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
+	}
+	checkPlatformControls(called, input, out);
 	if (empty) out.push(['guard.cjs', refuse('Held: this agent call or message sends no text, so the kit cannot check what it hands on. Put the words in its prompt or message.')]);
 	// K284: a tool that acts outside this machine waits for the owner's yes, as an outward shell command does. Each such
 	// name holds an underscore, so no other call loads the reader for it.
@@ -348,7 +706,7 @@ function answers(called) {
 			const bare = tool.replace(MCP_PREFIX, '');
 			if (yes.OUTWARD_TOOLS.includes(bare)) {
 				const what = `${bare} is an outward act (rule:outward-acts)`;
-				out.push(['guard.cjs', !input.agent_id && yes.ownerYes(input)
+				out.push(['guard.cjs', !isSubagentCaller(called, input) && yes.ownerYes(input)
 					? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: yes.yesText(what) } }
 					: refuse(yes.askText(what, input, yes.actText(input)))]);
 			}
@@ -368,40 +726,46 @@ function answers(called) {
 			return [['guard-read.cjs', refuse(`Held: the kit guard guard-read.cjs could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]];
 		}
 	}
-	for (const [file, reads] of PROJECT) {
-		if (!reads(tool, input)) continue;
-		const began = process.hrtime.bigint();
-		try {
-			const guard = require(path.join(__dirname, file));
-			let first = guard.check(input);
-			// F10: a hold that goes away when the marker's name is taken out of a search term came from that term alone, so
-			// the push guard's answer for the rest of the command stands.
-			if (file === 'guard-outward.cjs' && first && SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') {
-				const rest = require(path.join(__dirname, 'guard-read.cjs')).searchBlanked(input.tool_input.command, tool);
-				if (rest !== null) first = guard.check({ ...input, tool_input: { ...input.tool_input, command: rest } });
+	if (!nonSpawnSwarm) {
+		for (const [file, reads] of PROJECT) {
+			if (!reads(tool, input)) continue;
+			const began = process.hrtime.bigint();
+			try {
+				const guard = require(path.join(__dirname, file));
+				let first = guard.check(input);
+				// F10: a hold that goes away when the marker's name is taken out of a search term came from that term alone, so
+				// the push guard's answer for the rest of the command stands.
+				if (file === 'guard-outward.cjs' && first && SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') {
+					const rest = require(path.join(__dirname, 'guard-read.cjs')).searchBlanked(input.tool_input.command, tool);
+					if (rest !== null) first = guard.check({ ...input, tool_input: { ...input.tool_input, command: rest } });
+				}
+				out.push([file, first]);
+				if (second && file !== 'guard-outward.cjs') {
+					const h = (guard.check(second) || {}).hookSpecificOutput;
+					const firstDecision = first && first.hookSpecificOutput && first.hookSpecificOutput.permissionDecision;
+					const never = h && /^Never by a tool/.test(h.permissionDecisionReason || '');
+					const held = h && (h.permissionDecision === 'deny' || h.permissionDecision === 'ask');
+					if (held && (never || (firstDecision !== 'allow' && !require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)))) out.push([file, { hookSpecificOutput: h }]);
+				}
+			} catch (e) {
+				out.push([file, refuse(`Held: the kit guard ${file} could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
 			}
-			out.push([file, first]);
-			if (second && file !== 'guard-outward.cjs') {
-				const h = (guard.check(second) || {}).hookSpecificOutput;
-				const firstDecision = first && first.hookSpecificOutput && first.hookSpecificOutput.permissionDecision;
-				const never = h && /^Never by a tool/.test(h.permissionDecisionReason || '');
-				const held = h && (h.permissionDecision === 'deny' || h.permissionDecision === 'ask');
-				if (held && (never || (firstDecision !== 'allow' && !require(path.join(__dirname, 'owner-yes.cjs')).ownerYes(input)))) out.push([file, { hookSpecificOutput: h }]);
-			}
-		} catch (e) {
-			out.push([file, refuse(`Held: the kit guard ${file} could not run (${String(e && e.message).slice(0, 120)}). The owner reinstalls the kit with install project.`)]);
+			timed.push({ hook: file, tool, ms: Math.round(Number(process.hrtime.bigint() - began) / 1e4) / 100 });
 		}
-		timed.push({ hook: file, tool, ms: Math.round(Number(process.hrtime.bigint() - began) / 1e4) / 100 });
 	}
 	recordLatency(input.cwd, timed);
 	// The test contract reads the call as written and the shared reader's second reading, as the project guards do.
 	if (WRITES.includes(tool) || SHELLS.includes(tool)) {
 		try {
 			const { rule, note } = contractRule();
-			// A gate lock in force with no contract to read it holds the call (fail closed); with no lock the note is enough.
+			// A gate lock in force with no contract to read it holds the call (fail closed); even without a lock, sensitive
+			// red-run/handback/unit-close receipt writes fail closed while normal edits emit the note.
 			if (!rule && gateLockPresent(input.cwd)) {
 				writeOpenLog(input.cwd, { kind: 'contract-hold', hook: 'test-contract', reason: 'a gate lock is in force and the test contract cannot run' });
 				out.push(['test-contract', refuse(`Held: a gate lock is in force and the test contract cannot run (${note}). The owner runs install user.`)]);
+			} else if (!rule && (isSensitiveContractWrite(input) || isSensitiveContractWrite(second))) {
+				writeOpenLog(input.cwd, { kind: 'contract-hold', hook: 'test-contract', reason: 'sensitive kit receipt write attempted while test contract cannot run' });
+				out.push(['test-contract', refuse(`Held: writing or modifying kit red-run, handback, or unit-close files is blocked while the test contract cannot run (${note}). The owner runs install user.`)]);
 			} else if (note) out.push(['why-rule.cjs', { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: note } }]);
 			if (rule) {
 				out.push(['test-contract', contractAnswer(rule, input)]);
@@ -412,23 +776,78 @@ function answers(called) {
 		}
 	}
 	// The kit hooks run only with the bytes install user recorded (B23, and the 1.26.0 sweep: one in the old shape ran
-	// as its own process, past the loader's check). A changed or unrecorded one is skipped, never run.
+	// as its own process, past the loader's check). A stamped high/security hook that goes missing or changes mid-session
+	// now fails closed and records its row in the open log.
+	const hooksDir = userHooks();
+	const stampPath = path.join(path.dirname(hooksDir), 'kit-install.json');
 	let stamp = {};
-	try { stamp = JSON.parse(fs.readFileSync(path.join(path.dirname(userHooks()), 'kit-install.json'), 'utf8')).files || {}; } catch { /* none */ }
+	let stampOk = true;
+	if (fs.existsSync(stampPath)) {
+		try {
+			const parsed = JSON.parse(fs.readFileSync(stampPath, 'utf8'));
+			stamp = (parsed && typeof parsed.files === 'object' && parsed.files) || {};
+		} catch (e) {
+			stampOk = false;
+			writeOpenLog(input.cwd, { kind: 'user-hook-tamper', hook: 'kit-install.json', cause: String((e && e.message) || e).slice(0, 120) });
+			out.push(['kit-install.json', refuse('Held: kit-install.json cannot be parsed, so installed user hooks cannot be verified.')]);
+		}
+	} else if (fs.existsSync(hooksDir)) {
+		let entries = [];
+		try { entries = fs.readdirSync(hooksDir, { withFileTypes: true }).filter((d) => d.isFile() && d.name !== 'why-rule.cjs' && (d.name.endsWith('.cjs') || d.name === 'holds.json')); } catch { entries = []; }
+		if (entries.length) {
+			stampOk = false;
+			writeOpenLog(input.cwd, { kind: 'user-hook-tamper', hook: 'kit-install.json', tier: 'security', cause: 'kit-install.json is missing while kit-hooks exist' });
+			out.push(['kit-install.json', refuse('Held: kit-install.json is missing while kit-hooks exist, so installed user hooks cannot be verified. The owner runs install user.')]);
+		}
+	}
+	let holdsData = null;
+	if (stampOk) {
+		try {
+			const holdsBytes = fs.readFileSync(path.join(hooksDir, 'holds.json'));
+			const holdsSha = require('crypto').createHash('sha256').update(holdsBytes).digest('hex');
+			if (stamp['kit-hooks/holds.json'] && holdsSha === stamp['kit-hooks/holds.json']) {
+				holdsData = JSON.parse(holdsBytes.toString('utf8'));
+			}
+		} catch { holdsData = null; }
+	}
+	const tamperedUserFiles = new Set();
+	if (stampOk) {
+		for (const key of Object.keys(stamp)) {
+			const km = /^kit-hooks\/([^/]+)$/.exec(key);
+			if (!km) continue;
+			const file = km[1];
+			// why-rule.cjs has its own gate-lock-aware handling in contractRule() (guards-hold.test.mjs:2712).
+			if (file === 'why-rule.cjs') continue;
+			const where = path.join(hooksDir, file);
+			const exists = fs.existsSync(where);
+			const actual = exists ? require('crypto').createHash('sha256').update(fs.readFileSync(where)).digest('hex') : '';
+			if (exists && actual === stamp[key]) continue;
+			tamperedUserFiles.add(file);
+			const tier = tierForStampedFile(file, holdsData);
+			if (tier === 'security' || tier === 'high') {
+				const cause = exists ? `${file} differs from what install user recorded` : `${file} is missing after install user`;
+				writeOpenLog(input.cwd, { kind: 'user-hook-tamper', hook: file, tier, cause });
+				out.push([file, refuse(`Held: installed user hook ${file} (${tier} tier) ${exists ? 'changed after install' : 'is missing'}. The owner runs install user to restore it.`)]);
+			} else {
+				out.push([file, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Kit: the kit hook ${file} ${exists ? 'differs from what install user recorded' : 'is missing'}, so it did not run; the owner runs install user to put it back.` } }]);
+			}
+		}
+	}
 	// A call a project guard has refused never runs, so the sweep guard must not claim a role's one slot for it (K48,
 	// a project on the kit: a start the task gate held spent its slot, and the start after the read was refused).
 	// Read again before the sweep guard, so a refusal from a user hook that runs before it (the canary) counts too (the
 	// 1.31.0 sweep).
 	const refused = () => out.some(([, o]) => o && o.hookSpecificOutput && o.hookSpecificOutput.permissionDecision === 'deny');
 	for (const [file, reads] of USER) {
+		if (!stampOk || nonSpawnSwarm) continue;
 		if (!reads(tool, input)) continue;
+		if (tamperedUserFiles.has(file)) continue;
 		if (file === 'sweep-guard.cjs' && refused()) continue;
-		const where = path.join(userHooks(), file);
+		const where = path.join(hooksDir, file);
 		if (!fs.existsSync(where)) continue;
 		try {
 			const bytes = fs.readFileSync(where);
-			// A kit hook kept or merged by hand no longer matches what install user recorded: it is skipped, and the session
-			// is told so, never left to lose it in silence (the 1.26.0 sweep, C12).
+			// Unstamped hook or modified since load: process tier warns via additionalContext; stamped high/security already failed above.
 			if (require('crypto').createHash('sha256').update(bytes).digest('hex') !== stamp[`kit-hooks/${file}`]) {
 				out.push([file, { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Kit: the kit hook ${file} differs from what install user recorded, so it did not run; the owner runs install user to put it back.` } }]);
 				continue;
@@ -441,7 +860,7 @@ function answers(called) {
 				const a = require(where).check(input);
 				if (a && a.kitWhat) {
 					const yes = require(path.join(__dirname, 'owner-yes.cjs'));
-					out.push([file, input.agent_id || !yes.ownerYes(input) ? refuse(yes.askText(a.kitWhat, input)) : null]);
+					out.push([file, isSubagentCaller(called, input) || !yes.ownerYes(input) ? refuse(yes.askText(a.kitWhat, input)) : null]);
 				}
 			} else if (/\bexports\.check\b|module\.exports\s*=\s*\{[^}]*\bcheck\b/.test(text)) {
 				const mod = require(where);

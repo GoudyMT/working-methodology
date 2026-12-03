@@ -4,7 +4,9 @@
 // tag (when no target reaches into a branch repo), an outside scratch folder whose folder and targets all resolve
 // outside the repo, and a repo with no remote-tracking ref on its own base branch (logged). Any local test run on a
 // busy machine (>40% CPU or >=50% GPU) is held until load drops or the guard is off.
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const { spawnSync } = require('child_process');
@@ -38,6 +40,50 @@ const OPAQUE = '__kit_opaque_cmd__';
 const REDIRECT = /^(?:\d*[<>]+|&>>?)$/;
 // Inline node code (-e, -p) that starts a test runner: a runner name, or a package manager running a test script.
 const INLINE_RUNNER = /--test\b|test-run\.mjs|\b(vitest|jest|mocha|pytest|node:test)\b|\b(npm|pnpm|yarn|bun|npx|pnpx|bunx|cargo|go)\b[^'"]*\btest\b|\.(test|spec)\.[cm]?[jt]sx?\b/i;
+
+/** Fold JS string literal concatenations, String.fromCharCode, .concat(), .join(), and simple const/let/var bindings. */
+function normalizeInlineJs(code, vars) {
+	let s = String(code || '');
+	if (vars) {
+		s = s.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, b, sim) => {
+			const name = b || sim;
+			return vars.has(name) ? vars.get(name) : m;
+		});
+	}
+	s = s.replace(/String\.fromCharCode\(\s*(\d+(?:\s*,\s*\d+)*)\s*\)/g, (_, nums) =>
+		JSON.stringify(String.fromCharCode(...nums.split(',').map((n) => Number(n.trim())))));
+	const jsVars = new Map();
+	for (let pass = 0; pass < 6; pass++) {
+		const prev = s;
+		s = s.replace(/(?:'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`)\s*\+\s*(?:'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`)/g,
+			(_, a1, a2, a3, b1, b2, b3) => JSON.stringify((a1 ?? a2 ?? a3) + (b1 ?? b2 ?? b3)));
+		s = s.replace(/(?:'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`)\.concat\(\s*((?:'[^'\\]*'|"[^"\\]*"|`[^`$\\]*`)(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`$\\]*`))*)\s*\)/g,
+			(_, a1, a2, a3, rest) => {
+				const head = a1 ?? a2 ?? a3;
+				const parts = [...rest.matchAll(/'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+				return JSON.stringify(head + parts.join(''));
+			});
+		s = s.replace(/\[\s*((?:'[^'\\]*'|"[^"\\]*"|`[^`$\\]*`)(?:\s*,\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`$\\]*`))*)\s*\]\.join\(\s*(?:'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`)\s*\)/g,
+			(_, list, sep1, sep2, sep3) => {
+				const sep = sep1 ?? sep2 ?? sep3 ?? '';
+				const parts = [...list.matchAll(/'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+				return JSON.stringify(parts.join(sep));
+			});
+		jsVars.clear();
+		for (const m of s.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:'([^'\\]*)'|"([^"\\]*)"|`([^`$\\]*)`)/g)) {
+			jsVars.set(m[1], m[2] ?? m[3] ?? m[4] ?? '');
+		}
+		if (jsVars.size) {
+			s = s.replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (m, name) => (jsVars.has(name) ? jsVars.get(name) : m));
+			s = s.replace(/(\b(?:const|let|var)\s+|[.\w$])?([A-Za-z_$][\w$]*)(?!\s*[:=])/g, (m, pfx, name) => {
+				if (pfx) return m;
+				return jsVars.has(name) ? JSON.stringify(jsVars.get(name)) : m;
+			});
+		}
+		if (s === prev) break;
+	}
+	return s;
+}
 // Node options whose value is the next word, so it is never read as the script.
 const NODE_VALUED = /^(-r|--require|--import|--loader|--experimental-loader|--mock-loader|--conditions|-C|--input-type|--redirect-warnings|--diagnostic-dir|--env-file|--env-file-if-exists|--watch-path|--title|--openssl-config|--icu-data-dir|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout|--test-name-pattern|--test-skip-pattern|--test-shard|--run)$/;
 // PowerShell's -EncodedCommand and -Command switches, by any unambiguous prefix, with a dash or a slash.
@@ -284,6 +330,23 @@ function expandVarToken(token, vars) {
 	return null;
 }
 
+/** Extract all shell/cmd variable names referenced inside a token. */
+function extractVarNames(token) {
+	const names = [];
+	const re = /\$\{([A-Za-z_]\w*)(?::[-=][^}]*)?\}|\$(?:env:)?([A-Za-z_]\w*)|%([A-Za-z_]\w*)%|!([A-Za-z_]\w*)!/gi;
+	let m;
+	while ((m = re.exec(String(token))) !== null) {
+		names.push(m[1] || m[2] || m[3] || m[4]);
+	}
+	return names;
+}
+
+/** Whether a token references any variable in vars.tainted. */
+function hasTaintedVar(token, vars) {
+	if (!vars || !vars.tainted || !vars.tainted.size) return false;
+	return extractVarNames(token).some((n) => vars.tainted.has(n));
+}
+
 /**
  * A Git Bash drive path as the folder the machine means: on win32 "/c/work/x" is "C:/work/x" (path.resolve would read
  * it as a folder of the current drive); a word that is no drive path, and every word on another platform, is unchanged.
@@ -364,10 +427,18 @@ function testRun(words, vars = null) {
 
 	// Fail-closed on variable programs that resolve to or resemble a test runner.
 	if (/[$`%!]/.test(w[0])) {
+		if (hasTaintedVar(w[0], vars)) {
+			return { what: `${w[0]} (tainted variable program)`, never: true };
+		}
 		const expanded = expandVarToken(w[0], vars);
 		if (expanded !== null) {
 			const parts = expanded.trim().split(/\s+/).filter(Boolean);
-			const resolved = parts.length ? testRun([...parts, ...w.slice(1)], null) : null;
+			const nextVars = vars ? new Map(vars) : null;
+			if (nextVars) {
+				if (vars.tainted) nextVars.tainted = vars.tainted;
+				for (const n of extractVarNames(w[0])) nextVars.delete(n);
+			}
+			const resolved = parts.length ? testRun([...parts, ...w.slice(1)], nextVars) : null;
 			return resolved ? { what: `${w[0]} (${resolved.what})`, never: true } : null;
 		}
 		if (/^%[^%]+%$|^![^!]+!$/.test(w[0])) return { what: `${w[0]} (unresolved cmd variable)`, never: true };
@@ -422,7 +493,11 @@ function testRun(words, vars = null) {
 			if (!a.startsWith('-')) { scriptAt = k; break; }
 		}
 		if (inlineCode !== null) {
-			return INLINE_RUNNER.test(inlineCode) ? { what: 'node -e spawning a test runner', never: true } : null;
+			if (hasTaintedVar(inlineCode, vars)) {
+				return { what: 'node -e with tainted shell variable', never: true };
+			}
+			const folded = normalizeInlineJs(inlineCode, vars);
+			return (INLINE_RUNNER.test(inlineCode) || INLINE_RUNNER.test(folded)) ? { what: 'node -e spawning a test runner', never: true } : null;
 		}
 		const nodeOpts = scriptAt >= 0 ? args.slice(0, scriptAt) : args;
 		if (nodeOpts.some((a, k) => !(k > 0 && /^--test-(?:name|skip)-pattern$/.test(nodeOpts[k - 1])) && /[$`%!]/.test(a)) || (scriptAt >= 0 && /[$`%!]/.test(args[scriptAt]))) {
@@ -465,6 +540,9 @@ function testRun(words, vars = null) {
 		}
 		const at = /^(run|run-script|rum|urn|exec|x|dlx)$/.test(plain[0] || '') ? 1 : 0;
 		const sub = plain[at];
+		if (/[$`%!]/.test(plain[0] || '') || (sub && /[$`%!]/.test(sub))) {
+			return { what: `${prog} with unresolved subcommand`, never: true };
+		}
 		// An exec verb runs the program after it: the same run as that program started directly.
 		if (/^(exec|x|dlx)$/.test(plain[0] || '') && !/^(test|t|tst|it|cit|install-test|clean-install-test)(:|$)/.test(sub || '') && !/^(jest|vitest|mocha)$/.test(sub || '')) {
 			const inner = args.slice(args.indexOf(plain[0]) + 1);
@@ -645,6 +723,186 @@ function changeSet(cwd, headBranch) {
 	return new Set(`${diff.stdout}\n${fresh.stdout}\n${lastCommit}`.split('\n').map((x) => x.trim()).filter(Boolean));
 }
 
+const RECEIPT_PAYLOAD_KEYS = ['alg', 'at', 'base', 'head', 'testIntegrity', 'unit', 'unitCheck'];
+
+function recordDirName(dir) {
+	const full = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+	const sha = crypto.createHash('sha256').update(full).digest('hex');
+	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha.slice(0, 10)}`;
+}
+
+/** Read a regular non-symlink file, returning Buffer/utf8 or null if missing, symlinked, or non-file. */
+function readNonLinkFile(filePath, encoding = null) {
+	try {
+		const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+		return encoding ? fs.readFileSync(filePath, encoding) : fs.readFileSync(filePath);
+	} catch {
+		return null;
+	}
+}
+
+/** Locate the 32-byte non-symlink red-run HMAC key for this repo under claudeHome/kit-guard. */
+function readRedRunKey(realRoot, root, cwd) {
+	const homeDir = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	if (!homeDir) return null;
+	try {
+		const homeStat = fs.lstatSync(homeDir, { throwIfNoEntry: false });
+		if (!homeStat || homeStat.isSymbolicLink() || !homeStat.isDirectory()) return null;
+		const homeReal = safeReal(homeDir);
+		const guardRoot = path.join(homeDir, 'kit-guard');
+		const rootStat = fs.lstatSync(guardRoot, { throwIfNoEntry: false });
+		if (!homeReal || !rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+		const guardReal = safeReal(guardRoot);
+		if (!guardReal || normCase(guardReal) !== normCase(path.join(homeReal, 'kit-guard'))) return null;
+		const cands = [path.resolve(root), realRoot];
+		const absCwd = path.resolve(cwd);
+		const realCwd = safeReal(absCwd);
+		if (isInsideOrEqual(absCwd, realRoot)) cands.push(absCwd);
+		if (realCwd && isInsideOrEqual(realCwd, realRoot)) cands.push(realCwd);
+		const tried = new Set();
+		for (const dir of cands) {
+			const recName = recordDirName(dir);
+			if (tried.has(recName)) continue;
+			tried.add(recName);
+			const recDir = path.join(guardRoot, recName);
+			const recStat = fs.lstatSync(recDir, { throwIfNoEntry: false });
+			if (!recStat || recStat.isSymbolicLink() || !recStat.isDirectory()) continue;
+			const recReal = safeReal(recDir);
+			if (!recReal || normCase(recReal) !== normCase(path.join(guardReal, recName))) continue;
+			const buf = readNonLinkFile(path.join(recDir, 'red-run.key'));
+			if (buf && buf.length === 32) return buf;
+		}
+	} catch { /* ignore */ }
+	return null;
+}
+
+/**
+ * Load Tier 2 (common/kit-gate-lock.json + kit-unit-files.txt) and Tier 3 (common/kit-unit-close.jsonl) test sets.
+ * Never reads .kit/ gate-lock copies or unsigned kit-wave-gate.json; fails closed on corrupt/drifted locks or plans.
+ */
+function loadGateState(realRoot, root, rootBranch, cwd) {
+	const unitFiles = new Set();
+	const receiptFiles = new Set();
+	let lockError = null;
+	const com = git(realRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+	const commonDir = com.status === 0 ? (safeReal(com.stdout.trim()) || path.resolve(com.stdout.trim())) : null;
+	if (!commonDir) return { unitFiles, receiptFiles, lockError };
+
+	const verifyPlan = (lockPlanRel) => {
+		const planLockRaw = readNonLinkFile(path.join(commonDir, 'kit-plan-lock.json'), 'utf8');
+		if (planLockRaw === null) return { ok: false, error: 'missing kit-plan-lock.json' };
+		let planLock;
+		try { planLock = JSON.parse(planLockRaw); } catch { return { ok: false, error: 'corrupt kit-plan-lock.json' }; }
+		if (!planLock || typeof planLock !== 'object' || Array.isArray(planLock)) return { ok: false, error: 'invalid kit-plan-lock.json' };
+		if (typeof planLock.planSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(planLock.planSha256)) return { ok: false, error: 'invalid planSha256 in kit-plan-lock.json' };
+		const planRel = lockPlanRel || (typeof planLock.plan === 'string' ? planLock.plan : '');
+		if (!planRel) return { ok: false, error: 'missing plan path for gate verification' };
+		if (lockPlanRel && typeof planLock.plan === 'string' && posix(lockPlanRel) !== posix(planLock.plan)) {
+			return { ok: false, error: 'plan path mismatch between kit-gate-lock.json and kit-plan-lock.json' };
+		}
+		const rawPlanPath = path.resolve(realRoot, planRel);
+		const planText = readNonLinkFile(rawPlanPath, 'utf8');
+		const realPlanPath = safeReal(rawPlanPath);
+		if (planText === null || !realPlanPath || !isInsideOrEqual(realPlanPath, realRoot)) {
+			return { ok: false, error: 'missing or unsafe live plan file' };
+		}
+		const liveSha = crypto.createHash('sha256').update(planText.replace(/\r\n/g, '\n')).digest('hex');
+		if (liveSha !== planLock.planSha256) return { ok: false, error: 'plan drifted since kit-plan-lock.json' };
+		return { ok: true, planSha256: planLock.planSha256, plan: planRel };
+	};
+
+	const gateLockPath = path.join(commonDir, 'kit-gate-lock.json');
+	const gateLockStat = fs.lstatSync(gateLockPath, { throwIfNoEntry: false });
+	let gateLockPlan = null;
+	let tier2Valid = false;
+	if (gateLockStat) {
+		const rawLock = readNonLinkFile(gateLockPath, 'utf8');
+		if (rawLock === null) {
+			lockError = 'kit-gate-lock.json is a symlink or non-file';
+		} else {
+			let lock = null;
+			try { lock = JSON.parse(rawLock); } catch { lock = null; }
+			if (!lock || typeof lock !== 'object' || Array.isArray(lock)) {
+				lockError = 'corrupt kit-gate-lock.json';
+			} else if (typeof lock.branch !== 'string' || !rootBranch || lock.branch !== rootBranch) {
+				lockError = 'kit-gate-lock.json branch mismatch';
+			} else if (typeof lock.startedCommit !== 'string' || !/^[0-9a-f]{40}$/.test(lock.startedCommit)) {
+				lockError = 'kit-gate-lock.json invalid startedCommit';
+			} else if (typeof lock.plan !== 'string' || !lock.plan) {
+				lockError = 'kit-gate-lock.json missing plan path';
+			} else {
+				const planRes = verifyPlan(lock.plan);
+				if (!planRes.ok) {
+					lockError = planRes.error;
+				} else if ('planSha256' in lock && lock.planSha256 !== planRes.planSha256) {
+					lockError = 'kit-gate-lock.json planSha256 mismatch';
+				} else {
+					gateLockPlan = lock.plan;
+					tier2Valid = true;
+				}
+			}
+		}
+	}
+
+	if (tier2Valid) {
+		const gp = git(realRoot, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt');
+		const unitCandidates = [];
+		if (gp.status === 0 && gp.stdout.trim()) unitCandidates.push(gp.stdout.trim());
+		const commonUnit = path.join(commonDir, 'kit-unit-files.txt');
+		if (!unitCandidates.some((p) => normCase(path.resolve(p)) === normCase(commonUnit))) unitCandidates.push(commonUnit);
+		for (const cand of unitCandidates) {
+			const txt = readNonLinkFile(cand, 'utf8');
+			if (txt === null) continue;
+			for (const rawLine of txt.split(/\r?\n/)) {
+				const trimmed = rawLine.trim();
+				if (!trimmed || trimmed.startsWith('#')) continue;
+				const clean = trimmed.replace(/\s+#.*$/, '').trim();
+				if (clean) unitFiles.add(posix(clean).replace(/^\.\//, ''));
+			}
+			break;
+		}
+	}
+
+	const closeRaw = !lockError ? readNonLinkFile(path.join(commonDir, 'kit-unit-close.jsonl'), 'utf8') : null;
+	if (closeRaw !== null) {
+		const planOk = verifyPlan(gateLockPlan);
+		const keyBuf = planOk.ok ? readRedRunKey(realRoot, root, cwd) : null;
+		if (!planOk.ok) {
+			lockError = lockError || planOk.error;
+		} else if (keyBuf) {
+			for (const line of closeRaw.split(/\r?\n/)) {
+				if (!line.trim()) continue;
+				let row;
+				try { row = JSON.parse(line); } catch { continue; }
+				if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+				const allKeys = Object.keys(row).sort();
+				const payloadKeys = allKeys.filter((k) => k !== 'hmac');
+				if (allKeys.length !== 8 || payloadKeys.length !== 7 || !RECEIPT_PAYLOAD_KEYS.every((k, idx) => payloadKeys[idx] === k)) continue;
+				if (row.alg !== 'hmac-sha256' || row.testIntegrity !== 0 || row.unitCheck !== 0) continue;
+				if (typeof row.at !== 'string' || !row.at || typeof row.unit !== 'string' || !row.unit) continue;
+				if (typeof row.base !== 'string' || !/^[0-9a-f]{40}$/.test(row.base)) continue;
+				if (typeof row.head !== 'string' || !/^[0-9a-f]{40}$/.test(row.head)) continue;
+				if (typeof row.hmac !== 'string' || !/^[0-9a-f]{64}$/.test(row.hmac)) continue;
+				const canonicalObj = {};
+				for (const k of RECEIPT_PAYLOAD_KEYS) canonicalObj[k] = row[k];
+				const expected = crypto.createHmac('sha256', keyBuf).update(JSON.stringify(canonicalObj)).digest();
+				const got = Buffer.from(row.hmac, 'hex');
+				if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) continue;
+				if (git(realRoot, 'merge-base', '--is-ancestor', row.head, 'HEAD').status !== 0) continue;
+				if (git(realRoot, 'merge-base', '--is-ancestor', row.base, row.head).status !== 0) continue;
+				const df = git(realRoot, 'diff', '--name-only', row.base, row.head);
+				if (df.status !== 0) continue;
+				for (const f of df.stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
+					receiptFiles.add(posix(f));
+				}
+			}
+		}
+	}
+
+	return { unitFiles, receiptFiles, lockError };
+}
+
 function nextFolder(here, words) {
 	if (/^popd$/i.test(words[0])) return null;
 	let k = 1;
@@ -705,6 +963,37 @@ function check(input) {
 	let here = cwd;
 	const dirStack = [];
 	const vars = new Map();
+	vars.tainted = new Set();
+	const setVar = (name, op, rawVal) => {
+		let val = String(rawVal || '');
+		const refs = extractVarNames(val);
+		if (refs.some((n) => vars.tainted.has(n))) {
+			vars.tainted.add(name);
+			vars.delete(name);
+			return;
+		}
+		if (refs.length) {
+			val = val.replace(/\$\{([A-Za-z_]\w*)(?::[-=][^}]*)?\}|\$(?:env:)?([A-Za-z_]\w*)/gi, (m, b, s) => {
+				const refName = b || s;
+				return vars.has(refName) ? vars.get(refName) : m;
+			});
+		}
+		if (op === '+=') {
+			if (vars.tainted.has(name)) {
+				vars.delete(name);
+				return;
+			}
+			vars.set(name, (vars.get(name) || '') + val);
+		} else {
+			vars.tainted.delete(name);
+			vars.set(name, val);
+		}
+	};
+	const psRhs = (tokens) => (
+		tokens.length >= 3 && tokens.length % 2 === 1 && tokens.every((t, idx) => idx % 2 === 0 || t === '+')
+			? tokens.filter((_, idx) => idx % 2 === 0).join('')
+			: tokens.join(' ')
+	);
 	const runs = [];
 	for (const words of commands(command)) {
 		if (words.length === 1 && words[0] === '(') { dirStack.push(here); continue; }
@@ -713,26 +1002,85 @@ function check(input) {
 			here = nextFolder(here, words);
 			continue;
 		}
-		if (words.every((w) => /^[A-Za-z_]\w*=/.test(w))) {
+		if (words.every((w) => /^[A-Za-z_]\w*\+?=/.test(w))) {
 			for (const w of words) {
-				const eq = w.indexOf('=');
-				vars.set(w.slice(0, eq), w.slice(eq + 1));
+				const m = /^([A-Za-z_]\w*)(\+?=)([\s\S]*)$/.exec(w);
+				if (m) setVar(m[1], m[2], m[3]);
 			}
 			continue;
 		}
-		if (/^\$[A-Za-z_]\w*$/.test(words[0]) && words[1] === '=') {
-			vars.set(words[0].slice(1), words.slice(2).join(' '));
+		if (/^\$(?:env:)?[A-Za-z_]\w*$/i.test(words[0]) && (words[1] === '=' || words[1] === '+=')) {
+			const name = words[0].replace(/^\$(?:env:)?/i, '');
+			setVar(name, words[1], psRhs(words.slice(2)));
 			continue;
 		}
-		if (/^\$[A-Za-z_]\w*=/.test(words[0]) && words.length === 1) {
-			const eq = words[0].indexOf('=');
-			vars.set(words[0].slice(1, eq), words[0].slice(eq + 1));
+		const psGlue = /^\$(?:env:)?([A-Za-z_]\w*)(\+?=)([\s\S]*)$/i.exec(words[0]);
+		if (psGlue) {
+			const rest = psGlue[3] ? [psGlue[3], ...words.slice(1)] : words.slice(1);
+			setVar(psGlue[1], psGlue[2], psRhs(rest));
 			continue;
 		}
 		if (/^export$/i.test(words[0]) && words.length > 1) {
 			for (const w of words.slice(1)) {
-				const m = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w);
-				if (m) vars.set(m[1], m[2]);
+				if (w.startsWith('-')) continue;
+				const m = /^([A-Za-z_]\w*)(\+?=)([\s\S]*)$/.exec(w);
+				if (m) setVar(m[1], m[2], m[3]);
+			}
+			continue;
+		}
+		if (/^(declare|local|typeset|readonly)$/i.test(words[0])) {
+			let isNameref = false;
+			for (const w of words.slice(1)) {
+				if (/^[-+][A-Za-z]+$/.test(w)) {
+					if (w.includes('n')) isNameref = true;
+					continue;
+				}
+				const m = /^([A-Za-z_]\w*)(\+?=)([\s\S]*)$/.exec(w);
+				if (m) {
+					if (isNameref) { vars.tainted.add(m[1]); vars.delete(m[1]); }
+					else setVar(m[1], m[2], m[3]);
+				} else if (/^[A-Za-z_]\w*$/.test(w) && (isNameref || words[0].toLowerCase() === 'local')) {
+					vars.tainted.add(w);
+					vars.delete(w);
+				}
+			}
+			continue;
+		}
+		if (/^for$/i.test(words[0]) && /^[A-Za-z_]\w*$/.test(words[1] || '')) {
+			vars.delete(words[1]);
+			vars.tainted.add(words[1]);
+			continue;
+		}
+		if (/^\$[A-Za-z_]\w*$/.test(words[0]) && /^in$/i.test(words[1] || '')) {
+			const name = words[0].slice(1);
+			vars.delete(name);
+			vars.tainted.add(name);
+			continue;
+		}
+		// Skip leading KEY=VAL prefixes before checking printf -v or read.
+		let cmdAt = 0;
+		while (cmdAt < words.length && /^[A-Za-z_]\w*\+?=/.test(words[cmdAt])) cmdAt++;
+		const cmdWord = words[cmdAt] || '';
+		if (/^printf$/i.test(cmdWord)) {
+			for (let k = cmdAt + 1; k < words.length; k++) {
+				if (words[k] === '-v' && words[k + 1]) {
+					const vn = words[k + 1].replace(/\[.*$/, '');
+					if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); }
+					break;
+				}
+				const vm = /^-v([A-Za-z_]\w*)(?:\[|$)/.exec(words[k]);
+				if (vm) { vars.delete(vm[1]); vars.tainted.add(vm[1]); break; }
+			}
+			continue;
+		}
+		if (/^read$/i.test(cmdWord)) {
+			for (let k = cmdAt + 1; k < words.length; k++) {
+				const w = words[k];
+				if (/^(?:\d*[<>]+|&>>?)/.test(w)) break;
+				if (/^-[dinNptu]$/.test(w)) { k++; continue; }
+				if (w.startsWith('-')) continue;
+				const vn = w.replace(/\[.*$/, '');
+				if (/^[A-Za-z_]\w*$/.test(vn)) { vars.delete(vn); vars.tainted.add(vn); }
 			}
 			continue;
 		}
@@ -742,7 +1090,7 @@ function check(input) {
 			if (rest.length && /^\/[pa]$/i.test(rest[0])) rest.shift();
 			const joined = rest.join(' ');
 			const eq = joined.indexOf('=');
-			if (eq > 0) vars.set(joined.slice(0, eq).trim().replace(/^"/, ''), joined.slice(eq + 1).replace(/"$/, ''));
+			if (eq > 0) setVar(joined.slice(0, eq).trim().replace(/^"/, ''), '=', joined.slice(eq + 1).replace(/"$/, ''));
 			continue;
 		}
 		const r = testRun(words, vars);
@@ -858,6 +1206,9 @@ function check(input) {
 
 			const fix = getChanged();
 			if (!fix) continue;
+			const gate = loadGateState(realRoot, root, rootBranch, cwd);
+			const allowedFile = (f) => fix.has(f) || gate.unitFiles.has(f) || gate.receiptFiles.has(f);
+			const countsToCap = (f) => !gate.unitFiles.has(f) && !gate.receiptFiles.has(f);
 
 			let what = null;
 			if (!r.files.length) {
@@ -875,9 +1226,9 @@ function check(input) {
 					if (realTarget && isInsideOrEqual(realTarget, realRoot)) {
 						const relTarget = posix(path.relative(realRoot, realTarget));
 						const extra = reaches(relTarget);
-						if (extra.every((x) => fix.has(x))) {
-							totalRepoFiles.add(relTarget);
-							for (const x of extra) totalRepoFiles.add(x);
+						if (extra.every(allowedFile)) {
+							if (countsToCap(relTarget)) totalRepoFiles.add(relTarget);
+							for (const x of extra) if (countsToCap(x)) totalRepoFiles.add(x);
 							if (totalRepoFiles.size > MAX_FIX_FILES) {
 								what = `${r.what} runs ${totalRepoFiles.size} test files (at most ${MAX_FIX_FILES} per fix)`;
 							}
@@ -895,16 +1246,18 @@ function check(input) {
 						if (ls.status !== 0) throw new Error('git ls-files failed');
 						const tests = ls.stdout.split('\n').map((x) => x.trim()).filter((x) => x && FOLDER_TEST.test(x));
 						dirFiles.push(...tests);
-						const unchanged = tests.filter((x) => !fix.has(x));
+						const unchanged = tests.filter((x) => !allowedFile(x));
 						return tests.length ? unchanged : [`${rel(realFrom, f)}/`];
 					};
 					const named = plain.filter((f) => !isDir(f)).map((f) => rel(realFrom, f));
 					const all = [...named, ...named.flatMap(reaches)];
-					const out = [...all.filter((f) => !fix.has(f)), ...plain.filter(isDir).flatMap(folderOut)];
+					const out = [...all.filter((f) => !allowedFile(f)), ...plain.filter(isDir).flatMap(folderOut)];
 					if (out.length) {
-						what = `${r.what} reaches ${out.slice(0, 3).join(', ')}, which this branch did not change`;
+						what = gate.lockError
+							? `${r.what} (${gate.lockError}; reaches ${out.slice(0, 3).join(', ')})`
+							: `${r.what} reaches ${out.slice(0, 3).join(', ')}, which this branch did not change`;
 					} else {
-						for (const f of [...all, ...dirFiles]) totalRepoFiles.add(f);
+						for (const f of [...all, ...dirFiles]) if (countsToCap(f)) totalRepoFiles.add(f);
 						if (totalRepoFiles.size > MAX_FIX_FILES) {
 							what = `${r.what} runs ${totalRepoFiles.size} test files (${[...totalRepoFiles].slice(0, 3).join(', ')}); at most ${MAX_FIX_FILES} test files of the current fix run locally`;
 						}
