@@ -46,15 +46,25 @@ const EVIDENCE = /#\d+|\b[0-9a-f]{7,40}\b|`[^`]+`|\d/;
 // No file is no parked idea.
 const LOT = '.kit/parking-lot.jsonl';
 function lotFaults(root) {
+	// Only a missing .kit folder or lot file is no parked idea: a link, a non-folder or a lot that cannot be read is a fault,
+	// so a lot behind a link never reads as an empty one.
 	let text;
-	try { text = fs.readFileSync(path.join(root, LOT), 'utf8'); } catch { return []; }
+	try {
+		const kit = fs.lstatSync(path.join(root, '.kit'));
+		if (kit.isSymbolicLink() || !kit.isDirectory()) return ['.kit is a link or not a folder: the parking lot cannot be read through it'];
+	} catch (e) { return e.code === 'ENOENT' ? [] : [`.kit cannot be read (${e.code || 'error'}), so the parking lot cannot be read`]; }
+	try {
+		const st = fs.lstatSync(path.join(root, LOT));
+		if (st.isSymbolicLink() || !st.isFile()) return [`${LOT} is a link or not a plain file: the parking lot cannot be read through it`];
+		text = fs.readFileSync(path.join(root, LOT), 'utf8');
+	} catch (e) { return e.code === 'ENOENT' ? [] : [`${LOT} cannot be read (${e.code || 'error'})`]; }
 	const faults = [];
 	const seen = new Set();
 	text.split(/\r?\n/).forEach((line, i) => {
 		if (!line.trim()) return;
 		let r = null;
 		try { r = JSON.parse(line); } catch { /* reported below */ }
-		const bad = !r || typeof r !== 'object' || Array.isArray(r) || !/^P-[1-9]\d{0,8}$/.test(String(r.id)) || seen.has(r.id) || typeof r.text !== 'string' || !r.text.trim() || !['open', 'triaged'].includes(r.status);
+		const bad = !r || typeof r !== 'object' || Array.isArray(r) || !/^P-[1-9]\d{0,8}$/.test(String(r.id)) || seen.has(r.id) || typeof r.text !== 'string' || !r.text.trim() || !['open', 'triaged'].includes(r.status) || (r.status === 'triaged' && !(['now', 'next', 'drop'].includes(r.disp) && typeof r.why === 'string' && r.why.trim() !== '' && typeof r.triagedAt === 'string' && r.triagedAt !== ''));
 		if (bad) { faults.push(`${LOT} line ${i + 1} cannot be read (one idea: P-<n>, text, status open or triaged): fix or remove it`); return; }
 		seen.add(r.id);
 		if (r.status === 'open') faults.push(`${LOT}: ${r.id} is still open: triage it now, next or drop before the sweep (node .claude/state.mjs park triage ${r.id} now|next|drop --why <reason>)`);

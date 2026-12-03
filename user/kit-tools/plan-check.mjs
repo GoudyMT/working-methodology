@@ -23,7 +23,7 @@
 //   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
-//   node plan-check.mjs <plan.md> --preflight --base <sha>
+//   node plan-check.mjs <plan.md> --preflight [--base <sha>]
 //   node plan-check.mjs <plan.md> --check-coverage
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
 // usage (stderr).
@@ -685,7 +685,12 @@ export function dispatchSummary(text) {
 // A file that cannot be read returns null, so the caller can refuse the flag that depends on it.
 function activeModels(root) {
 	const file = path.join(root, 'kit.config.json');
-	if (!fs.existsSync(file)) return [];
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return null;
+	} catch (e) {
+		return e.code === 'ENOENT' ? [] : null;
+	}
 	try {
 		const measured = JSON.parse(fs.readFileSync(file, 'utf8'))?.models?.measured;
 		return Array.isArray(measured) ? measured.filter((m) => typeof m === 'string') : [];
@@ -705,6 +710,9 @@ const planSha = (text) => sha(text.replace(/\r\n/g, '\n'));
 function readJsonObject(file) {
 	let text;
 	try {
+		// A receipt that is a link or a folder is never read through: the check trusts only a plain file in the git folder.
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return { why: 'a link or not a plain file' };
 		text = fs.readFileSync(file, 'utf8');
 	} catch (e) {
 		return { why: e.code === 'ENOENT' ? 'missing' : `unreadable (${e.code || e.message})` };
@@ -762,6 +770,14 @@ function importedFiles(testFile, source) {
 	return specs.map((s) => path.posix.normalize(path.posix.join(dir, s)).toLowerCase());
 }
 
+// A test pins a file when it is the file's own test: the stems match, or one is the other plus a "-" suffix ("plan-check" and
+// "plan-check-lock"). A shared helper a dozen tests import is no pin, or every plan that edits it would clash with them all.
+function pinnedBy(testFile, file) {
+	const tStem = path.posix.basename(testFile).replace(/\.test\.mjs$/, '').toLowerCase();
+	const fStem = path.posix.basename(file).replace(/\.(mjs|cjs|js|json|sh|yml|yaml)$/, '').toLowerCase();
+	return tStem === fStem || (fStem.length >= 4 && tStem.startsWith(`${fStem}-`)) || (tStem.length >= 4 && fStem.startsWith(`${tStem}-`));
+}
+
 // The pairs of units that may run at once: neither runs alone and neither comes after the other, directly or through others.
 function concurrentPairs(list) {
 	const byId = new Map(list.map((u) => [u.id.toUpperCase(), u]));
@@ -807,7 +823,7 @@ function preflightFaults(plan, text, base) {
 				const source = showAt(root, base, t.file);
 				if (source === null) continue;
 				const edited = (marks.get(other.id) || []).map((f) => f.file);
-				const hit = importedFiles(t.file, source).map((i) => edited.find((e) => norm(e) === i || (e.endsWith('/') && i.startsWith(norm(e))))).find(Boolean);
+				const hit = importedFiles(t.file, source).map((i) => edited.find((e) => (e.endsWith('/') ? i.startsWith(norm(e)) : norm(e) === i && pinnedBy(t.file, e)))).find(Boolean);
 				if (hit) found.push(`${tester.id} edits ${t.file}, which imports ${hit} that ${other.id} edits, and the two may run at once: order them (after) or run one alone`);
 			}
 		}
@@ -831,7 +847,7 @@ function preflightFaults(plan, text, base) {
 
 // --check-coverage: each id the plan's "- **Must-cover:**" line lists must sit in a test title (test( or it( ) of a file in the
 // repo's tests folder. An id named only in a comment, or in a test body, covers nothing.
-const TITLE_LINE = /\b(?:test|it)(?:\.[A-Za-z]+)?\s*\(\s*(['"`])(.*)$/;
+const TITLE_LINE = /^\s*(?:await\s+)?(?:test|it)(?:\.[A-Za-z]+)?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/;
 function coverageFaults(plan, text) {
 	const line = text.split(/\r?\n/).find((l) => /^\s*-\s*\*\*Must-cover(?::\*\*|\*\*:)/.test(l));
 	if (!line) return { ids: [], found: ['the plan has no "- **Must-cover:**" line to check'] };
@@ -899,7 +915,7 @@ function parseArgs(argv) {
 	// --preflight (with its --base) and --check-coverage print and stop, alone. The degraded flag belongs to --lock-rows.
 	const base = opt.base ?? null;
 	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
-	if (preflight && (base === null || base.startsWith('-'))) return null;
+	if (preflight && base !== null && (base === '' || base.startsWith('-'))) return null;
 	if (base !== null && !preflight) return null;
 	if (degraded && !lockRows) return null;
 	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base };
@@ -908,7 +924,7 @@ function parseArgs(argv) {
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight --base <sha> | <plan.md> --check-coverage\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage\n');
 		return 2;
 	}
 	try {
@@ -955,14 +971,24 @@ function main(argv) {
 			return cover.found.length ? 1 : 0;
 		}
 		if (args.preflight) {
-			const resolved = safeSpawn.gitRead(repoRootOf(args.plan), ['rev-parse', '--verify', '--quiet', `${args.base}^{commit}`], { encoding: 'utf8' });
-			if (resolved.status !== 0 || !/^[0-9a-f]{40}$/i.test(resolved.stdout.trim())) throw new Unreadable(`--base ${args.base} is not a commit of the plan's repo`);
+			// No --base builds on HEAD, the commit the batch is about to start from.
+			const baseArg = args.base ?? 'HEAD';
+			const resolved = safeSpawn.gitRead(repoRootOf(args.plan), ['rev-parse', '--verify', '--quiet', `${baseArg}^{commit}`], { encoding: 'utf8' });
+			if (resolved.status !== 0 || !/^[0-9a-f]{40}$/i.test(resolved.stdout.trim())) throw new Unreadable(`--base ${baseArg} is not a commit of the plan's repo`);
 			const baseSha = resolved.stdout.trim().toLowerCase();
 			const pre = preflightFaults(args.plan, text, baseSha);
 			for (const f of pre.found) process.stdout.write(`fault: ${f}\n`);
 			if (pre.found.length === 0) {
 				const lock = { ok: true, baseSha, planSha256: planSha(text), baselineHeadSha: pre.baseline.baselineHeadSha, checkedAt: new Date().toISOString() };
-				fs.writeFileSync(path.join(pre.common, PREFLIGHT_LOCK), `${JSON.stringify(lock, null, 2)}\n`);
+				// The lock is written over a plain file or none: a link or a folder in its place stops the run before "locked:".
+				const lockPath = path.join(pre.common, PREFLIGHT_LOCK);
+				const held = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+				if (held && (held.isSymbolicLink() || !held.isFile())) throw new Unreadable(`${PREFLIGHT_LOCK} at ${lockPath} is a link or not a plain file: remove it, then run the preflight again`);
+				try {
+					fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+				} catch (e) {
+					throw new Unreadable(`cannot write ${PREFLIGHT_LOCK}: ${e.code || e.message}`);
+				}
 				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
 			}
 			process.stdout.write(`preflight: ${pre.found.length} fault(s)\n`);
@@ -1043,7 +1069,8 @@ function main(argv) {
 		const notice = scoredNotice(args.plan, text);
 		if (notice !== null) process.stdout.write(`${notice}\n`);
 		process.stdout.write(`plan check: ${plan.ids.size} units, ${rec.read} records, ${lines.length} fault(s)\n`);
-		process.stdout.write(`${dispatchSummary(text).line}\n`);
+		// A plan with any fault is never dispatched as a swarm, whatever its Units table alone says.
+		process.stdout.write(`${lines.length === 0 ? dispatchSummary(text).line : 'DISPATCH_MODE: DIRECT_SERIAL'}\n`);
 		return lines.length ? 1 : 0;
 	} catch (e) {
 		if (!(e instanceof Unreadable)) throw e;

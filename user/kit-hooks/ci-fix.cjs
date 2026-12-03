@@ -188,7 +188,10 @@ function logRow(common, cause) {
 function ciFor(ctx, repo, head) {
 	const state = readState(repo.common);
 	const own = state && state.sha === head ? state : null;
-	if (own && !own.provisional && own.settled !== false) return own;
+	if (own && !own.provisional && own.settled !== false) {
+		if (own.verdict === 'green') resetOnGreen(repo, own);
+		return own;
+	}
 	const name = originOf(repo);
 	const throttle = readJson(path.join(repo.common, THROTTLE));
 	const fresh = !!throttle && throttle.sha === head && Date.now() - throttle.at < GH_EVERY_MS;
@@ -212,6 +215,7 @@ function ciFor(ctx, repo, head) {
 	if (!red) {
 		const green = { sha: head, run: runs[0].databaseId, verdict: 'green', settled: true, failed: [], at };
 		writeState(repo.common, green);
+		resetOnGreen(repo, green);
 		return green;
 	}
 	return fillRed(ctx, repo, name, head, red.databaseId);
@@ -327,6 +331,23 @@ function readLedger(common) {
 		else if (r.kind === 'ciFix' && r.source === 'ci-fix') rounds.add(r.runId);
 	}
 	return { rounds };
+}
+
+// A settled green run on HEAD ends the CI-fix streak in the shared ledger: one reset row, written only where rounds are
+// still counted, so a green state read on every edit adds nothing after the first. The ledger must be a plain file the
+// readers trust (a link, a folder or a line they cannot read is left alone, and the hold on it stays).
+function resetOnGreen(repo, green) {
+	try {
+		const file = path.join(repo.common, LEDGER);
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile()) return;
+		const read = readLedger(repo.common);
+		if (read.fault || read.rounds.size === 0) return;
+		const row = { at: new Date().toISOString(), runId: String(green.run || '0'), logicalId: 'ciFix', kind: 'reset', attempt: 1, limit: CI_FIX_CAP, source: 'ci-fix' };
+		fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+	} catch (e) {
+		logRow(repo.common, `${LEDGER}: the green reset was not written (${e.code || e.message})`);
+	}
 }
 
 // The ledger's hold on an edit in a red repo, or null: an unreadable ledger, or two earlier CI-fix rounds with this run a

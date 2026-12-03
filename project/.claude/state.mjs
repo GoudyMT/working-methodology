@@ -817,7 +817,8 @@ function movesFault() {
 	return null;
 }
 
-const clip = (v, n) => { const a = Array.from(String(v ?? '')); return a.length > n ? `${a.slice(0, n).join('')}...` : a.join(''); };
+// At most n characters, the "..." included, so a clipped value never runs past the width its caller budgeted.
+const clip = (v, n) => { const a = Array.from(String(v ?? '')); return a.length > n ? `${a.slice(0, Math.max(0, n - 3)).join('')}...` : a.join(''); };
 
 /** One line of the moves log for a changed field, in at most MOVE_MAX bytes. */
 function logMove(was, now, field) {
@@ -840,9 +841,24 @@ const DISPOSITIONS = ['now', 'next', 'drop'];
 
 /** The parked rows, or a reason the lot cannot be read. */
 function loadLot() {
-	let text = null;
-	try { text = fs.readFileSync(file(LOT), 'utf8'); } catch { /* none parked yet */ }
-	if (text === null) return { rows: [] };
+	// Only a missing .kit folder or lot file is an empty lot. A link or a non-folder .kit, or a lot that is a link, a folder
+	// or unreadable, stops every park command, since reading through it could show a lot that is not this project's.
+	let text;
+	try {
+		const kit = fs.lstatSync(file('.kit'));
+		if (kit.isSymbolicLink() || !kit.isDirectory()) return { why: '.kit is a link or not a folder: state.mjs never reads the parking lot through it' };
+	} catch (e) {
+		if (e.code === 'ENOENT') return { rows: [] };
+		return { why: `.kit cannot be read (${e.code || 'error'}), so the parking lot cannot be read` };
+	}
+	try {
+		const st = fs.lstatSync(file(LOT));
+		if (st.isSymbolicLink() || !st.isFile()) return { why: `${LOT} is a link or not a plain file: state.mjs never reads the parking lot through it` };
+		text = fs.readFileSync(file(LOT), 'utf8');
+	} catch (e) {
+		if (e.code === 'ENOENT') return { rows: [] };
+		return { why: `${LOT} cannot be read (${e.code || 'error'})` };
+	}
 	const rows = [];
 	const lines = text.split(/\r?\n/);
 	for (let i = 0; i < lines.length; i++) {

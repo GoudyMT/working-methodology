@@ -13,7 +13,7 @@
 //   node .claude/loop.mjs horizon --base <ref> [--label <label>]...   which Dual-Horizon triggers the branch meets (one JSON line)
 //   node .claude/loop.mjs count fix-round|canary-miss|debug-tries|bakeoff --unit <id> | visual | visual-check | ci-fix | ci-green
 //        fix-round, ci-fix, debug-tries and bakeoff also write a row to <git common dir>/kit-fix-rounds.jsonl, the ledger
-//        ci-fix.mjs and the ci-fix hook share, so a count carries across commits (ci-green writes a reset row)
+//        ci-fix.mjs and the ci-fix hook share, so a count carries across commits (ci-green writes a reset row only when kit-ci-state.json is green for HEAD)
 //        visual-check is the owner looking: it needs their Yes to `loop visual-check <code>` (show prints it)
 //        ci-fix is one push meant to fix a red CI run; it halts at limits.ciFix when the owner set one, and ci-green
 //        (or the ci step done) ends the red streak (K210)
@@ -95,7 +95,36 @@ function ledgerFault(text) {
 	}
 	return null;
 }
-const ledgerText = () => { try { return fs.readFileSync(LEDGER, 'utf8'); } catch { return ''; } };
+// The ledger's first problem, or null: only a missing file is an empty ledger. A link, a folder or a file that cannot be
+// read is a fault, so a count is never kept (or a streak never ended) beside a ledger the readers would not trust.
+function ledgerProblem() {
+	if (LEDGER === null) return null;
+	let text;
+	try {
+		const st = fs.lstatSync(LEDGER);
+		if (st.isSymbolicLink() || !st.isFile()) return 'it is a link or not a plain file';
+		text = fs.readFileSync(LEDGER, 'utf8');
+	} catch (e) {
+		return e.code === 'ENOENT' ? null : `it cannot be read (${e.code || e.message})`;
+	}
+	return ledgerFault(text);
+}
+// A green CI for this very HEAD, from the settled state the CI tools keep beside the ledger: a streak is ended by a run
+// that went green, not by a thread saying so. A link, a folder or a state of another commit is no proof.
+function ciStateGreen() {
+	if (!GIT) return false;
+	const file = path.join(GIT, 'kit-ci-state.json');
+	try {
+		const lst = fs.lstatSync(file);
+		if (lst.isSymbolicLink() || !lst.isFile()) return false;
+		const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+		const head = safeSpawn.gitRead(ROOT, ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+		if (head.status !== 0) return false;
+		return Boolean(st && typeof st === 'object' && !Array.isArray(st) && st.verdict === 'green' && st.settled !== false && st.provisional !== true && typeof st.sha === 'string' && st.sha.toLowerCase() === head.stdout.trim().toLowerCase());
+	} catch {
+		return false;
+	}
+}
 function ledgerAppend(s, kind, logicalId, attempt) {
 	const row = { at: new Date().toISOString(), runId: s.run.id, logicalId: String(logicalId).slice(0, 200), kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop' };
 	fs.appendFileSync(LEDGER, `${JSON.stringify(row)}\n`);
@@ -520,7 +549,7 @@ function main(argv) {
 		}
 		write({ kind: 'done', step: step.step, evidence: String(evidence), ...(tap ? { tap } : {}), ...(shadowed ? { shadow: shadowed } : {}) });
 		// A green CI ends the red streak in the shared ledger as it does in this log, or an old streak would cap a new one.
-		if (step.step === 'ci' && !ledgerFault(ledgerText())) ledgerAppend(s, 'reset', 'ciFix', 1);
+		if (step.step === 'ci' && ledgerProblem() === null && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		const next = nextStep(read(), b);
 		if (!next) { write({ kind: 'close' }); out(`Run ${s.run.item}: every step is done; the run is closed.`); return 0; }
 		out(`NEXT ${next.step}: ${whoFor(next) === 'alone' ? 'alone' : whoFor(next) === 'guard' ? 'the guard\'s' : 'the owner\'s'}`);
@@ -541,14 +570,14 @@ function main(argv) {
 		}
 		// A ledger row the readers cannot read stops the count before anything is written: a count that cannot be kept is no count.
 		const ledgered = counter in LEDGER_KIND || counter === 'ci-green';
-		const fault = ledgered ? ledgerFault(ledgerText()) : null;
+		const fault = ledgered ? ledgerProblem() : null;
 		if (fault) { out(`loop: refused: ${LEDGER} is unreadable (${fault}), so the retry count cannot be kept; the owner looks at kit-fix-rounds.jsonl first. Nothing written.`); return 1; }
 		write({ kind: 'count', counter, key, ...(unit ? { unit: unitKey(unit) } : {}), ...(tap ? { tap } : {}) });
 		const now = read();
 		const limit = COUNTERS[counter] ? b.limits[COUNTERS[counter]] : null;
 		const n = counter === 'visual' ? now.visualSince : now.counts[key];
 		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n);
-		else if (counter === 'ci-green') ledgerAppend(s, 'reset', 'ciFix', 1);
+		else if (counter === 'ci-green' && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		if (limit && n >= limit) {
 			const why = counter === 'fix-round' ? `fix round ${n} of unit ${unitKey(unit)} (the bounds allow ${limit - 1})`
 				: counter === 'canary-miss' ? `canary miss ${n} on unit ${unitKey(unit)}: a second strike stops the run`

@@ -53,7 +53,7 @@ try { ({ check: checkRecord, findingAbove, namedBy } = await import('../../kit-t
 // K315: the template slots a rules block must not still hold (one list, shared with install).
 import { slotsIn, adapterValueSlots } from './slots.mjs';
 // E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
-import { rank as catalogRank, modelFamilyOf } from '../../kit-tools/model-table.mjs';
+import { rank as catalogRank, modelFamilyOf, resolvePool } from '../../kit-tools/model-table.mjs';
 // K182: the one price table, beside the call-cap hook that meters with it (kit-hooks sits two folders up, in the kit
 // source and in the Claude folder alike).
 const { price, dollars, reportDollars } = createRequire(import.meta.url)('../../kit-hooks/prices.cjs');
@@ -90,7 +90,16 @@ const DEFAULT_MODEL = 'claude-sonnet-5-5';
 // Security and the novel lens stay on the top model: a role of those kinds that names no model runs on it, and its
 // Agent call names it (the outcome refuses a reviewer that ran on another model than the contract's).
 const TOP_DEFAULT = 'claude-opus-5-5';
-const modelKey = (m) => { const s = String(m ?? DEFAULT_MODEL); return /opus/i.test(s) ? 'opus' : /sonnet/i.test(s) ? 'sonnet' : null; };
+// A model's comparison key: the four Claude lines by name, any other model by its id (provider prefix and a date suffix
+// dropped). Two models with no readable key are never equal, so a swap between unknown models is seen as a mismatch.
+const modelKey = (m) => {
+	const s = String(m ?? DEFAULT_MODEL);
+	if (/opus/i.test(s)) return 'opus';
+	if (/sonnet/i.test(s)) return 'sonnet';
+	if (/haiku/i.test(s)) return 'haiku';
+	if (/fable/i.test(s)) return 'fable';
+	return s.trim().toLowerCase().split('/').pop().replace(/-\d{8}$/, '') || null;
+};
 const CARRY_HOME = 'the handoff\'s "Carry-overs from the last PR" (_Active Plan.md); fixed first in the next build';
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // How long a transcript must stay unwritten before --retry reads it as a crash, not a reviewer still running.
@@ -834,13 +843,22 @@ export function validateSweepTaxonomy({ round, findings } = {}) {
 export function preSweepGateFaults(root) {
 	const faults = [];
 	let lot = null;
-	try { lot = fs.readFileSync(path.join(root, '.kit', 'parking-lot.jsonl'), 'utf8'); } catch { /* no lot: nothing is parked */ }
+	// A .kit folder or a lot file that is a link, or a lot that cannot be read, is a fault: only a missing file is no lot.
+	const plain = (p, want) => { try { const st = fs.lstatSync(p); return st.isSymbolicLink() ? 'is a link' : (want === 'dir' ? st.isDirectory() : st.isFile()) ? null : 'is not a plain file or folder'; } catch (e) { return e.code === 'ENOENT' ? 'missing' : `cannot be read (${e.code || e.message})`; } };
+	const kitProblem = plain(path.join(root, '.kit'), 'dir');
+	const lotFile = path.join(root, '.kit', 'parking-lot.jsonl');
+	const lotProblem = kitProblem === 'missing' ? 'missing' : kitProblem ? null : plain(lotFile, 'file');
+	if (kitProblem && kitProblem !== 'missing') faults.push(`the parking lot cannot be read: .kit ${kitProblem}`);
+	else if (lotProblem && lotProblem !== 'missing') faults.push(`the parking lot cannot be read: .kit/parking-lot.jsonl ${lotProblem}`);
+	else if (lotProblem === null) {
+		try { lot = fs.readFileSync(lotFile, 'utf8'); } catch (e) { faults.push(`the parking lot cannot be read: .kit/parking-lot.jsonl (${e.code || e.message})`); }
+	}
 	if (lot !== null) {
 		lot.split(/\r?\n/).forEach((line, i) => {
 			if (line.trim() === '') return;
 			let r = null;
 			try { r = JSON.parse(line); } catch { /* reported below */ }
-			if (!r || typeof r !== 'object' || !/^P-\d+$/.test(String(r.id)) || !named(r.text) || !['open', 'triaged'].includes(r.status)) faults.push(`the parking lot (.kit/parking-lot.jsonl) has an unreadable line ${i + 1}: fix or remove it`);
+			if (!r || typeof r !== 'object' || !/^P-[1-9]\d{0,8}$/.test(String(r.id)) || !named(r.text) || !['open', 'triaged'].includes(r.status) || (r.status === 'triaged' && !(['now', 'next', 'drop'].includes(r.disp) && typeof r.why === 'string' && r.why.trim() !== '' && typeof r.triagedAt === 'string' && r.triagedAt !== ''))) faults.push(`the parking lot (.kit/parking-lot.jsonl) has an unreadable line ${i + 1}: fix or remove it`);
 			else if (r.status === 'open') faults.push(`the parking lot still holds ${r.id} open ("${String(r.text).slice(0, 60)}"): triage it now, next or drop before the sweep`);
 		});
 	}
@@ -851,6 +869,24 @@ export function preSweepGateFaults(root) {
 		if (slots.length) faults.push(`standards/project-adapter.md still holds ${[...new Set(slots)].join(' and ')} in a Value cell: fill it in before the sweep`);
 	}
 	return faults;
+}
+
+// E40 with "degradedDeliberation": true: allowed only while the repo's kit.config.json (models.measured) names fewer than
+// FAMILIES_FULL active families. No file means no active models; a link, a non-file or text that does not read as JSON
+// fails closed, so the flag is never taken on a config nobody can read.
+const FAMILIES_FULL = 3;
+function degradedFaults(root) {
+	if (!root) return [];
+	const file = path.join(root, 'kit.config.json');
+	const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${file} ${why}, so the active model families are unknown`];
+	let st;
+	try { st = fs.lstatSync(file); } catch (e) { return e.code === 'ENOENT' ? [] : closed(`cannot be read (${e.code || e.message})`); }
+	if (st.isSymbolicLink() || !st.isFile()) return closed('is a link or not a plain file');
+	let measured;
+	try { measured = JSON.parse(fs.readFileSync(file, 'utf8'))?.models?.measured; } catch { return closed('is not valid JSON'); }
+	const models = Array.isArray(measured) ? measured.filter((m) => typeof m === 'string') : [];
+	const pool = resolvePool({ providers: [{ models }] });
+	return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
 }
 
 function decide() {
@@ -871,11 +907,14 @@ function decide() {
 	if (block && block.slots && block.slots.length) fix.push(`the rules block in ${block.file} still holds ${block.slots.join(' and ')}: fill it in, then run approve.mjs again`);
 	// E40: a deliberator that reads the reviewers' findings comes from a family none of them run on, or the run says it is
 	// a single-family run (degradedDeliberation: true), so the owner knows the cross-check is missing.
-	if (c.deliberator && c.degradedDeliberation !== true) {
+	// The flag is no self-service: the repo's own active models must name fewer than three families (the rule plan-check
+	// --lock-rows applies), and a deliberator in no known family is a fault with or without it.
+	if (c.deliberator) {
 		const family = modelFamilyOf(c.deliberator.model);
 		const used = new Set((Array.isArray(c.roles) ? c.roles : []).map((r) => modelFamilyOf(roleModel(r))).filter(Boolean));
 		if (!family) fix.push(`E40: the deliberator's model "${c.deliberator.model}" is in no family the catalog knows`);
-		else if (used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
+		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel()));
+		else if (family && used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
 	}
 	// The pre-sweep gate: nothing parked is left open, and the project adapter holds no placeholder in a Value cell.
 	if (toplevel()) fix.push(...preSweepGateFaults(toplevel()));
@@ -1828,7 +1867,8 @@ function outcome() {
 			guardRow(`no recorded model for ${x.role} in sweep ${decision.hash}`);
 			return;
 		}
-		if (modelKey(named) !== modelKey(x.model)) {
+		const [wanted, ran] = [modelKey(named), modelKey(x.model)];
+		if (!wanted || !ran || wanted !== ran) {
 			console.log(`    rerun ${x.role} on ${named}: it ran on ${x.model}, not the model the contract named. The lead reruns it; this is no pause.`);
 			mismatches.push(`${x.role} ran on ${x.model}, not the model the contract named (${named}); the lead reruns it`);
 		}
