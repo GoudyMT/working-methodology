@@ -146,3 +146,39 @@ test('K31 K289 ci-shape.mjs verifyRulesets enforces strict checks, workflowProte
 	}
 	assert.equal(mod.verifyRulesets({ ...GOOD, ownerArmRequired: false, ownerArmed: false }).ok, true, 'control: no owner arm is owed when none is required');
 });
+
+// why: catches ci-shape policyShapeOf multiline operator swallows and verifyRulesets non-boolean ownerArmRequired (U6 B4-5)
+test('ci-shape policyShapeOf catches trailing operator newline swallows and exit zero aliases while verifyRulesets requires explicit false to waive owner arm', async () => {
+	assert.match(fs.readFileSync(SCRIPT, 'utf8'), /export\s+(?:async\s+)?function\s+policyShapeOf\b/, 'ci-shape.mjs exports policyShapeOf');
+	assert.match(fs.readFileSync(SCRIPT, 'utf8'), /export\s+(?:async\s+)?function\s+verifyRulesets\b/, 'ci-shape.mjs exports verifyRulesets');
+	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	assert.equal(typeof mod.policyShapeOf, 'function', 'policyShapeOf is a function');
+	assert.equal(typeof mod.verifyRulesets, 'function', 'verifyRulesets is a function');
+	const SHA = '0123456789abcdef0123456789abcdef01234567';
+	const withStep = (cmd) => `name: CI\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@${SHA}\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${cmd}\n`;
+	const NAME = 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME"';
+	// A shell reads a trailing operator as "the command goes on", so the next line is still the right side of the or.
+	for (const [kind, cmd] of [
+		['a trailing operator then true', `${NAME} ||\n            true`],
+		['a trailing operator then a colon', `${NAME} ||\n            :`],
+		['exit 00', `${NAME} || exit 00`],
+		['exit 256, which the shell reads as 0', `${NAME} || exit 256`],
+		['exit "0"', `${NAME} || exit "0"`],
+		["exit '0'", `${NAME} || exit '0'`],
+	]) {
+		const gaps = mod.policyShapeOf(withStep(cmd)).gaps;
+		assert.ok(gaps.some((g) => g.startsWith('policy swallow:')), `${kind}: a policy swallow gap: ${JSON.stringify(gaps)}`);
+	}
+	assert.deepEqual(mod.policyShapeOf(withStep(`${NAME} || exit 1`)).gaps, [], 'control: a step that fails on error has no gap');
+	// The owner arm is waived only by an explicit false: a missing or non-boolean flag must not read as "not required".
+	const BASE = { strict: true, workflowProtected: true, nonAdminBypass: false, ownerArmed: false };
+	for (const [kind, ruleset] of [
+		['ownerArmRequired omitted', { ...BASE }],
+		['ownerArmRequired as the string true', { ...BASE, ownerArmRequired: 'true' }],
+	]) {
+		const r = mod.verifyRulesets(ruleset);
+		assert.equal(r.ok, false, `${kind} is refused`);
+		assert.ok(r.problems.some((p) => p.includes('ownerArm')), `${kind}: a problem names ownerArm: ${JSON.stringify(r.problems)}`);
+	}
+	assert.equal(mod.verifyRulesets({ ...BASE, ownerArmRequired: false }).ok, true, 'control: an explicit false waives the owner arm');
+});
