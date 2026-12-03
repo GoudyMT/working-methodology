@@ -45,7 +45,7 @@ const out = (res) => res.stdout + res.stderr;
 const CLEAN = [['U1', '`src/a.mjs`'], ['U2', '`src/b.mjs`']];
 // The file a risky unit touches, built from each GUARD_PATHS entry: a folder, a glob or a plain file name.
 const fileFor = (entry) => {
-	if (entry.endsWith('/')) return `user/${entry}guard.cjs`;
+	if (entry.endsWith('/')) return `user/${entry}plain.mjs`;
 	if (entry.includes('*')) return `user/${entry.replaceAll('*', 'one')}`;
 	return `user/${entry}`;
 };
