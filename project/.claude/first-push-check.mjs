@@ -29,13 +29,6 @@ const checkouts = (dir) => {
 	return r.status === 0 ? r.stdout.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => realLower(l.slice(9))) : [];
 };
 const PROJECT = process.env.KIT_HOOK_PROJECT ? path.resolve(process.env.KIT_HOOK_PROJECT) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-{
-	const named = commonDir(PROJECT);
-	if (!named || named !== commonDir(process.cwd()) || !checkouts(process.cwd()).includes(realLower(PROJECT))) {
-		console.log(`first push check: ${process.env.KIT_HOOK_PROJECT ? 'KIT_HOOK_PROJECT names' : 'this script sits in'} another repository than the one this runs in; held.`);
-		process.exit(1);
-	}
-}
 // Every git here reads, from node's own folder (build 23); a whole-history read gets ten minutes, not the usual one.
 const git = (...a) => safeSpawn.gitRead(PROJECT, ['-c', 'core.quotePath=false', ...a], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 600000 });
 // The commit being checked may be in an agent worktree: git runs the hook at that worktree's top, so its index is
@@ -45,6 +38,49 @@ const gitHere = (...a) => safeSpawn.gitRead(process.cwd(), ['-c', 'core.quotePat
 // kind, file and commit.
 import { SECRET_FILE, SECRET_VALUE } from './secret-patterns.mjs';
 import { scanningNotes } from './github-scanning.mjs';
+
+// Scrubbed-contract surface: local kit internals and private files stay denied even when listed in track, while
+// approved contract surfaces and ordinary project paths pass.
+export const SCRUBBED_ALLOW = [
+	/(?:^|\/)AGENTS\.md$/,
+	/(?:^|\/)REVIEW\.md$/,
+	/(?:^|\/)standards\//,
+	/(?:^|\/)scripts\//,
+	/(?:^|\/)\.githooks\//,
+	/(?:^|\/)\.github\/workflows\//,
+];
+export const SCRUBBED_DENY = [
+	/(?:^|\/)\.claude(?:\/|$)/i,
+	/(?:^|\/)\.agents(?:\/|$)/i,
+	/(?:^|\/)\.gemini(?:\/|$)/i,
+	/(?:^|\/)\.kit(?:\/|$)/i,
+	/(?:^|\/)CLAUDE(?:\.local)?\.md$/i,
+	/(?:^|\/)GEMINI\.md$/i,
+	/(?:^|\/)_Active Plan\.md$/i,
+	/(?:^|\/)_(?:State\.json|List\.jsonl|Decisions\.jsonl)$/i,
+	/(?:^|\/)docs\/plans(?:\/|$)/i,
+	/(?:^|\/)reports(?:\/|$)/i,
+	/(?:^|\/)sweeps(?:\/|$)/i,
+	/(?:^|\/)memory(?:\/|$)/i,
+];
+
+// Return false for paths matching SCRUBBED_DENY before checking SCRUBBED_ALLOW; non-denied project paths stay allowed.
+export function isScrubbedAllowed(p) {
+	const norm = String(p ?? '').replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^(?:\.\/)+/, '');
+	if (!norm) return false;
+	if (SCRUBBED_DENY.some((re) => re.test(norm))) return false;
+	if (SCRUBBED_ALLOW.some((re) => re.test(norm))) return true;
+	return true;
+}
+
+function verifyRepo() {
+	const named = commonDir(PROJECT);
+	if (!named || named !== commonDir(process.cwd()) || !checkouts(process.cwd()).includes(realLower(PROJECT))) {
+		console.log(`first push check: ${process.env.KIT_HOOK_PROJECT ? 'KIT_HOOK_PROJECT names' : 'this script sits in'} another repository than the one this runs in; held.`);
+		return false;
+	}
+	return true;
+}
 
 // A glob from tracking.json, relative to the project folder: ** crosses folders, * and ? stay inside one. Like a
 // .gitignore line, a name also covers everything under it, so "school", "school/" and "school/**" agree.
@@ -77,6 +113,10 @@ function main(staged) {
 
 	const tracking = path.join(PROJECT, '.kit', 'tracking.json');
 	const cfg = { kit: 'local', track: [], never: [], ...(existsSync(tracking) ? JSON.parse(readFileSync(tracking, 'utf8')) : {}) };
+	const scrubbed = cfg.surface === 'scrubbed-contract';
+	const relPath = (p) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
+	const isScrubbedDenied = (p) => scrubbed && !isScrubbedAllowed(relPath(p));
+	const isScrubbedExplicitAllow = (p) => scrubbed && isScrubbedAllowed(relPath(p)) && SCRUBBED_ALLOW.some((re) => re.test(relPath(p)));
 	const track = cfg.track.map((g) => globRe(g, prefix));
 	const never = cfg.never.map((g) => globRe(g, prefix));
 	const stamp = path.join(PROJECT, '.kit', 'kit-version.json');
@@ -87,12 +127,14 @@ function main(staged) {
 	const isPrivate = (p) => p === `${prefix}CLAUDE.local.md` || (p === `${prefix}CLAUDE.md` && kitFiles.has(p) && !hostOwned.includes('CLAUDE.md'));
 
 	// The kit's files, plus its own folders the stamp does not list (the stamp itself names the owner's paths).
-	const kitOnly = (p) => (kitFiles.has(p) || p.startsWith(`${prefix}.kit/`) || p.startsWith(`${prefix}.claude/worktrees/`)) && !track.some((r) => r.test(p));
+	const kitOnly = (p) => !isScrubbedExplicitAllow(p) && (kitFiles.has(p) || p.startsWith(`${prefix}.kit/`) || p.startsWith(`${prefix}.claude/worktrees/`)) && !track.some((r) => r.test(p));
 	if (staged) {
 		const added = gitHere('diff', '--cached', '--no-renames', '--name-only', '--diff-filter=A').stdout.split('\n').filter(Boolean);
+		const stagedPaths = scrubbed ? gitHere('diff', '--cached', '--name-only', '--diff-filter=ACR').stdout.split('\n').filter(Boolean) : [];
 		const bad = [
-			...added.filter(isPrivate).map((p) => `${p}: the kit's CLAUDE.md never goes public, even listed in track`),
-			...added.filter((p) => kitOnly(p) && !isPrivate(p)).map((p) => `${p}: a kit file; to show it, list it in track in .kit/tracking.json first`),
+			...stagedPaths.filter(isScrubbedDenied).map((p) => `${p}: held by scrubbed-contract surface`),
+			...added.filter((p) => !isScrubbedDenied(p) && isPrivate(p)).map((p) => `${p}: the kit's CLAUDE.md never goes public, even listed in track`),
+			...added.filter((p) => !isScrubbedDenied(p) && kitOnly(p) && !isPrivate(p)).map((p) => `${p}: a kit file; to show it, list it in track in .kit/tracking.json first`),
 			...added.filter((p) => never.some((r) => r.test(p))).map((p) => `${p}: on the never list`),
 			...added.filter((p) => SECRET_FILE.test(p)).map((p) => `${p}: a secret-shaped file`),
 			...secretValues(gitHere('diff', '--cached', '--no-color', '-U0').stdout).map((v) => `${v.kind} in ${v.file}`),
@@ -121,6 +163,7 @@ function main(staged) {
 
 	const checks = [];
 	const check = (name, bad) => checks.push({ name, bad });
+	if (scrubbed) check('no scrubbed-contract denied path in any commit', [...seen].filter(([p]) => isScrubbedDenied(p)).map(([p, c]) => `${p} (in ${c})`));
 	check('no kit file in any commit (unless listed in track)', [...seen].filter(([p]) => kitOnly(p)).map(([p, c]) => `${p} (in ${c})`));
 	check("the kit's CLAUDE.md in no commit, ever", [...seen].filter(([p]) => isPrivate(p)).map(([p, c]) => `${p} (in ${c})`));
 	check('no never-list path in any commit', [...seen].filter(([p]) => never.some((r) => r.test(p))).map(([p, c]) => `${p} (in ${c})`));
@@ -163,4 +206,12 @@ function main(staged) {
 	return 0;
 }
 
-process.exitCode = main(process.argv.includes('--staged'));
+// Run repository checks and main only when invoked directly so importing SCRUBBED_* helpers stays side-effect-free.
+function isMain() {
+	try {
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+if (isMain()) process.exitCode = verifyRepo() ? main(process.argv.includes('--staged')) : 1;

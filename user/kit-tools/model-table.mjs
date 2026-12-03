@@ -7,26 +7,107 @@ import { fileURLToPath } from 'node:url';
 
 const STEP_KEYS = new Set(['model', 'effort', 'enforcer', 'floor', 'stepUp', 'neverDrop']);
 
-// The rank of a model family: opus 3, sonnet 2, haiku 1; anything else (none, unknown, missing) 0.
-export function rank(model) {
-	const m = String(model ?? '').toLowerCase();
-	if (m.includes('opus')) return 3;
-	if (m.includes('sonnet')) return 2;
-	if (m.includes('haiku')) return 1;
+export const MODEL_CATALOG = {
+	'claude-fable-5-2': { id: 'claude-fable-5-2', family: 'anthropic', rank: 4, tier: 'tier-4', advisoryOnly: true, autoAssign: false, modalities: { vision: true, video: false } },
+	'gemini-pro-orchestrator': { id: 'gemini-pro-orchestrator', family: 'google', rank: 4, tier: 'tier-4', advisoryOnly: true, autoAssign: false, modalities: { vision: true, video: true } },
+	'gemini-4-carbon': { id: 'gemini-4-carbon', family: 'google', rank: 4, tier: 'tier-4', advisoryOnly: true, autoAssign: false, modalities: { vision: true, video: true } },
+	'claude-opus-5-5': { id: 'claude-opus-5-5', family: 'anthropic', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'gemini-4-neon': { id: 'gemini-4-neon', family: 'google', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'gemini-pro-orchestrator-neon': { id: 'gemini-pro-orchestrator-neon', family: 'google', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'gemini-4-argon': { id: 'gemini-4-argon', family: 'google', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'gemini-pro-orchestrator-argon': { id: 'gemini-pro-orchestrator-argon', family: 'google', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'grok-4.7': { id: 'grok-4.7', family: 'xai', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'gpt-5.4': { id: 'gpt-5.4', family: 'openai', rank: 3, tier: 'tier-3', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'claude-sonnet-5-5': { id: 'claude-sonnet-5-5', family: 'anthropic', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'gemini-4-hydrogen': { id: 'gemini-4-hydrogen', family: 'google', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'grok-4.6': { id: 'grok-4.6', family: 'xai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'gpt-5.4-mini': { id: 'gpt-5.4-mini', family: 'openai', rank: 2, tier: 'tier-2', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'claude-haiku-5-5': { id: 'claude-haiku-5-5', family: 'anthropic', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'gemini-3.8-flash': { id: 'gemini-3.8-flash', family: 'google', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: true } },
+	'grok-4.5': { id: 'grok-4.5', family: 'xai', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'grok-4.7-build-fast': { id: 'grok-4.7-build-fast', family: 'xai', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+	'codex-mini': { id: 'codex-mini', family: 'openai', rank: 1, tier: 'tier-1', advisoryOnly: false, autoAssign: true, modalities: { vision: true, video: false } },
+};
+
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+function stripProvider(model) {
+	const m = String(model ?? '').trim().toLowerCase();
+	const slash = m.lastIndexOf('/');
+	return slash >= 0 ? m.slice(slash + 1) : m;
+}
+
+// Normalize provider effort flags and sentinel values into canonical effort levels or null.
+export function normalizeEffort(effort, _model) {
+	if (effort === undefined || effort === null) return null;
+	const e = String(effort).trim().toLowerCase();
+	if (!e || e === 'fixed' || e === '-' || e === 'none') return null;
+	if (e === 'max' || e === 'ultracode') return 'high';
+	return VALID_EFFORTS.has(e) ? e : null;
+}
+
+// Map a model id (including provider-hosted prefixes) to its underlying model family.
+export function modelFamilyOf(model) {
+	const id = stripProvider(model);
+	if (!id || id === 'none') return null;
+	if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].family;
+	if (/^(?:claude-|opus\b|sonnet\b|haiku\b|fable\b)/.test(id) || id.includes('claude')) return 'anthropic';
+	if (id.startsWith('gemini')) return 'google';
+	if (id.startsWith('grok')) return 'xai';
+	if (/^(?:gpt-|codex|o[134](?:-|$))/.test(id)) return 'openai';
+	return null;
+}
+
+// Return true only when both models resolve to distinct known families.
+export function isCrossFamily(a, b) {
+	const fa = modelFamilyOf(a);
+	const fb = modelFamilyOf(b);
+	return Boolean(fa && fb && fa !== fb);
+}
+
+// Strip trailing numeric version segments so line-based floor comparisons match within a model line.
+export function modelLineOf(model) {
+	const m = String(model ?? '').trim().toLowerCase();
+	return m.replace(/-\d+(?:[-.]\d+)*$/, '');
+}
+
+// The rank of a model at an optional effort level: 4 advisory, 3 senior, 2 step-up, 1 worker, 0 unknown.
+export function rank(model, effort) {
+	const id = stripProvider(model);
+	if (!id || id === 'none') return 0;
+	const eff = normalizeEffort(effort, id);
+	if (id === 'grok-4.7') {
+		if (eff === 'xhigh') return 3;
+		if (eff === 'medium' || eff === 'high') return 2;
+		if (eff === 'low') return 1;
+		return 3;
+	}
+	if (id === 'gemini-4-hydrogen') {
+		if (eff === 'low') return 1;
+		return 2;
+	}
+	if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].rank;
+	if (id.includes('fable')) return 4;
+	if (id.includes('opus')) return 3;
+	if (id.includes('sonnet')) return 2;
+	if (id.includes('haiku')) return 1;
 	return 0;
 }
 
 // The generation of a model id: the numbers after its family, e.g. claude-opus-5-4 -> [5, 4].
 function generation(model) {
-	const m = /-(\d+(?:-\d+)*)$/.exec(String(model ?? '').toLowerCase());
-	return m ? m[1].split('-').map(Number) : [];
+	const m = /-(\d+(?:[.-]\d+)*)$/.exec(stripProvider(model).replace(/\[[^\]]*\]$/, ''));
+	return m ? m[1].split(/[.-]/).map(Number) : [];
 }
 
-// A model meets a floor when its family ranks higher, or its family is the same and its generation is at least as
-// high, part by part. A floor that names no known family is never met.
+// A model meets a floor when its family ranks higher, or it ranks equal across families, or within the same family its
+// generation is at least as high, part by part. A floor that names no known family is never met.
 export function meetsFloor(model, floor) {
-	if (rank(floor) === 0) return false;
-	if (rank(model) !== rank(floor)) return rank(model) > rank(floor);
+	const rf = rank(floor);
+	const rm = rank(model);
+	if (rf === 0 || rm === 0) return false;
+	if (rm !== rf) return rm > rf;
+	if (isCrossFamily(model, floor)) return true;
 	const a = generation(model);
 	const b = generation(floor);
 	for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -35,6 +116,44 @@ export function meetsFloor(model, floor) {
 		if (x !== y) return x > y;
 	}
 	return true;
+}
+
+const POOL_EXCLUDED_TIER2 = new Set(['gemini-4-argon', 'gemini-pro-orchestrator-argon', 'gemini-4-carbon']);
+const POOL_EXCLUDED_TIER1 = new Set(['grok-4.7-build-fast']);
+
+// Partition active provider capabilities into auto-dispatch pools and family availability flags without mutating inputs.
+export function resolvePool(caps) {
+	const providers = Array.isArray(caps) ? caps : (Array.isArray(caps?.providers) ? caps.providers : []);
+	const byTier = { 'tier-4': [], 'tier-3': [], 'tier-2': [], 'tier-1': [] };
+	const seenTier = { 'tier-4': new Set(), 'tier-3': new Set(), 'tier-2': new Set(), 'tier-1': new Set() };
+	const families = new Set();
+	for (const p of providers) {
+		if (!p || p.enabled === false || p.canRunChildTask === false) continue;
+		const models = Array.isArray(p.models) ? p.models : [];
+		for (const item of models) {
+			const raw = typeof item === 'string' ? item : (item?.id ?? item?.model ?? item?.name ?? '');
+			if (!raw) continue;
+			const id = stripProvider(raw);
+			const entry = Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id] : null;
+			if (!entry) continue;
+			if (entry.tier === 'tier-4' || entry.advisoryOnly) {
+				if (!seenTier['tier-4'].has(raw)) { seenTier['tier-4'].add(raw); byTier['tier-4'].push(raw); }
+				continue;
+			}
+			if (entry.tier === 'tier-2' && POOL_EXCLUDED_TIER2.has(id)) continue;
+			if (entry.tier === 'tier-1' && POOL_EXCLUDED_TIER1.has(id)) continue;
+			const fam = modelFamilyOf(raw);
+			if (fam) families.add(fam);
+			if (!seenTier[entry.tier].has(raw)) { seenTier[entry.tier].add(raw); byTier[entry.tier].push(raw); }
+		}
+	}
+	const activeFamilies = [...families].sort();
+	const crossFamilyAvailable = activeFamilies.length >= 2;
+	const singleFamilyNotice = activeFamilies.length === 1
+		? `Single active model family (${activeFamilies[0]}): cross-family review and full deliberation are unavailable.`
+		: null;
+	const degradedDeliberation = activeFamilies.length <= 2;
+	return { byTier, activeFamilies, crossFamilyAvailable, singleFamilyNotice, degradedDeliberation };
 }
 
 // The text of a file under the kit folder, or null when it cannot be read.
@@ -63,8 +182,9 @@ function frontmatter(text) {
 	return { fields, dups };
 }
 
-// The code of a JS file with its comments and template-literal spans blanked to spaces (line breaks kept), so a line
-// inside them never reads as a top-level definition.
+// The code of a JS file with its comments and multiline/interpolated template spans blanked to spaces (line breaks and
+// outer backtick markers kept), so a line inside them never reads as a top-level definition while single-line static
+// backtick entries in const-list arrays stay intact.
 function codeOnly(text) {
 	const blank = (s) => s.replace(/[^\n]/g, ' ');
 	let out = '';
@@ -85,7 +205,14 @@ function codeOnly(text) {
 			let j = i + 1;
 			while (j < text.length && text[j] !== c && (c === '`' || text[j] !== '\n')) j += text[j] === '\\' ? 2 : 1;
 			end = Math.min(j + 1, text.length);
-			out += c === '`' ? blank(text.slice(i, end)) : text.slice(i, end);
+			const slice = text.slice(i, end);
+			if (c === '`' && (slice.includes('\n') || slice.includes('${'))) {
+				const closed = slice.length > 1 && slice.endsWith('`');
+				const inner = slice.slice(1, closed ? -1 : slice.length);
+				out += '`' + blank(inner) + (closed ? '`' : '');
+			} else {
+				out += slice;
+			}
 		} else {
 			out += c;
 		}
@@ -95,6 +222,86 @@ function codeOnly(text) {
 }
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Extract the static string entries of a `const <name> = [...]` declaration in codeOnly output, or return { fault }.
+function parseConstList(codeStr, constName) {
+	const lines = codeStr.split(/\r?\n/);
+	const defRe = new RegExp(`^(export )?const ${esc(constName)}(?![\\w$])`);
+	let lineIdx = -1;
+	let defCount = 0;
+	for (let k = 0; k < lines.length; k++) {
+		if (defRe.test(lines[k])) {
+			if (lineIdx < 0) lineIdx = k;
+			defCount++;
+		}
+	}
+	if (defCount === 0) return { fault: `has no const ${constName}` };
+	if (defCount > 1) return { fault: `defines const ${constName} ${defCount} times` };
+	const tail = lines.slice(lineIdx).join('\n');
+	const head = new RegExp(`^(?:export )?const ${esc(constName)}\\s*=\\s*\\[`).exec(tail);
+	if (!head) return { fault: `const ${constName} is not a static array literal` };
+	let i = head[0].length;
+	let depth = 1;
+	let quote = '';
+	while (i < tail.length && depth > 0) {
+		const ch = tail[i];
+		if (quote) {
+			if (ch === '\\') i++;
+			else if (ch === quote) quote = '';
+		} else if (ch === "'" || ch === '"' || ch === '`') {
+			quote = ch;
+		} else if (ch === '[') {
+			depth++;
+		} else if (ch === ']') {
+			depth--;
+			if (depth === 0) break;
+		}
+		i++;
+	}
+	if (depth !== 0) return { fault: `const ${constName} array literal does not close` };
+	const after = tail.slice(i + 1).split('\n')[0].trim();
+	if (after && !after.startsWith(';')) return { fault: `const ${constName} has trailing tokens after ]` };
+	const inside = tail.slice(head[0].length, i);
+	if (!inside.trim()) return { fault: `const ${constName} is empty` };
+	const rawItems = [];
+	let cur = '';
+	let nest = 0;
+	quote = '';
+	for (let k = 0; k < inside.length; k++) {
+		const ch = inside[k];
+		if (quote) {
+			cur += ch;
+			if (ch === '\\' && k + 1 < inside.length) { cur += inside[++k]; continue; }
+			if (ch === quote) quote = '';
+		} else if (ch === "'" || ch === '"' || ch === '`') {
+			quote = ch;
+			cur += ch;
+		} else if (ch === '(' || ch === '[' || ch === '{') {
+			nest++;
+			cur += ch;
+		} else if (ch === ')' || ch === ']' || ch === '}') {
+			nest--;
+			cur += ch;
+		} else if (ch === ',' && nest === 0) {
+			rawItems.push(cur.trim());
+			cur = '';
+		} else {
+			cur += ch;
+		}
+	}
+	const last = cur.trim();
+	if (last !== '') rawItems.push(last);
+	if (!rawItems.length) return { fault: `const ${constName} is empty` };
+	const items = [];
+	for (const raw of rawItems) {
+		const sm = /^(['"`])((?:\\.|(?!\1)[^\\\n])*)\1$/.exec(raw);
+		if (!sm || raw.includes('${') || !sm[2].trim()) {
+			return { fault: `const ${constName} contains non-static or unreadable entry ${raw || '(empty)'}` };
+		}
+		items.push(sm[2]);
+	}
+	return { items };
+}
 
 // The faults of a kit's table: one string per fault, each naming its step, role, file or constant. Never throws on a
 // missing file; a missing file is a fault.
@@ -183,7 +390,7 @@ export function tableFaults(config, dir) {
 				checkFile(where, `user/agents/${arg}.md`, s, r && typeof r === 'object' ? r : null, arg);
 			} else if (kind === 'file') {
 				checkFile(where, arg, s, null, '');
-			} else if (kind === 'const') {
+			} else if (kind === 'const' || kind === 'const-list') {
 				const hash = arg.indexOf('#');
 				const rel = hash < 0 ? arg : arg.slice(0, hash);
 				const constName = hash < 0 ? '' : arg.slice(hash + 1);
@@ -192,13 +399,25 @@ export function tableFaults(config, dir) {
 					faults.push(where(`file ${rel} is missing`));
 				} else if (!constName) {
 					faults.push(where(`enforcer "${s.enforcer}" names no constant after #`));
-				} else {
-					// Real top-level lines only: comments and template spans are blanked before the match.
+				} else if (kind === 'const') {
+					// Real top-level lines only: comments and multiline/interpolated template spans are blanked first.
 					const code = codeOnly(text).split(/\r?\n/);
 					const defs = code.filter((l) => new RegExp(`^(export )?const ${esc(constName)}(?![\\w$])`).test(l));
 					const ok = [`const ${constName} = '${s.model}';`, `export const ${constName} = '${s.model}';`];
 					if (defs.length > 1) faults.push(where(`${rel} defines const ${constName} ${defs.length} times`));
 					else if (!code.some((l) => ok.includes(l))) faults.push(where(`${rel} has no const ${constName} = '${s.model}'`));
+				} else {
+					const parsed = parseConstList(codeOnly(text), constName);
+					if (parsed.fault) {
+						faults.push(where(`${rel} ${parsed.fault}`));
+					} else {
+						for (const m of parsed.items) {
+							if (measured && retiring.includes(m)) faults.push(where(`${rel} ${constName} lists retiring model ${m}`));
+							else if (measured && !measured.includes(m)) faults.push(where(`${rel} ${constName} lists unmeasured model ${m}`));
+							if (rank(m) === 0) faults.push(where(`${rel} ${constName} lists unknown model ${m}`));
+							else if (s.floor !== undefined && !meetsFloor(m, s.floor)) faults.push(where(`${rel} ${constName} lists ${m}, below never-drop floor ${s.floor}`));
+						}
+					}
 				}
 			} else if (kind === 'script') {
 				if (readText(dir, arg) === null) faults.push(where(`script ${arg} is missing`));

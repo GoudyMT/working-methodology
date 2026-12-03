@@ -35,7 +35,31 @@
     "step6": { "model": "none", "effort": "-", "enforcer": "script:scripts/release-verify.mjs", "neverDrop": true },
     "reviewer": { "model": "claude-sonnet-5-5", "effort": "high", "enforcer": "role:reviewer", "floor": "claude-sonnet-5-5" }
   },
-  "models": { "measured": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"], "retiring": [] },
+  "models": {
+    "measured": [
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "gemini-pro-orchestrator",
+      "gemini-4-carbon",
+      "gemini-4-neon",
+      "gemini-pro-orchestrator-neon",
+      "gemini-4-argon",
+      "gemini-pro-orchestrator-argon",
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "grok-4.7",
+      "grok-4.7-build-fast",
+      "grok-4.6",
+      "grok-4.5",
+      "gpt-5.4",
+      "gpt-5.4-mini",
+      "codex-mini"
+    ],
+    "retiring": []
+  },
+  "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
   "caps": { "module": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000 },
   "vendor": {
     "dir": "../kit-vendor",
