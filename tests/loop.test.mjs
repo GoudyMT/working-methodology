@@ -622,6 +622,14 @@ test('K210: ci-fix rounds halt at limits.ciFix when it is set, and a green CI re
 	assert.match(third.stdout, /LOOP STOP - ci-fix round 3/);
 	assert.equal(resume(r).status, 0);
 	// A green run ends the streak: the next red spell starts again from one.
+	const gitOk = (...a) => {
+		const x = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: r.dir, encoding: 'utf8' });
+		assert.equal(x.status, 0, x.stderr);
+		return x.stdout.trim();
+	};
+	gitOk('commit', '--allow-empty', '-q', '-m', 'init');
+	const headSha = gitOk('rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(r.dir, '.git', 'kit-ci-state.json'), JSON.stringify({ sha: headSha, verdict: 'green', settled: true, provisional: false }));
 	assert.equal(loop(r, ['count', 'ci-green']).status, 0);
 	assert.equal(loop(r, ['count', 'ci-fix']).status, 0);
 	assert.equal(loop(r, ['count', 'ci-fix']).status, 0);
