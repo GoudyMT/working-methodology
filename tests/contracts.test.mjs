@@ -140,6 +140,23 @@ test('NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lea
 	want('an empty catalog', allowed(() => mod.validateCatalog({})), false);
 	want('a null seat tuple', allowed(() => mod.validateSeatTuple(null)), false);
 	want('an empty seat tuple', allowed(() => mod.validateSeatTuple([])), false);
+	// The caps are per role: a full set of checkers beside a full set of test-reviewers passes, and a role with no cap of its own
+	// is held to LEASE_HARD_CAP (3). A lease with no expiry is refused, never counted as live for ever.
+	want('2 checker and 3 test-reviewer leases together', leases([...many('checker', 2), ...many('test-reviewer', 3)]), true);
+	assert.equal(mod.LEASE_HARD_CAP, 3, 'a role with no cap of its own is held to 3');
+	want('3 tester leases', leases(many('tester', 3)), true);
+	want('4 tester leases', leases(many('tester', 4)), false);
+	want('a lease with no expiresAt or expiresAtMs', leases([{ id: 'no-end', role: 'tester' }]), false);
+	want('a lease with no role', leases([{ id: 'no-role', expiresAtMs: NOW + 60000 }]), false);
+	want('an event with no at', allowed(() => mod.validateEvent({ kind: 'phase-ack', unit: 'U1', msg: 'ok' })), false);
+	want('an event whose at is no ISO time', allowed(() => mod.validateEvent({ ...ack, at: 'yesterday' })), false);
+	// A catalog of tier 1 to 4 entries passes; an entry of a tier outside 1 to 4, or no object, is refused.
+	want('a catalog of tier 1 to 4 entries', allowed(() => mod.validateCatalog({ a: { tier: 4 }, b: { tier: 3 }, c: { tier: 1 } })), true);
+	want('a catalog list of entries', allowed(() => mod.validateCatalog([{ tier: 2 }, { tier: 4 }])), true);
+	want('a catalog entry of tier 7', allowed(() => mod.validateCatalog({ a: { tier: 4 }, b: { tier: 7 } })), false);
+	want('a catalog entry of tier 0', allowed(() => mod.validateCatalog({ a: { tier: 0 } })), false);
+	want('a catalog entry of tier 3.5', allowed(() => mod.validateCatalog({ a: { tier: 3.5 } })), false);
+	want('a catalog entry that is no object', allowed(() => mod.validateCatalog({ a: { tier: 4 }, b: 'x' })), false);
 	assert.deepEqual(faults, [], `contracts.mjs validators:\n${faults.join('\n')}`);
 });
 
@@ -220,10 +237,32 @@ test('contracts.mjs validatePreflightReceipt validates ancestor baseSha and plan
 	kind('an auth token', { ANTHROPIC_AUTH_TOKEN: PROBE }, 'auth-tok');
 	kind('a cloud provider switch', { CLAUDE_CODE_USE_BEDROCK: '1' }, 'cloud');
 	kind('an API key and an OAuth token', { ANTHROPIC_API_KEY: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE }, 'mixed');
+	kind('an API key helper', { ANTHROPIC_API_KEY_HELPER: PROBE }, 'helper');
+	kind('a workload identity token', { ANTHROPIC_IDENTITY_TOKEN: PROBE }, 'wif');
+	kind('a helper and a workload identity token', { ANTHROPIC_API_KEY_HELPER: PROBE, ANTHROPIC_IDENTITY_TOKEN: PROBE }, 'mixed');
 	assert.deepEqual(authFaults, [], `classifyClaudeAuth:\n${authFaults.join('\n')}`);
 	const result = mod.classifyClaudeAuth(watched({ ANTHROPIC_API_KEY: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE, ANTHROPIC_AUTH_TOKEN: PROBE }));
 	assert.deepEqual(reads.filter((k) => /KEY|TOKEN/.test(k)), [], 'classifyClaudeAuth reads no secret value, only which keys are present');
 	assert.ok(!JSON.stringify(result).includes(PROBE), 'the classification carries no secret value');
+	// A lock made before a rebase holds: a commit whose patch HEAD carries (cherry-picked) counts as an ancestor, while a commit
+	// of another patch that HEAD does not hold is refused, by shaIsAncestor and by the preflight receipt that reads it.
+	git(fx.repo, 'switch', '-qc', 'side', fx.base);
+	fs.writeFileSync(path.join(fx.repo, 'side.txt'), 'side\n');
+	git(fx.repo, 'add', '-A');
+	git(fx.repo, 'commit', '-qm', 'side');
+	const side = git(fx.repo, 'rev-parse', 'HEAD');
+	git(fx.repo, 'switch', '-qc', 'other', fx.base);
+	fs.writeFileSync(path.join(fx.repo, 'other.txt'), 'other\n');
+	git(fx.repo, 'add', '-A');
+	git(fx.repo, 'commit', '-qm', 'other');
+	const other = git(fx.repo, 'rev-parse', 'HEAD');
+	git(fx.repo, 'switch', '-q', 'main');
+	git(fx.repo, 'cherry-pick', side);
+	assert.notEqual(git(fx.repo, 'rev-parse', 'HEAD'), side, 'the cherry-pick made a new commit');
+	assert.equal(mod.shaIsAncestor(fx.repo, side), true, 'a commit whose patch HEAD carries counts as an ancestor');
+	assert.equal(mod.shaIsAncestor(fx.repo, other), false, 'a commit of a patch HEAD does not carry is no ancestor');
+	assert.equal(allowed(() => mod.validatePreflightReceipt(doc({ baseSha: side }), opts)), true, 'a preflight lock on a rebased base holds');
+	assert.equal(allowed(() => mod.validatePreflightReceipt(doc({ baseSha: other }), opts)), false, 'a preflight lock on another patch is refused');
 });
 
 // why: catches contracts.mjs signProofRow and verifyProofRow use canonical sorted-key HMAC-SHA256 with timingSafeEqual and round-trip against U1 test-scope.cjs (U2 B4-5)
@@ -281,14 +320,14 @@ test('contracts.mjs signProofRow and verifyProofRow use canonical sorted-key HMA
 	fs.mkdirSync(keyDir, { recursive: true });
 	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
 	const receipt = { unit: 'U1', base, head: unitHead, testIntegrity: 0, unitCheck: 0, at: AT, alg: 'hmac-sha256' };
-	const ask = (rows) => {
+	const ask = (rows, command = 'node --test tests/first.test.mjs') => {
 		fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
 		const saved = { CI: process.env.CI, KIT_LOAD_GUARD_OFF: process.env.KIT_LOAD_GUARD_OFF, KIT_CLAUDE_HOME: process.env.KIT_CLAUDE_HOME };
 		process.env.CI = '';
 		process.env.KIT_LOAD_GUARD_OFF = '1';
 		process.env.KIT_CLAUDE_HOME = home;
 		try {
-			return hook.check({ tool_name: 'Bash', tool_input: { command: 'node --test tests/first.test.mjs' }, cwd: repo });
+			return hook.check({ tool_name: 'Bash', tool_input: { command }, cwd: repo });
 		} finally {
 			for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 		}
@@ -296,6 +335,19 @@ test('contracts.mjs signProofRow and verifyProofRow use canonical sorted-key HMA
 	assert.equal(ask([mod.signProofRow(receipt, key)]), null, 'U1 test-scope.cjs accepts a close receipt signed by contracts.signProofRow');
 	const edited = ask([{ ...mod.signProofRow(receipt, key), head: base }]);
 	assert.ok(edited !== null && edited.hookSpecificOutput && edited.hookSpecificOutput.permissionDecision === 'deny', 'U1 test-scope.cjs refuses a receipt edited after contracts.signProofRow signed it');
+	// An edit that leaves the base..head diff whole (the at or unit field) is refused on the hmac alone, not on an empty diff.
+	const isDeny = (d) => d !== null && !!d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny';
+	assert.ok(isDeny(ask([{ ...mod.signProofRow(receipt, key), at: '2026-12-03T00:00:00.000Z' }])), 'a receipt whose at was edited after signing is refused');
+	assert.ok(isDeny(ask([{ ...mod.signProofRow(receipt, key), unit: 'U2' }])), 'a receipt whose unit was edited after signing is refused');
+	// A head widened to the tip without signing again would cover tests/last.test.mjs: it is refused, and the same receipt signed is
+	// allowed. One more commit takes tests/last.test.mjs out of the last commit, so only a receipt can cover it.
+	const tip = git(repo, 'rev-parse', 'HEAD');
+	put('notes.txt', 'notes\n');
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-qm', 'notes');
+	assert.ok(isDeny(ask([mod.signProofRow(receipt, key)], 'node --test tests/last.test.mjs')), 'the unit receipt does not cover a test committed after its head');
+	assert.ok(isDeny(ask([{ ...mod.signProofRow(receipt, key), head: tip }], 'node --test tests/last.test.mjs')), 'a head widened after signing does not cover tests/last.test.mjs');
+	assert.equal(ask([mod.signProofRow({ ...receipt, head: tip }, key)], 'node --test tests/last.test.mjs'), null, 'the same widened receipt, signed, covers tests/last.test.mjs');
 });
 
 // why: catches repeat: contracts.verifyProofRow and agent-model Door 1 check run twice on one receipt return identical verdicts (U2 B4-5)
@@ -318,6 +370,20 @@ test('repeat: contracts.verifyProofRow and agent-model Door 1 check run twice on
 	assert.equal(badRuns[0], badRuns[1], 'Door 1 gives the same answer twice under a bad lock');
 	assert.deepEqual(JSON.parse(goodRuns[0]), [null], 'Door 1 lets a builder spawn through under valid locks');
 	assert.ok(denied(JSON.parse(badRuns[0])[0]), `Door 1 refuses a builder spawn when the preflight lock names another plan, got ${badRuns[0]}`);
+	// Each other way Door 1 refuses gives the same answer twice too: no plan lock, a preflight base off HEAD, a preflight not ok.
+	const noPlanLock = amFixture();
+	fs.rmSync(path.join(noPlanLock.common, 'kit-plan-lock.json'));
+	const offBase = amFixture();
+	const orphan = git(offBase.repo, 'commit-tree', 'HEAD^{tree}', '-m', 'elsewhere');
+	offBase.put('kit-preflight-lock.json', { ok: true, baseSha: orphan, planSha256: offBase.planSha, baselineHeadSha: offBase.base, checkedAt: AT });
+	const notOk = amFixture();
+	notOk.put('kit-preflight-lock.json', { ok: false, baseSha: notOk.base, planSha256: notOk.planSha, baselineHeadSha: notOk.base, checkedAt: AT });
+	for (const [label, fx, why] of [['no kit-plan-lock.json', noPlanLock, /no kit-plan-lock\.json/], ['a preflight baseSha that is no ancestor of HEAD', offBase, /baseSha is no ancestor of HEAD/], ['a preflight lock with ok false', notOk, /ok is not true/]]) {
+		const runs = [fx.run([spawnOf('builder')]), fx.run([spawnOf('builder')])].map((r) => JSON.stringify(r));
+		assert.equal(runs[0], runs[1], `Door 1 gives the same answer twice with ${label}`);
+		assert.ok(denied(JSON.parse(runs[0])[0]), `Door 1 refuses a builder spawn with ${label}, got ${runs[0]}`);
+		assert.match(JSON.parse(runs[0])[0].hookSpecificOutput.permissionDecisionReason, why, `Door 1 names the reason for ${label}`);
+	}
 });
 
 // why: catches F3.2 an unknown model given a family by its first word, a tier-3 model claiming a tier-4 seat, an unranked or low deliberator, a made-up baselineHeadSha, or a deleted kit.config.json taking the degraded flag

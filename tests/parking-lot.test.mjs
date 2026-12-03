@@ -65,6 +65,10 @@ test('state.mjs park add, triage, list, and check write atomic .kit/parking-lot.
 	assert.equal(rows[1].disp, 'drop');
 	// tmp+rename: no half-written file is left beside the log.
 	assert.deepEqual(fs.readdirSync(path.join(dir, '.kit')).filter((n) => /tmp/i.test(n)), []);
+	assert.deepEqual(fs.readdirSync(path.join(dir, '.kit')), ['parking-lot.jsonl'], 'the lot is the only file in .kit after four writes');
+	const whole = fs.readFileSync(path.join(dir, LOT), 'utf8');
+	assert.ok(whole.endsWith('\n'), 'the lot ends on a whole line');
+	assert.deepEqual(whole.split('\n').filter(Boolean).map((l) => JSON.parse(l).id), ['P-1', 'P-2'], 'every line of the lot parses, one row per idea');
 	assert.equal(state(dir, 'park', 'check').status, 0, 'every idea is triaged');
 	assert.equal(tracking(dir, 'parking', 'plan.md').status, 0, 'a lot of triaged rows passes the plan check');
 	// A line the check cannot read stops it, where before it was passed over.
@@ -108,7 +112,7 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 	const AT = '2026-12-03T00:00:00.000Z';
 	const ITEM = { n: 1, key: 'unit-tests (0)::fails thing', shape: 'test', job: 'unit-tests (0)', step: 'Run tests', file: 'tests/foo.test.mjs', line: 12, name: 'fails thing', message: 'expected 2 got 3', kind: 'diagnose' };
 	const ROW = { at: AT, runId: '199', logicalId: 'other::item', kind: 'ciFix', attempt: 1, limit: 2, source: 'ci-fix' };
-	const diagnose = (rows) => {
+	const diagnose = (rows, { folder = false } = {}) => {
 		const root = kitTemp.makeTemp('fix-rounds-');
 		const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: root, encoding: 'utf8' });
 		git('init', '-q', '-b', 'main');
@@ -121,7 +125,8 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 		assert.equal(git('commit', '-q', '-m', 'base').status, 0);
 		const head = git('rev-parse', 'HEAD').stdout.trim();
 		fs.writeFileSync(path.join(root, '.git', 'kit-ci-state.json'), JSON.stringify({ sha: head, run: 200, verdict: 'red', settled: true, failed: [ITEM], at: AT }));
-		fs.writeFileSync(path.join(root, '.git', 'kit-fix-rounds.jsonl'), rows.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n');
+		if (folder) fs.mkdirSync(path.join(root, '.git', 'kit-fix-rounds.jsonl'));
+		else fs.writeFileSync(path.join(root, '.git', 'kit-fix-rounds.jsonl'), rows.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n') + '\n');
 		// watch-off in a Claude folder of its own keeps any alert off the machine that runs the tests.
 		const home = kitTemp.makeTemp('fix-rounds-home-');
 		fs.mkdirSync(path.join(home, 'kit-watch'));
@@ -131,7 +136,7 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 		const r = spawnSync(process.execPath, [CI_FIX, 'diagnose', '1', '--cause', 'code', '--fix', 'repair the parser so the edge passes', '--files', 'src/a.mjs'], { cwd: root, encoding: 'utf8', env });
 		const logFile = path.join(root, '.git', 'kit-guard-open.log');
 		const logged = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-		return { r, logged, wrote: fs.existsSync(path.join(root, 'docs', 'builds', '1.51.4.cifix.jsonl')) };
+		return { r, logged, wrote: fs.existsSync(path.join(root, 'docs', 'builds', '1.51.4.cifix.jsonl')), root, env };
 	};
 	const control = diagnose([ROW]);
 	assert.equal(control.r.status, 0, `a diagnosis beside a valid ledger row is taken: ${out(control.r)}`);
@@ -143,6 +148,15 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 		'an empty logicalId': { ...ROW, logicalId: '' },
 		'an unknown kind': { ...ROW, kind: 'bogus' },
 		'a row over 512 B': { ...ROW, logicalId: 'x'.repeat(600) },
+		'an attempt of 0': { ...ROW, attempt: 0 },
+		'an attempt of 1.5': { ...ROW, attempt: 1.5 },
+		'a missing key': (({ source: _s, ...rest }) => rest)(ROW),
+		'an extra key': { ...ROW, note: 'x' },
+		'an empty at': { ...ROW, at: '' },
+		'an empty runId': { ...ROW, runId: ' ' },
+		'an empty source': { ...ROW, source: '' },
+		'a line that is a list': '[]',
+		'a line that is a string': '"x"',
 	};
 	for (const [what, bad] of Object.entries(INVALID)) {
 		const got = diagnose([ROW, bad]);
@@ -153,6 +167,26 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 		assert.ok(row, `${what}: the refusal is logged with the ledger named: ${JSON.stringify(got.logged)}`);
 		assert.equal(typeof row.cause, 'string', what);
 	}
+	// A folder at the ledger is no empty ledger: the diagnosis is refused and writes nothing.
+	const folderLedger = diagnose([], { folder: true });
+	assert.equal(folderLedger.r.status, 1, `a folder at kit-fix-rounds.jsonl passed: ${out(folderLedger.r)}`);
+	assert.match(folderLedger.r.stderr, /kit-fix-rounds/);
+	assert.equal(folderLedger.wrote, false, 'a folder at the ledger still wrote the build record');
+	// The edit hook reads the same ledger: in the diagnosed red repo an edit is allowed beside the good ledger and held beside a bad one.
+	const HOOK = path.join(KIT, 'user', 'kit-hooks', 'ci-fix.cjs');
+	const hookEdit = () => {
+		const script = "const m = require(process.env.KIT_TEST_HOOK); const i = JSON.parse(require('fs').readFileSync(0, 'utf8')); const o = m.check(i); process.stdout.write(JSON.stringify(o === undefined ? null : o));";
+		const input = { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: `${control.root}/src/a.mjs`, old_string: 'x', new_string: 'y' }, cwd: control.root };
+		const h = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify(input), cwd: control.root, encoding: 'utf8', env: { ...control.env, KIT_TEST_HOOK: HOOK } });
+		assert.equal(h.status, 0, `ci-fix.cjs check ran: ${h.stderr}`);
+		const d = JSON.parse(h.stdout);
+		return { deny: !!d && !!d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny', why: (d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecisionReason) || '' };
+	};
+	assert.equal(hookEdit().deny, false, 'an edit of the diagnosed file beside a good ledger is allowed');
+	fs.writeFileSync(path.join(control.root, '.git', 'kit-fix-rounds.jsonl'), `${JSON.stringify({ ...ROW, attempt: 0 })}\n`);
+	const held = hookEdit();
+	assert.equal(held.deny, true, 'an edit beside a bad ledger is held');
+	assert.match(held.why, /kit-fix-rounds|retry count cannot be trusted/, `the hold names the ledger: ${held.why}`);
 });
 
 // why: catches a triaged idea with no disposition or reason, or a lot that is a folder or sits behind a linked .kit, read as an empty lot.
@@ -168,6 +202,19 @@ test('parking lot triaged rows need disp and why in both gates, and a folder at 
 	fs.writeFileSync(path.join(control, LOT), lines([GOOD]));
 	assert.equal(tracking(control, 'parking', 'plan.md').status, 0, `a whole triaged row passes the plan check: ${out(tracking(control, 'parking', 'plan.md'))}`);
 	assert.deepEqual(preSweepGateFaults(control), [], 'a whole triaged row passes the sweep gate');
+	assert.equal(state(control, 'park', 'check').status, 0, 'park check passes a lot of triaged rows');
+	// An idea still open beside the triaged one stops every gate, each naming it.
+	const opened = project();
+	fs.writeFileSync(path.join(opened, LOT), lines([GOOD, { id: 'P-2', text: 'shard the sweep', status: 'open', at: AT }]));
+	const parkCheck = state(opened, 'park', 'check');
+	assert.equal(parkCheck.status, 1, `park check passed an open idea: ${out(parkCheck)}`);
+	assert.match(out(parkCheck), /P-2 is still open/);
+	const trackOpen = tracking(opened, 'parking', 'plan.md');
+	assert.equal(trackOpen.status, 1, `tracking-check passed an open idea: ${out(trackOpen)}`);
+	assert.match(out(trackOpen), /P-2 is still open/);
+	const openFaults = preSweepGateFaults(opened);
+	assert.equal(openFaults.length, 1, `the sweep gate gives one fault for one open idea: ${openFaults.join(' | ')}`);
+	assert.match(openFaults[0], /parking lot still holds P-2 open/);
 	// 2. A triaged row missing its disposition, its reason, its time or holding an unknown disposition stops both gates.
 	const { disp: _d, ...noDisp } = GOOD;
 	const { why: _w, ...noWhy } = GOOD;
