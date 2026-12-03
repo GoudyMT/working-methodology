@@ -216,3 +216,30 @@ test('the brief writer refuses a block holding <fill in> after a format example,
 	assert.match(r.stdout + r.stderr, /<fill in>/, 'the refusal does not name the slot');
 	assertCleanRefusal(r);
 });
+
+// NEW-9 (build 4, unit U5): the project adapter is a set of tables; only the Value column says what the project chose. A
+// placeholder in an Example or Notes column is teaching text, so it never counts as an unfilled slot.
+// why: catches an adapter check that reads the Example or Notes column, so a format sample marks a filled adapter as unfilled
+test('slots.mjs adapterValueSlots checks only Value table columns for placeholders while ignoring Example and Notes columns', async () => {
+	const mod = await import('../user/skills/pre-pr-sweep/slots.mjs');
+	assert.equal(typeof mod.adapterValueSlots, 'function', 'slots.mjs does not export adapterValueSlots yet');
+	const table = [
+		'| Field | Value | Example | Notes |',
+		'| --- | --- | --- | --- |',
+		'| Owner | Pat | <fill in> | TBD |',
+		'| Scanner | <fill in> | gitleaks | TODO check this |',
+		'| Logger | TBD | pino | |',
+		'| Region | us-east | TODO | <fill in> |',
+		'| Mode | TODO | none | |',
+	].join('\n');
+	// Each placeholder a Value cell holds, in reading order; none from the Example and Notes cells beside them.
+	assert.deepEqual(mod.adapterValueSlots(table), ['<fill in>', 'TBD', 'TODO']);
+	// The Value column is found by its heading, wherever it sits.
+	const moved = ['| Example | Value |', '| --- | --- |', '| <fill in> | Pat |', '| x | TODO |'].join('\n');
+	assert.deepEqual(mod.adapterValueSlots(moved), ['TODO']);
+	// A table with no Value column, and a placeholder in prose outside any table, hold no slot.
+	const none = ['Note: TODO later, <fill in> before release.', '', '| Name | Example |', '| --- | --- |', '| a | <fill in> |'].join('\n');
+	assert.deepEqual(mod.adapterValueSlots(none), []);
+	// Control: a filled adapter holds none.
+	assert.deepEqual(mod.adapterValueSlots(['| Field | Value | Example |', '| --- | --- | --- |', '| Owner | Pat | <fill in> |'].join('\n')), []);
+});
