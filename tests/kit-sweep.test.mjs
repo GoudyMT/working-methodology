@@ -1960,3 +1960,58 @@ test('O3 approve.mjs resets cleanCount to 0 on drift warning or fence-expand eve
 	assert.deepEqual(outcomeSplit(3000), { input: 10000, cacheRead: 140000, cacheWrite: 4000, output: 0, cacheWrite1h: 3000 });
 	assert.deepEqual(outcomeSplit(0), { input: 10000, cacheRead: 140000, cacheWrite: 4000, output: 0 });
 });
+
+// why: catches a non-Anthropic reviewer rerun on a downgraded model logged as a match, or a single-family declaration that skips the family check, so a sweep reads as cross-checked when it was not.
+test('approve.mjs Round 1 --outcome warns when a non-Anthropic role ran on another model, and E40 gates degradedDeliberation on the active families', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const said = (r) => `${r.stdout}${r.stderr}`;
+	// 1. F1: the contract names gemini-4-neon for each security and novel-lens role; the transcripts say what each ran on.
+	const TOPS = ['security', 'novel-lens'];
+	let seq = 0;
+	const sweepOn = (ranOn) => {
+		const dir = sweepKit.sweepRepo();
+		const contract = sweepKit.featureContract();
+		for (const r of contract.roles) if (TOPS.includes(r.kind)) r.model = 'gemini-4-neon';
+		const named = contract.roles.filter((r) => TOPS.includes(r.kind)).length;
+		const approved = sweepKit.approveRun(contract, dir);
+		assert.equal(approved.status, 0, `a rank 3 model of another family is approved: ${said(approved)}`);
+		const ids = contract.roles.map(() => `f1-${++seq}`);
+		const models = Object.fromEntries(ids.map((id, i) => [id, TOPS.includes(contract.roles[i].kind) ? ranOn : sweepKit.roleModel(contract.roles[i])]));
+		const cfg = sweepKit.transcripts(Object.fromEntries(ids.map((id) => [id, [[0, 40000, 0, 0]]])), {}, undefined, undefined, models);
+		const logged = sweepKit.approveIn(dir, [approved.f, '--outcome', '--agents', ids.join(','), '--findings', '4', '--real', '3', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+		assert.equal(logged.status, 0, `a mismatch is a warning, never a pause: ${said(logged)}`);
+		const marks = sweepKit.approvalLog(dir).filter((e) => e.kind === 'warning' && e.mismatch === true);
+		const summary = spawnSync(process.execPath, [sweepKit.APPROVE, '--summary'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH } });
+		return { marks, named, run: (summary.stdout.match(/clean sweeps in a row: (\d+)/) || [])[1] };
+	};
+	for (const same of ['gemini-4-neon', 'antigravity/gemini-4-neon-20261201']) {
+		const kept = sweepOn(same);
+		assert.deepEqual(kept.marks, [], `${same} is the model the contract named: ${JSON.stringify(kept.marks)}`);
+		assert.equal(kept.run, '1', `a matching sweep is a clean one (${same})`);
+	}
+	for (const other of ['gemini-3.8-flash', 'claude-haiku-5-5']) {
+		const moved = sweepOn(other);
+		assert.equal(moved.marks.length, moved.named, `each role that ran on ${other} is a mismatch row: ${JSON.stringify(moved.marks)}`);
+		for (const m of moved.marks) assert.ok(m.reason.includes(other), `the row names the model it ran on: ${m.reason}`);
+		assert.equal(moved.run, '0', `a mismatch keeps the sweep out of the clean run (${other})`);
+	}
+	// 2. F4: degradedDeliberation excuses a same-family deliberator only on fewer than three active families (kit.config.json models.measured).
+	const configRepo = (config) => {
+		const dir = sweepKit.sweepRepo();
+		fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), 'kit.config.json\n');
+		if (config !== null) fs.writeFileSync(path.join(dir, 'kit.config.json'), config);
+		return dir;
+	};
+	const measured = (...models) => JSON.stringify({ models: { measured: models } });
+	const declared = (model) => ({ ...sweepKit.featureContract(), deliberator: { model }, degradedDeliberation: true });
+	const THREE = measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7');
+	const ONE = measured('claude-opus-5-5', 'claude-sonnet-5-5');
+	assert.equal(sweepKit.approveRun(declared('claude-opus-5-5'), configRepo(null)).status, 0, 'a declared single-family run with no config is approved');
+	assert.equal(sweepKit.approveRun(declared('claude-opus-5-5'), configRepo(ONE)).status, 0, 'a declared single-family run on one active family is approved');
+	assert.equal(sweepKit.approveRun({ ...sweepKit.featureContract(), deliberator: { model: 'gemini-4-neon' } }, configRepo(THREE)).status, 0, 'a cross-family deliberator on three families is approved');
+	for (const [what, config, model] of [['three active families', THREE, 'claude-opus-5-5'], ['a kit.config.json that does not read', '{not json', 'claude-opus-5-5'], ['an unknown deliberator model', ONE, 'mystery-model-9']]) {
+		const got = sweepKit.approveRun(declared(model), configRepo(config));
+		assert.equal(got.status, FIX_EXIT, `degradedDeliberation passed with ${what}: ${said(got)}`);
+		assert.match(said(got), /E40/, `the refusal names the rule (${what})`);
+	}
+});

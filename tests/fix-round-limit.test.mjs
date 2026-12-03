@@ -193,3 +193,54 @@ test('ci-fix.cjs and ci-fix.mjs enforce the unified 2-round ciFix cap across com
 	const okRepo = ciRepo({ run: 300, rounds: [100], diagnosed: true });
 	assert.ok(!hookEdit(okRepo).deny, 'the second round edits its diagnosed file');
 });
+
+// why: catches a ci-green count that resets the ciFix cap while CI is red or unread, and a folder read as an empty ledger, so a loop runs past its cap.
+test('loop.mjs count ci-green writes its reset row only beside a verified green kit-ci-state.json, and a folder at kit-fix-rounds.jsonl refuses a count', () => {
+	const GREEN_AT = '2026-12-03T00:00:00.000Z';
+	const rowsIn = (repo) => readRows(path.join(repo.common, 'kit-fix-rounds.jsonl'));
+	// A ciRepo that also holds a copy of the project's .claude folder and one started loop run, so loop.mjs counts beside ci-fix.mjs.
+	const withLoop = (repo) => {
+		const src = path.resolve('project/.claude');
+		fs.mkdirSync(path.join(repo.root, '.claude'));
+		for (const e of fs.readdirSync(src, { withFileTypes: true })) if (e.isFile()) fs.copyFileSync(path.join(src, e.name), path.join(repo.root, '.claude', e.name));
+		fs.writeFileSync(path.join(repo.common, 'kit-loop-session'), SID);
+		const run = { dir: repo.root, cfg: kitTemp.makeTemp('fix-round-cfg-') };
+		assert.equal(loop(run, ['start', 'K1']).status, 0, 'a run starts');
+		return run;
+	};
+	// 1. Control: a settled green state for HEAD resets the cap, and the next red run is attempt 1 again.
+	const green = ciRepo({ run: 400, rounds: [100, 200] });
+	const greenLoop = withLoop(green);
+	fs.writeFileSync(path.join(green.common, 'kit-ci-state.json'), JSON.stringify({ sha: green.head, run: 400, verdict: 'green', settled: true, failed: [], at: GREEN_AT }));
+	const counted = loop(greenLoop, ['count', 'ci-green']);
+	assert.equal(counted.status, 0, `a green count is taken: ${counted.stdout}${counted.stderr}`);
+	const resets = rowsIn(green).filter((r) => r.kind === 'reset');
+	assert.equal(resets.length, 1, `a verified green writes one reset row: ${JSON.stringify(rowsIn(green))}`);
+	assert.equal(resets[0].logicalId, 'ciFix');
+	setRun(green.root, 500);
+	const next = diagnose(green.root, 1);
+	assert.equal(next.status, 0, `a red run after a green is a new streak: ${next.stdout}${next.stderr}`);
+	assert.deepEqual(ciRows(green).map((r) => [r.runId, r.attempt]), [['100', 1], ['200', 2], ['500', 1]]);
+	// 2. Two rounds are used and CI is still red: the count writes no reset row, and a third round is still refused.
+	const red = ciRepo({ run: 300, rounds: [100, 200] });
+	const redLoop = withLoop(red);
+	loop(redLoop, ['count', 'ci-green']);
+	assert.deepEqual(rowsIn(red).map((r) => r.kind), ['ciFix', 'ciFix'], `a red state reset the cap: ${JSON.stringify(rowsIn(red))}`);
+	// 3. The same with no CI state at all.
+	fs.rmSync(path.join(red.common, 'kit-ci-state.json'));
+	loop(redLoop, ['count', 'ci-green']);
+	assert.deepEqual(rowsIn(red).map((r) => r.kind), ['ciFix', 'ciFix'], `a missing state reset the cap: ${JSON.stringify(rowsIn(red))}`);
+	setRun(red.root, 300);
+	const third = diagnose(red.root, 1);
+	assert.equal(third.status, 1, `a third round is still refused: ${third.stdout}`);
+	assert.match(third.stderr, /\b2 rounds\b/, 'the refusal names the cap');
+	// 4. A folder where the ledger sits is an unreadable ledger, not an empty one: the count is refused and nothing is written.
+	const folder = loopRepo();
+	fs.mkdirSync(path.join(folder.dir, '.git', 'kit-fix-rounds.jsonl'));
+	const stuck = count(folder, 'fix-round', 'U1');
+	assert.equal(stuck.status, 1, `a count past a folder ledger: ${stuck.stdout}${stuck.stderr}`);
+	assert.match(stuck.stdout, /refused/, 'the refusal is the loop\'s own, not a crash');
+	assert.match(stuck.stdout, /kit-fix-rounds/, 'the refusal names the ledger');
+	const counts = readRows(path.join(folder.dir, '.git', 'kit-loop.jsonl')).filter((e) => e.kind === 'count');
+	assert.equal(counts.length, 0, `a refused count wrote a log row: ${JSON.stringify(counts)}`);
+});

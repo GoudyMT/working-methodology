@@ -154,3 +154,61 @@ test('fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Proj
 		assert.equal(typeof row.cause, 'string', what);
 	}
 });
+
+// why: catches a triaged idea with no disposition or reason, or a lot that is a folder or sits behind a linked .kit, read as an empty lot.
+test('parking lot triaged rows need disp and why in both gates, and a folder at the lot or a junction for .kit fails every reader closed', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { preSweepGateFaults } = await import(pathToFileURL(path.join(KIT, 'user', 'skills', 'pre-pr-sweep', 'approve.mjs')).href);
+	assert.equal(typeof preSweepGateFaults, 'function', 'approve.mjs exports preSweepGateFaults');
+	const AT = '2026-12-03T00:00:00.000Z';
+	const GOOD = { id: 'P-1', text: 'cache the plan graph', status: 'triaged', at: AT, disp: 'next', why: 'after the sweep', triagedAt: AT };
+	const lines = (rows) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+	// 1. A well-formed triaged row is the control: both gates take it.
+	const control = project();
+	fs.writeFileSync(path.join(control, LOT), lines([GOOD]));
+	assert.equal(tracking(control, 'parking', 'plan.md').status, 0, `a whole triaged row passes the plan check: ${out(tracking(control, 'parking', 'plan.md'))}`);
+	assert.deepEqual(preSweepGateFaults(control), [], 'a whole triaged row passes the sweep gate');
+	// 2. A triaged row missing its disposition, its reason, its time or holding an unknown disposition stops both gates.
+	const { disp: _d, ...noDisp } = GOOD;
+	const { why: _w, ...noWhy } = GOOD;
+	const { triagedAt: _t, ...noTime } = GOOD;
+	const BAD = { 'no disp': noDisp, 'no why': noWhy, 'no triagedAt': noTime, 'a disp of later': { ...GOOD, disp: 'later' }, 'a blank why': { ...GOOD, why: '  ' } };
+	for (const [what, row] of Object.entries(BAD)) {
+		const dir = project();
+		fs.writeFileSync(path.join(dir, LOT), lines([row]));
+		const read = tracking(dir, 'parking', 'plan.md');
+		assert.equal(read.status, 1, `tracking-check passed a triaged row with ${what}: ${out(read)}`);
+		assert.match(out(read), /parking-lot\.jsonl/, what);
+		const faults = preSweepGateFaults(dir);
+		assert.ok(faults.length > 0, `the sweep gate passed a triaged row with ${what}`);
+		assert.match(faults.join(' | '), /parking lot/, what);
+	}
+	// 3. A folder where the lot file sits is not "no lot": every reader refuses.
+	const folder = project();
+	fs.mkdirSync(path.join(folder, LOT));
+	const listed = state(folder, 'park', 'list');
+	assert.equal(listed.status, 1, `park list read a folder as an empty lot: ${out(listed)}`);
+	assert.match(out(listed), /parking-lot\.jsonl/);
+	const checkedFolder = tracking(folder, 'parking', 'plan.md');
+	assert.equal(checkedFolder.status, 1, `tracking-check read a folder as an empty lot: ${out(checkedFolder)}`);
+	assert.ok(preSweepGateFaults(folder).length > 0, 'the sweep gate read a folder as an empty lot');
+	assert.equal(state(folder, 'park', 'add', 'one more idea').status, 1, 'park add wrote past a folder at the lot');
+	// 4. A .kit that is a directory junction to a folder holding a good lot is refused, as the moves log refuses it.
+	const linked = project();
+	const elsewhere = kitTemp.makeTemp('parking-elsewhere-');
+	fs.writeFileSync(path.join(elsewhere, 'parking-lot.jsonl'), lines([GOOD]));
+	fs.rmSync(path.join(linked, '.kit'), { recursive: true, force: true });
+	fs.symlinkSync(elsewhere, path.join(linked, '.kit'), 'junction');
+	try {
+		const listedLink = state(linked, 'park', 'list');
+		assert.equal(listedLink.status, 1, `park list read the lot through a linked .kit: ${out(listedLink)}`);
+		assert.match(out(listedLink), /\.kit/);
+		const checkedLink = tracking(linked, 'parking', 'plan.md');
+		assert.equal(checkedLink.status, 1, `tracking-check read the lot through a linked .kit: ${out(checkedLink)}`);
+		assert.ok(preSweepGateFaults(linked).length > 0, 'the sweep gate read the lot through a linked .kit');
+		assert.equal(state(linked, 'park', 'add', 'one more idea').status, 1, 'park add wrote through a linked .kit');
+		assert.equal(fs.readFileSync(path.join(elsewhere, 'parking-lot.jsonl'), 'utf8'), lines([GOOD]), 'the linked lot was left as it was');
+	} finally {
+		fs.rmSync(path.join(linked, '.kit'), { recursive: true, force: true });
+	}
+});

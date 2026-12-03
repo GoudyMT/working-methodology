@@ -1110,3 +1110,96 @@ test('repeat: plan-check dispatchSummary and approve.validateSweepTaxonomy run t
 	assert.equal(JSON.parse(pick('FIRST').slice(6)).exit, 3, 'a downgraded High and an open Important at round 2 end in FIX_EXIT');
 	assert.equal(pick('SECOND').slice(7), pick('FIRST').slice(6));
 });
+
+// why: catches a preflight that faults a shared helper import, a faulted plan sent to a swarm, a coverage id found in a comment or a body, or a lock folder ignored.
+test('plan-check.mjs Round 1 preflight scopes test-pin faults to dedicated stems and defaults --base, L1 and coverage ignore faulted or commented ids, and lock folders refuse', () => {
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const git = (dir, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	const trace = /\n\s+at /;
+	// A repo with a dedicated pair (src/keep.mjs and tests/keep.test.mjs), a shared helper (scripts/build-record.mjs) and a test that is not its own.
+	const dir = kitTemp.makeTemp('plan-check-r1-');
+	git(dir, 'init', '-q', '-b', 'main');
+	for (const d of ['src', 'tests', 'scripts']) fs.mkdirSync(path.join(dir, d));
+	fs.writeFileSync(path.join(dir, 'src', 'keep.mjs'), 'export const keep = 1;\n');
+	fs.writeFileSync(path.join(dir, 'scripts', 'build-record.mjs'), 'export const record = 1;\n');
+	fs.writeFileSync(path.join(dir, 'tests', 'keep.test.mjs'), "import { keep } from '../src/keep.mjs';\nconsole.log(keep);\n");
+	fs.writeFileSync(path.join(dir, 'tests', 'closeout.test.mjs'), "import { record } from '../scripts/build-record.mjs';\nconsole.log(record);\n");
+	git(dir, 'add', '-A');
+	assert.equal(git(dir, 'commit', '-q', '-m', 'x').status, 0);
+	const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+	const pre = (rows, ...flags) => {
+		fs.writeFileSync(path.join(dir, 'plan.md'), planText(rows));
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', ...flags], { cwd: dir, encoding: 'utf8' });
+	};
+	// 1. Control: a test of its own stem still meets the file it is named for, when the two may run at once.
+	const dedicated = pre([par('U1', 'src/keep.mjs'), par('U3', 'tests/keep.test.mjs')], '--base', sha);
+	assert.equal(dedicated.status, 1, `a dedicated test pinned to another unit's file passed: ${out(dedicated)}`);
+	assert.match(out(dedicated), /src\/keep\.mjs/);
+	// 2. F2: a test that only imports a shared helper another unit edits is no conflict: the helper is not the test's own.
+	const shared = pre([par('U2', 'scripts/build-record.mjs'), par('U6', 'tests/closeout.test.mjs')], '--base', sha);
+	assert.equal(shared.status, 0, `a test importing a shared helper was faulted: ${out(shared)}`);
+	assert.ok(fs.existsSync(lockPath), 'the clean preflight wrote its lock');
+	fs.rmSync(lockPath);
+	// 3. F5.3: --preflight with no --base is run at HEAD.
+	const bare = pre([par('U1', 'src/keep.mjs')]);
+	assert.equal(bare.status, 0, `--preflight with no --base was refused: ${out(bare)}`);
+	assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).baseSha, sha, 'the lock is anchored at HEAD');
+	fs.rmSync(lockPath);
+	// 4. F6: a folder where the preflight lock is written is a refusal that names the lock, never a crash or a lock.
+	fs.mkdirSync(lockPath);
+	const folder = pre([par('U1', 'src/keep.mjs')], '--base', sha);
+	assert.notEqual(folder.status, 0, `a folder at the preflight lock passed: ${out(folder)}`);
+	assert.doesNotMatch(out(folder), trace, `a folder at the preflight lock crashed the tool: ${out(folder)}`);
+	assert.match(out(folder), /kit-preflight-lock/);
+	assert.doesNotMatch(folder.stdout, /^locked:/m, 'a folder at the preflight lock was reported locked');
+	// 5. F6: a folder where the plan lock sits is refused by --lock-rows, as an unreadable lock, with no rows lock written.
+	const repo = kitTemp.makeTemp('plan-check-r1-lock-');
+	git(repo, 'init', '-q', '-b', 'main');
+	git(repo, 'commit', '--allow-empty', '-q', '-m', 'x');
+	fs.mkdirSync(path.join(repo, '.git', 'kit-plan-lock.json'));
+	fs.writeFileSync(path.join(repo, 'plan.md'), `${planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])}\n- **Rows: R1**\n`);
+	const locked = spawnSync(process.execPath, [CHECK, path.join(repo, 'plan.md'), '--lock-rows'], { cwd: repo, encoding: 'utf8' });
+	assert.notEqual(locked.status, 0, `a folder at the plan lock passed --lock-rows: ${out(locked)}`);
+	assert.match(out(locked), /kit-plan-lock\.json/);
+	assert.equal(fs.existsSync(path.join(repo, 'plan.md.locks.json')), false, 'a refused run wrote the rows lock');
+	// 6. F5.1: a plan that fails a check outside the graph prints the serial line, never a swarm.
+	const bar = (id) => `- **${id} Threat-Bar (Security):** Scope: the guard. Limit: text matching only.`;
+	const sec = (id, n) => par(id, `src/${id.toLowerCase()}.mjs`, { Title: `guard hardening (tier: security, ${n}/2)` });
+	const withBars = (ids) => `${planText([sec('U1', 1), sec('U2', 2)])}\n## Security Threat-Bars\n\n${ids.map(bar).join('\n')}\n`;
+	const spawnPlan = (text, ...flags) => {
+		const home = kitTemp.makeTemp('plan-check-r1-plan-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: home });
+		fs.writeFileSync(path.join(home, 'plan.md'), text);
+		return spawnSync(process.execPath, [CHECK, path.join(home, 'plan.md'), ...flags], { cwd: home, encoding: 'utf8' });
+	};
+	const modes = (res) => res.stdout.split('\n').filter((l) => l.startsWith('DISPATCH_MODE'));
+	const whole = spawnPlan(withBars(['U1', 'U2']));
+	assert.equal(whole.status, 0, `two security units with a bar each: ${out(whole)}`);
+	assert.deepEqual(modes(whole), ['DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)']);
+	const faulted = spawnPlan(withBars(['U1']));
+	assert.equal(faulted.status, 1, `a security unit with no Threat-Bar passed: ${out(faulted)}`);
+	const lines = faulted.stdout.split('\n');
+	assert.deepEqual(modes(faulted), ['DISPATCH_MODE: DIRECT_SERIAL'], `a faulted plan was sent to a swarm: ${out(faulted)}`);
+	assert.equal(lines[lines.findIndex((l) => l.startsWith('plan check:')) + 1], 'DISPATCH_MODE: DIRECT_SERIAL', 'the serial line follows the plan check line');
+	// 7. F5.2: an id named in a commented-out test, or only in the body of a test on one line, covers nothing.
+	const cover = kitTemp.makeTemp('plan-check-r1-cover-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: cover });
+	fs.mkdirSync(path.join(cover, 'tests'));
+	fs.writeFileSync(path.join(cover, 'plan.md'), `${planText([par('U1', 'src/a.mjs')])}\n- **Must-cover:** K99\n`);
+	const checkCover = (body) => {
+		fs.writeFileSync(path.join(cover, 'tests', 'a.test.mjs'), body);
+		return spawnSync(process.execPath, [CHECK, path.join(cover, 'plan.md'), '--check-coverage'], { cwd: cover, encoding: 'utf8' });
+	};
+	const real = checkCover("test('K99 does the thing', () => {});\n");
+	assert.equal(real.status, 0, `an id in a real test title: ${out(real)}`);
+	const commented = checkCover("// test('K99 does the thing', () => {});\n");
+	assert.equal(commented.status, 1, `an id in a commented-out test covered it: ${out(commented)}`);
+	assert.match(commented.stdout, /K99/);
+	const inBody = checkCover("test('unrelated', () => { const K99 = 1; });\n");
+	assert.equal(inBody.status, 1, `an id in a test body covered it: ${out(inBody)}`);
+	assert.match(inBody.stdout, /K99/);
+	const both = checkCover("// test('K99 does the thing', () => {});\ntest('unrelated', () => { const K99 = 1; });\ntest('K99 does the real thing', () => {});\n");
+	assert.equal(both.status, 0, `the real title beside the decoys: ${out(both)}`);
+});

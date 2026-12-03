@@ -571,3 +571,24 @@ test('bypass: injected DISPATCH_MODE prose, leading-dash horizon --base, and inv
 	}
 	assert.equal(fs.existsSync(path.join(dir, '_List.jsonl')), false, 'no refused row was written');
 });
+
+// why: catches a long source name clipped to 67 characters with its dots, so a moves-log row is over the 64 character bound it states.
+test('K395 list-moves.jsonl row for a row with an 80 character source keeps source at 64 characters or fewer', () => {
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.kit'));
+	const longSource = `from-${'s'.repeat(75)}`;
+	assert.equal(longSource.length, 80);
+	fs.writeFileSync(path.join(dir, 'item.json'), JSON.stringify({ id: 'K1', title: 'Moves are logged', short: 'Moves are logged', tag: 'later', at: 'T5', severity: 'low', origin: 'owner', source: longSource }));
+	const added = st(dir, 'item', 'add', '--from', 'item.json');
+	assert.equal(added.status, 0, added.stdout + added.stderr);
+	const moved = st(dir, 'item', 'set', 'K1', 'severity', 'high');
+	assert.equal(moved.status, 0, moved.stdout + moved.stderr);
+	const lines = fs.readFileSync(path.join(dir, '.kit', 'list-moves.jsonl'), 'utf8').split('\n').filter(Boolean);
+	assert.ok(lines.length >= 1, 'the severity change is logged');
+	for (const l of lines) {
+		const o = JSON.parse(l);
+		assert.ok(o.source.startsWith('from-'), `the logged source is the row's own, clipped: ${l}`);
+		assert.ok(o.source.length <= 64, `source is ${o.source.length} characters, over the 64 bound: ${l}`);
+		assert.ok(Buffer.byteLength(l) <= 512, `a log row is over 512 B: ${Buffer.byteLength(l)}`);
+	}
+});
