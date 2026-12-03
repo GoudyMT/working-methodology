@@ -46,14 +46,17 @@ export const WARM_LIMIT = CONTEXT_LIMITS.warm;
 
 const SIZE_FIELDS = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'];
 
-const sumUsage = (u, fields) => fields.reduce((t, k) => t + (Number(u && u[k]) || 0), 0);
+// A usage count is never below zero: a negative field (a bad or crafted line) would offset the others and shrink the
+// size the knee fence reads.
+const count = (x) => Math.max(0, Number(x) || 0);
+const sumUsage = (u, fields) => fields.reduce((t, k) => t + count(u && u[k]), 0);
 
 function geminiRowTokens(row) {
 	if (!row || row.type !== 'PLANNER_RESPONSE') return 0;
 	const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
-	const inp = Number(row.input_tokens ?? (u && (u.input_tokens ?? u.promptTokenCount))) || 0;
-	const cache = Number(row.cache_read_tokens ?? (u && (u.cache_read_tokens ?? u.cachedContentTokenCount))) || 0;
-	const out = Number(row.output_tokens ?? (u && (u.output_tokens ?? u.candidatesTokenCount))) || 0;
+	const inp = count(row.input_tokens ?? (u && (u.input_tokens ?? u.promptTokenCount)));
+	const cache = count(row.cache_read_tokens ?? (u && (u.cache_read_tokens ?? u.cachedContentTokenCount)));
+	const out = count(row.output_tokens ?? (u && (u.output_tokens ?? u.candidatesTokenCount)));
 	return inp + cache + out;
 }
 
@@ -63,8 +66,7 @@ function grokUsageTokens(doc) {
 	const last = turns[turns.length - 1];
 	if (!last || typeof last !== 'object') return 0;
 	if (Number(last.totalTokens) > 0) return Number(last.totalTokens);
-	return (Number(last.inputTokens) || 0) + (Number(last.cachedReadTokens) || 0)
-		+ (Number(last.cacheCreationTokens) || 0) + (Number(last.outputTokens) || 0);
+	return count(last.inputTokens) + count(last.cachedReadTokens) + count(last.cacheCreationTokens) + count(last.outputTokens);
 }
 
 /**
@@ -101,6 +103,7 @@ export function liveContextMeter(source) {
 	}
 	const calls = new Map();
 	let anonUsage = null;
+	let sawClaudeUsage = false;
 	let isGemini = false;
 	let geminiTokens = 0;
 	for (const line of raw.split('\n')) {
@@ -116,13 +119,17 @@ export function liveContextMeter(source) {
 		}
 		const m = row.message;
 		if (m && m.role === 'assistant' && m.usage) {
+			sawClaudeUsage = true;
 			if (m.id) calls.set(m.id, m.usage);
 			else anonUsage = m.usage;
 		}
 	}
-	if (isGemini) return { tokens: geminiTokens, provider: 'gemini' };
+	// Each provider's size is kept apart and the larger one stands, so a Gemini-shaped line in a Claude transcript can
+	// never zero the Claude size.
 	const last = calls.size ? [...calls.values()].pop() : anonUsage;
-	return { tokens: last ? sumUsage(last, SIZE_FIELDS) : 0, provider: 'claude' };
+	const claudeTokens = last ? sumUsage(last, SIZE_FIELDS) : 0;
+	const provider = geminiTokens > claudeTokens ? 'gemini' : (sawClaudeUsage ? 'claude' : (isGemini ? 'gemini' : 'claude'));
+	return { tokens: Math.max(claudeTokens, geminiTokens), provider };
 }
 
 /**
@@ -130,7 +137,7 @@ export function liveContextMeter(source) {
  */
 export function readContextIncremental(file, prev = { cursor: 0, tokens: 0 }) {
 	const priorCursor = prev && Number.isInteger(prev.cursor) && prev.cursor >= 0 ? prev.cursor : 0;
-	let tokens = prev && Number.isFinite(prev.tokens) ? prev.tokens : 0;
+	let tokens = prev && Number.isFinite(prev.tokens) ? Math.max(0, prev.tokens) : 0;
 	const size = fs.statSync(file).size;
 	const from = size < priorCursor ? 0 : priorCursor;
 	if (size < priorCursor) tokens = 0;
@@ -264,9 +271,16 @@ function isAllowedAtKneeShell(command) {
 		else if (rest[k] === '--no-pager') k += 1;
 		else return false;
 	}
+	// git status is never a knee read: it runs the repo's clean filter on changed files. git diff runs an external diff
+	// or a textconv program unless both are switched off, and git log runs textconv unless it is; an option after -- is a
+	// path, so a guard counts only before it.
 	const sub = rest[k];
-	if (!sub || !['status', 'diff', 'log'].includes(sub)) return false;
-	return !rest.slice(k + 1).some(isUnsafeGitFlag);
+	if (sub !== 'diff' && sub !== 'log') return false;
+	const args = rest.slice(k + 1);
+	if (args.some(isUnsafeGitFlag)) return false;
+	const opts = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+	if (!opts.includes('--no-textconv')) return false;
+	return sub === 'log' || opts.includes('--no-ext-diff');
 }
 
 function isToolAllowedAtKnee(toolName, toolInput) {
@@ -314,7 +328,7 @@ export function contextSize(file) {
 		if (m && m.role === 'assistant' && m.usage && m.id) calls.set(m.id, m.usage);
 	}
 	const last = [...calls.values()].pop();
-	return last ? SIZE_FIELDS.reduce((t, k) => t + (Number(last[k]) || 0), 0) : 0;
+	return last ? sumUsage(last, SIZE_FIELDS) : 0;
 }
 
 // The first value of a labelled brief line, read as lineValues in agent-model.cjs reads it (this file is its own module, so

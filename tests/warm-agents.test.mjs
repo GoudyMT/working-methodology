@@ -596,3 +596,75 @@ test('call-cap.cjs blocks MCP prefix spoofs, stops Claude fallback onto Lead tra
 	assert.ok(typeof warned.additionalContext === 'string' && warned.additionalContext.length > 0, `the warning is context for the agent, got ${JSON.stringify(warned)}`);
 	assert.equal(warned.permissionDecision, undefined, 'a warning is never an allow');
 });
+
+// why: catches a negative usage field or a Gemini-shaped line shrinking a Claude context size below the knee fence
+test('F2.1 warm.mjs clamps negative usage fields and never lets a Gemini-shaped line zero a Claude context size', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	const lines = (...rows) => `${rows.join('\n')}\n`;
+	const dir = kitTemp.makeTemp('warm-f21-');
+	// A Claude agent at 400000 tokens, then a line shaped like a Gemini USER_INPUT row and one like a PLANNER_RESPONSE row.
+	const claude = path.join(dir, 'agent-c1.jsonl');
+	fs.writeFileSync(claude, lines(user('Role: builder\nbrief'), assistant('m1', usage(0, 400000))));
+	assert.deepEqual(warm.liveContextMeter(claude), { tokens: 400000, provider: 'claude' }, 'control: the Claude size');
+	fs.appendFileSync(claude, lines(JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'x' })));
+	assert.deepEqual(warm.liveContextMeter(claude), { tokens: 400000, provider: 'claude' }, 'a USER_INPUT line keeps the Claude size');
+	fs.appendFileSync(claude, lines(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: 10, output_tokens: 0 })));
+	assert.deepEqual(warm.liveContextMeter(claude), { tokens: 400000, provider: 'claude' }, 'a small PLANNER_RESPONSE line keeps it too');
+	assert.equal(warm.evaluateKneeFence({ tokens: warm.liveContextMeter(claude).tokens, limit: 110000, tool_name: 'Write', tool_input: { file_path: 'a', content: 'x' } }).decision, 'deny', 'so the fence still stops a write');
+	// A real Gemini transcript still reads as Gemini, its larger size winning.
+	const geminiOnly = path.join(dir, 'transcript.jsonl');
+	fs.writeFileSync(geminiOnly, lines(JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'hi' }), JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 200, output_tokens: 300 })));
+	assert.deepEqual(warm.liveContextMeter(geminiOnly), { tokens: 1500, provider: 'gemini' });
+	// A negative field counts as zero: it never offsets the others.
+	const neg = path.join(dir, 'agent-n1.jsonl');
+	fs.writeFileSync(neg, lines(user('brief'), assistant('m1', usage(-500000, 400000, -1, -1))));
+	assert.equal(warm.liveContextMeter(neg).tokens, 400000, 'liveContextMeter on a negative Claude field');
+	assert.equal(warm.readContextIncremental(neg).tokens, 400000, 'readContextIncremental on a negative Claude field');
+	const gemNeg = path.join(kitTemp.makeTemp('warm-f21-gem-'), 'transcript.jsonl');
+	fs.writeFileSync(gemNeg, lines(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: -300000, cache_read_tokens: 300000, output_tokens: 100 })));
+	assert.deepEqual(warm.liveContextMeter(gemNeg), { tokens: 300100, provider: 'gemini' }, 'liveContextMeter on a negative Gemini field');
+	assert.equal(warm.readContextIncremental(gemNeg).tokens, 300100, 'readContextIncremental on a negative Gemini field');
+	const gemMeta = path.join(kitTemp.makeTemp('warm-f21-meta-'), 'transcript.jsonl');
+	fs.writeFileSync(gemMeta, lines(JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', usageMetadata: { promptTokenCount: -300000, cachedContentTokenCount: 300000, candidatesTokenCount: 5 } })));
+	assert.equal(warm.liveContextMeter(gemMeta).tokens, 300005, 'a negative usageMetadata field');
+	const grok = kitTemp.makeTemp('warm-f21-grok-');
+	fs.writeFileSync(path.join(grok, 'usage.json'), JSON.stringify({ turns: [{ inputTokens: -200000, cachedReadTokens: 250000, cacheCreationTokens: -5, outputTokens: 0 }] }));
+	assert.deepEqual(warm.liveContextMeter(grok), { tokens: 250000, provider: 'grok' }, 'a negative Grok usage field');
+	// An incremental read that carried a negative size forward starts from zero, not below it.
+	const inc = path.join(dir, 'agent-i1.jsonl');
+	fs.writeFileSync(inc, lines(user('brief')));
+	assert.equal(warm.readContextIncremental(inc, { cursor: 0, tokens: -5000 }).tokens, 0);
+});
+
+// why: catches assistant usage lines with no message id left out of a role's call and dollar ceilings
+test('F2.8 call-cap.cjs counts assistant usage lines with no message id toward role call and dollar ceilings', () => {
+	const anonCall = (u) => JSON.stringify({ message: { role: 'assistant', model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const idCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const stops = (o) => Boolean(o) && o.permissionDecision === 'deny';
+	const capRun = (cwd, s, input) => {
+		const r = spawnSync(process.execPath, [path.join(HOOK_DIR, 'call-cap.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...input }), encoding: 'utf8', env: isolatedEnv() });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const write = (s, id, rows) => fs.writeFileSync(path.join(s.subagents, `agent-${id}.jsonl`), `${[user('Do the unit.'), ...rows].join('\n')}\n`);
+	const dir = repo();
+	const s = session();
+	const tiny = { input_tokens: 1, output_tokens: 1 };
+	const grep = (id, type) => ({ agent_id: id, agent_type: type, tool_name: 'Grep', tool_input: { pattern: 'x' } });
+	// A builder's ceiling is 120 calls: 135 calls with no id are 135 calls.
+	write(s, 'n60', Array.from({ length: 60 }, () => anonCall(tiny)));
+	write(s, 'n135', Array.from({ length: 135 }, () => anonCall(tiny)));
+	assert.equal(capRun(dir, s, grep('n60', 'builder')), null, 'control: 60 id-less calls are under 120');
+	const many = capRun(dir, s, grep('n135', 'builder'));
+	assert.ok(stops(many), `135 id-less calls are past a builder's 120, got ${JSON.stringify(many)}`);
+	assert.match(many.permissionDecisionReason, /135 of 120 calls/);
+	// Mixed: 100 calls with an id and 25 without are 125 calls.
+	write(s, 'mix', [...Array.from({ length: 100 }, (_, i) => idCall(`m-mix-${i}`, tiny)), ...Array.from({ length: 25 }, () => anonCall(tiny))]);
+	assert.ok(stops(capRun(dir, s, grep('mix', 'builder'))), 'id and id-less calls add up past 120');
+	// Dollars: 34 one-hour cache writes of 10,000 tokens are $2.72, past a builder's $2.50, with or without ids.
+	const oneHour = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 10000, cache_creation: { ephemeral_1h_input_tokens: 10000, ephemeral_5m_input_tokens: 0 } };
+	write(s, 'd34', Array.from({ length: 34 }, () => anonCall(oneHour)));
+	const spent = capRun(dir, s, grep('d34', 'builder'));
+	assert.ok(stops(spent), `34 id-less one-hour writes are $2.72, past $2.50, got ${JSON.stringify(spent)}`);
+	assert.match(spent.permissionDecisionReason, /dollar/i);
+});

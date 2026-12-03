@@ -28,8 +28,15 @@ const PRICE = {
 const DEAREST = 'fable-5-2';
 const MAX_PRICE = [0, 1, 2, 3, 4].map((i) => Math.max(...Object.values(PRICE).map((p) => p[i])));
 
+// A bare family name is its current model.
+const ALIAS = { fable: 'fable-5-2', opus: 'opus-5-5', sonnet: 'sonnet-5-5', haiku: 'haiku-5-5' };
+// Older Claude generations priced under their family row (claude-opus-4-1 is opus-4, claude-opus-5-4 is opus-5).
+const LEGACY = /^(opus-4|opus-5|sonnet-5)(?:-\d+)?$/;
+
 /**
- * The prices for a model id, the most specific key first (opus-5-5 is never read as opus-5).
+ * The prices for a model id, matched whole: a provider prefix, a [context] suffix, a -YYYYMMDD date and a leading
+ * claude- are dropped, then the id must be a table key, a bare family name or an older Claude generation. A substring
+ * never matches (claude-opus-5-5-haiku-5-5 is not haiku), so an unknown id is priced at the dearest row.
  *
  * Args:
  *     model: a model id as a transcript or a contract writes it (claude-opus-5-5, sonnet, ...)
@@ -38,8 +45,10 @@ const MAX_PRICE = [0, 1, 2, 3, 4].map((i) => Math.max(...Object.values(PRICE).ma
  *     { input, output, cacheWrite, cacheRead, cacheWrite1h } in $ per million tokens, whether the model was known, and its table key
  */
 function price(model) {
-	const m = String(model || '').toLowerCase();
-	const key = Object.keys(PRICE).sort((a, b) => b.length - a.length).find((k) => m.includes(k));
+	let m = String(model || '').trim().toLowerCase();
+	m = m.slice(m.lastIndexOf('/') + 1).replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '').replace(/^claude-/, '');
+	const legacy = LEGACY.exec(m);
+	const key = Object.hasOwn(PRICE, m) ? m : Object.hasOwn(ALIAS, m) ? ALIAS[m] : legacy ? legacy[1] : null;
 	const [input, output, cacheWrite, cacheRead, cacheWrite1h] = key ? PRICE[key] : MAX_PRICE;
 	return { input, output, cacheWrite, cacheRead, cacheWrite1h, known: Boolean(key), key: key || DEAREST };
 }
@@ -58,7 +67,8 @@ function price(model) {
 function dollars(usage, model) {
 	const u = usage || {};
 	const p = price(model);
-	const n = (a, b) => Number(u[a] ?? u[b]) || 0;
+	// A negative count is zero: it never lowers the spend a dollar ceiling reads.
+	const n = (a, b) => Math.max(0, Number(u[a] ?? u[b]) || 0);
 	const totalCreate = Math.max(0, n('cache_creation_input_tokens', 'cacheWrite'));
 	let write1h = 0;
 	let write5m = totalCreate;

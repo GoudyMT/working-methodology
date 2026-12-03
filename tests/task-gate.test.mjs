@@ -378,3 +378,68 @@ test('compact hold survives a 600 KB allowed read past the tail cap and ignores 
 	const spoofTop = (dir) => [compact, { type: 'assistant', content: [{ type: 'tool_use', id: 'sp2', name: 'Read', input: { file_path: path.join(dir, '_Active Plan.md') } }] }, answered('sp2')];
 	assert.equal(held(spoofTop), 'deny', 'a tool_use outside any message lifts nothing');
 });
+
+// why: catches git status, an unguarded git diff or log, or an rg preprocessor running a repo program at the knee or in the hold
+test('F2.3 knee fence and compact hold refuse git status, git diff or log without no-textconv guards, and rg preprocessors', async () => {
+	const warm = await import((await import('node:url')).pathToFileURL(path.resolve('user/kit-tools/warm.mjs')).href);
+	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');
+	const held = (tool, command) => gate((dir) => {
+		fs.mkdirSync(path.join(dir, '.kit'));
+		fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+		return [compact];
+	}, tool, { command }, {}, false).decision;
+	const atLimit = (command) => warm.evaluateKneeFence({ tokens: 10000, limit: 10000, tool_name: 'Bash', tool_input: { command } }).decision;
+	// git status runs the repo's clean filter; git diff runs an external diff or textconv program unless both are off;
+	// git log runs textconv unless it is off. A guard written after -- is a path, not an option.
+	const GIT_REFUSED = ['git status', 'git status --short', 'git -C . status', 'git diff --stat', 'git diff --no-ext-diff --stat', 'git diff --no-textconv --stat',
+		'git diff -- --no-ext-diff --no-textconv', 'git log --oneline -3', 'git log -p -1', 'git log -- --no-textconv'];
+	for (const command of GIT_REFUSED) {
+		assert.equal(atLimit(command), 'deny', `${command} at 100%`);
+		assert.equal(held('Bash', command), 'deny', `${command} during the compact hold`);
+	}
+	// rg runs a preprocessor or a decompressor program with these flags, in any spelling.
+	for (const command of ['rg --pre ./w.sh x', 'rg --pre=./w.sh x', 'rg --pre-glob x.txt foo', 'rg -z foo x', 'rg -iz foo x', 'rg --search-zip foo x', 'rg --hostname-bin ./h.sh x']) {
+		assert.equal(held('Bash', command), 'deny', `${command} during the compact hold`);
+	}
+	// Controls: the guarded reads and a plain rg still go, so a session can orient.
+	for (const command of ['git diff --no-ext-diff --no-textconv --stat', 'git log --no-textconv --oneline -3', 'git --no-pager log --no-textconv -1']) {
+		assert.notEqual(atLimit(command), 'deny', `${command} at 100%`);
+		assert.equal(held('Bash', command), 'pass', `${command} during the compact hold`);
+	}
+	assert.equal(held('Bash', 'rg x src'), 'pass', 'a plain rg during the compact hold');
+	assert.equal(held('PowerShell', 'git status'), 'deny', 'PowerShell is held the same way');
+});
+
+// why: catches a compact hold lifted by an is_error string or by a resume check whose answer gave no read verdict
+test('F2.4 compact hold lifts on the pinned check only when its answer has a VERDICT read line and is_error is false or absent', () => {
+	const WRITE = { file_path: 'src/a.txt', content: 'x' };
+	const CHECK_CMD = 'node .claude/resume-packet.mjs check';
+	const used = (id, name, input) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+	// A tool answer; isError undefined leaves the key out, as some transcripts write it.
+	const answered = (id, content, isError) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError === undefined ? {} : { is_error: isError }) }] } });
+	const held = (rows) => gate((dir) => {
+		fs.writeFileSync(path.join(dir, '_Active Plan.md'), '# plan\n');
+		fs.mkdirSync(path.join(dir, '.kit'));
+		fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+		return typeof rows === 'function' ? rows(dir) : rows;
+	}, 'Write', WRITE, {}, false).decision;
+	const check = (content, isError) => [compact, used('c1', 'Bash', { command: CHECK_CMD }), answered('c1', content, isError)];
+	const READ_VERDICT = 'Rebuilt now from the files\n\nVERDICT: read _Active Plan.md\n';
+	// Lifts: the check printed a read verdict, and its answer is no error.
+	assert.equal(held(check(READ_VERDICT, false)), 'pass', 'a read verdict, is_error false');
+	assert.equal(held(check(READ_VERDICT, undefined)), 'pass', 'a read verdict, no is_error key');
+	assert.equal(held(check([{ type: 'text', text: 'x\nVERDICT: read nothing more' }], false)), 'pass', 'a read verdict in a text block');
+	// Not lifts: no verdict, the full reading, a verdict not at a line start, or an error spelled any way.
+	assert.equal(held(check('done', false)), 'deny', 'an answer with no verdict');
+	assert.equal(held(check('', false)), 'deny', 'an empty answer');
+	assert.equal(held(check('x\nVERDICT: full reading: _Start Here.md, _Active Plan.md\n', false)), 'deny', 'the full reading');
+	assert.equal(held(check('VERDICT: read _Active Plan.md\nVERDICT: full reading: _Active Plan.md\n', false)), 'deny', 'a read line beside a full-reading line');
+	assert.equal(held(check('echo VERDICT: read x\n', false)), 'deny', 'a verdict that does not start its line');
+	for (const isError of ['true', 1, 'false', null]) {
+		assert.equal(held(check(READ_VERDICT, isError)), 'deny', `a check answered with is_error ${JSON.stringify(isError)}`);
+		assert.equal(held((dir) => [compact, used('p1', 'Read', { file_path: path.join(dir, '_Active Plan.md') }), answered('p1', '# plan', isError)]), 'deny', `a plan read answered with is_error ${JSON.stringify(isError)}`);
+	}
+	// Control: the plan read with no error still lifts it, with or without the key.
+	assert.equal(held((dir) => [compact, used('p1', 'Read', { file_path: path.join(dir, '_Active Plan.md') }), answered('p1', '# plan', false)]), 'pass');
+	assert.equal(held((dir) => [compact, used('p1', 'Read', { file_path: path.join(dir, '_Active Plan.md') }), answered('p1', '# plan', undefined)]), 'pass');
+});

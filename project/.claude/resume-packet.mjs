@@ -10,7 +10,8 @@
 //          names any label or file name a check could not read.
 //   check  prints the sections rebuilt NOW from the files (never the saved text), one line per file (same / CHANGED /
 //          missing) against the saved hashes, git read live against the packet's, the orientation steps, and one line
-//          that starts "VERDICT:" (read <files> | full reading: <files>).
+//          that starts "VERDICT:" (read <files> | full reading: <files>). The task gate lifts a compact hold on this
+//          check's answer only when that line is "VERDICT: read ...": keep the line's start as it is.
 //
 // The saved packet supplies only its hashes and its git line; nothing else in it reaches the session, so an edited or
 // padded packet changes nothing a session reads. Every printed line from a file starts with "| ", and every reason is

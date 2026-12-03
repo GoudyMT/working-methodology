@@ -529,7 +529,9 @@ function readCalls(file, input) {
 	// Only the brief, the first user message, sets the cap and ceiling: a later one is a tool's answer and may hold any text (F37).
 	let brief = true;
 	const open = new Map();
-	for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+	const all = fs.readFileSync(file, 'utf8').split('\n');
+	for (let lineIdx = 0; lineIdx < all.length; lineIdx++) {
+		const line = all[lineIdx];
 		if (!line.trim()) continue;
 		let m;
 		try { m = JSON.parse(line).message; } catch { continue; }
@@ -540,9 +542,11 @@ function readCalls(file, input) {
 			// ceiling the role's question quotes.
 			briefText = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n') : JSON.stringify(m.content);
 		}
-		if (m.role === 'assistant' && m.usage && m.id) {
-			calls.set(m.id, { ...m.usage, model: m.model });
-			for (const b of Array.isArray(m.content) ? m.content : []) if (b && b.type === 'tool_use') open.set(b.id, m.id);
+		// A call with no message id still spent: it is keyed by its line, so it counts toward the calls and the dollars.
+		if (m.role === 'assistant' && m.usage) {
+			const key = m.id || `anon:${lineIdx}`;
+			calls.set(key, { ...m.usage, model: m.model });
+			for (const b of Array.isArray(m.content) ? m.content : []) if (b && b.type === 'tool_use') open.set(b.id, key);
 		}
 		if (m.role === 'user' && Array.isArray(m.content)) for (const b of m.content) if (b && b.type === 'tool_result') open.delete(b.tool_use_id);
 	}

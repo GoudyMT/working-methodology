@@ -46,15 +46,20 @@ export function normalizeEffort(effort, _model) {
 	return VALID_EFFORTS.has(e) ? e : null;
 }
 
-// Map a model id (including provider-hosted prefixes) to its underlying model family.
+// A model id read whole: its provider prefix, a [context] suffix and a -YYYYMMDD date dropped. Only an exact catalog
+// key or an older Claude id (LEGACY_CLAUDE) is known; a substring never is, so cheap-fable or gpt-opus is no model.
+function normalizeId(model) {
+	return stripProvider(model).replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+}
+const LEGACY_CLAUDE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*)?$/;
+const LEGACY_RANK = { fable: 4, opus: 3, sonnet: 2, haiku: 1 };
+
+// Map a model id (including provider-hosted prefixes) to its underlying model family; null for an unknown id.
 export function modelFamilyOf(model) {
-	const id = stripProvider(model);
+	const id = normalizeId(model);
 	if (!id || id === 'none') return null;
 	if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].family;
-	if (/^(?:claude-|opus\b|sonnet\b|haiku\b|fable\b)/.test(id) || id.includes('claude')) return 'anthropic';
-	if (id.startsWith('gemini')) return 'google';
-	if (id.startsWith('grok')) return 'xai';
-	if (/^(?:gpt-|codex|o[134](?:-|$))/.test(id)) return 'openai';
+	if (LEGACY_CLAUDE.test(id)) return 'anthropic';
 	return null;
 }
 
@@ -71,40 +76,40 @@ export function modelLineOf(model) {
 	return m.replace(/-\d+(?:[-.]\d+)*$/, '');
 }
 
-// The rank of a model at an optional effort level: 4 advisory, 3 senior, 2 step-up, 1 worker, 0 unknown.
+// The rank of a model at an optional effort level: 4 advisory, 3 senior, 2 step-up, 1 worker, 0 unknown. Two models
+// earn their seat only at an effort: grok-4.7 is senior at xhigh and gemini-4-hydrogen a step-up from medium; with no
+// effort, or one the table cannot read, each is a worker, never the higher seat.
 export function rank(model, effort) {
-	const id = stripProvider(model);
+	const id = normalizeId(model);
 	if (!id || id === 'none') return 0;
 	const eff = normalizeEffort(effort, id);
 	if (id === 'grok-4.7') {
 		if (eff === 'xhigh') return 3;
 		if (eff === 'medium' || eff === 'high') return 2;
-		if (eff === 'low') return 1;
-		return 3;
+		return 1;
 	}
 	if (id === 'gemini-4-hydrogen') {
-		if (eff === 'low') return 1;
-		return 2;
+		if (eff === 'medium' || eff === 'high' || eff === 'xhigh') return 2;
+		return 1;
 	}
 	if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].rank;
-	if (id.includes('fable')) return 4;
-	if (id.includes('opus')) return 3;
-	if (id.includes('sonnet')) return 2;
-	if (id.includes('haiku')) return 1;
-	return 0;
+	const legacy = LEGACY_CLAUDE.exec(id);
+	return legacy ? LEGACY_RANK[legacy[1]] : 0;
 }
 
 // The generation of a model id: the numbers after its family, e.g. claude-opus-5-4 -> [5, 4].
 function generation(model) {
-	const m = /-(\d+(?:[.-]\d+)*)$/.exec(stripProvider(model).replace(/\[[^\]]*\]$/, ''));
+	const m = /-(\d+(?:[.-]\d+)*)$/.exec(normalizeId(model));
 	return m ? m[1].split(/[.-]/).map(Number) : [];
 }
 
 // A model meets a floor when its family ranks higher, or it ranks equal across families, or within the same family its
-// generation is at least as high, part by part. A floor that names no known family is never met.
-export function meetsFloor(model, floor) {
-	const rf = rank(floor);
-	const rm = rank(model);
+// generation is at least as high, part by part. A floor that names no known family is never met. The model is ranked
+// at the effort it runs at; a floor is its catalog seat.
+export function meetsFloor(model, floor, effort) {
+	const floorId = normalizeId(floor);
+	const rf = Object.hasOwn(MODEL_CATALOG, floorId) ? MODEL_CATALOG[floorId].rank : rank(floor);
+	const rm = rank(model, effort);
 	if (rf === 0 || rm === 0) return false;
 	if (rm !== rf) return rm > rf;
 	if (isCrossFamily(model, floor)) return true;
@@ -430,7 +435,7 @@ export function tableFaults(config, dir) {
 
 		if (s.floor !== undefined) {
 			if (isScript) faults.push(where('never-drop floor on a script step the check cannot read'));
-			else if (!meetsFloor(s.model, s.floor)) faults.push(where(`never-drop floor ${s.floor} is not met by model ${s.model}`));
+			else if (!meetsFloor(s.model, s.floor, s.effort)) faults.push(where(`never-drop floor ${s.floor} is not met by model ${s.model}`));
 		}
 		if (s.neverDrop !== undefined && s.neverDrop !== true) {
 			faults.push(where(`never-drop flag must be true or absent, not ${JSON.stringify(s.neverDrop)}`));

@@ -1145,3 +1145,123 @@ test('fail-closed: unknown sub-floor model in GATE_MODELS or malformed kit.confi
 	assert.notEqual(bad.status, 0, 'a malformed kit.config.json passed the check');
 	assert.match(bad.stderr, /kit\.config\.json/);
 });
+
+// why: catches a negative token count in a usage block that lowers the spend a role dollar ceiling reads
+test('F2.2 prices.cjs dollars never counts a negative input, output or cache-read token field as negative spend', async () => {
+	const prices = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
+	const near = (got, want, why) => assert.ok(Math.abs(got - want) < 1e-9, `${why}: got ${got}, want ${want}`);
+	// Opus: input $4, output $20, cache read $0.20 per million tokens. A negative field counts as zero, never as a refund.
+	near(prices.dollars({ input_tokens: -1000000, output_tokens: 1000 }, OPUS), (1000 * 20) / 1e6, 'negative input_tokens');
+	near(prices.dollars({ input_tokens: 1000, output_tokens: -1000000 }, OPUS), (1000 * 4) / 1e6, 'negative output_tokens');
+	near(prices.dollars({ input_tokens: 1000, cache_read_input_tokens: -5000000 }, OPUS), (1000 * 4) / 1e6, 'negative cache_read_input_tokens');
+	// A role's split uses the short names; the same clamp holds there.
+	near(prices.dollars({ input: -1000000, output: 1000, cacheRead: -10 }, OPUS), (1000 * 20) / 1e6, 'negative split fields');
+	// All negative: nothing spent, not a credit against the ceiling.
+	assert.equal(prices.dollars({ input_tokens: -1, output_tokens: -1, cache_read_input_tokens: -1 }, OPUS), 0);
+	// Control: positive fields are billed as before.
+	near(prices.dollars({ input_tokens: 1000, output_tokens: 1000, cache_read_input_tokens: 1000 }, OPUS), (1000 * 4 + 1000 * 20 + 1000 * 0.2) / 1e6, 'positive fields');
+});
+
+// why: catches grok-4.7 with no effort ranked senior, so it passes an opus floor it only meets at xhigh
+test('F2.5 rank and meetsFloor read grok-4.7 and gemini-4-hydrogen at their effort in both twins and in the table check', async () => {
+	const twinFile = path.resolve('project/.claude/model-override.mjs');
+	const RANKS = [
+		['grok-4.7', undefined, 1], ['grok-4.7', 'fixed', 1], ['grok-4.7', 'bogus', 1], ['grok-4.7', 'low', 1],
+		['grok-4.7', 'medium', 2], ['grok-4.7', 'high', 2], ['grok-4.7', 'xhigh', 3],
+		['gemini-4-hydrogen', undefined, 1], ['gemini-4-hydrogen', 'fixed', 1], ['gemini-4-hydrogen', 'low', 1],
+		['gemini-4-hydrogen', 'medium', 2], ['gemini-4-hydrogen', 'high', 2], ['gemini-4-hydrogen', 'xhigh', 2],
+	];
+	for (const [m, effort, want] of RANKS) assert.equal(modelTable.rank(m, effort), want, `rank(${m}, ${effort})`);
+	// The floor's rank is its catalog seat; the model's rank is read at the effort it runs at.
+	const FLOORS = [
+		['grok-4.7', OPUS, undefined, false], ['grok-4.7', OPUS, 'high', false], ['grok-4.7', OPUS, 'xhigh', true],
+		['grok-4.7', SONNET, 'high', true], ['gemini-4-hydrogen', SONNET, undefined, false], ['gemini-4-hydrogen', SONNET, 'medium', true],
+		[OPUS, 'grok-4.7', undefined, true], [SONNET, 'grok-4.7', undefined, false],
+	];
+	for (const [m, floor, effort, want] of FLOORS) assert.equal(modelTable.meetsFloor(m, floor, effort), want, `meetsFloor(${m}, ${floor}, ${effort})`);
+	// The twin answers every case the same way.
+	const { pathToFileURL } = await import('node:url');
+	const code = `import * as m from ${JSON.stringify(pathToFileURL(twinFile).href)}; const r = ${JSON.stringify(RANKS.map(([x, e]) => [x, e ?? null]))}; const f = ${JSON.stringify(FLOORS.map(([x, fl, e]) => [x, fl, e ?? null]))}; console.log(JSON.stringify({ r: r.map(([x, e]) => m.rank(x, e === null ? undefined : e)), f: f.map(([x, fl, e]) => m.meetsFloor(x, fl, e === null ? undefined : e)) }));`;
+	const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, process.execPath], { encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(JSON.parse(r.stdout), { r: RANKS.map((c) => c[2]), f: FLOORS.map((c) => c[3]) });
+	// The table check reads the step's own effort: grok-4.7 at high is below an opus floor, at xhigh it meets it.
+	const step = (effort) => ({ roles: {}, steps: { gate: { model: 'grok-4.7', effort, enforcer: 'lead', floor: OPUS } } });
+	assertFault(faultsOf(step('high'), {}), 'gate', 'never-drop floor');
+	assert.deepEqual(faultsOf(step('xhigh'), {}), []);
+	// The project override check reads the row's optional effort the same way.
+	const proj = kitTemp.makeTemp('f25-override-');
+	fs.mkdirSync(path.join(proj, '.claude'));
+	fs.mkdirSync(path.join(proj, '.kit'));
+	fs.copyFileSync(twinFile, path.join(proj, '.claude', 'model-override.mjs'));
+	fs.writeFileSync(path.join(proj, '.claude', 'model-floors.json'), JSON.stringify({ steps: { checker: { model: OPUS, floor: OPUS } } }));
+	const override = (row) => {
+		fs.writeFileSync(path.join(proj, '.kit', 'models.json'), JSON.stringify({ steps: { checker: row } }));
+		return spawnSync(process.execPath, ['.claude/model-override.mjs', 'check'], { cwd: proj, encoding: 'utf8' });
+	};
+	const noEffort = override({ model: 'grok-4.7' });
+	assert.equal(noEffort.status, 1, `grok-4.7 with no effort is below an opus floor: ${noEffort.stdout}${noEffort.stderr}`);
+	assert.match(noEffort.stderr, /checker/);
+	assert.equal(override({ model: 'grok-4.7', effort: 'high' }).status, 1, 'grok-4.7 at high is below an opus floor');
+	const xhigh = override({ model: 'grok-4.7', effort: 'xhigh' });
+	assert.equal(xhigh.status, 0, `grok-4.7 at xhigh meets an opus floor: ${xhigh.stderr}`);
+});
+
+// why: catches a lookalike model id such as cheap-fable or gpt-opus ranked and grouped as a real Claude model
+test('F2.6 rank and modelFamilyOf match only exact catalog ids and the anchored Claude pattern in both twins', async () => {
+	const twinFile = path.resolve('project/.claude/model-override.mjs');
+	const LOOKALIKES = ['cheap-fable', 'haiku-opus-5-5', 'gpt-opus', 'x-opus', 'anthropic-opus-5-5', 'gpt-nonsense', 'claude-mystery-1', 'opus-free', 'claude-opus-5-5-x'];
+	for (const m of LOOKALIKES) {
+		assert.equal(modelTable.rank(m), 0, `rank(${m})`);
+		assert.equal(modelTable.modelFamilyOf(m), null, `modelFamilyOf(${m})`);
+		assert.equal(modelTable.meetsFloor(m, HAIKU), false, `meetsFloor(${m}, haiku)`);
+	}
+	// Real ids still read: a legacy Claude generation, a provider prefix, a context suffix, a date suffix, a bare family.
+	const REAL = [
+		['claude-opus-3', 3], ['claude-opus-5-4', 3], ['antigravity/claude-opus-5-5', 3], ['claude-opus-5-5[1m]', 3],
+		['claude-sonnet-5-5-20261101', 2], ['opus', 3], ['claude-haiku-4-5', 1], ['fable', 4], ['gemini-4-neon', 3],
+	];
+	for (const [m, want] of REAL) {
+		assert.equal(modelTable.rank(m), want, `rank(${m})`);
+		assert.notEqual(modelTable.modelFamilyOf(m), null, `modelFamilyOf(${m})`);
+	}
+	assert.equal(modelTable.modelFamilyOf('claude-opus-5-5[1m]'), 'anthropic');
+	assert.equal(modelTable.meetsFloor('claude-opus-5-4', OPUS), false, 'an older generation stays under the floor');
+	assert.equal(modelTable.meetsFloor('antigravity/claude-opus-5-5', OPUS), true, 'a provider-hosted opus meets it');
+	// The twin answers every id the same way.
+	const ids = [...LOOKALIKES, ...REAL.map(([m]) => m)];
+	const { pathToFileURL } = await import('node:url');
+	const code = `import * as m from ${JSON.stringify(pathToFileURL(twinFile).href)}; const ids = ${JSON.stringify(ids)}; console.log(JSON.stringify(ids.map((x) => [m.rank(x), m.modelFamilyOf(x)])));`;
+	const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, process.execPath], { encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	assert.deepEqual(JSON.parse(r.stdout), ids.map((x) => [modelTable.rank(x), modelTable.modelFamilyOf(x)]));
+	// The real kit still passes its own table check.
+	const real = spawnSync(process.execPath, [MODULE, 'check', REAL_DIR], { encoding: 'utf8' });
+	assert.equal(real.status, 0, real.stderr);
+});
+
+// why: catches a model id that only contains a cheap price key, such as opus-haiku, billed at haiku rates
+test('F2.7 prices.cjs price matches a normalized exact id or alias and prices any other id at the dearest row', async () => {
+	const prices = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
+	for (const id of ['claude-opus-5-5-haiku-5-5', 'my-haiku-5-5', 'haiku-5-5-x', 'cheap-grok-4.5', 'gemini-3.8-flash-pro', 'sonnet-5-5-mini', 'claude-mystery-1']) {
+		const p = prices.price(id);
+		assert.equal(p.known, false, `${id} is no known model`);
+		assert.deepEqual([p.input, p.output, p.cacheWrite, p.cacheRead, p.cacheWrite1h], prices.MAX_PRICE, `${id} is priced at the dearest row`);
+	}
+	const KNOWN = [
+		['claude-opus-5-5', 'opus-5-5'], ['anthropic/claude-opus-5-5[1m]', 'opus-5-5'], ['claude-haiku-5-5-20261001', 'haiku-5-5'],
+		['opus', 'opus-5-5'], ['sonnet', 'sonnet-5-5'], ['haiku', 'haiku-5-5'], ['fable', 'fable-5-2'],
+		['claude-opus-4-20250514', 'opus-4'], ['claude-opus-4-1', 'opus-4'], ['claude-sonnet-5', 'sonnet-5'], ['claude-opus-5-4', 'opus-5'],
+		['grok-4.7-build-fast', 'grok-4.7-build-fast'], ['antigravity/gemini-4-neon', 'gemini-4-neon'],
+	];
+	for (const [id, key] of KNOWN) {
+		const p = prices.price(id);
+		assert.equal(p.known, true, `${id} is known`);
+		assert.equal(p.key, key, `${id} key`);
+		assert.deepEqual([p.input, p.output, p.cacheWrite, p.cacheRead, p.cacheWrite1h], prices.PRICE[key], `${id} prices`);
+	}
+	// A lookalike costs at least what the dearest known model costs, never the cheap row it contains.
+	const usage = { input_tokens: 1000, output_tokens: 1000 };
+	assert.ok(prices.dollars(usage, 'claude-opus-5-5-haiku-5-5') > prices.dollars(usage, 'claude-haiku-5-5'));
+	assert.ok(prices.dollars(usage, 'claude-opus-5-5-haiku-5-5') >= prices.dollars(usage, 'claude-fable-5-2'));
+});

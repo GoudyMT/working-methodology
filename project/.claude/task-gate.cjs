@@ -140,8 +140,10 @@ function isSafeGitRead(words) {
 		else if (rest[k] === '--no-pager') k += 1;
 		else return false;
 	}
+	// git status runs the repo's clean filter, so it waits; git diff needs both --no-ext-diff and --no-textconv and git
+	// log needs --no-textconv, before any -- (after it an option is a path), so no repo-set program runs.
 	const sub = rest[k];
-	if (sub !== 'status' && sub !== 'diff' && sub !== 'log') return false;
+	if (sub !== 'diff' && sub !== 'log') return false;
 	const badFlag = (w) => {
 		if (/^--./.test(w)) {
 			const flag = w.slice(2).split('=')[0].toLowerCase();
@@ -149,8 +151,16 @@ function isSafeGitRead(words) {
 		}
 		return /^-[^-]*[oO]/.test(w);
 	};
-	return !rest.slice(k + 1).some(badFlag);
+	const args = rest.slice(k + 1);
+	if (args.some(badFlag)) return false;
+	const opts = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+	if (!opts.includes('--no-textconv')) return false;
+	return sub === 'log' || opts.includes('--no-ext-diff');
 }
+
+// rg runs a program with these: a preprocessor (--pre, --pre-glob), a decompressor (-z, --search-zip, alone or in a
+// bundle of short flags) or a hostname program (--hostname-bin).
+const RG_RUNS = (arg) => /^--(pre|pre-glob|search-zip|hostname-bin)(=|$)/i.test(arg) || /^-[^-]*z/.test(arg);
 
 function shellAllowedWhileCompactHeld(command, tool, root) {
 	if (isPinnedResumeCheck(command, tool, root)) return true;
@@ -159,8 +169,17 @@ function shellAllowedWhileCompactHeld(command, tool, root) {
 	if (isSafeGitRead(w)) return true;
 	const bin = cmdBase(w[0]);
 	if (!SAFE_COMPACT_READERS.has(bin)) return false;
-	if (bin === 'rg' && w.slice(1).some((arg) => /^--pre(=|$)/i.test(arg))) return false;
+	if (bin === 'rg' && w.slice(1).some(RG_RUNS)) return false;
 	return true;
+}
+
+// The check's answer lifts the hold only when it ran to a read verdict (resume-packet.mjs prints "VERDICT: read <files>"
+// on its own line). The full reading, or an answer with no verdict (a crash, a stub, a check that never ran), keeps the
+// hold until the session reads _Active Plan.md itself.
+function readVerdict(content) {
+	const text = typeof content === 'string' ? content
+		: Array.isArray(content) ? content.map((x) => (x && x.type === 'text' && typeof x.text === 'string' ? x.text : '')).join('\n') : '';
+	return /^VERDICT:\s+read\b/m.test(text) && !/^VERDICT:\s+full reading\b/im.test(text);
 }
 
 const BOUNDARY_MARK = Buffer.from('compact_boundary');
@@ -209,10 +228,11 @@ function parseTranscript(text, root) {
 				if (!b || typeof b !== 'object' || b.type !== 'tool_result' || !b.tool_use_id) continue;
 				const call = pendingTools.get(b.tool_use_id);
 				pendingTools.delete(b.tool_use_id);
-				if (call && compactHeld && b.is_error !== true) {
+				// Only an answer that is plainly no error lifts the hold: is_error false or absent, never "true" or 1.
+				if (call && compactHeld && (b.is_error === false || b.is_error === undefined)) {
 					if (call.name === 'Read' && same(path.resolve(resolvedRoot, String(call.input.file_path || '')), activePlan)) {
 						compactHeld = false;
-					} else if ((call.name === 'Bash' || call.name === 'PowerShell') && isPinnedResumeCheck(call.input.command, call.name, resolvedRoot)) {
+					} else if ((call.name === 'Bash' || call.name === 'PowerShell') && isPinnedResumeCheck(call.input.command, call.name, resolvedRoot) && readVerdict(b.content)) {
 						compactHeld = false;
 					}
 				}
