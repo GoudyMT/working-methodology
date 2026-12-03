@@ -806,3 +806,307 @@ test('plan-check on a repo whose scripts/recall.mjs holds no GRADED line', () =>
 	assert.equal(res.status, 1, out(res));
 	assert.match(res.stdout, /^fault: .*score gate lines cannot be checked/m, out(res));
 });
+
+// U5 (build 4, 1.55.0): the plan gates plan-check grows, each proved from the outside. Each case builds what it needs and
+// reaches the modules it names by a dynamic import, so this file still loads and a missing export fails on its own assertion.
+
+// why: catches a third security unit, a security unit with no Threat-Bar, or a new source module with no Dual-Horizon passing the plan.
+test('K419b plan-check.mjs enforces max 2 security units with mandatory Threat-Bar and evaluateHorizon requiring ## Dual-Horizon', () => {
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const sec = (id, n) => par(id, `src/${id.toLowerCase()}.mjs`, { Title: `guard hardening (tier: security, ${n}/2)` });
+	const bar = (id) => `- **${id} Threat-Bar (Security):** Scope: the guard. Limit: text matching only.`;
+	const withBars = (rows, ids) => `${planText(rows)}\n## Security Threat-Bars\n\n${ids.map(bar).join('\n')}\n`;
+	const two = run(withBars([sec('U1', 1), sec('U2', 2)], ['U1', 'U2']));
+	assert.equal(two.status, 0, `two security units with a bar each: ${out(two)}`);
+	const three = run(withBars([sec('U1', 1), sec('U2', 2), sec('U3', 3)], ['U1', 'U2', 'U3']));
+	assert.equal(three.status, 1, `a third security unit passed: ${out(three)}`);
+	assert.match(out(three), /security/i);
+	assert.match(out(three), /\b2\b/);
+	const bare = run(withBars([sec('U1', 1), sec('U2', 2)], ['U1']));
+	assert.equal(bare.status, 1, `a security unit with no Threat-Bar passed: ${out(bare)}`);
+	assert.match(out(bare), /U2/);
+	assert.match(out(bare), /Threat-Bar/);
+	// A new source module asks for the Dual-Horizon block; with the block the plan is clean.
+	const fresh = par('U1', 'user/kit-tools/new-thing.mjs', { Files: '`user/kit-tools/new-thing.mjs` (new)' });
+	const noBlock = run(planText([fresh]));
+	assert.equal(noBlock.status, 1, `a new source module with no Dual-Horizon passed: ${out(noBlock)}`);
+	assert.match(out(noBlock), /Dual-Horizon/);
+	const block = run(`${planText([fresh])}\n## Dual-Horizon\n\n- Impact now: one more tool.\n- Impact later: a place to grow.\n`);
+	assert.equal(block.status, 0, out(block));
+	assert.doesNotMatch(out(block), /Dual-Horizon/);
+});
+
+// why: catches a preflight that passes units sharing a file, a created file that already exists, an edited file that is absent, or a stale baseline.
+test('plan-check.mjs --preflight checks disjoint units, CREATE absent and EDIT present at --base, test-pin graph conflicts, and baseline cache', () => {
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const created = (id, file) => par(id, file, { Files: `\`${file}\` [CREATE]` });
+	const git = (dir, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	// A repo with a source file, a test that imports it, and the baseline cache the preflight reads.
+	const dir = kitTemp.makeTemp('plan-check-pre-');
+	git(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'src'));
+	fs.mkdirSync(path.join(dir, 'tests'));
+	fs.writeFileSync(path.join(dir, 'src', 'keep.mjs'), 'export const keep = 1;\n');
+	fs.writeFileSync(path.join(dir, 'tests', 'keep.test.mjs'), "import { keep } from '../src/keep.mjs';\nconsole.log(keep);\n");
+	git(dir, 'add', '-A');
+	assert.equal(git(dir, 'commit', '-q', '-m', 'x').status, 0);
+	const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	const cache = path.join(dir, '.git', 'kit-baseline-head.json');
+	const seed = (base) => fs.writeFileSync(cache, JSON.stringify({ ok: true, baseSha: base, baselineHeadSha: base, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	seed(sha);
+	const pre = (rows) => {
+		fs.writeFileSync(path.join(dir, 'plan.md'), planText(rows));
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
+	};
+	const clean = pre([par('U1', 'src/keep.mjs'), created('U2', 'src/new.mjs')]);
+	assert.equal(clean.status, 0, `a disjoint plan with a new file absent and an edited file present: ${out(clean)}`);
+	const exists = pre([created('U1', 'src/keep.mjs')]);
+	assert.equal(exists.status, 1, `a CREATE file that exists passed: ${out(exists)}`);
+	assert.match(out(exists), /src\/keep\.mjs/);
+	const absent = pre([par('U1', 'src/ghost.mjs')]);
+	assert.equal(absent.status, 1, `an EDIT file that is absent passed: ${out(absent)}`);
+	assert.match(out(absent), /src\/ghost\.mjs/);
+	const shared = pre([par('U1', 'src/keep.mjs'), par('U2', 'src/keep.mjs')]);
+	assert.equal(shared.status, 1, `two units on one file passed: ${out(shared)}`);
+	assert.match(out(shared), /U1/);
+	assert.match(out(shared), /U2/);
+	// U2 edits a test that imports the file U1 edits: the two meet in the import graph.
+	const pinned = pre([par('U1', 'src/keep.mjs'), par('U2', 'tests/keep.test.mjs')]);
+	assert.equal(pinned.status, 1, `a test pinned to another unit's file passed: ${out(pinned)}`);
+	assert.match(out(pinned), /U1/);
+	assert.match(out(pinned), /U2/);
+	// Ordered after U1, the same test edit is no conflict: the units never run at once.
+	const ordered = pre([par('U1', 'src/keep.mjs'), unit('U2', { Files: '`tests/keep.test.mjs`', Runs: 'after U1' })]);
+	assert.equal(ordered.status, 0, `an ordered test edit is no conflict: ${out(ordered)}`);
+	// A file marked (new) must be absent at the base, as one marked [CREATE] must.
+	const fresh = pre([par('U1', 'src/new2.mjs', { Files: '`src/new2.mjs` (new)' })]);
+	assert.equal(fresh.status, 0, `a (new) file that is absent passed: ${out(fresh)}`);
+	const reborn = pre([par('U1', 'src/keep.mjs', { Files: '`src/keep.mjs` (new)' })]);
+	assert.equal(reborn.status, 1, `a (new) file that exists passed: ${out(reborn)}`);
+	assert.match(out(reborn), /src\/keep\.mjs/);
+	// The baseline cache must be there and must name this base.
+	seed('a'.repeat(40));
+	const other = pre([par('U1', 'src/keep.mjs')]);
+	assert.equal(other.status, 1, `a baseline cache for another base passed: ${out(other)}`);
+	assert.match(out(other), /baseline/i);
+	fs.rmSync(cache);
+	const missing = pre([par('U1', 'src/keep.mjs')]);
+	assert.equal(missing.status, 1, `a missing baseline cache passed: ${out(missing)}`);
+	assert.match(out(missing), /baseline/i);
+});
+
+// why: catches a preflight lock that is missing, names another base or another plan, or is written for a plan that failed the preflight.
+test('plan-check.mjs --preflight writes kit-preflight-lock.json anchored at baseSha and planSha256', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { createHash } = await import('node:crypto');
+	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const git = (dir, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	const dir = kitTemp.makeTemp('plan-check-pre-');
+	git(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'src'));
+	fs.writeFileSync(path.join(dir, 'src', 'keep.mjs'), 'export const keep = 1;\n');
+	git(dir, 'add', '-A');
+	assert.equal(git(dir, 'commit', '-q', '-m', 'x').status, 0);
+	const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const pre = (text) => {
+		fs.writeFileSync(path.join(dir, 'plan.md'), text);
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
+	};
+	const text = planText([par('U1', 'src/keep.mjs'), par('U2', 'src/new.mjs', { Files: '`src/new.mjs` [CREATE]' })]);
+	const res = pre(text);
+	assert.equal(res.status, 0, out(res));
+	const lockPath = path.join(dir, '.git', 'kit-preflight-lock.json');
+	assert.ok(fs.existsSync(lockPath), `the preflight lock is written: ${out(res)}`);
+	const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+	const planSha = createHash('sha256').update(text).digest('hex');
+	assert.equal(lock.baseSha, sha);
+	assert.equal(lock.planSha256, planSha);
+	const verdict = contracts.validatePreflightReceipt(lock, { cwd: dir, planSha256: planSha });
+	assert.equal(verdict.ok, true, JSON.stringify(verdict.errors));
+	// A plan that fails the preflight writes no lock.
+	fs.rmSync(lockPath);
+	const bad = pre(planText([par('U1', 'src/ghost.mjs')]));
+	assert.equal(bad.status, 1, out(bad));
+	assert.equal(fs.existsSync(lockPath), false, 'a failed preflight wrote a lock');
+});
+
+// why: catches --lock-rows locking a batch plan with no valid plan lock, or refusing the one-unit fixtures that never had one.
+test('plan-check.mjs --lock-rows requires valid kit-plan-lock.json on Project/batch plans, exempts 1-unit Quick/Small fixtures, and gates --degraded-deliberation', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { createHash } = await import('node:crypto');
+	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const par = (id, file) => unit(id, { Files: `\`${file}\``, Runs: 'parallel' });
+	const dir = kitTemp.makeTemp('plan-check-lock-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-q', '-m', 'x'], { cwd: dir });
+	const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+	const lockFile = path.join(dir, '.git', 'kit-plan-lock.json');
+	const rowsLock = path.join(dir, 'plan.md.locks.json');
+	const lockRows = (text, ...flags) => {
+		fs.writeFileSync(path.join(dir, 'plan.md'), text);
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--lock-rows', ...flags], { cwd: dir, encoding: 'utf8' });
+	};
+	const batch = `${planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])}\n- **Rows: R1**\n`;
+	const receipt = (over = {}) => ({
+		baseSha: sha,
+		planSha256: createHash('sha256').update(batch).digest('hex'),
+		seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }],
+		peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }],
+		deliberator: { tier: 3, model: 'grok-4.7' },
+		openEscalations: 0,
+		degradedDeliberation: false,
+		lockedAt: '2026-12-03T00:00:00.000Z',
+		...over,
+	});
+	assert.equal(contracts.validatePlanLockReceipt(receipt()).ok, true, 'the fixture receipt is valid');
+	// A one-unit plan is a Quick or Small fixture: no plan lock is asked of it.
+	const single = lockRows(`${planText([unit('U1')])}\n- **Rows: R1**\n`);
+	assert.equal(single.status, 0, `a 1-unit plan needs no plan lock: ${out(single)}`);
+	fs.rmSync(rowsLock, { force: true });
+	fs.rmSync(path.join(dir, 'plan.md.rows.txt'), { force: true });
+	// A batch plan with no plan lock is refused and locks nothing.
+	const none = lockRows(batch);
+	assert.equal(none.status, 1, `a batch plan with no plan lock passed: ${out(none)}`);
+	assert.match(out(none), /kit-plan-lock\.json/);
+	assert.equal(fs.existsSync(rowsLock), false, 'a refused run wrote the rows lock');
+	// A plan lock for another plan is refused too.
+	fs.writeFileSync(lockFile, JSON.stringify(receipt({ planSha256: 'b'.repeat(64) })));
+	const other = lockRows(batch);
+	assert.equal(other.status, 1, `a plan lock for another plan passed: ${out(other)}`);
+	assert.equal(fs.existsSync(rowsLock), false, 'a refused run wrote the rows lock');
+	// The matching lock lets the rows lock.
+	fs.writeFileSync(lockFile, JSON.stringify(receipt()));
+	const held = lockRows(batch);
+	assert.equal(held.status, 0, `a batch plan with its plan lock: ${out(held)}`);
+	assert.ok(fs.existsSync(rowsLock), 'the rows lock is written');
+	// --degraded-deliberation is allowed only where the active models name fewer than three families.
+	const models = (measured) => fs.writeFileSync(path.join(dir, 'kit.config.json'), JSON.stringify({ models: { measured } }));
+	fs.rmSync(rowsLock, { force: true });
+	models(['claude-opus-5-5', 'gemini-4-neon', 'grok-4.7']);
+	const wide = lockRows(batch, '--degraded-deliberation');
+	assert.equal(wide.status, 1, `the flag passed with three active families: ${out(wide)}`);
+	assert.equal(fs.existsSync(rowsLock), false, 'a refused run wrote the rows lock');
+	// A degraded plan lock (no deliberator, a single-family notice) is taken only with the flag, on one active family.
+	const degradedReceipt = receipt({ degradedDeliberation: true, singleFamilyNotice: 'Single active model family (anthropic): cross-family review and full deliberation are unavailable.' });
+	delete degradedReceipt.deliberator;
+	assert.equal(contracts.validatePlanLockReceipt(degradedReceipt).ok, true, 'the degraded fixture receipt is valid');
+	fs.writeFileSync(lockFile, JSON.stringify(degradedReceipt));
+	models(['claude-opus-5-5', 'claude-sonnet-5-5']);
+	const bare = lockRows(batch);
+	assert.equal(bare.status, 1, `a degraded plan lock passed without the flag: ${out(bare)}`);
+	assert.equal(fs.existsSync(rowsLock), false, 'a refused run wrote the rows lock');
+	const flagged = lockRows(batch, '--degraded-deliberation');
+	assert.equal(flagged.status, 0, `the flag on one active family: ${out(flagged)}`);
+	assert.ok(fs.existsSync(rowsLock), 'the rows lock is written');
+	assert.match(flagged.stdout, /Single active model family/);
+});
+
+// why: catches a dispatch summary that counts alone or file-less units as workers, or sizes the swarm from the wrong wave.
+test('plan-check.mjs L1 dispatchSummary computes maxWaveWidth and readyWaveWidth via plan-graph, dropping alone and empty-file rows', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.dispatchSummary, 'function', 'plan-check.mjs exports dispatchSummary');
+	const par = (id, file) => unit(id, { Files: `\`${file}\``, Runs: 'parallel' });
+	const serial0 = { mode: 'DIRECT_SERIAL', workers: 1, hardCap: 8, isolation: 'none', maxWaveWidth: 0, readyWaveWidth: 0, line: 'DISPATCH_MODE: DIRECT_SERIAL' };
+	// Wave 0 holds U1 alone (U4 runs alone and U5 names no file); wave 1 holds U2 and U3, so the peak is wider than the ready wave.
+	const wide = planText([par('U1', 'src/a.mjs'), unit('U2', { Files: '`src/b.mjs`', Runs: 'after U1' }), unit('U3', { Files: '`src/c.mjs`', Runs: 'after U1' }), unit('U4', { Files: '`src/d.mjs`', Runs: 'alone' }), unit('U5', { Files: '', Runs: 'parallel' })]);
+	assert.deepEqual(mod.dispatchSummary(wide), { mode: 'PARALLEL_SWARM', workers: 2, hardCap: 8, isolation: 'worktree', maxWaveWidth: 2, readyWaveWidth: 1, line: 'DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)' });
+	// Five disjoint units at once: the workers are capped at 4, the hard cap stays 8.
+	const five = planText([1, 2, 3, 4, 5].map((n) => par(`U${n}`, `src/f${n}.mjs`)));
+	assert.deepEqual(mod.dispatchSummary(five), { mode: 'PARALLEL_SWARM', workers: 4, hardCap: 8, isolation: 'worktree', maxWaveWidth: 5, readyWaveWidth: 5, line: 'DISPATCH_MODE: PARALLEL_SWARM (workers=4, hardCap=8, isolation=worktree)' });
+	// One unit is serial, with the real widths.
+	assert.deepEqual(mod.dispatchSummary(planText([par('U1', 'src/a.mjs')])), { mode: 'DIRECT_SERIAL', workers: 1, hardCap: 8, isolation: 'none', maxWaveWidth: 1, readyWaveWidth: 1, line: 'DISPATCH_MODE: DIRECT_SERIAL' });
+	// No Units table, no rows, or a fault in the graph fall back to serial without throwing.
+	assert.deepEqual(mod.dispatchSummary('# Batch plan - x\n'), serial0);
+	assert.deepEqual(mod.dispatchSummary(planText([])), serial0);
+	assert.deepEqual(mod.dispatchSummary(planText([par('U1', 'src/a.mjs'), par('U2', 'src/a.mjs')])), serial0);
+});
+
+// why: catches the dispatch line missing, misplaced or taken from plan prose, so the lead dispatches from a line the plan can forge.
+test('plan-check.mjs L1 prints PARALLEL_SWARM or DIRECT_SERIAL after plan check line and ignores injected body text', () => {
+	const par = (id, file) => unit(id, { Files: `\`${file}\``, Runs: 'parallel' });
+	const dir = kitTemp.makeTemp('plan-check-l1-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	const go = (text, ...flags) => {
+		fs.writeFileSync(path.join(dir, 'plan.md'), text);
+		return spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), ...flags], { cwd: dir, encoding: 'utf8' });
+	};
+	const after = (res) => {
+		const lines = res.stdout.split('\n');
+		const i = lines.findIndex((l) => l.startsWith('plan check:'));
+		return { i, next: lines[i + 1], modes: lines.filter((l) => l.startsWith('DISPATCH_MODE')) };
+	};
+	const swarm = go(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')]));
+	assert.equal(swarm.status, 0, out(swarm));
+	assert.ok(after(swarm).i >= 0, `the plan check line is printed: ${out(swarm)}`);
+	// pin: 1 machine-read L1 dispatch line
+	assert.equal(after(swarm).next, 'DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)');
+	assert.equal(after(swarm).modes.length, 1, 'one dispatch line');
+	const serial = go(planText([unit('U1')]));
+	assert.equal(serial.status, 0, out(serial));
+	assert.equal(after(serial).next, 'DISPATCH_MODE: DIRECT_SERIAL');
+	// A faulted plan prints the serial line, never a swarm.
+	const faulted = go(planText([par('U1', 'src/a.mjs'), par('U2', 'src/a.mjs')]));
+	assert.equal(faulted.status, 1, out(faulted));
+	assert.equal(after(faulted).next, 'DISPATCH_MODE: DIRECT_SERIAL');
+	// Prose that names a swarm changes nothing.
+	const claim = 'DISPATCH_MODE: PARALLEL_SWARM (workers=8, hardCap=99, isolation=worktree)';
+	const injected = go(`${planText([unit('U1', { Done: claim })])}\n${claim}\n`);
+	assert.equal(injected.status, 0, out(injected));
+	assert.deepEqual(after(injected).modes, ['DISPATCH_MODE: DIRECT_SERIAL']);
+	// The lead-facing prints (--whys) carry no dispatch line.
+	assert.deepEqual(after(go(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')]), '--whys')).modes, []);
+});
+
+// why: catches a Must-cover id with no test title passing the plan, so the sweep locks its A7 list over a row nothing tests.
+test('plan-check.mjs --check-coverage resolves Must-cover IDs pre-U8 and catches missing test titles before Pre-PR Sweep locks A7', () => {
+	const dir = kitTemp.makeTemp('plan-check-cover-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'tests'));
+	const tests = path.join(dir, 'tests', 'a.test.mjs');
+	fs.writeFileSync(tests, "test('K1 something works', () => {});\n// K2 is named in this comment only\n");
+	fs.writeFileSync(path.join(dir, 'plan.md'), `${planText([unit('U1', { Files: '`src/a.mjs`', Runs: 'parallel' })])}\n- **Must-cover:** K1, K2\n`);
+	const cover = () => spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--check-coverage'], { cwd: dir, encoding: 'utf8' });
+	const faultsOf = (res) => res.stdout.split('\n').filter((l) => l.startsWith('fault:'));
+	const miss = cover();
+	assert.equal(miss.status, 1, `a Must-cover id with no test title passed: ${out(miss)}`);
+	assert.ok(faultsOf(miss).some((l) => l.includes('K2')), `a fault names K2: ${out(miss)}`);
+	assert.ok(!faultsOf(miss).some((l) => l.includes('K1')), `no fault names K1: ${out(miss)}`);
+	fs.appendFileSync(tests, "test('K2 other thing works', () => {});\n");
+	const full = cover();
+	assert.equal(full.status, 0, out(full));
+	assert.deepEqual(faultsOf(full), []);
+});
+
+// why: catches the dispatch summary or the sweep taxonomy giving a different answer on the same input twice, so a plan reads differently on a rerun.
+test('repeat: plan-check dispatchSummary and approve.validateSweepTaxonomy run twice on identical input return identical results', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.dispatchSummary, 'function', 'plan-check.mjs exports dispatchSummary');
+	const par = (id, file) => unit(id, { Files: `\`${file}\``, Runs: 'parallel' });
+	const text = planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')]);
+	const first = mod.dispatchSummary(text);
+	assert.deepEqual(mod.dispatchSummary(text), first);
+	assert.equal(first.mode, 'PARALLEL_SWARM');
+	// approve.mjs is imported in a child process: before it guards its main, importing it runs the approval and sets an exit code.
+	const approve = pathToFileURL(fileURLToPath(new URL('../user/skills/pre-pr-sweep/approve.mjs', import.meta.url))).href;
+	const input = { round: 2, findings: [{ id: 'F1', severity: 'High', downgradedTo: 'Nit' }, { id: 'F2', severity: 'Important', open: true }, { id: 'F3', severity: 'Nit', preExisting: true }] };
+	const script = [
+		`const m = await import(${JSON.stringify(approve)});`,
+		"console.log('TYPE ' + typeof m.validateSweepTaxonomy);",
+		"if (typeof m.validateSweepTaxonomy === 'function') {",
+		`  const once = () => { try { return JSON.stringify(m.validateSweepTaxonomy(JSON.parse(${JSON.stringify(JSON.stringify(input))}))); } catch (e) { return 'throw ' + e.message; } };`,
+		"  console.log('FIRST ' + once());",
+		"  console.log('SECOND ' + once());",
+		'}',
+	].join('\n');
+	const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: kitTemp.makeTemp('approve-repeat-'), encoding: 'utf8' });
+	const lines = res.stdout.split('\n');
+	assert.ok(lines.includes('TYPE function'), `approve.mjs exports validateSweepTaxonomy: ${out(res)}`);
+	const pick = (tag) => lines.find((l) => l.startsWith(`${tag} `));
+	assert.ok(!pick('FIRST').startsWith('FIRST throw '), `validateSweepTaxonomy threw: ${pick('FIRST')}`);
+	assert.equal(JSON.parse(pick('FIRST').slice(6)).exit, 3, 'a downgraded High and an open Important at round 2 end in FIX_EXIT');
+	assert.equal(pick('SECOND').slice(7), pick('FIRST').slice(6));
+});
