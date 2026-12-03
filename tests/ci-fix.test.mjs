@@ -1618,22 +1618,29 @@ test('both ci-digest copies read the gh --log-failed layout, classify the closeo
 	assert.deepEqual(unreadOf('whole', listed.length), [], '--run: control: a list as long as total_count is read');
 });
 
-// why: catches a test-check report cut before its count line (A7 and E-4 rows whose time budget ran out) read as one unparsed blob
-test('parseLog reads test-check A7 and E-4 rows cut off from their count line as one item for each rule, not one unparsed item', async () => {
+// why: catches cut test-check time-budget rows hiding real A6 or E-4 failures instead of going to notices
+// renamed from: parseLog reads test-check A7 and E-4 rows cut off from their count line as one item for each rule, not one unparsed item
+test('parseLog splits cut time-budget rows into notices so real A6 and E-4 findings stay in the unparsed tail', async () => {
 	const copies = ['user/kit-tools/ci-digest.mjs', 'project/.claude/ci-digest.mjs'];
 	const readDigest = async (rel) => (await import((await import('node:url')).pathToFileURL(path.resolve(rel)).href)).parseLog;
 	const tcRow = (rule, key, text) => `    ${rule} ${key}: ${text}`;
-	const rows = [
-		tcRow('A7', 'tests/a.test.mjs::one', 'not checked: the time budget ran out'),
-		tcRow('A7', 'tests/a.test.mjs::two', 'not checked: the time budget ran out'),
-		tcRow('E-4', 'K48', 'not checked: the time budget ran out'),
-	];
+	const timeoutRow = tcRow('A1', 'tests/a.test.mjs::one', 'not checked: the time budget ran out');
+	const a2Timeout = tcRow('A2', 'tests/a.test.mjs::two', 'not measured: the time budget ran out');
+	const a6Real = tcRow('A6', 'tests/a.test.mjs::three', 'missing why line');
+	const e4Real = tcRow('E-4', 'K48', 'no test that runs has this id in its name (a skipped, todo or commented test does not count)');
+	const cutMixed = [timeoutRow, a2Timeout, a6Real, e4Real, '##[error]Process completed with exit code 1.'].join('\n') + '\n';
 	for (const rel of copies) {
 		const parseLog = await readDigest(rel);
-		const items = parseLog(`${rows.join('\n')}\n`);
-		assert.deepEqual(items.map((i) => [i.shape, i.name, i.count]), [['check', 'test-check A7', 2], ['check', 'test-check E-4', 1]], `${rel}: ${JSON.stringify(items.map((i) => [i.shape, i.name, i.count]))}`);
-		// control: a row cut off from its count line that is no time budget row is not read as a finding
-		assert.deepEqual(parseLog(`${tcRow('A7', 'tests/a.test.mjs::one', 'a real reason')}\n`).map((i) => i.shape), ['unparsed'], `${rel}: control: another reason stays unparsed`);
+		const items = parseLog(cutMixed);
+		assert.deepEqual(items.map((i) => i.shape), ['unparsed'], `${rel}: real cut findings stay unparsed, not replaced by a timeout item: ${JSON.stringify(items)}`);
+		assert.equal(items[0].message.includes('A6 tests/a.test.mjs::three'), true, `${rel}: real A6 row stays in tail`);
+		assert.equal(items[0].message.includes('E-4 K48'), true, `${rel}: real E-4 row stays in tail`);
+		assert.equal(items[0].message.includes('the time budget ran out'), false, `${rel}: timeout rows are stripped from unparsed tail`);
+		assert.deepEqual(items.notices, [timeoutRow, a2Timeout], `${rel}: cut A1 and A2 time-budget rows become notices`);
+		// control: a full report with its count line still groups real findings by rule
+		const full = ['Test check: 2 new or changed test(s) since 123456789, 2 finding(s)', a6Real, e4Real].join('\n') + '\n';
+		const grouped = parseLog(full);
+		assert.deepEqual(grouped.map((i) => [i.shape, i.name, i.count]), [['check', 'test-check A6', 1], ['check', 'test-check E-4', 1]], `${rel}: control: intact count line still groups findings`);
 	}
 });
 
@@ -1674,5 +1681,9 @@ test('parseLog splits K401 OVER, TREND and ::warning:: lines into notices and ke
 		const only = parseLog(`${notices.join('\n')}\n`);
 		assert.deepEqual(only.map((i) => i.shape), ['unparsed'], `${rel}: notices alone stay unparsed`);
 		assert.deepEqual(only.notices, notices, `${rel}: notices alone are still named`);
+		// control: a non-K401 ::warning:: line stays in the unparsed tail, not dropped as a K401 notice
+		const otherWarn = parseLog('::warning::custom linter failed on src/app.mjs\nplain footer\n');
+		assert.equal(otherWarn[0].message.includes('custom linter failed'), true, `${rel}: control: non-K401 warning stays in tail`);
+		assert.deepEqual(otherWarn.notices, [], `${rel}: control: non-K401 warning is not a notice`);
 	}
 });
