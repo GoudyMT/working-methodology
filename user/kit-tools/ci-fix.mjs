@@ -32,12 +32,41 @@ const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
 const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
 const LEDGER_MAX_BYTES = 512;
 const CI_FIX_CAP = 2;
+const LEDGER_FILE = 'kit-fix-rounds.jsonl';
+const LOCK_FILE = 'kit-fix-rounds.lock';
+// A lock older than this is a dead writer's; a live one holds it for a few milliseconds.
+const LOCK_STALE_MS = 30000;
+const LOCK_TRIES = 40;
+const LOCK_WAIT_MS = 50;
+
+// The CI-fix cap: limits.ciFix of the bounds file beside the shared ledger (the main checkout's .claude/bounds.json, so a linked
+// worktree's own copy cannot raise it), when that is a plain file holding a whole number from 1; else the default of 2. The rows
+// keep their own fixed limit (the ledger's format contract, which loop.mjs and the hook check); only the cap follows the file.
+function ciCapOf(common) {
+	try {
+		const file = path.join(path.dirname(common), '.claude', 'bounds.json');
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return CI_FIX_CAP;
+		const n = JSON.parse(fs.readFileSync(file, 'utf8'))?.limits?.ciFix;
+		return Number.isInteger(n) && n >= 1 ? n : CI_FIX_CAP;
+	} catch {
+		return CI_FIX_CAP;
+	}
+}
 
 // The ledger's rows, or { fault } naming the first line a reader cannot trust: every non-blank line is one JSON object of
 // exactly the seven keys, in 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1 and names.
 function readLedger(common) {
-	const text = readText(path.join(common, 'kit-fix-rounds.jsonl'));
-	if (text === null) return { rows: [] };
+	const file = path.join(common, LEDGER_FILE);
+	let text;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return { fault: `${LEDGER_FILE} is a link or not a plain file` };
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		// Only a missing file is an empty ledger; a folder, a link or a read that failed is a fault the caller refuses on.
+		return e.code === 'ENOENT' ? { rows: [] } : { fault: `${LEDGER_FILE} cannot be read (${e.code || e.message})` };
+	}
 	const rows = [];
 	const lines = text.split(/\r?\n/);
 	for (let i = 0; i < lines.length; i++) {
@@ -246,6 +275,43 @@ function causeFault(cause, files, item) {
 	return files.every(isCi) ? null : 'env: files must be CI or setup files (.github or scripts)';
 }
 
+// The ledger row of one CI round, its logicalId cut by whole characters until the serialized row fits the line limit (a long
+// or multi-byte item key would otherwise write a row every reader refuses); null when even an empty id cannot fit.
+function ledgerRow(runId, key, attempt) {
+	const row = { at: new Date().toISOString(), runId, logicalId: '', kind: 'ciFix', attempt, limit: CI_FIX_CAP, source: 'ci-fix' };
+	const chars = Array.from(String(key).slice(0, 200));
+	while (chars.length > 0) {
+		row.logicalId = chars.join('');
+		if (Buffer.byteLength(JSON.stringify(row)) <= LEDGER_MAX_BYTES) return row;
+		chars.pop();
+	}
+	return null;
+}
+
+// Runs fn holding <git common dir>/kit-fix-rounds.lock (created exclusive, removed in finally). A lock older than LOCK_STALE_MS
+// is a dead writer's and is taken over; a live one is waited for a moment. Returns fn's value, or null when the lock stays held.
+function withLedgerLock(common, fn) {
+	const lock = path.join(common, LOCK_FILE);
+	for (let i = 0; i < LOCK_TRIES; i++) {
+		try {
+			fs.closeSync(fs.openSync(lock, 'wx'));
+		} catch (e) {
+			if (e.code !== 'EEXIST') throw e;
+			try {
+				if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lock); continue; }
+			} catch { /* the holder just released it: try again */ }
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
+			continue;
+		}
+		try {
+			return fn();
+		} finally {
+			try { fs.unlinkSync(lock); } catch { /* already gone */ }
+		}
+	}
+	return null;
+}
+
 function cmdDiagnose(d, root, argv) {
 	const { flags, pos } = parse(argv);
 	let s;
@@ -276,31 +342,43 @@ function cmdDiagnose(d, root, argv) {
 		return refuse(root, 'diagnose', e.message);
 	}
 	if (cf.version === null) return refuse(root, 'diagnose', 'no VERSION file: there is no build record to write the diagnosis in');
-	const ledger = readLedger(d.common);
-	if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
-	const rounds = ciRounds(ledger.rows);
+	// The read, the cap check and the append are one step under a short lock, so two diagnoses at once cannot both pass a cap of one more.
+	const cap = ciCapOf(d.common);
 	const thisRun = String(s.run);
-	if (!rounds.has(thisRun) && rounds.size >= CI_FIX_CAP) return refuse(root, 'diagnose', `the CI-fix cap is ${CI_FIX_CAP} rounds and ${rounds.size} are used: a third red run is the owner's call`);
-	const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
-	if (earlier.length >= 2) return refuse(root, 'diagnose', `${item.key} was diagnosed twice before: a third attempt is the owner's call`);
-	const attempt = earlier.length + 1;
-	const grant = typeof flags.grant === 'string' ? flags.grant.trim() : '';
-	if (attempt === 2 && !grant) return refuse(root, 'diagnose', `${item.key} was diagnosed in an earlier run: attempt 2 needs --grant <id> (the owner's yes)`);
-	// The grant is the id of the owner's accepted pop-up quoting this item's key; a made-up id is no yes (F6). Its proof is written with it.
+	let attempt;
 	let ok = null;
-	if (attempt === 2) {
-		ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
-		if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
-	}
-	const line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
-	if (!rounds.has(thisRun)) {
-		const row = { at: new Date().toISOString(), runId: thisRun, logicalId: String(item.key).slice(0, 200), kind: 'ciFix', attempt: rounds.size + 1, limit: CI_FIX_CAP, source: 'ci-fix' };
-		try {
-			fs.appendFileSync(path.join(d.common, 'kit-fix-rounds.jsonl'), `${JSON.stringify(row)}\n`);
-		} catch (e) {
-			return refuse(root, 'kit-fix-rounds: write', `kit-fix-rounds.jsonl could not be written: ${e.code || e.message}`);
+	let grant = '';
+	let line;
+	const locked = withLedgerLock(d.common, () => {
+		const ledger = readLedger(d.common);
+		if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
+		const rounds = ciRounds(ledger.rows);
+		if (!rounds.has(thisRun) && rounds.size >= cap) return refuse(root, 'diagnose', `the CI-fix cap is ${cap} rounds and ${rounds.size} are used: a third red run is the owner's call`);
+		const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
+		if (earlier.length >= 2) return refuse(root, 'diagnose', `${item.key} was diagnosed twice before: a third attempt is the owner's call`);
+		attempt = earlier.length + 1;
+		grant = typeof flags.grant === 'string' ? flags.grant.trim() : '';
+		if (attempt === 2 && !grant) return refuse(root, 'diagnose', `${item.key} was diagnosed in an earlier run: attempt 2 needs --grant <id> (the owner's yes)`);
+		// The grant is the id of the owner's accepted pop-up quoting this item's key; a made-up id is no yes (F6). Its proof is written with it.
+		if (attempt === 2) {
+			ok = acceptedYes(root, attempt2Acts(item.key), cf.lines);
+			if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
 		}
-	}
+		line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
+		if (!rounds.has(thisRun)) {
+			const row = ledgerRow(thisRun, item.key, rounds.size + 1);
+			if (row === null) return refuse(root, 'diagnose', 'the ledger row cannot be kept inside 512 bytes: nothing is diagnosed');
+			try {
+				fs.appendFileSync(path.join(d.common, LEDGER_FILE), `${JSON.stringify(row)}
+`);
+			} catch (e) {
+				return refuse(root, 'kit-fix-rounds: write', `${LEDGER_FILE} could not be written: ${e.code || e.message}`);
+			}
+		}
+		return 0;
+	});
+	if (locked === null) return refuse(root, 'diagnose', `${LOCK_FILE} is held by another diagnosis: nothing is diagnosed, try again`);
+	if (locked !== 0) return locked;
 	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
 	fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);

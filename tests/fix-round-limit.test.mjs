@@ -244,3 +244,121 @@ test('loop.mjs count ci-green writes its reset row only beside a verified green 
 	const counts = readRows(path.join(folder.dir, '.git', 'kit-loop.jsonl')).filter((e) => e.kind === 'count');
 	assert.equal(counts.length, 0, `a refused count wrote a log row: ${JSON.stringify(counts)}`);
 });
+
+// why: catches a ci-green count taken with no settled green state, a ci-fix count that ignores the shared ledger, and a folder at the ledger read as empty, so a red streak is reset by a word and the cap is bypassed (F4.1)
+test('F4.1 loop.mjs refuses ci-green with no green state and counts ci-fix against the shared ledger, and a folder at kit-fix-rounds.jsonl holds ci-fix.mjs and the hook', () => {
+	const rowsIn = (repo) => readRows(path.join(repo.common, 'kit-fix-rounds.jsonl'));
+	const withLoop = (repo) => {
+		const src = path.resolve('project/.claude');
+		fs.mkdirSync(path.join(repo.root, '.claude'));
+		for (const e of fs.readdirSync(src, { withFileTypes: true })) if (e.isFile()) fs.copyFileSync(path.join(src, e.name), path.join(repo.root, '.claude', e.name));
+		fs.writeFileSync(path.join(repo.common, 'kit-loop-session'), SID);
+		const run = { dir: repo.root, cfg: kitTemp.makeTemp('fix-round-cfg-') };
+		assert.equal(loop(run, ['start', 'K1']).status, 0, 'a run starts');
+		return run;
+	};
+	const loopCounts = (repo) => readRows(path.join(repo.common, 'kit-loop.jsonl')).filter((e) => e.kind === 'count');
+	// 1. A red state: the ci-green count is refused flat and writes nothing, in the loop log or the ledger.
+	const red = ciRepo({ run: 300, rounds: [100, 200] });
+	const redLoop = withLoop(red);
+	const refused = loop(redLoop, ['count', 'ci-green']);
+	assert.equal(refused.status, 1, `ci-green beside a red state: ${refused.stdout}${refused.stderr}`);
+	assert.match(refused.stdout, /refused: ci-green requires a settled green CI state for HEAD/, 'the refusal says what is missing');
+	assert.equal(loopCounts(red).length, 0, `a refused ci-green wrote a count row: ${JSON.stringify(loopCounts(red))}`);
+	assert.deepEqual(rowsIn(red).map((r) => r.kind), ['ciFix', 'ciFix'], 'a refused ci-green adds no ledger row');
+	// 2. Two ciFix rounds are on the ledger: the next ci-fix count halts, though this loop log counts only one.
+	const capped = ciRepo({ run: 300, rounds: [100, 200] });
+	const cappedLoop = withLoop(capped);
+	const halted = loop(cappedLoop, ['count', 'ci-fix']);
+	assert.equal(halted.status, 3, `a ci-fix count past two ledger rounds: ${halted.stdout}${halted.stderr}`);
+	assert.match(halted.stdout, /LOOP STOP/, 'the halt prints the stop card');
+	// 3. A folder where the ledger sits is no empty ledger: ci-fix.mjs refuses to diagnose and the hook holds the edit.
+	const folder = ciRepo({ run: 300 });
+	fs.mkdirSync(path.join(folder.common, 'kit-fix-rounds.jsonl'));
+	const stuck = diagnose(folder.root, 1);
+	assert.equal(stuck.status, 1, `diagnose past a folder ledger: ${stuck.stdout}${stuck.stderr}`);
+	assert.match(stuck.stderr, /kit-fix-rounds/, 'the refusal names the ledger');
+	assert.ok(!fs.existsSync(cifixFile(folder)), 'a refused diagnosis writes no cifix line');
+	const heldRepo = ciRepo({ run: 300, diagnosed: true });
+	fs.mkdirSync(path.join(heldRepo.common, 'kit-fix-rounds.jsonl'));
+	const held = hookEdit(heldRepo);
+	assert.ok(held.deny, 'an edit beside a folder ledger is held');
+	assert.match(held.why, /kit-fix-rounds/, `the hold names the ledger: ${held.why}`);
+});
+
+// why: catches a ledger row a long or multi-byte item key pushes past 512 bytes, two diagnoses that both pass the cap check, and a cap that ignores the bounds file, so a CI-fix loop corrupts its own count or runs past its limit (F4.3)
+test('F4.3 ci-fix.mjs keeps every ledger row inside 512 bytes, appends under kit-fix-rounds.lock, and reads the ciFix cap from bounds.json in ci-fix.mjs and the hook', async () => {
+	const { spawn } = await import('node:child_process');
+	const withKey = (repo, key) => {
+		const state = JSON.parse(fs.readFileSync(path.join(repo.common, 'kit-ci-state.json'), 'utf8'));
+		state.failed[0] = { ...state.failed[0], key };
+		fs.writeFileSync(path.join(repo.common, 'kit-ci-state.json'), JSON.stringify(state));
+	};
+	const lines = (repo) => fs.readFileSync(path.join(repo.common, 'kit-fix-rounds.jsonl'), 'utf8').split('\n').filter(Boolean);
+	// 1. A key of 200 CJK letters (3 bytes each) and a key of 200 quotes (escaped to 2 bytes each) both give a row that fits.
+	for (const key of ['\u8bd5'.repeat(200), '"'.repeat(200)]) {
+		const repo = ciRepo({ run: 200 });
+		withKey(repo, key);
+		const made = diagnose(repo.root, 1);
+		assert.equal(made.status, 0, `a long key is diagnosed: ${made.stdout}${made.stderr}`);
+		const rows = lines(repo);
+		assert.equal(rows.length, 1, 'one round, one row');
+		assert.ok(Buffer.byteLength(rows[0]) <= MAX_ROW, `the row is ${Buffer.byteLength(rows[0])} bytes`);
+		const row = JSON.parse(rows[0]);
+		assert.ok(row.logicalId !== '' && key.startsWith(row.logicalId), 'the logical id is a cut of the key');
+		// The next run is read past that row, so the ledger is still one the readers trust.
+		setRun(repo.root, 300);
+		assert.equal(diagnose(repo.root, 1).status, 0, 'a later run reads the cut row');
+	}
+	// 2. A lock held by a live writer stops a diagnosis and writes nothing; a dead writer's old lock is taken over and removed.
+	const held = ciRepo({ run: 200 });
+	const lock = path.join(held.common, 'kit-fix-rounds.lock');
+	fs.writeFileSync(lock, '');
+	const busy = diagnose(held.root, 1);
+	assert.equal(busy.status, 1, `a diagnosis beside a held lock: ${busy.stdout}${busy.stderr}`);
+	assert.match(busy.stderr, /kit-fix-rounds\.lock/, 'the refusal names the lock');
+	assert.equal(ciRows(held).length, 0, 'a refused diagnosis adds no ledger row');
+	assert.ok(fs.existsSync(lock), 'a live writer\'s lock is left alone');
+	const old = new Date(Date.now() - 10 * 60 * 1000);
+	fs.utimesSync(lock, old, old);
+	assert.equal(diagnose(held.root, 1).status, 0, 'a stale lock is taken over');
+	assert.ok(!fs.existsSync(lock), 'the lock is removed when the diagnosis ends');
+	assert.equal(ciRows(held).length, 1, 'one row after the takeover');
+	// Control: diagnoses of one run started together leave one round on the ledger and no lock behind.
+	const race = ciRepo({ run: 200 });
+	const kids = [1, 2, 1, 2, 1, 2].map((n) => new Promise((resolve) => {
+		const k = spawn(process.execPath, [CI_FIX, 'diagnose', String(n), '--cause', 'code', '--fix', SIX, '--files', 'src/a.mjs'], { cwd: race.root, env: isolatedEnv() });
+		k.on('close', resolve);
+	}));
+	{
+		const codes = await Promise.all(kids);
+		assert.ok(codes.every((c) => c === 0), `every parallel diagnosis ends well: ${codes}`);
+		assert.equal(ciRows(race).length, 1, `one round for one run: ${JSON.stringify(ciRows(race))}`);
+		assert.ok(!fs.existsSync(path.join(race.common, 'kit-fix-rounds.lock')), 'no lock is left behind');
+		// 3. The cap follows limits.ciFix of the project's bounds file: 3 lets a third round in and holds a fourth; a bad value is 2.
+		const bounds = (repo, limits) => { write(repo.root, '.claude/bounds.json', JSON.stringify({ limits })); };
+		const three = ciRepo({ run: 300, rounds: [100, 200] });
+		bounds(three, { ciFix: 3 });
+		assert.equal(diagnose(three.root, 1).status, 0, 'a third round under a cap of 3');
+		setRun(three.root, 400);
+		const fourth = diagnose(three.root, 1);
+		assert.equal(fourth.status, 1, `a fourth round under a cap of 3: ${fourth.stdout}`);
+		assert.match(fourth.stderr, /\b3 rounds\b/, 'the refusal names the cap of 3');
+		const bad = ciRepo({ run: 300, rounds: [100, 200] });
+		bounds(bad, { ciFix: 0 });
+		assert.equal(diagnose(bad.root, 1).status, 1, 'a cap under 1 falls back to 2');
+		const hookThree = ciRepo({ run: 300, rounds: [100, 200], diagnosed: true });
+		bounds(hookThree, { ciFix: 3 });
+		assert.ok(!hookEdit(hookThree).deny, 'the hook lets a third round edit under a cap of 3');
+		const hookBad = ciRepo({ run: 300, rounds: [100, 200], diagnosed: true });
+		bounds(hookBad, { ciFix: 'many' });
+		assert.ok(hookEdit(hookBad).deny, 'the hook falls back to 2 on a bad cap');
+		// The cap is the main checkout's file: a linked worktree that carries a bounds file of its own cannot raise it.
+		const mainRepo = ciRepo({ run: 300, rounds: [100, 200] });
+		const wt = path.join(kitTemp.makeTemp('fix-round-cap-'), 'wt');
+		git(mainRepo.root, ['worktree', 'add', '-q', '-b', 'cap-branch', wt]);
+		bounds({ root: wt }, { ciFix: 9 });
+		assert.equal(diagnose(wt, 1).status, 1, 'a linked worktree\'s own bounds file does not lift the cap');
+		assert.equal(diagnose(mainRepo.root, 1).status, 1, 'nor does it lift the main checkout\'s');
+	}
+});

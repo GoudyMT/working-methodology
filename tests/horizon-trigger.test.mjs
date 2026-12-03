@@ -121,3 +121,59 @@ test('NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on b
 	assert.notEqual(wiredBad.status, 0, 'loop.mjs horizon took a dash base');
 	assert.ok(!fs.existsSync(evil), 'loop.mjs horizon ran a dash base as a git option');
 });
+
+// why: catches a horizon tool that misses a hidden export, a deleted guard or state file, a quoted or tab-ended path, a diff line posing as a file header, or a base that moved on (F4.2)
+test('F4.2 horizon-trigger.mjs reads three-dot diffs, unquoted names and real file headers only, sees export{ and export*, and a deleted guard or state file still triggers', () => {
+	const repo = baseRepo();
+	const triggersOn = (name, edits, remove = []) => {
+		git(repo.dir, 'checkout', '-q', '-b', name, repo.base);
+		for (const [rel, text] of Object.entries(edits)) write(repo.dir, rel, text);
+		for (const rel of remove) git(repo.dir, 'rm', '-q', rel);
+		git(repo.dir, 'add', '-A');
+		git(repo.dir, 'commit', '-q', '-m', `change ${name}`);
+		const r = horizon(repo);
+		assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+		return safeJson(r.stdout)?.triggers;
+	};
+	// A hidden export has no space after the keyword.
+	assert.deepEqual(triggersOn('t-brace', { 'scripts/old.mjs': '// old\nconst hidden = 1;\nexport{hidden};\n' }), ['public-export-or-cli'], 'export{ is a public export');
+	assert.deepEqual(triggersOn('t-star', { 'scripts/old.mjs': "// old\nexport*from './x.mjs';\n" }), ['public-export-or-cli'], 'export* is a public export');
+	// A deleted guard or state file is a change to a guard or a contract, never a quiet one.
+	assert.deepEqual(triggersOn('t-del-guard', {}, ['user/kit-hooks/guard-thing.cjs']), ['tier0-guard-or-hook'], 'a deleted guard still triggers');
+	assert.deepEqual(triggersOn('t-del-state', {}, ['project/.claude/state.mjs']), ['contract-or-state'], 'a deleted state file still triggers');
+	// A name with a non-ASCII letter or a space is read whole, so its added export is seen.
+	assert.deepEqual(triggersOn('t-unicode', { 'scripts/caf\u00e9.mjs': 'export const A = 1;\n' }), ['new-source-module', 'public-export-or-cli'], 'a non-ASCII file name keeps its added lines');
+	assert.deepEqual(triggersOn('t-space', { 'scripts/my file.mjs': 'export const A = 1;\n' }), ['new-source-module', 'public-export-or-cli'], 'a file name with a space keeps its added lines');
+	// A note that carries a line shaped like a file header, and an export line after it, does not move its lines to another file.
+	assert.deepEqual(triggersOn('t-spoof', { 'docs/note.md': '# note\n++ b/scripts/old.mjs\nexport const X = 1;\n', 'scripts/old.mjs': '// old\nconst a = 2;\n' }), [], 'a header-shaped line in a note moves nothing');
+	// A base that moved on with a guard edit is no trigger of a branch that never touched it.
+	git(repo.dir, 'checkout', '-q', '-b', 't-div', repo.base);
+	write(repo.dir, 'docs/note.md', '# note, changed\n');
+	git(repo.dir, 'add', '-A');
+	git(repo.dir, 'commit', '-q', '-m', 'branch work');
+	git(repo.dir, 'checkout', '-q', 'main');
+	write(repo.dir, 'user/kit-hooks/guard-thing.cjs', '// guard, changed on main\nconst c = 9;\n');
+	git(repo.dir, 'add', '-A');
+	git(repo.dir, 'commit', '-q', '-m', 'main moves on');
+	git(repo.dir, 'checkout', '-q', 't-div');
+	const diverged = horizon({ ...repo, base: 'main' });
+	assert.equal(diverged.status, 0, diverged.stderr);
+	assert.deepEqual(safeJson(diverged.stdout)?.triggers, [], 'a guard edit on the moved base is not the branch\'s');
+	// A name git must quote (a double quote in it) is unescaped to the listed name, so its added export is still seen. The commit
+	// is built with plumbing: a name like this cannot be written to a Windows folder, and only the commit is read.
+	const plumb = (args, env = {}, input) => {
+		const r = spawnSync('git', args, { cwd: repo.dir, env: { ...GIT_ENV, ...env }, encoding: 'utf8', input });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const idx = { GIT_INDEX_FILE: path.join(repo.dir, '.git', 'quote-index') };
+	const blob = plumb(['hash-object', '-w', '--stdin'], {}, 'export const A = 1;\n');
+	plumb(['read-tree', repo.base], idx);
+	plumb(['-c', 'core.protectNTFS=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},scripts/q"x.mjs`], idx);
+	const commit = plumb(['commit-tree', plumb(['write-tree'], idx), '-p', repo.base, '-m', 'quoted name']);
+	plumb(['update-ref', 'refs/heads/t-quote', commit]);
+	plumb(['symbolic-ref', 'HEAD', 'refs/heads/t-quote']);
+	const quoted = horizon(repo);
+	assert.equal(quoted.status, 0, quoted.stderr);
+	assert.deepEqual(safeJson(quoted.stdout)?.triggers, ['new-source-module', 'public-export-or-cli'], 'a quoted file name keeps its added lines');
+});

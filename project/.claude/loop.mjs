@@ -125,6 +125,21 @@ function ciStateGreen() {
 		return false;
 	}
 }
+// The ciFix rounds on the ledger since its last ciFix reset, whoever wrote them (this loop's pushes and ci-fix.mjs's runs): a
+// reset thread with no green CI cannot start the count again, because the ledger still holds the streak.
+function ledgerCiFixRounds() {
+	if (LEDGER === null) return 0;
+	let rounds = 0;
+	let text;
+	try { text = fs.readFileSync(LEDGER, 'utf8'); } catch { return 0; }
+	for (const line of text.split(/\r?\n/)) {
+		if (line.trim() === '') continue;
+		const r = JSON.parse(line);
+		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = 0;
+		else if (r.kind === 'ciFix') rounds++;
+	}
+	return rounds;
+}
 function ledgerAppend(s, kind, logicalId, attempt) {
 	const row = { at: new Date().toISOString(), runId: s.run.id, logicalId: String(logicalId).slice(0, 200), kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop' };
 	fs.appendFileSync(LEDGER, `${JSON.stringify(row)}\n`);
@@ -572,12 +587,16 @@ function main(argv) {
 		const ledgered = counter in LEDGER_KIND || counter === 'ci-green';
 		const fault = ledgered ? ledgerProblem() : null;
 		if (fault) { out(`loop: refused: ${LEDGER} is unreadable (${fault}), so the retry count cannot be kept; the owner looks at kit-fix-rounds.jsonl first. Nothing written.`); return 1; }
+		// A ci-green count is the thread's word that CI went green: it is taken only beside a settled green state for HEAD.
+		if (counter === 'ci-green' && !ciStateGreen()) { out('loop: refused: ci-green requires a settled green CI state for HEAD. Nothing written.'); return 1; }
 		write({ kind: 'count', counter, key, ...(unit ? { unit: unitKey(unit) } : {}), ...(tap ? { tap } : {}) });
 		const now = read();
 		const limit = COUNTERS[counter] ? b.limits[COUNTERS[counter]] : null;
-		const n = counter === 'visual' ? now.visualSince : now.counts[key];
+		let n = counter === 'visual' ? now.visualSince : now.counts[key];
+		// The shared ledger holds the streak this log may have lost (a reset with no green CI): the count is the larger of the two.
+		if (counter === 'ci-fix') n = Math.max(n, ledgerCiFixRounds() + 1);
 		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n);
-		else if (counter === 'ci-green' && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
+		else if (counter === 'ci-green') ledgerAppend(s, 'reset', 'ciFix', 1);
 		if (limit && n >= limit) {
 			const why = counter === 'fix-round' ? `fix round ${n} of unit ${unitKey(unit)} (the bounds allow ${limit - 1})`
 				: counter === 'canary-miss' ? `canary miss ${n} on unit ${unitKey(unit)}: a second strike stops the run`

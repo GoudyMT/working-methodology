@@ -309,10 +309,30 @@ const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
 const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
 const LEDGER_MAX_BYTES = 512;
 const CI_FIX_CAP = 2;
+// The CI-fix cap: limits.ciFix of the main checkout's .claude/bounds.json (beside the shared ledger) when that is a plain file
+// holding a whole number from 1, else 2 (twin of ciCapOf in ci-fix.mjs). The rows keep their fixed limit of 2.
+function ciCapOf(common) {
+	try {
+		const file = path.join(path.dirname(common), '.claude', 'bounds.json');
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return CI_FIX_CAP;
+		const n = JSON.parse(fs.readFileSync(file, 'utf8'))?.limits?.ciFix;
+		return Number.isInteger(n) && n >= 1 ? n : CI_FIX_CAP;
+	} catch {
+		return CI_FIX_CAP;
+	}
+}
 function readLedger(common) {
-	const text = readText(path.join(common, LEDGER));
+	let text;
+	try {
+		const st = fs.lstatSync(path.join(common, LEDGER));
+		if (st.isSymbolicLink() || !st.isFile()) return { fault: `${LEDGER} is a link or not a plain file` };
+		text = fs.readFileSync(path.join(common, LEDGER), 'utf8');
+	} catch (e) {
+		// Only a missing file is an empty ledger; a folder, a link or a read that failed is a fault, so the edit is held.
+		return e.code === 'ENOENT' ? { rounds: new Set() } : { fault: `${LEDGER} cannot be read (${e.code || e.message})` };
+	}
 	let rounds = new Set();
-	if (text === null) return { rounds };
 	const lines = text.split(/\r?\n/);
 	for (let i = 0; i < lines.length; i++) {
 		if (lines[i].trim() === '') continue;
@@ -359,9 +379,10 @@ function ledgerHold(info) {
 		return `Held for the owner: ${info.ledger.fault}, so the retry count cannot be trusted. Stop and ask the owner to look at ${LEDGER}.`;
 	}
 	const earlierRuns = [...info.ledger.rounds].filter((r) => r !== String(info.red.run));
-	if (earlierRuns.length >= CI_FIX_CAP) {
-		logRow(info.repo.common, `ci-fix cap: ${earlierRuns.length} rounds are used (the cap is ${CI_FIX_CAP} rounds) and run ${info.red.run} is a third; the owner's call`);
-		return `Held for the owner: the CI-fix cap is ${CI_FIX_CAP} rounds and ${earlierRuns.length} are used, so run ${info.red.run} is a third round. Stop and ask the owner.`;
+	const cap = ciCapOf(info.repo.common);
+	if (earlierRuns.length >= cap) {
+		logRow(info.repo.common, `ci-fix cap: ${earlierRuns.length} rounds are used (the cap is ${cap} rounds) and run ${info.red.run} is a third; the owner's call`);
+		return `Held for the owner: the CI-fix cap is ${cap} rounds and ${earlierRuns.length} are used, so run ${info.red.run} is a third round. Stop and ask the owner.`;
 	}
 	return null;
 }
