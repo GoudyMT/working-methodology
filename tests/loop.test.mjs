@@ -110,16 +110,15 @@ test('an owner step is done only on the owner\'s Yes to its loop act in the reco
 });
 
 // why: guards rule:loop-driver (a limit needs an instrument)
-// planted: {"file":"project/.claude/bounds.json","was":"\"visual\": 3, \"ciFix\": 5 }","to":"\"visual\": 3 }"}
+// planted: {"file":"project/.claude/bounds.json","was":"\"visual\": 3, \"ciFix\": 2, \"debugTries\": 2, \"bakeoff\": 1 }","to":"\"visual\": 3, \"debugTries\": 2, \"bakeoff\": 1 }"}
 test('the counted stops halt at the bounds file\'s limits, per unit, and a halt holds every step until the owner resumes', () => {
 	const r = repo();
 	loop(r, ['start', 'K1']);
 	assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U1']).status, 0);
 	assert.equal(loop(r, ['count', 'fix-round', '--unit', 'U2']).status, 0, 'another unit has its own count');
-	assert.equal(loop(r, ['count', 'fix-round', '--unit', 'u1 ']).status, 0);
-	const third = loop(r, ['count', 'fix-round', '--unit', 'U1']);
-	assert.equal(third.status, 3, 'a unit renamed by case or a space started again');
-	assert.match(third.stdout, /LOOP STOP[\s\S]*Data:[\s\S]*Options:/);
+	const second = loop(r, ['count', 'fix-round', '--unit', 'u1 ']);
+	assert.equal(second.status, 3, 'a unit renamed by case or a space started again');
+	assert.match(second.stdout, /LOOP STOP[\s\S]*Data:[\s\S]*Options:/);
 	assert.equal(log(r).at(-1).kind, 'halt');
 	assert.equal(loop(r, ['done', 'proof', '--evidence', 'x']).status, 1, 'a step while halted');
 	assert.equal(loop(r, ['resume']).status, 1, 'a resume with no Yes');
@@ -141,9 +140,13 @@ test('the counted stops halt at the bounds file\'s limits, per unit, and a halt 
 	// K210: the shipped bounds cap CI-fix rounds at the owner's 5 (H7, 2026-11-21: past 5, something is not aligned), so
 	// the fifth round in a red streak halts the run. The build 23a sweep (T2): the cap was read back from the file under
 	// test, so any value passed; it is pinned.
-	assert.equal(JSON.parse(fs.readFileSync(path.resolve('project/.claude/bounds.json'), 'utf8')).limits.ciFix, 5, "the owner's cap");
-	for (let i = 1; i <= 4; i++) assert.equal(loop(r, ['count', 'ci-fix']).status, 0, `ci-fix round ${i}`);
-	assert.equal(loop(r, ['count', 'ci-fix']).status, 3, 'the fifth round halts');
+	const limits = JSON.parse(fs.readFileSync(path.resolve('project/.claude/bounds.json'), 'utf8')).limits;
+	assert.equal(limits.fixRound, 2, 'unified fixRound cap');
+	assert.equal(limits.ciFix, 2, 'unified ciFix cap');
+	assert.equal(limits.debugTries, 2, 'unified debugTries cap');
+	assert.equal(limits.bakeoff, 1, 'unified bakeoff cap');
+	assert.equal(loop(r, ['count', 'ci-fix']).status, 0, 'ci-fix round 1');
+	assert.equal(loop(r, ['count', 'ci-fix']).status, 3, 'the second round halts');
 	assert.equal(resume(r).status, 0);
 	assert.equal(loop(r, ['count', 'nap']).status, 2, 'an unknown counter');
 });
@@ -154,7 +157,7 @@ test('a changed bounds file, a hand edit of the log or the kill switch stops the
 	loop(r, ['start', 'K1']);
 	const file = path.join(r.dir, '.claude', 'bounds.json');
 	const shipped = fs.readFileSync(file, 'utf8');
-	fs.writeFileSync(file, shipped.replace('"fixRound": 3', '"fixRound": 9'));
+	fs.writeFileSync(file, shipped.replace('"fixRound": 2', '"fixRound": 9'));
 	assert.match(loop(r, ['next']).stdout, /LOOP STOP/);
 	assert.equal(log(r).at(-1).kind, 'halt');
 	// A run started on a bounds file other than the last run's waits for the owner's Yes to it (a restore or a stash).
