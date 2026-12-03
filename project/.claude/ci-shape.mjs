@@ -66,8 +66,10 @@ export function shapeOf(source) {
  *     { gaps } containing only policy pin and policy swallow gap descriptions
  */
 export function policyShapeOf(source) {
-	const lines = String(source || '').replace(/\r\n?/g, '\n').split('\n').filter((l) => !l.trimStart().startsWith('#'));
-	const text = lines.join('\n');
+	const kept = String(source || '').replace(/\r\n?/g, '\n').split('\n').filter((l) => !l.trimStart().startsWith('#'));
+	// A uses: whose value sits on the next line is the same reference as one on a single line.
+	const text = kept.join('\n').replace(/uses:[ \t]*\n[ \t]+/g, 'uses: ');
+	const lines = text.split('\n');
 	const gaps = [];
 	const SHA40 = /^[0-9a-f]{40}$/i;
 	const seenPin = new Set();
@@ -84,13 +86,31 @@ export function policyShapeOf(source) {
 			gaps.push('policy pin: kit-policy.yml must pin a 40-char non-zero commit SHA');
 		}
 	}
+	// An exit counts as a failure only as a literal 1 to 255 (the shell reads 256 as 0; a variable or a sum may be 0).
+	const failsOut = (arg) => {
+		const raw = String(arg || '').replace(/^(['"])(.*)\1$/, '$2');
+		return /^[1-9]\d{0,2}$/.test(raw) && Number(raw) <= 255;
+	};
 	const joined = text.replace(/\\\n\s*/g, ' ').replace(/(\|\||&&|\|)[ \t]*\n\s*/g, '$1 ');
 	for (const line of joined.split('\n')) {
-		let swallow = /\|\|\s*(?:true\b|:(?=\s|$|;|&&|\|\||#))/.test(line);
+		let swallow = /\|\|\s*(?:true\b|:(?=\s|$|;|&&|\|\||#))/.test(line)
+			|| /^\s*(?:-\s*)?continue-on-error:\s*['"]?true['"]?\s*(?:#.*)?$/i.test(line)
+			|| /\bset\s+(?:[^#\n]*\s)?\+[a-zA-Z]*e[a-zA-Z]*(?![\w-])/.test(line)
+			|| /\bset\s+(?:[^#\n]*\s)?\+o\s+errexit\b/.test(line);
 		if (!swallow) {
 			for (const m of line.matchAll(/\|\|\s*exit(?=[ \t]*(?:$|[\s;|&)#]))(?:[ \t]+([^\s;|&)#]+))?/g)) {
-				const raw = (m[1] || '').replace(/^(['"])(.*)\1$/, '$2');
-				if (!raw || (/^[+-]?\d+$/.test(raw) && Number(raw) % 256 === 0)) {
+				if (!failsOut(m[1])) {
+					swallow = true;
+					break;
+				}
+			}
+		}
+		if (!swallow) {
+			// || { ...; } and || ( ... ): a true, a colon or an exit that is not a literal failure inside it ends the run quietly.
+			for (const g of line.matchAll(/\|\|\s*[({]([^})\n]*)[})]/g)) {
+				const inner = g[1];
+				const exits = [...inner.matchAll(/(?:^|[;&|(])[ \t]*exit(?=[\s;&|)]|$)(?:[ \t]+([^\s;&|)]+))?/g)];
+				if (/(?:^|[;&|(])[ \t]*(?:true|:)(?=[\s;&|)]|$)/.test(inner) || exits.some((x) => !failsOut(x[1]))) {
 					swallow = true;
 					break;
 				}
@@ -133,7 +153,11 @@ function main() {
 	const folder = path.join(process.cwd(), '.github', 'workflows');
 	let files = [];
 	try { files = fs.readdirSync(folder).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { /* none */ }
-	const workflows = files.map((f) => ({ file: f, ...shapeOf(fs.readFileSync(path.join(folder, f), 'utf8')) }));
+	const workflows = files.map((f) => {
+		const src = fs.readFileSync(path.join(folder, f), 'utf8');
+		const shape = shapeOf(src);
+		return { file: f, ...shape, gaps: [...shape.gaps, ...policyShapeOf(src).gaps] };
+	});
 	const gaps = workflows.reduce((n, w) => n + w.gaps.length, 0);
 	if (process.argv.includes('--json')) return console.log(JSON.stringify({ workflows, gaps }, null, 2));
 	if (!workflows.length) return console.log('CI shape: no workflow in .github/workflows: start from _Templates/ci-<stack>.yml (node or python).');

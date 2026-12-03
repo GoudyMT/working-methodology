@@ -182,3 +182,39 @@ test('ci-shape policyShapeOf catches trailing operator newline swallows and exit
 	}
 	assert.equal(mod.verifyRulesets({ ...BASE, ownerArmRequired: false }).ok, true, 'control: an explicit false waives the owner arm');
 });
+
+// why: F5.2 the CI shape report must show policy gaps for a workflow (not only policyShapeOf alone) and catch the swallows a step can hide: continue-on-error, set +e, an or-group, a non-literal exit, a split uses:
+test('F5.2 ci-shape report merges policy gaps and catches continue-on-error, set +e, or-groups, non-literal exits and a split uses line', async () => {
+	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	const SHA = '0123456789abcdef0123456789abcdef01234567';
+	const pinned = `name: CI\non:\n  pull_request:\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@${SHA}\n`;
+	const withStep = (cmd) => `${pinned}  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${cmd}\n`;
+	const NAME = 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME"';
+	for (const [kind, text] of [
+		['continue-on-error: true', `${pinned}  check:\n    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - run: ${NAME}\n`],
+		['continue-on-error: TRUE', `${pinned}  check:\n    runs-on: ubuntu-latest\n    continue-on-error: TRUE\n    steps:\n      - run: ${NAME}\n`],
+		['set +e', withStep(`set +e\n          ${NAME}`)],
+		['set -u +e', withStep(`set -u +e\n          ${NAME}`)],
+		['set +o errexit', withStep(`set +o errexit\n          ${NAME}`)],
+		['an or-group with true', withStep(`${NAME} || { true; }`)],
+		['an or-group with a colon', withStep(`${NAME} || { :; }`)],
+		['an or-subshell with exit 0', withStep(`${NAME} || (exit 0)`)],
+		['an or-group that exits 0', withStep(`${NAME} || { echo skipped; exit 0; }`)],
+		['exit -- 0', withStep(`${NAME} || exit -- 0`)],
+		['exit with an arithmetic zero', withStep(`${NAME} || exit $((0))`)],
+		['exit with a status variable', withStep(`${NAME} || exit $?`)],
+		['exit 256', withStep(`${NAME} || exit 256`)],
+		['uses with its value on the next line, unpinned', `name: CI\njobs:\n  policy:\n    uses:\n      example-org/kit/.github/workflows/kit-policy.yml@main\n`],
+	]) {
+		const gaps = mod.policyShapeOf(text).gaps;
+		assert.ok(gaps.some((g) => g.startsWith('policy ')), `${kind}: a policy gap: ${JSON.stringify(gaps)}`);
+	}
+	assert.deepEqual(mod.policyShapeOf(`name: CI\njobs:\n  policy:\n    uses:\n      example-org/kit/.github/workflows/kit-policy.yml@${SHA}\n`).gaps, [], 'control: a split uses line with a pin has no gap');
+	assert.deepEqual(mod.policyShapeOf(withStep(`${NAME} || { echo "branch name refused"; exit 1; }`)).gaps, [], 'control: an or-group that exits non-zero has no gap');
+	assert.deepEqual(mod.policyShapeOf(withStep(`${NAME} || exit 2`)).gaps, [], 'control: exit 2 has no gap');
+	// The report itself: the policy gaps reach each workflow's gap list, so the count and the JSON show them.
+	const dir = project({ '.github/workflows/ci.yml': withStep(`${NAME} || true`) });
+	const json = JSON.parse(run(dir, '--json').stdout);
+	assert.ok(json.workflows[0].gaps.some((g) => g.startsWith('policy swallow:')), `the report lists the policy swallow: ${JSON.stringify(json.workflows[0].gaps)}`);
+	assert.match(run(dir).stdout, /ci\.yml: MISSING policy swallow:/);
+});

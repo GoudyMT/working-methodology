@@ -745,3 +745,85 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'a test-integrity script on the default branch');
 	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: example-org/kit/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
 });
+
+// why: F5.1 both pre-push hooks must refuse a ref line whose remote ref is not under refs/ or that starts with a dash, and must hold an armed head given in upper-case hex
+test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-case armed head', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('f51-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	// The clone holds the committed hooks; the work tree's own copies are the ones under test.
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) fs.copyFileSync(path.resolve(rel), path.join(clone, rel));
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const hook = (rel, input) => spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env });
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		for (const [kind, line] of [
+			['a remote ref outside refs/', `refs/heads/feat/x ${head} heads/feat/x ${old}\n`],
+			['a remote ref that is a bare word', `refs/heads/feat/x ${head} main ${old}\n`],
+			['a remote ref that starts with a dash', `refs/heads/feat/x ${head} --upload-pack=x ${old}\n`],
+			['a local ref that starts with a dash', `--force ${head} refs/heads/feat/x ${old}\n`],
+		]) {
+			const r = hook(rel, line);
+			assert.notEqual(r.status, 0, `${rel}: ${kind} is refused: ${r.stdout}${r.stderr}`);
+			assert.match(r.stderr, /malformed ref line/i, `${rel}: ${kind}: the refusal names the line: ${r.stderr}`);
+		}
+		assert.equal(hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`).status, 0, `${rel}: control: a well-formed line passes`);
+	}
+	// The gate log holds the sha in lower case; a push line written in upper case is the same head and must be held.
+	fs.writeFileSync(path.join(clone, '.git', 'kit-merge-gate.log'), `t ARMED refs/pull/9 ${old.toUpperCase()}\n`);
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		const lower = hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`);
+		const upper = hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old.toUpperCase()}\n`);
+		assert.notEqual(lower.status, 0, `${rel}: an armed head is held whatever the case of the log entry: ${lower.stdout}${lower.stderr}`);
+		assert.match(lower.stderr, /PR 9 is armed/, `${rel}: the hold names the armed PR: ${lower.stderr}`);
+		assert.notEqual(upper.status, 0, `${rel}: an upper-case push sha is held too: ${upper.stdout}${upper.stderr}`);
+	}
+	// The project hook relaxes a feature-branch test edit only when every workflow on the default branch pins kit-policy.yml:
+	// a quoted pin counts, and a pinned workflow never covers an unpinned one beside it.
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const POLICY = 'org/kit/.github/workflows/kit-policy.yml';
+	const wf = (uses) => `name: CI\non:\n  pull_request:\njobs:\n  policy:\n    uses: ${uses}\n`;
+	const gitIn = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+	const consumerHeld = (workflows) => {
+		const cdir = kitTemp.makeTemp('f51-consumer-');
+		const crepo = path.join(cdir, 'repo');
+		const cremote = path.join(cdir, 'origin.git');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', '--bare', cremote], { encoding: 'utf8' }).status, 0);
+		fs.mkdirSync(path.join(crepo, 'tests'), { recursive: true });
+		assert.equal(gitIn(crepo, 'init', '-q', '-b', 'main').status, 0);
+		fs.writeFileSync(path.join(crepo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.mkdirSync(path.join(crepo, '.github', 'workflows'), { recursive: true });
+		for (const [name, text] of Object.entries(workflows)) fs.writeFileSync(path.join(crepo, '.github', 'workflows', name), text);
+		assert.equal(gitIn(crepo, 'add', '-A').status, 0);
+		assert.equal(gitIn(crepo, 'commit', '-q', '-m', 'feat: start').status, 0);
+		assert.equal(gitIn(crepo, 'push', '-q', cremote, 'main').status, 0);
+		assert.equal(gitIn(crepo, 'checkout', '-q', '-b', 'feat/x').status, 0);
+		assert.equal(gitIn(crepo, 'push', '-q', cremote, 'feat/x').status, 0);
+		const before = gitIn(crepo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(crepo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(crepo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(crepo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(crepo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(crepo, 'tests', 'a.test.mjs'), '// edited\n');
+		assert.equal(gitIn(crepo, 'commit', '-q', '-am', 'test: edit an existing test').status, 0);
+		const after = gitIn(crepo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', cremote], { cwd: crepo, encoding: 'utf8', input: `refs/heads/feat/x ${after} refs/heads/feat/x ${before}\n`, timeout: 60000, env });
+		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : `failed: ${r.stderr}`;
+	};
+	assert.equal(consumerHeld({ 'ci.yml': wf(`${POLICY}@${PIN}`) }), 'passed', 'control: a pinned kit-policy workflow relaxes the hold');
+	assert.equal(consumerHeld({ 'ci.yml': wf(`'${POLICY}@${PIN}'`) }), 'passed', 'a quoted pin counts');
+	assert.equal(consumerHeld({ 'ci.yml': wf(`${POLICY}@${PIN}`), 'other.yml': wf(`${POLICY}@main`) }), 'held', 'a pinned workflow does not cover an unpinned one beside it');
+});

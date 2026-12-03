@@ -17,6 +17,10 @@ while read -r lref lsha rref rsha extra; do
     echo "Push blocked: malformed ref line on stdin." >&2
     exit 1
   fi
+  # A remote ref is a full ref name, and neither side may read as an option to a command.
+  case "$rref" in refs/*) ;; *) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
+  case "$lref" in -*) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
+  case "$rref" in -*) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
 done <<EOF
 $refs
 EOF
@@ -106,6 +110,12 @@ EOF
       fi
     done
     if [ "$has_base_integrity" != 1 ]; then
+      # Every workflow's kit-policy.yml reference must be a non-zero 40-hex pin (the SHA may be quoted, and a uses:
+      # line may carry its value on the next line); one pinned workflow never covers another that is not.
+      pin_re='^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*[^#]*kit-policy\.yml@[0-9a-fA-F]{40}['"'"'"]?([[:space:]]|$|#)'
+      zero_re='kit-policy\.yml@0{40}['"'"'"]?([[:space:]]|$|#)'
+      pinned=0
+      unpinned=0
       wfs=$(GIT_NO_REPLACE_OBJECTS=1 git ls-tree -r --name-only "$base_sha" .github/workflows/ 2>/dev/null) || wfs=""
       while IFS= read -r wf; do
         [ -n "$wf" ] || continue
@@ -114,14 +124,18 @@ EOF
           *.yml|*.yaml) ;;
           *) continue ;;
         esac
-        wf_text=$(GIT_NO_REPLACE_OBJECTS=1 git cat-file -p "${base_sha}:${wf}" 2>/dev/null) || continue
-        if printf '%s\n' "$wf_text" | tr -d '\r' | grep -E '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*[^#]*kit-policy\.yml@[0-9a-fA-F]{40}([[:space:]]|$|#)' | grep -Evq 'kit-policy\.yml@0{40}([[:space:]]|$|#)'; then
-          has_base_integrity=1
-          break
+        wf_text=$(GIT_NO_REPLACE_OBJECTS=1 git cat-file -p "${base_sha}:${wf}" 2>/dev/null) || { unpinned=1; continue; }
+        refs_in=$(printf '%s\n' "$wf_text" | tr -d '\r' | grep -v '^[[:space:]]*#' | awk '/uses:[ \t]*$/ { printf "%s", $0; next } { print }' | grep 'kit-policy\.yml')
+        [ -n "$refs_in" ] || continue
+        if printf '%s\n' "$refs_in" | grep -Evq "$pin_re" || printf '%s\n' "$refs_in" | grep -Eq "$zero_re"; then
+          unpinned=1
+        else
+          pinned=1
         fi
       done <<EOF
 $wfs
 EOF
+      if [ "$pinned" = 1 ] && [ "$unpinned" = 0 ]; then has_base_integrity=1; fi
     fi
   fi
 fi
@@ -331,7 +345,7 @@ gatelog="$common/kit-merge-gate.log"
 if [ -f "$gatelog" ]; then
   while read -r lref lsha rref rsha; do
     case "$rsha" in *[!0]*) ;; *) continue ;; esac
-    pr=$(awk -v sha="$rsha" '$2=="ARMED" && $4==sha { n=$3; sub(/.*\//,"",n); armed[n]=1 } $2=="DISARMED" { delete armed[$3] } END { s=""; for (n in armed) { printf "%s%s", s, n; s=" " } }' "$gatelog")
+    pr=$(awk -v sha="$rsha" '$2=="ARMED" && tolower($4)==tolower(sha) { n=$3; sub(/.*\//,"",n); armed[n]=1 } $2=="DISARMED" { delete armed[$3] } END { s=""; for (n in armed) { printf "%s%s", s, n; s=" " } }' "$gatelog")
     awk_rc=$?
     if [ "$awk_rc" -ne 0 ]; then
       echo "Push blocked: awk could not read $gatelog (exit $awk_rc), so an armed head cannot be ruled out." >&2

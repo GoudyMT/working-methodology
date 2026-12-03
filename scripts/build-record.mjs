@@ -15,8 +15,9 @@
 //                                                        from the base's own copy: origin/main's scripts, project, tests and
 //                                                        user are read out of git as raw bytes and its build-record check runs
 //                                                        with PR_BASE=origin/main; the record's A7 and E-4 test checks run from
-//                                                        git blobs (one cat-file --batch); a body file adds the base's body
-//                                                        audit and its build-record body check
+//                                                        git blobs (one cat-file --batch); a body file always adds the
+//                                                        base's body audit, and adds its build-record body check only when
+//                                                        VERSION changed against origin/main
 // With no record named, the one for the version in VERSION is read.
 import fs from 'node:fs';
 import path from 'node:path';
