@@ -90,3 +90,59 @@ test('a workflow whose only cancel-in-progress is a comment still reports the st
 	const r = run(project({ '.github/workflows/ci.yml': text }), '--json');
 	assert.match(JSON.stringify(JSON.parse(r.stdout).workflows[0].gaps), /stale runs/);
 });
+
+// why: catches K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check (U6 B4-5)
+test('K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check', () => {
+	for (const stack of ['node', 'python']) {
+		const text = fs.readFileSync(path.resolve(`project/_Templates/ci-${stack}.yml`), 'utf8').replace(/\r\n?/g, '\n');
+		assert.match(text, /^ {2}policy:\s*$/m, `${stack}: a policy job`);
+		assert.match(text, /^ {4}needs: \[plan, fast, lanes, slow, policy\]\s*$/m, `${stack}: the one required check waits on the policy job`);
+		// The ci job runs on always(), so listing policy in needs alone never fails it: its script must read the result.
+		const ciJob = text.slice(text.search(/^ {2}ci:\s*$/m)).split(/\n {2}(?=[A-Za-z0-9_-]+:\s*$)/)[0];
+		assert.match(ciJob, /\$\{\{\s*needs\.policy\.result\s*\}\}/, `${stack}: the ci job checks needs.policy.result`);
+		assert.match(text, /^\s*- name: .*test-integrity/mi, `${stack}: a test-integrity step`);
+		// A backslash continuation joins the next line, so a split "|| \" then "true" is one swallow.
+		const joined = text.replace(/\\\n\s*/g, ' ');
+		const swallowed = joined.split('\n').filter((l) => /(name-check|test-integrity)/.test(l) && /\|\|\s*(true\b|:(\s|$)|exit 0\b)/.test(l));
+		assert.deepEqual(swallowed, [], `${stack}: no or-true swallows the name check or the test-integrity check`);
+	}
+});
+
+// why: catches ci-shape.mjs policyShapeOf checks 40-char non-zero commit SHA pin on kit-policy.yml and detects multiline backslash shell or-true (U6 B4-5)
+test('ci-shape.mjs policyShapeOf checks 40-char non-zero commit SHA pin on kit-policy.yml and detects multiline backslash shell or-true', async () => {
+	// The module runs its report when loaded, so the export is read from its text first: a missing export fails here on an assertion.
+	assert.match(fs.readFileSync(SCRIPT, 'utf8'), /export\s+(?:async\s+)?function\s+policyShapeOf\b/, 'ci-shape.mjs exports policyShapeOf');
+	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	assert.equal(typeof mod.policyShapeOf, 'function', 'policyShapeOf is a function');
+	const SHA = '0123456789abcdef0123456789abcdef01234567';
+	const policy = (ref) => `name: CI\non:\n  pull_request:\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@${ref}\n`;
+	const withStep = (cmd) => `${policy(SHA)}  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${cmd}\n`;
+	assert.deepEqual(mod.policyShapeOf(policy(SHA)).gaps, [], 'control: a 40-char commit SHA pin has no gap');
+	for (const ref of ['main', 'v1', SHA.slice(1), `${SHA}0`, '0'.repeat(40), 'g'.repeat(40)]) {
+		const gaps = mod.policyShapeOf(policy(ref)).gaps;
+		assert.ok(gaps.some((g) => g.startsWith('policy pin:')), `a kit-policy.yml pin of ${ref} is a policy pin gap: ${JSON.stringify(gaps)}`);
+	}
+	assert.deepEqual(mod.policyShapeOf(withStep('node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || exit 1')).gaps, [], 'control: a step that fails on error has no gap');
+	for (const [kind, cmd] of [
+		['one line', 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || true'],
+		['backslash then true on the next line', 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || \\\n            true'],
+	]) {
+		const gaps = mod.policyShapeOf(withStep(cmd)).gaps;
+		assert.ok(gaps.some((g) => g.startsWith('policy swallow:')), `${kind}: an or-true is a policy swallow gap: ${JSON.stringify(gaps)}`);
+	}
+});
+
+// why: catches K31 K289 ci-shape.mjs verifyRulesets enforces strict checks, workflowProtected, nonAdminBypass false, and ownerArmRequired with ownerArmed (U6 B4-5)
+test('K31 K289 ci-shape.mjs verifyRulesets enforces strict checks, workflowProtected, nonAdminBypass false, and ownerArmRequired with ownerArmed', async () => {
+	assert.match(fs.readFileSync(SCRIPT, 'utf8'), /export\s+(?:async\s+)?function\s+verifyRulesets\b/, 'ci-shape.mjs exports verifyRulesets');
+	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	assert.equal(typeof mod.verifyRulesets, 'function', 'verifyRulesets is a function');
+	const GOOD = { strict: true, workflowProtected: true, nonAdminBypass: false, ownerArmRequired: true, ownerArmed: true };
+	assert.deepEqual(mod.verifyRulesets(GOOD), { ok: true, problems: [] }, 'control: every ruleset fact holds');
+	for (const [field, value] of [['strict', false], ['strict', undefined], ['workflowProtected', false], ['nonAdminBypass', true], ['nonAdminBypass', undefined], ['ownerArmed', false]]) {
+		const r = mod.verifyRulesets({ ...GOOD, [field]: value });
+		assert.equal(r.ok, false, `${field}=${value} is refused`);
+		assert.ok(r.problems.some((p) => p.includes(field)), `${field}=${value}: a problem names ${field}: ${JSON.stringify(r.problems)}`);
+	}
+	assert.equal(mod.verifyRulesets({ ...GOOD, ownerArmRequired: false, ownerArmed: false }).ok, true, 'control: no owner arm is owed when none is required');
+});

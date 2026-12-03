@@ -405,3 +405,243 @@ test('a [ref]: line whose bare destination starts with < or has unbalanced paren
 		}
 	}
 });
+
+// why: catches K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list (U6 B4-5)
+test('K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u6-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	// The remote holds main (its default) and feat/x, so a push to feat/x is judged as a feature-branch push.
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const hook = (rel, input, extra = {}) => spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env: { ...env, ...extra } });
+	// K439: CI's test-integrity judges a feature-branch test change, so the hook lets that push through.
+	fs.appendFileSync(path.join(clone, 'tests', 'ci-shape.test.mjs'), '// an edit to an existing test file\n');
+	assert.equal(git('add', '-A').status, 0);
+	assert.equal(git('commit', '--quiet', '-m', 'test: edit an existing test').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const relaxed = hook('project/.githooks/pre-push', `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`);
+	assert.doesNotMatch(relaxed.stderr, /holds a test change/, `a feature-branch test change is not held by the hook: ${relaxed.stderr}`);
+	assert.equal(relaxed.status, 0, `the feature-branch push passes: ${relaxed.stdout}${relaxed.stderr}`);
+	// K440: a tag push holding a retest: commit is held, and its yes is asked once per pushed ref, at most 10 minutes old.
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'retest: loosen nothing').status, 0);
+	const tip = git('rev-parse', 'HEAD').stdout.trim();
+	const tag = `refs/tags/v1 ${tip} refs/tags/v1 ${'0'.repeat(40)}\n`;
+	const stub = ['const fs = require("node:fs");', 'fs.appendFileSync(process.env.YES_LOG, process.argv.slice(2).join(" ") + "\\n");', 'process.exit(Number(process.argv[2] === "--push-check" ? process.env.YES_CHECK_RC || 1 : process.env.YES_PUSH_RC || 0));', ''].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const log = path.join(dir, 'yes.log');
+	const asked = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+	const yes = hook('project/.githooks/pre-push', tag, { CLAUDE_CODE_SESSION_ID: 'u6-session', KIT_PUSH_APPROVED: '1', YES_LOG: log });
+	const pushes = asked().filter((l) => l.startsWith('--push '));
+	assert.ok(pushes.length > 0, `the held tag push asks the owner's yes: ${asked().join(' | ')}`);
+	assert.ok(pushes.every((l) => /^--push refs\/tags\/v1 +\S+ origin 10$/.test(l)), `each yes names a held ref and is at most 10 minutes old: ${pushes.join(' | ')}`);
+	assert.equal(yes.status, 0, `a fresh yes lets the held push go: ${yes.stdout}${yes.stderr}`);
+	fs.rmSync(log);
+	const refused = hook('project/.githooks/pre-push', tag, { CLAUDE_CODE_SESSION_ID: 'u6-session', KIT_PUSH_APPROVED: '1', YES_LOG: log, YES_PUSH_RC: '1' });
+	assert.notEqual(refused.status, 0, 'no fresh yes: the held push is refused');
+	assert.match(refused.stderr, /retest: loosen nothing/, `the refusal names the held list: ${refused.stderr}`);
+	assert.ok(!asked().some((l) => l.startsWith('--push-spend')), 'a refused push spends no grant');
+});
+
+// why: catches .githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture (U6 B4-5)
+test('.githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture', () => {
+	const HOOKS = ['.githooks/pre-push', 'project/.githooks/pre-push'];
+	for (const rel of HOOKS) {
+		const text = fs.readFileSync(path.resolve(rel), 'utf8');
+		assert.match(text, /^\s*set -f\b/m, `${rel}: set -f stops a ref name from being globbed`);
+		assert.doesNotMatch(text, /pipefail/, `${rel}: pipefail is a bashism dash does not have`);
+		assert.match(text, /check_rc=\$\?/, `${rel}: the push-check exit is captured explicitly`);
+		assert.doesNotMatch(text, /--push-check[^\n]*\|\|\s*grant_ids=/, `${rel}: a failing push-check is not turned into no grant on the same line`);
+		assert.doesNotMatch(text, /\|\s*sort -u/, `${rel}: no pipe hides the push-check exit`);
+	}
+	assert.doesNotMatch(fs.readFileSync(path.resolve('project/.githooks/pre-push'), 'utf8'), /awk '\{print \$3\}'/, 'the branch-name loop reads the ref lines with while read');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u6-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const hook = (rel, input) => spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env });
+	for (const rel of HOOKS) {
+		for (const [kind, line] of [
+			['one field', 'refs/heads/feat/x\n'],
+			['three fields', `refs/heads/feat/x ${head} refs/heads/feat/x\n`],
+			['five fields', `refs/heads/feat/x ${head} refs/heads/feat/x ${old} extra\n`],
+		]) {
+			const r = hook(rel, line);
+			assert.notEqual(r.status, 0, `${rel}: ${kind} is refused: ${r.stdout}${r.stderr}`);
+			assert.match(r.stderr, /malformed ref line/i, `${rel}: ${kind}: the refusal names the line: ${r.stderr}`);
+		}
+		const ok = hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`);
+		assert.equal(ok.status, 0, `${rel}: control: a well-formed feature-branch line passes: ${ok.stdout}${ok.stderr}`);
+	}
+});
+
+// why: catches .githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently (U6 B4-5)
+test('.githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u6-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const line = `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`;
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const gatelog = path.join(clone, '.git', 'kit-merge-gate.log');
+	fs.writeFileSync(gatelog, `t ARMED refs/pull/9 ${'a'.repeat(40)}\n`);
+	// An awk that fails (3) or is not found (127): bash reads BASH_ENV first, and a function beats any awk on PATH, so
+	// the gate log cannot be read however the machine lays out its tools.
+	for (const rc of [3, 127]) {
+		const fn = path.join(dir, `awk-${rc}.sh`);
+		fs.writeFileSync(fn, `awk() { return ${rc}; }\n`);
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env: { ...env, BASH_ENV: fn.replace(/\\/g, '/') } });
+		assert.notEqual(r.status, 0, `awk exiting ${rc} on a present gate log must not pass the push: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /awk/i, `awk exiting ${rc}: the refusal names awk: ${r.stderr}`);
+	}
+	// Controls: the real awk reads the log, so a head armed at the remote's sha is held and an unarmed log lets the push go.
+	const unarmed = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env });
+	assert.equal(unarmed.status, 0, `control: an unarmed gate log passes: ${unarmed.stdout}${unarmed.stderr}`);
+	fs.writeFileSync(gatelog, `t ARMED refs/pull/9 ${old}\n`);
+	const armed = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env });
+	assert.notEqual(armed.status, 0, 'control: an armed head is held');
+	assert.match(armed.stderr, /PR 9 is armed/, `control: ${armed.stderr}`);
+});
+
+// why: catches bypass: multiline backslash shell or-true in workflow policy step and malformed pre-push ref line are still refused (U6 B4-5)
+test('bypass: multiline backslash shell or-true in workflow policy step and malformed pre-push ref line are still refused', async () => {
+	assert.match(fs.readFileSync(path.resolve('project/.claude/ci-shape.mjs'), 'utf8'), /export\s+(?:async\s+)?function\s+policyShapeOf\b/, 'ci-shape.mjs exports policyShapeOf');
+	const shape = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	assert.equal(typeof shape.policyShapeOf, 'function', 'policyShapeOf is a function');
+	const SHA = '0123456789abcdef0123456789abcdef01234567';
+	const withStep = (cmd) => `name: CI\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@${SHA}\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${cmd}\n`;
+	for (const [kind, cmd] of [
+		['no space before the backslash', 'node .claude/name-check.mjs branch x ||\\\n            true'],
+		['a CRLF line ending', 'node .claude/name-check.mjs branch x || \\\r\n            true'],
+		['two continuation lines', 'node .claude/test-integrity.mjs main || \\\n            \\\n            true'],
+	]) {
+		const gaps = shape.policyShapeOf(withStep(cmd)).gaps;
+		assert.ok(gaps.some((g) => g.startsWith('policy swallow:')), `${kind}: the or-true is still a policy swallow gap: ${JSON.stringify(gaps)}`);
+	}
+	assert.deepEqual(shape.policyShapeOf(withStep('node .claude/name-check.mjs branch x || exit 1')).gaps, [], 'control: a step that fails on error has no gap');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u6-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const good = `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`;
+	// A yes that approves everything: a malformed line still must not reach it, and no grant may be spent.
+	const stub = ['const fs = require("node:fs");', 'fs.appendFileSync(process.env.YES_LOG, process.argv.slice(2).join(" ") + "\\n");', 'process.exit(Number(process.argv[2] === "--push-check" ? process.env.YES_CHECK_RC || 1 : process.env.YES_PUSH_RC || 0));', ''].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const log = path.join(dir, 'yes.log');
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', CLAUDE_CODE_SESSION_ID: 'u6-session', KIT_PUSH_APPROVED: '1', YES_LOG: log };
+	for (const k of ['ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_OWNER_PUSH']) delete env[k];
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		for (const [kind, bad] of [
+			['a non-hex sha after a good line', `refs/heads/feat/x ${'z'.repeat(40)} refs/heads/feat/x ${old}\n`],
+			['a missing remote sha after a good line', `refs/heads/feat/x ${head} refs/heads/feat/x\n`],
+			['a fifth field after a good line', `refs/heads/feat/x ${head} refs/heads/feat/x ${old} extra\n`],
+		]) {
+			if (fs.existsSync(log)) fs.rmSync(log);
+			const r = spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input: `${good}${bad}`, timeout: 60000, env });
+			assert.notEqual(r.status, 0, `${rel}: ${kind} is refused whole: ${r.stdout}${r.stderr}`);
+			assert.match(r.stderr, /malformed ref line/i, `${rel}: ${kind}: ${r.stderr}`);
+			const spent = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('--push-spend')) : [];
+			assert.deepEqual(spent, [], `${rel}: ${kind}: no grant is spent`);
+		}
+	}
+});
+
+// why: catches fail-closed: failing owner-yes push-check exit > 1 or unreadable closeout file refuses and is logged (U6 B4-5)
+test('fail-closed: failing owner-yes push-check exit > 1 or unreadable closeout file refuses and is logged', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u6-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const line = `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`;
+	const stub = ['const fs = require("node:fs");', 'fs.appendFileSync(process.env.YES_LOG, process.argv.slice(2).join(" ") + "\\n");', 'process.exit(Number(process.argv[2] === "--push-check" ? process.env.YES_CHECK_RC || 1 : process.env.YES_PUSH_RC || 0));', ''].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const logFile = path.join(clone, '.git', 'kit-guard-open.log');
+	const logged = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', CLAUDE_CODE_SESSION_ID: 'u6-session', YES_LOG: path.join(dir, 'yes.log') };
+	for (const k of ['ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
+		for (const rc of ['2', '3']) {
+			const before = logged().length;
+			const r = spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env: { ...env, YES_CHECK_RC: rc } });
+			assert.notEqual(r.status, 0, `${rel}: a push-check exiting ${rc} refuses the push: ${r.stdout}${r.stderr}`);
+			assert.match(r.stderr, /push-check/, `${rel}: the refusal names the push-check: ${r.stderr}`);
+			const added = logged().slice(before);
+			assert.ok(added.some((e) => e.hook === 'pre-push' && /push-check/.test(e.cause) && typeof e.at === 'string'), `${rel}: the failure is logged to kit-guard-open.log: ${JSON.stringify(added)}`);
+		}
+		const none = spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input: line, timeout: 60000, env: { ...env, YES_CHECK_RC: '1' } });
+		assert.equal(none.status, 0, `${rel}: control: a push-check exiting 1 means no grant and the feature-branch push goes: ${none.stdout}${none.stderr}`);
+	}
+	// The closeout half: a closeout file that cannot be read is a refusal (exit 1) and a line in the same log.
+	const root = kitTemp.makeTemp('u6-closeout-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: root, encoding: 'utf8' }).status, 0);
+	fs.writeFileSync(path.join(root, 'VERSION'), '1.2.0\n');
+	fs.mkdirSync(path.join(root, 'docs', 'builds', '1.2.0.closeout.json'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'docs', 'builds', '1.2.0.json'), `${JSON.stringify({ version: '1.2.0', sweep: { commit: '0'.repeat(40) } })}\n`);
+	const co = spawnSync(process.execPath, [path.resolve('user/kit-tools/closeout.mjs'), 'check', '--root', root], { cwd: root, encoding: 'utf8' });
+	assert.equal(co.status, 1, `an unreadable closeout file refuses: ${co.stdout}${co.stderr}`);
+	assert.match(co.stderr, /cannot read docs\/builds\/1\.2\.0\.closeout\.json/, `the refusal names the file: ${co.stderr}`);
+	const rows = fs.readFileSync(path.join(root, '.git', 'kit-guard-open.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.ok(rows.some((e) => e.hook === 'closeout' && /closeout\.json/.test(e.cause)), `the refusal is logged: ${JSON.stringify(rows)}`);
+});

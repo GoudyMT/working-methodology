@@ -1706,3 +1706,56 @@ test('a squash equal to the swept head is still refused when the kept branch tip
 	git(twice.root, 'branch', '-D', 'feat');
 	passes(check(twice.root), 'control: the same squash once the branch ref is deleted');
 });
+
+// why: catches H5 closeout.mjs exports in-process checkResult rethrowing non-Unreadable errors while preserving CLI 0, 1, and 2 exit codes (U6 B4-5)
+test('H5 closeout.mjs exports in-process checkResult rethrowing non-Unreadable errors while preserving CLI 0, 1, and 2 exit codes', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	assert.equal(typeof closeoutMod.checkResult, 'function', 'closeout.mjs exports checkResult');
+	// A root that is no path is a bug in the caller, not an unreadable closeout: it throws and is never turned into a problems list.
+	assert.throws(() => closeoutMod.checkResult(null), TypeError, 'a null root is rethrown');
+	assert.throws(() => closeoutMod.checkResult(undefined), TypeError, 'an undefined root is rethrown');
+	const none = kitTemp.makeTemp('closeout-none-');
+	assert.deepEqual(closeoutMod.checkResult(none).problems, [], 'a root with no VERSION owes nothing');
+	// The command line keeps its three exit codes.
+	assert.equal(check(none).status, 0, 'exit 0: nothing to close out');
+	assert.equal(check(mk({ closeout: '{not json' })).status, 1, 'exit 1: a corrupt closeout file');
+	assert.equal(run(CLOSEOUT, ['bogus', '--root', none], none).status, 2, 'exit 2: a usage error');
+});
+
+// why: catches closeout.mjs checkResult returns exact problems list in-process on corrupt or missing closeout via namespace import assertion (U6 B4-5)
+test('closeout.mjs checkResult returns exact problems list in-process on corrupt or missing closeout via namespace import assertion', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	assert.equal(typeof closeoutMod.checkResult, 'function', 'closeout.mjs exports checkResult');
+	for (const [kind, body, want] of [
+		['corrupt', '{not json', /^docs\/builds\/1\.2\.0\.closeout\.json is not readable JSON: /],
+		['missing', null, /^docs\/builds\/1\.2\.0\.closeout\.json is missing: /],
+	]) {
+		const root = mk({ closeout: body });
+		const cli = check(root);
+		assert.equal(cli.status, 1, `${kind}: the command line refuses`);
+		// The in-process list is the command line's stderr, one problem per line, without its "closeout: " prefix.
+		const lines = cli.stderr.split('\n').filter(Boolean).map((l) => l.replace(/^closeout: /, ''));
+		const got = closeoutMod.checkResult(root);
+		assert.equal(got.problems.length, 1, `${kind}: one problem: ${JSON.stringify(got.problems)}`);
+		assert.match(got.problems[0], want, `${kind}: the problem names the closeout file`);
+		assert.deepEqual(got.problems, lines, `${kind}: the same lines the command line prints`);
+	}
+});
+
+// why: catches repeat: ci-shape policyShapeOf and closeout checkResult run twice on one tree return identical results (U6 B4-5)
+test('repeat: ci-shape policyShapeOf and closeout checkResult run twice on one tree return identical results', async () => {
+	assert.match(fs.readFileSync(path.join(KIT, 'project', '.claude', 'ci-shape.mjs'), 'utf8'), /export\s+(?:async\s+)?function\s+policyShapeOf\b/, 'ci-shape.mjs exports policyShapeOf');
+	const shape = await import(pathToFileURL(path.join(KIT, 'project', '.claude', 'ci-shape.mjs')).href);
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	assert.equal(typeof shape.policyShapeOf, 'function', 'policyShapeOf is a function');
+	assert.equal(typeof closeoutMod.checkResult, 'function', 'checkResult is a function');
+	const root = mk({ closeout: '{not json' });
+	write(root, '.github/workflows/ci.yml', 'name: CI\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@main\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/name-check.mjs branch x || \\\n          true\n');
+	const source = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+	const first = { shape: shape.policyShapeOf(source), closeout: closeoutMod.checkResult(root) };
+	const second = { shape: shape.policyShapeOf(source), closeout: closeoutMod.checkResult(root) };
+	assert.deepEqual(second, first, 'the second run on the same tree gives the first run\'s result');
+	// Neither result is empty, so equal does not mean both ran blind.
+	assert.ok(first.shape.gaps.length >= 2, `the pin and the swallow are both gaps: ${JSON.stringify(first.shape)}`);
+	assert.equal(first.closeout.problems.length, 1, `the corrupt closeout is one problem: ${JSON.stringify(first.closeout)}`);
+});
