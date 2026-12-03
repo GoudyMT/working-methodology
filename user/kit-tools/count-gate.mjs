@@ -109,12 +109,40 @@ function addedAcross(repo, words, base, last, f) {
 	return testsIn(now).filter((t) => !names.has(t.name)).length;
 }
 
-// Count gate: the test: commits in the range add as many tests to the unit's test files as the locked Tests cell has lines.
+// The most paired test: then fix: rounds a unit may add after its first feat: commit (#21).
+export const MAX_ROUNDS = 2;
+
+// The post-feat shape of a unit's history (H1): after the first feat: commit closes the initial count, a test: commit must be
+// followed by its fix: (a paired round), at most MAX_ROUNDS of them, and no second feat: may land. A retest: commit is no test: and is
+// exempt. Returns { faults, rounds }.
+function afterFeat(after, id) {
+	const faults = [];
+	let rounds = 0;
+	let open = null;
+	for (const c of after) {
+		if (c.type === 'feat') faults.push(`${id}: ${c.short} is a second feat: commit after the first closed the unit's count; later work is a fix:`);
+		else if (c.type === 'test') {
+			if (open) faults.push(`${id}: ${open.short} is an orphan test: commit, with no fix: after it before the next test:`);
+			open = c;
+			rounds++;
+		} else if (c.type === 'fix') open = null;
+	}
+	if (open) faults.push(`${id}: ${open.short} is an orphan test: commit, a trailing test: with no fix: after it`);
+	if (rounds > MAX_ROUNDS) faults.push(`${id}: ${rounds} test: then fix: rounds after the first feat:, the limit is ${MAX_ROUNDS}`);
+	return { faults, rounds };
+}
+
+// Count gate: the test: commits before the unit's first feat: add as many tests to the unit's test files as the locked Tests cell has
+// lines. The first feat: closes that count: a test: after it is a paired round (at most 2) and never tops the count up (backfill).
 export function countGate(repo, hashes, plan, id) {
 	const gate = unitGate(plan, id);
 	if (!gate.locked) return [`${id}: not locked: the locks file has no sha256 for this row (run plan-check --lock ${id})`];
 	if (gate.changed) return [`${id}: the locked row changed since --lock`];
-	const reds = hashes.map((h) => commitOf(repo, h)).filter((c) => c.type === 'test');
+	const commits = hashes.map((h) => commitOf(repo, h));
+	const featAt = commits.findIndex((c) => c.type === 'feat');
+	const before = (featAt < 0 ? commits : commits.slice(0, featAt)).filter((c) => c.type === 'test');
+	const post = featAt < 0 ? { faults: [], rounds: 0 } : afterFeat(commits.slice(featAt + 1), id);
+	const reds = before;
 	if (!reds.length) return [`${id}: no test: commit in the range, so no red commit to count`];
 	const cfgFile = path.join(repo, 'kit.config.json');
 	const cmd = fs.existsSync(cfgFile) ? JSON.parse(fs.readFileSync(cfgFile, 'utf8')).countCommand : undefined;
@@ -124,7 +152,8 @@ export function countGate(repo, hashes, plan, id) {
 	const last = reds[reds.length - 1];
 	const perFile = files.map((f) => addedAcross(repo, words, first.parent, last, f));
 	const total = perFile.reduce((a, b) => a + b, 0);
-	if (total === gate.lines) return [];
+	if (total === gate.lines) return post.faults;
 	const byFile = files.map((f, i) => `${f}: ${perFile[i]}`).join(', ');
-	return [`${reds.map((c) => c.short).join(', ')}: ${byFile} (${total} tests), but the locked row's Tests cell has ${gate.lines} lines`];
+	const backfill = before.length > 0 && post.rounds > 0 ? ' (backfill: a test: after the first feat: cannot top the count up)' : '';
+	return [`${reds.map((c) => c.short).join(', ')}: ${byFile} (${total} tests), but the locked row's Tests cell has ${gate.lines} lines${backfill}`, ...post.faults];
 }

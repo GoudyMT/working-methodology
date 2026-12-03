@@ -11,6 +11,12 @@
 //                                                        prints the one publish line, its title from the record
 //   node scripts/build-record.mjs --from-plan <plan.md> --records <folder>  prints each unit's tests as file::name keys
 //                                                        (JSON, no file written); a RECORD test the plan lacks is named
+//   node scripts/build-record.mjs --parity [--body <file> [--title <t>] [--number <n>]]  the pull request's CI checks run
+//                                                        from the base's own copy: origin/main's scripts, project, tests and
+//                                                        user are read out of git as raw bytes and its build-record check runs
+//                                                        with PR_BASE=origin/main; the record's A7 and E-4 test checks run from
+//                                                        git blobs (one cat-file --batch); a body file adds the base's body
+//                                                        audit and its build-record body check
 // With no record named, the one for the version in VERSION is read.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +28,7 @@ import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
 import { filesOf } from '../user/kit-tools/test-budget.mjs';
 import { findingsOf } from '../user/kit-tools/closeout.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
+import kitTemp from '../user/kit-tools/kit-temp.cjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLOSEOUT = path.join(ROOT, 'user', 'kit-tools', 'closeout.mjs');
@@ -43,7 +50,7 @@ const FIX_CLAIM = /\b(each|every|all)\s+(of\s+the\s+)?(sweep\s+|high\s+|other\s+
 // test names hold words the body audit reads as prose (the build 14 sweep).
 export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixed in ${f.commit}, ${f.test === NO_TEST ? NO_TEST : 'with a named test'}.`;
 // The files whose fix owes a test whatever its severity: the guards, the hooks, the owner's yes and the gates.
-export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.sh|kit-start\.cjs|owner-grant\.cjs|grant\.mjs|plugin-launch\.cjs|worker\.mjs|ci-measure\.(cjs|mjs)|agy-adapter\.cjs)$|scripts\/kit-agy-install\.mjs$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
+export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|contracts\.mjs|event-log\.mjs|horizon-trigger\.mjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.sh|kit-start\.cjs|owner-grant\.cjs|grant\.mjs|plugin-launch\.cjs|worker\.mjs|ci-measure\.(cjs|mjs)|agy-adapter\.cjs)$|scripts\/kit-agy-install\.mjs$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
 
 /** The problems with a record, as plain lines; none when it is whole. */
 export function problems(rec) {
@@ -407,9 +414,149 @@ function fromPlanMain(args) {
 	return 0;
 }
 
+// --parity: the CI checks a pull request meets, run here from the base's own copy. The base's scripts, project, tests and user
+// come out of git as a tar file written by git itself and unpacked by tar, never through a pipe or a text mode, so every byte
+// (CR LF pairs, a Ctrl-Z) reaches the copy as committed. Exit 2 when the copy cannot be made, else the first failing check's code.
+const PARITY_BASE = 'origin/main';
+const TEST_PATH = /^tests\/.*\.test\.mjs$/;
+
+// The names of the tests that run in one test file's text, as test-check.mjs reads them: a test( at the margin with a literal name,
+// less one marked skip or todo and less a line inside a block comment (E-4).
+function executingNamesOf(text) {
+	const out = [];
+	const blanked = String(text).replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+	for (const m of blanked.matchAll(/^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/gm)) {
+		const opt = /^\s*,\s*\{([^}]*)\}/.exec(m[3]);
+		if (opt && /\b(skip|todo)\s*:\s*(?!false\b)/.test(opt[1])) continue;
+		out.push(m[2].replace(/\\(.)/g, '$1'));
+	}
+	return out;
+}
+
+// Blobs by "<rev>:<path>" from ONE git cat-file --batch run, read as raw bytes: each answer is "<sha> blob <size>\n<bytes>\n", or
+// "<name> missing\n". A spec that is missing (or no blob) maps to null; null is returned when git itself fails.
+function catBatch(root, env, specs) {
+	const r = spawnSync('git', ['-C', root, 'cat-file', '--batch'], { input: `${specs.join('\n')}\n`, env, windowsHide: true, maxBuffer: 1 << 28 });
+	if (r.status !== 0 || !Buffer.isBuffer(r.stdout)) return null;
+	const buf = r.stdout;
+	const out = new Map();
+	let at = 0;
+	for (const spec of specs) {
+		const nl = buf.indexOf(0x0a, at);
+		if (nl < 0) return null;
+		const m = /^[0-9a-f]{40,64} (\w+) (\d+)$/.exec(buf.toString('latin1', at, nl));
+		at = nl + 1;
+		if (!m) { out.set(spec, null); continue; }
+		const size = Number(m[2]);
+		out.set(spec, m[1] === 'blob' ? buf.toString('utf8', at, at + size) : null);
+		at += size + 1;
+	}
+	return out;
+}
+
+// The static test checks of the build record, from git alone (the same rules test-check.mjs runs in CI):
+//   A7: each new test (at HEAD, not at the base) is named by an item's test or tests, or a sweep fix's test; each key an item names
+//       is a test at HEAD, and when the record's sweep commit is a commit, one the sweep already had.
+//   E-4: each id in the record's mustCoverIds is a whole token in the name of a test that runs, in any tests/*.test.mjs at HEAD.
+// A repo with no build record for its VERSION at HEAD has nothing to check. Returns the findings as text lines.
+function staticParity(root, env) {
+	const git = (args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
+	const ver = git(['show', 'HEAD:VERSION']);
+	if (ver.status !== 0 || !/^[0-9A-Za-z.+-]+$/.test(ver.stdout.trim())) return [];
+	const version = ver.stdout.trim();
+	const rec = git(['show', `HEAD:docs/builds/${version}.json`]);
+	if (rec.status !== 0) return [];
+	let j;
+	try { j = JSON.parse(rec.stdout); } catch (e) { return [`A7 docs/builds/${version}.json: the build record is not JSON (${e.message.split('\n')[0]})`]; }
+	if (!j || typeof j !== 'object') return [];
+	const items = Array.isArray(j.items) ? j.items.filter((i) => i && typeof i === 'object') : [];
+	const fixes = j.sweep && Array.isArray(j.sweep.fixes) ? j.sweep.fixes.filter((f) => f && typeof f === 'object') : [];
+	const must = Array.isArray(j.mustCoverIds) ? j.mustCoverIds.filter((x) => typeof x === 'string' && x.trim()) : [];
+	const sweepSha = j.sweep && /^[0-9a-f]{40}$/.test(String(j.sweep.commit || '')) && git(['cat-file', '-e', `${j.sweep.commit}^{commit}`]).status === 0 ? j.sweep.commit : null;
+	const itemKeys = [...new Set(items.flatMap((i) => [i.test, ...(Array.isArray(i.tests) ? i.tests : [])]).filter((k) => typeof k === 'string'))];
+	const named = new Set([...itemKeys, ...fixes.map((f) => f.test).filter((k) => typeof k === 'string')]);
+	const split = (key) => { const c = key.indexOf('::'); return c > 0 && c + 2 < key.length ? { file: key.slice(0, c), name: key.slice(c + 2) } : null; };
+	const realKey = (key) => { const s = split(key); return s && TEST_PATH.test(s.file) && !s.file.split('/').includes('..') ? s : null; };
+	const changed = git(['diff', '--name-only', '-z', '--end-of-options', PARITY_BASE, 'HEAD', '--', 'tests']).stdout.split('\0').filter((p) => TEST_PATH.test(p));
+	const allTests = must.length ? git(['ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', 'tests']).stdout.split('\0').filter((p) => TEST_PATH.test(p)) : [];
+	// Every blob either check needs, asked for once.
+	const specs = new Set();
+	for (const f of changed) { specs.add(`HEAD:${f}`); specs.add(`${PARITY_BASE}:${f}`); }
+	for (const k of itemKeys) { const s = realKey(k); if (s) { specs.add(`HEAD:${s.file}`); if (sweepSha) specs.add(`${sweepSha}:${s.file}`); } }
+	for (const f of allTests) specs.add(`HEAD:${f}`);
+	const blobs = specs.size ? catBatch(root, env, [...specs]) : new Map();
+	if (blobs === null) return ['A7 git cat-file --batch failed, so the test names could not be read'];
+	const namesAt = (spec) => { const t = blobs.get(spec); return t === undefined || t === null ? null : new Set(executingNamesOf(t)); };
+	const has = (names, name) => !!names && (names.has(name) || [...names].some((n) => n.includes('${') && new RegExp(`^${n.split(/\$\{[^}]*\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*?')}$`).test(name)));
+	const faults = [];
+	for (const f of changed) {
+		const now = namesAt(`HEAD:${f}`);
+		const was = namesAt(`${PARITY_BASE}:${f}`) || new Set();
+		for (const name of now || []) if (!was.has(name) && !named.has(`${f}::${name}`)) faults.push(`A7 ${f}::${name}: a new test the build record does not name: name it under the item or sweep fix it serves`);
+	}
+	for (const k of itemKeys) {
+		const s = realKey(k);
+		if (!s || !has(namesAt(`HEAD:${s.file}`), s.name)) { faults.push(`A7 ${k}: names no test at HEAD: name a test the file holds`); continue; }
+		if (sweepSha && !has(namesAt(`${sweepSha}:${s.file}`), s.name)) faults.push(`A7 ${k}: a test added after the sweep: name it under its fix row`);
+	}
+	if (must.length) {
+		const names = allTests.flatMap((f) => [...(namesAt(`HEAD:${f}`) || [])]);
+		for (const id of must) {
+			const token = new RegExp(`(^|[^A-Za-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9]|$)`);
+			if (!names.some((n) => token.test(n))) faults.push(`E-4 ${id}: no test that runs has this id in its name (a skipped, todo or commented test does not count)`);
+		}
+	}
+	return faults;
+}
+
+function parityMain(args) {
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const opt = {};
+	for (let i = 0; i < args.length; i++) {
+		if (['--body', '--title', '--number'].includes(args[i]) && args[i + 1] !== undefined) opt[args[i].slice(2)] = args[++i];
+		else { process.stderr.write('usage: node scripts/build-record.mjs --parity [--body <file> [--title <t>] [--number <n>]]\n'); return 2; }
+	}
+	const dir = kitTemp.makeTemp('parity-');
+	try {
+		const tar = path.join(dir, 'base.tar');
+		const copy = path.join(dir, 'base');
+		fs.mkdirSync(copy);
+		// A replace ref would hand the PR's own blob back as the base's (the build 17 sweep).
+		const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
+		const arch = spawnSync('git', ['-C', root, 'archive', '--format=tar', '-o', tar, PARITY_BASE, 'scripts', 'project', 'tests', 'user'], { encoding: 'utf8', env, windowsHide: true });
+		if (arch.status !== 0) { process.stderr.write(`build-record --parity: git archive of ${PARITY_BASE} failed: ${String(arch.stderr).trim()}\n`); return 2; }
+		// tar runs inside the copy on a relative path: Git for Windows' tar reads "D:" in a Windows path as a host (PR 53).
+		const unpack = spawnSync('tar', ['-xf', path.join('..', 'base.tar')], { cwd: copy, encoding: 'utf8', windowsHide: true });
+		if (unpack.status !== 0) { process.stderr.write(`build-record --parity: tar could not unpack the base copy: ${String(unpack.error ? unpack.error.message : unpack.stderr).trim()}\n`); return 2; }
+		const run = (script, scriptArgs, extra = {}) => {
+			const r = spawnSync(process.execPath, [script, ...scriptArgs], { cwd: root, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: root, PR_BASE: PARITY_BASE, ...extra }, windowsHide: true });
+			process.stdout.write(String(r.stdout || ''));
+			process.stderr.write(String(r.stderr || ''));
+			return r.status === null ? 2 : r.status;
+		};
+		const baseBuild = path.join(copy, 'scripts', 'build-record.mjs');
+		let code = run(baseBuild, ['check']);
+		// The static A7 and E-4 pass, read from git in one batched cat-file; every finding is named on stderr.
+		const found = staticParity(root, env);
+		if (found.length) { process.stderr.write(`${found.map((l) => `build-record --parity: ${l}`).join('\n')}\n`); code = code || 1; }
+		if (opt.body === undefined) return code;
+		const lean = !/^### Summary$/m.test(fs.readFileSync(opt.body, 'utf8'));
+		const audit = lean ? 'pr-body-audit-lean.mjs' : 'pr-body-audit.mjs';
+		const baseAudit = path.join(copy, 'project', '.claude', audit);
+		const auditCode = run(fs.existsSync(baseAudit) ? baseAudit : path.join(root, 'project', '.claude', audit), [opt.body, opt.title || '', opt.number || '']);
+		code = code || auditCode;
+		const moved = spawnSync('git', ['-C', root, 'diff', '--quiet', PARITY_BASE, 'HEAD', '--', 'VERSION'], { env, windowsHide: true }).status !== 0;
+		return moved ? (code || run(baseBuild, ['body', opt.body])) : code;
+	} finally {
+		kitTemp.removeTemp(dir);
+	}
+}
+
 const RUN_DIRECTLY = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 	process.exitCode = fromPlanMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--parity') {
+	process.exitCode = parityMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY) {
 	const [cmd, file] = process.argv.slice(2);
 	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;

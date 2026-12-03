@@ -1,0 +1,341 @@
+// Build 4 (U2): the wire contracts of the kit's lock, lease, event and proof files, in one module with no dependency but
+// node:fs, node:path, node:os, node:crypto and node:child_process. Every validator answers { ok, errors }: ok true is a pass, and
+// a refusal names why in errors, so a caller can log the cause without a second read of the file.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+export const EVENT_MAX_BYTES = 512;
+export const MSG_MAX = 160;
+export const EVENT_KINDS = Object.freeze(['hook', 'spawn', 'handback', 'lease', 'ctx-knee', 'contract', 'static', 'verify', 'round', 'ask', 'drift', 'gate', 'calib', 'phase-handoff', 'phase-ack', 'auto-compact-airbag', 'plan-lock', 'fence-expand', 'unit-close']);
+export const AUTH_SOURCES = Object.freeze(['sub', 'oauth-tok', 'api', 'auth-tok', 'helper', 'wif', 'cloud', 'mixed']);
+export const PROOF_ALG = 'hmac-sha256';
+
+const SHA40 = /^[0-9a-f]{40}$/;
+const SHA64 = /^[0-9a-f]{64}$/;
+const HMAC64 = /^[0-9a-f]{64}$/;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const result = (errors) => ({ ok: errors.length === 0, errors });
+const isoOk = (v) => typeof v === 'string' && v !== '' && !Number.isNaN(Date.parse(v));
+
+// A model's provider family. A hosted copy (antigravity/claude-opus-5-5) is the family of the model it serves, so a seat pair
+// of a claude model and a hosted claude model is one family, never two.
+export function modelFamilyOf(model) {
+	const name = String(model || '').toLowerCase().split('/').pop();
+	if (/^(claude|opus|sonnet|haiku|fable)/.test(name)) return 'anthropic';
+	if (/^(gemini|gemma)/.test(name)) return 'google';
+	if (/^grok/.test(name)) return 'xai';
+	if (/^(gpt|o\d|codex)/.test(name)) return 'openai';
+	return name.split(/[-.\s]/)[0] || '';
+}
+
+function hasLineBreak(value) {
+	if (typeof value === 'string') return /[\r\n]/.test(value);
+	if (Array.isArray(value)) return value.some(hasLineBreak);
+	if (isObject(value)) return Object.values(value).some(hasLineBreak);
+	return false;
+}
+
+/**
+ * One row of kit-events.jsonl: a closed kind, newline-free fields, a msg of at most 160 characters, at most 512 bytes.
+ *
+ * Args:
+ *     row: the row object
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateEvent(row) {
+	if (!isObject(row)) return result(['the event is not an object']);
+	const errors = [];
+	if (!EVENT_KINDS.includes(row.kind)) errors.push(`kind ${JSON.stringify(row.kind)} is not one of the ${EVENT_KINDS.length} event kinds`);
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (row.msg !== undefined && (typeof row.msg !== 'string' || row.msg.length > MSG_MAX)) errors.push(`msg is longer than ${MSG_MAX} characters`);
+	if (hasLineBreak(row)) errors.push('a field holds a newline');
+	if (Buffer.byteLength(JSON.stringify(row)) > EVENT_MAX_BYTES) errors.push(`the row is over ${EVENT_MAX_BYTES} bytes`);
+	return result(errors);
+}
+
+// The caps a role's active leases may reach; a role with no entry is held to LEASE_HARD_CAP.
+const LEASE_CAPS = { 'test-reviewer': 3, checker: 2, e40: 1 };
+export const LEASE_HARD_CAP = 3;
+
+/** The end of a lease in epoch ms, from expiresAtMs or the expiresAt text; NaN when it has neither. */
+export function leaseEnd(lease) {
+	if (typeof lease.expiresAtMs === 'number') return lease.expiresAtMs;
+	if (typeof lease.expiresAt === 'string') return Date.parse(lease.expiresAt);
+	return Number.NaN;
+}
+
+/** The leases still running at nowMs, an expired one (end at or before nowMs) dropped. */
+export function activeLeases(leases, nowMs) {
+	return leases.filter((l) => isObject(l) && !(leaseEnd(l) <= nowMs));
+}
+
+/** The most active leases a role may hold: 3 test-reviewers, 2 checkers (3 with a queuedStart one), 1 e40, 3 of any other. */
+export function leaseCap(role, active = []) {
+	if (role === 'checker') return active.some((l) => l && l.role === 'checker' && l.queuedStart === true) ? 3 : 2;
+	return Object.hasOwn(LEASE_CAPS, role) ? LEASE_CAPS[role] : LEASE_HARD_CAP;
+}
+
+/**
+ * The lease file: expired leases are dropped before the caps count them.
+ *
+ * Args:
+ *     obj: { leases: [...] }
+ *     opts: { nowMs } the time the expiry is read at
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateLeases(obj, { nowMs = Date.now() } = {}) {
+	if (!isObject(obj) || !Array.isArray(obj.leases)) return result(['the lease file has no leases list']);
+	const errors = [];
+	for (const l of obj.leases) {
+		if (!isObject(l) || typeof l.role !== 'string' || l.role === '') errors.push('a lease has no role');
+		else if (Number.isNaN(leaseEnd(l))) errors.push(`lease ${String(l.id)} has no expiresAt or expiresAtMs`);
+	}
+	if (errors.length) return result(errors);
+	const live = activeLeases(obj.leases, nowMs);
+	const byRole = new Map();
+	for (const l of live) byRole.set(l.role, [...(byRole.get(l.role) || []), l]);
+	for (const [role, list] of byRole) {
+		const cap = leaseCap(role, list);
+		if (list.length > cap) errors.push(`${list.length} active ${role} leases, the cap is ${cap}`);
+	}
+	return result(errors);
+}
+
+/**
+ * One kit-fix-rounds.jsonl row: the limit is 1 for a bakeoff and 2 for every other kind, and reset is a boolean.
+ */
+export function validateFixRoundRow(row) {
+	if (!isObject(row)) return result(['the row is not an object']);
+	const errors = [];
+	if (typeof row.kind !== 'string' || row.kind === '') errors.push('kind is not a name');
+	else if (row.limit !== (row.kind === 'bakeoff' ? 1 : 2)) errors.push(`limit is ${JSON.stringify(row.limit)}, wanted ${row.kind === 'bakeoff' ? 1 : 2} for ${row.kind}`);
+	if (typeof row.reset !== 'boolean') errors.push('reset is not a boolean');
+	if (!Number.isInteger(row.round) || row.round < 0) errors.push('round is not a whole number');
+	return result(errors);
+}
+
+/**
+ * The model catalog: a non-empty map (or list) of entries, each an object; a tier, when named, is 1 to 4.
+ */
+export function validateCatalog(catalog) {
+	const entries = Array.isArray(catalog) ? catalog : isObject(catalog) ? Object.values(catalog) : null;
+	if (entries === null || entries.length === 0) return result(['the catalog is empty or is no object']);
+	const errors = [];
+	for (const e of entries) {
+		if (!isObject(e)) errors.push('a catalog entry is not an object');
+		else if (e.tier !== undefined && !(Number.isInteger(e.tier) && e.tier >= 1 && e.tier <= 4)) errors.push(`a catalog entry has tier ${JSON.stringify(e.tier)}`);
+	}
+	return result(errors);
+}
+
+/**
+ * The two tier-4 seats of a plan lock: exactly two, each tier 4 with a model, of two distinct families.
+ */
+export function validateSeatTuple(seats) {
+	if (!Array.isArray(seats) || seats.length !== 2) return result(['the seat tuple is not two seats']);
+	const errors = [];
+	for (const s of seats) {
+		if (!isObject(s) || s.tier !== 4 || typeof s.model !== 'string' || s.model.trim() === '' || modelFamilyOf(s.model) === '') errors.push('a seat is not a tier-4 seat with a model');
+	}
+	if (!errors.length && modelFamilyOf(seats[0].model) === modelFamilyOf(seats[1].model)) errors.push('the two seats are of one model family');
+	return result(errors);
+}
+
+/**
+ * <git common>/kit-plan-lock.json: two distinct-family tier-4 seats, at least two non-empty peer cross-checks, a tier-3
+ * deliberator of a third family (or a degraded flag with its notice), and no open escalation.
+ */
+export function validatePlanLockReceipt(doc) {
+	if (!isObject(doc)) return result(['the plan lock is not an object']);
+	const errors = [];
+	if (typeof doc.baseSha !== 'string' || !SHA40.test(doc.baseSha)) errors.push('baseSha is not 40 hex');
+	if (typeof doc.planSha256 !== 'string' || !SHA64.test(doc.planSha256)) errors.push('planSha256 is not 64 hex');
+	const seats = validateSeatTuple(doc.seats);
+	errors.push(...seats.errors);
+	if (!Array.isArray(doc.peerCrossCheck) || doc.peerCrossCheck.length < 2 || !doc.peerCrossCheck.every((r) => isObject(r) && Object.keys(r).length > 0)) errors.push('peerCrossCheck needs at least two non-empty records');
+	const d = doc.deliberator;
+	if (doc.degradedDeliberation === true) {
+		if (typeof doc.singleFamilyNotice !== 'string' || doc.singleFamilyNotice.trim() === '') errors.push('a degraded deliberation has no singleFamilyNotice');
+		if (d !== undefined && !(isObject(d) && d.tier === 3)) errors.push('the deliberator is not tier 3');
+	} else if (!isObject(d) || d.tier !== 3 || typeof d.model !== 'string' || d.model.trim() === '' || modelFamilyOf(d.model) === '') {
+		errors.push('there is no tier-3 deliberator');
+	} else if (seats.ok && doc.seats.some((s) => modelFamilyOf(s.model) === modelFamilyOf(d.model))) {
+		errors.push('the deliberator is of a seat family, not a third family');
+	}
+	if (doc.openEscalations !== 0) errors.push('an escalation is still open');
+	if (!isoOk(doc.lockedAt)) errors.push('lockedAt is not an ISO time');
+	return result(errors);
+}
+
+function gitStatus(cwd, args) {
+	const r = spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', ...args], {
+		encoding: 'utf8',
+		timeout: 20000,
+		windowsHide: true,
+		maxBuffer: 1 << 28,
+		cwd: path.dirname(process.execPath),
+		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+	});
+	return { status: r.status === null ? -1 : r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+}
+
+// Patch ids (git patch-id --stable) of the commits a log command lists; null when git cannot say.
+function patchIdsOf(cwd, logArgs) {
+	const log = gitStatus(cwd, ['log', '-p', '--no-merges', '--format=commit %H', ...logArgs]);
+	if (log.status !== 0) return null;
+	if (!log.stdout) return [];
+	const r = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: 1 << 28, cwd: path.dirname(process.execPath) });
+	return r.status === 0 ? r.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean) : null;
+}
+
+/**
+ * True when sha is HEAD or one of its ancestors. A known commit that is no ancestor (a rebase moved the branch on) still
+ * counts when its patch is carried by a commit of HEAD's history (the approve.mjs samePatches rule), so a rebased lock holds.
+ */
+export function shaIsAncestor(cwd, sha) {
+	if (typeof sha !== 'string' || !SHA40.test(sha)) return false;
+	const anc = gitStatus(cwd, ['merge-base', '--is-ancestor', sha, 'HEAD']);
+	if (anc.status === 0) return true;
+	if (anc.status !== 1) return false;
+	const mine = patchIdsOf(cwd, ['-1', sha]);
+	if (mine === null || mine.length === 0) return false;
+	const history = patchIdsOf(cwd, ['-200', 'HEAD']);
+	return history !== null && mine.every((p) => history.includes(p));
+}
+
+/**
+ * <git common>/kit-preflight-lock.json (and kit-baseline-head.json): ok, a 40-hex baseSha that is an ancestor of the live HEAD
+ * (or the same patch rebased), the live plan's planSha256, a baselineHeadSha and an ISO checkedAt.
+ *
+ * Args:
+ *     doc: the receipt
+ *     opts: { cwd, planSha256 } the repo folder and the live plan's sha
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validatePreflightReceipt(doc, { cwd = process.cwd(), planSha256 } = {}) {
+	if (!isObject(doc)) return result(['the preflight lock is not an object']);
+	const errors = [];
+	if (doc.ok !== true) errors.push('ok is not true');
+	if (typeof doc.baseSha !== 'string' || !SHA40.test(doc.baseSha)) errors.push('baseSha is not 40 hex');
+	if (typeof doc.planSha256 !== 'string' || !SHA64.test(doc.planSha256)) errors.push('planSha256 is not 64 hex');
+	else if (planSha256 !== undefined && doc.planSha256 !== planSha256) errors.push('planSha256 is not the live plan');
+	if (typeof doc.baselineHeadSha !== 'string' || !SHA40.test(doc.baselineHeadSha)) errors.push('baselineHeadSha is not 40 hex');
+	if (!isoOk(doc.checkedAt)) errors.push('checkedAt is not an ISO time');
+	if (!errors.length && !shaIsAncestor(cwd, doc.baseSha)) errors.push('baseSha is no ancestor of HEAD');
+	return result(errors);
+}
+
+// The env keys that name each way Claude Code signs in. Only which keys exist is read, never a value.
+const AUTH_KEYS = {
+	api: ['ANTHROPIC_API_KEY'],
+	'oauth-tok': ['CLAUDE_CODE_OAUTH_TOKEN'],
+	'auth-tok': ['ANTHROPIC_AUTH_TOKEN'],
+	helper: ['CLAUDE_CODE_API_KEY_HELPER_TTL_MS', 'ANTHROPIC_API_KEY_HELPER'],
+	wif: ['ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_FEDERATION_RULE_ID'],
+	cloud: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'],
+};
+
+/**
+ * Which sign-in an environment uses, from the names of its keys alone: no value is read, so no secret reaches the result.
+ *
+ * Args:
+ *     env: an environment object
+ *
+ * Returns:
+ *     { source, keys } where source is one of AUTH_SOURCES and keys the names found
+ */
+export function classifyClaudeAuth(env) {
+	const names = new Set(isObject(env) ? Object.keys(env) : []);
+	const found = [];
+	for (const [source, keys] of Object.entries(AUTH_KEYS)) {
+		const hit = keys.filter((k) => names.has(k));
+		if (hit.length) found.push({ source, keys: hit });
+	}
+	const source = found.length === 0 ? 'sub' : found.length === 1 ? found[0].source : 'mixed';
+	return { source, keys: found.flatMap((f) => f.keys) };
+}
+
+// The canonical payload of a proof row: its keys but hmac, in sorted order, as one JSON text.
+function canonicalProof(row) {
+	const body = {};
+	for (const k of Object.keys(row).filter((x) => x !== 'hmac').sort()) body[k] = row[k];
+	return JSON.stringify(body);
+}
+const macOf = (row, key) => crypto.createHmac('sha256', key).update(canonicalProof(row), 'utf8').digest('hex');
+
+/**
+ * Signs a proof row: alg is stamped hmac-sha256 first, then the HMAC-SHA256 of the sorted-key JSON of every key but hmac is added.
+ *
+ * Args:
+ *     row: the row to sign
+ *     key: the proof key (a Buffer or string)
+ *
+ * Returns:
+ *     A new row with alg and a 64-hex lower-case hmac
+ */
+export function signProofRow(row, key) {
+	const stamped = { ...row, alg: PROOF_ALG };
+	delete stamped.hmac;
+	return { ...stamped, hmac: macOf(stamped, key) };
+}
+
+/**
+ * True when row carries alg hmac-sha256 and an hmac (64 lower-case hex) that matches its other keys under key, compared in constant time.
+ */
+export function verifyProofRow(row, key) {
+	try {
+		if (!isObject(row) || row.alg !== PROOF_ALG || typeof row.hmac !== 'string' || !HMAC64.test(row.hmac)) return false;
+		return crypto.timingSafeEqual(Buffer.from(row.hmac, 'hex'), Buffer.from(macOf(row, key), 'hex'));
+	} catch {
+		return false;
+	}
+}
+
+const sha256Hex = (text) => crypto.createHash('sha256').update(text).digest('hex');
+// The name of a project's record folder: the one kit-launch.cjs gives it, so the key is found where the launcher put it.
+export function recordNameOf(dir) {
+	const full = process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
+	return `${full.replace(/[^A-Za-z0-9]/g, '-').slice(0, 100)}-${sha256Hex(full).slice(0, 10)}`;
+}
+
+function regularFile(file) {
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	return st !== undefined && !st.isSymbolicLink() && st.isFile();
+}
+
+/**
+ * The 32-byte red-run proof key kept outside the repo, under <claude home>/kit-guard/<record>/red-run.key; null when it is
+ * missing, a link, not a plain file, or not 32 bytes.
+ *
+ * Args:
+ *     dirs: folders of the project (its top, its real path) the record is named after
+ *
+ * Returns:
+ *     A Buffer, or null
+ */
+export function readRedRunKey(dirs) {
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	const names = new Set();
+	for (const d of [].concat(dirs)) {
+		names.add(recordNameOf(d));
+		try { names.add(recordNameOf(fs.realpathSync.native(d))); } catch { /* a folder that is gone names no record */ }
+	}
+	for (const name of names) {
+		const file = path.join(home, 'kit-guard', name, 'red-run.key');
+		try {
+			if (!regularFile(file)) continue;
+			const buf = fs.readFileSync(file);
+			if (buf.length === 32) return buf;
+		} catch { /* an unreadable key is no key */ }
+	}
+	return null;
+}

@@ -26,8 +26,15 @@ const ROUNDS = 'kit-check-rounds.log';
 const LIST = 'kit-unit-files.txt';
 // Built from this file's own folder, so the command runs outside the kit repo; quoted with forward slashes, so it runs in
 // bash as well as PowerShell, and a folder with a space stays one argument.
-const LIST_COMMAND = `node "${path.join(__dirname, '..', 'kit-tools', 'unit-lock.mjs').replace(/\\/g, '/')}" --tester --files`;
+const LOCK_TOOL = `node "${path.join(__dirname, '..', 'kit-tools', 'unit-lock.mjs').replace(/\\/g, '/')}"`;
+// The list command a refused spawn is told: a writer's list has its own flag; a tester or builder keeps the tester one.
+const listCommand = (role) => `${LOCK_TOOL} ${role === 'writer' ? '--writer' : '--tester'} --files`;
 const OPEN = 'kit-guard-open.log';
+// Every spelling of the spawn tool: a spawn made through any of them is read as an Agent call is.
+const AGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'invoke_subagent', 'delegate_task', 'mcp_t3-code_delegate_task', 'mcp__t3-code__delegate_task']);
+const isSpawnTool = (name) => AGENT_TOOL_NAMES.has(name);
+// A general agent takes its role from its brief's Role: line; a typed one keeps its type, whatever the brief says.
+const GENERAL_TYPES = new Set(['general-purpose', 'general', 'self', '']);
 const ROUND_LIMIT = 2;
 const FAMILIES = ['opus', 'sonnet', 'haiku'];
 const family = (m) => {
@@ -170,7 +177,7 @@ function checkerWhy(prompt, cwd) {
 function listRole(type, prompt, roles = ['tester', 'writer']) {
 	const bare = String(type).split(':').pop().toLowerCase();
 	if (roles.includes(bare)) return bare;
-	if (bare !== 'general-purpose' && bare !== '') return null;
+	if (!GENERAL_TYPES.has(bare)) return null;
 	return roleNamed(prompt, roles);
 }
 
@@ -189,7 +196,7 @@ const isShare = (prompt) => /^(\\\\|\/\/)/.test(lineValue(prompt, 'worktree') ||
 function isChecker(type, prompt) {
 	const bare = String(type).split(':').pop().toLowerCase();
 	if (bare === 'checker') return true;
-	if (bare !== 'general-purpose' && bare !== '') return false;
+	if (!GENERAL_TYPES.has(bare)) return false;
 	const role = roleOf(prompt);
 	if (roleNamed(prompt, ['checker'])) return true;
 	return !role && hasLine(prompt, 'plan') && hasLine(prompt, 'units?');
@@ -425,7 +432,7 @@ function closeoutRole(type, prompt) {
 	if (role) return role;
 	const bare = String(type).split(':').pop().toLowerCase();
 	if (bare === 'test-writer') return 'test-writer';
-	return (bare === 'general-purpose' || bare === '') && roleNamed(prompt, ['test-writer']) ? 'test-writer' : null;
+	return GENERAL_TYPES.has(bare) && roleNamed(prompt, ['test-writer']) ? 'test-writer' : null;
 }
 
 // The closeout check for a checker, tester or writer spawn. Any other spawn passes without a read of the repo. Fail-closed: any
@@ -473,7 +480,7 @@ function sweepRoleOf(type, prompt) {
 	const bare = String(type).split(':').pop().trim().toLowerCase();
 	if (SWEEP_REVIEW.includes(bare)) return { kind: 'review', role: bare };
 	if (SWEEP_BUILD.has(bare)) return { kind: 'build', role: SWEEP_BUILD.get(bare) };
-	if (bare !== 'general-purpose' && bare !== '') return null;
+	if (!GENERAL_TYPES.has(bare)) return null;
 	if (!hasLine(prompt, 'role')) {
 		const m = SWEEP_PHRASE.exec(String(prompt));
 		return m ? { kind: 'review', role: m[0].toLowerCase().replace(/\s+/g, ' ') } : null;
@@ -510,18 +517,45 @@ function recordedSweep(cwd, common, branch) {
 	for (const d of rows) {
 		if (d.kind !== 'decision' || typeof d.contract !== 'string') continue;
 		if (!rows.some((o) => o.kind === 'outcome' && o.contract === d.contract && o.noneRan !== true)) continue;
-		if (branch === null || d.branch === branch || headAncestor(cwd, d.head)) return { contract: d.contract, since: Date.parse(String(d.time)) || 0 };
+		if (branch === null || d.branch === branch || headAncestor(cwd, d.head, d)) return { contract: d.contract, since: Date.parse(String(d.time)) || 0 };
 	}
 	return null;
 }
 
 // A commit id the decision's head may be: hex only, so no value can reach git as an option.
 const COMMIT_ID = /^[0-9a-f]{4,64}$/i;
-// True when commit head is HEAD or one of its ancestors. A head that is not a commit id is not. Only merge-base status 1 (a known
-// commit that is no ancestor) says no; any other status, such as 128 for a commit git no longer knows after a rebase, keeps the lock.
-function headAncestor(cwd, head) {
+// The patch ids (git patch-id --stable) of the commits git log lists, or null when git cannot say.
+function patchIds(cwd, logArgs) {
+	const log = gitRun(cwd, ['log', '-p', '--no-merges', '--format=commit %H', ...logArgs]);
+	if (log.status !== 0) return null;
+	if (!log.stdout) return [];
+	const r = spawnSync('git', ['patch-id', '--stable'], { input: log.stdout, encoding: 'utf8', timeout: 20000, windowsHide: true, maxBuffer: 1 << 28, cwd: path.dirname(process.execPath) });
+	return r.status === 0 ? r.stdout.split('\n').map((l) => l.split(' ')[0]).filter(Boolean) : null;
+}
+
+// approve.mjs's samePatches rule: a rebase gives a swept commit a new id but keeps its patch. True when the decision's recorded patch
+// ids meet the patches of this branch's own commits (HEAD past its merge-base with the base branch); patches git cannot read
+// cannot rule the sweep out, so they count as a match.
+function samePatches(cwd, d) {
+	if (d.patches === null) return true;
+	if (!Array.isArray(d.patches)) return false;
+	const base = ['origin/main', 'origin/master', 'main', 'master'].find((b) => gitRun(cwd, ['rev-parse', '--verify', '-q', `${b}^{commit}`]).status === 0);
+	const mb = base ? gitRun(cwd, ['merge-base', 'HEAD', base]) : null;
+	const range = mb && mb.status === 0 && mb.stdout.trim() ? [`${mb.stdout.trim()}..HEAD`] : ['HEAD'];
+	const mine = patchIds(cwd, ['-200', ...range]);
+	return mine === null || d.patches.some((p) => mine.includes(p));
+}
+
+// True when the decision's head is HEAD or one of its ancestors. A head that is not a commit id is not. Only merge-base status 1 (a
+// known commit that is no ancestor) says no, and then only the same patches (a rebase) keep the lock; any other status, such as
+// 128 for a commit git no longer knows after a rebase, keeps it unless the decision recorded patches that this branch lacks.
+function headAncestor(cwd, head, decision) {
 	if (typeof head !== 'string' || !COMMIT_ID.test(head)) return false;
-	return gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status !== 1;
+	const status = gitRun(cwd, ['merge-base', '--is-ancestor', head, 'HEAD']).status;
+	if (status === 0) return true;
+	const d = decision && typeof decision === 'object' ? decision : {};
+	if (status === 1) return samePatches(cwd, d);
+	return d.patches === undefined ? true : samePatches(cwd, d);
 }
 
 // The canonical id of a finding id, as idsOf reads an id.
@@ -737,6 +771,256 @@ function leadGate(cwd, input, type) {
   }
 }
 
+// Build 4 (U2): the gates that read the kit's lock files. They load contracts.mjs and event-log.mjs from the kit-tools folder
+// beside this one, and only when a gate needs them, so a copy of this file alone still runs the older gates.
+const kitTool = (name) => require(`../kit-tools/${name}`);
+const sha256 = (text) => require('crypto').createHash('sha256').update(text).digest('hex');
+// A file read as JSON when it is a plain file (never a link): null when it is not there; a link or bad JSON throws.
+function readLockJson(file) {
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return null;
+	if (st.isSymbolicLink() || !st.isFile()) throw new Error(`${path.basename(file)} is a link or not a file`);
+	return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+const posixPath = (p) => String(p).replace(/\\/g, '/');
+
+// The tier-4 models: for a plan verifier and the owner's advice only, never a loop seat.
+const TIER4 = ['claude-fable-5-2', 'gemini-pro-orchestrator', 'gemini-4-carbon'];
+const isTier4 = (model) => TIER4.includes(String(model).toLowerCase().split('/').pop());
+// A spawn that is a plan verifier: its type, or a general agent's Role: line. The call carries no flag of its own that lifts the
+// tier: the model catalog's advisoryOnly marks a model, and a caller cannot mark itself.
+const isVerifier = (type, prompt) => {
+	const bare = String(type).split(':').pop().toLowerCase();
+	// A typed agent (a builder, a tester) is what its type says; only a general agent is read by its Role: line.
+	return bare === 'plan-verifier' || (GENERAL_TYPES.has(bare) && roleOf(prompt) === 'plan-verifier');
+};
+// The refusal text for a tier-4 model on a spawn that is no plan verifier; null when the spawn is allowed.
+function tierWhy(type, prompt, call, model, want) {
+	const used = model || want;
+	if (!used || !isTier4(used) || isVerifier(type, prompt)) return null;
+	return `${used} is a tier-4 model, for plan verification and the owner's advice only: a ${String(type).split(':').pop() || 'general'} spawn runs on a lower tier`;
+}
+
+// The swarm action of a call, read one way for the depth rule and for swarmCheck so the two never disagree.
+const swarmActionOf = (call) => String(call._kitSwarmAction || call.action || '').trim().toLowerCase();
+
+// The subagent depth of a call: how many "subagents" folders its transcript path sits under. The lead's own session is 0, a
+// subagent 1, a subagent started by a subagent 2.
+function depthOf(input) {
+	const t = input && input.transcript_path ? posixPath(input.transcript_path) : '';
+	return t.split('/').filter((s) => s === 'subagents').length;
+}
+
+// Gate-runner authority (rule: a checker started by the gate runner). A brief carrying Gate-Runner-Token is authorized only by
+// <common>/kit-gate-runner.json: its hmac (HMAC-SHA256 of runId|session|head|expiresAt under KIT_GATE_RUNNER_SECRET) verifies, its
+// runId is the token, and its session and head are this call's and not expired. Returns { present, ok, why }.
+function gateRunnerAuthorized(cwd, prompt, sessionId) {
+	const token = lineValue(prompt, 'gate-runner-token');
+	if (token === null) return { present: false, ok: false };
+	const refuse = (why) => ({ present: true, ok: false, why });
+	const secret = process.env.KIT_GATE_RUNNER_SECRET || '';
+	if (secret === '') return refuse('a Gate-Runner-Token needs KIT_GATE_RUNNER_SECRET, which is not set');
+	const common = commonDir(cwd);
+	if (common === null) return refuse('git cannot read the common folder, so the gate-runner file is not read');
+	let doc;
+	try {
+		doc = readLockJson(path.join(common, 'kit-gate-runner.json'));
+	} catch (err) {
+		return refuse(`kit-gate-runner.json cannot be read: ${err.message}`);
+	}
+	if (!doc || typeof doc !== 'object' || typeof doc.runId !== 'string' || typeof doc.session !== 'string' || typeof doc.head !== 'string' || typeof doc.expiresAt !== 'string' || typeof doc.hmac !== 'string') return refuse('there is no valid kit-gate-runner.json for this token');
+	const want = require('crypto').createHmac('sha256', secret).update([doc.runId, doc.session, doc.head, doc.expiresAt].join('|'), 'utf8').digest('hex');
+	const same = /^[0-9a-f]{64}$/.test(doc.hmac) && require('crypto').timingSafeEqual(Buffer.from(doc.hmac, 'hex'), Buffer.from(want, 'hex'));
+	if (!same) return refuse('kit-gate-runner.json does not carry a valid hmac');
+	if (doc.runId !== token) return refuse('the Gate-Runner-Token is not the run id of kit-gate-runner.json');
+	if (!(Date.parse(doc.expiresAt) > Date.now())) return refuse('kit-gate-runner.json has expired');
+	if (String(sessionId || '') === '' || doc.session !== String(sessionId)) return refuse('kit-gate-runner.json is for another session');
+	const head = gitLine(cwd, ['HEAD']);
+	if (head === null || head === '' || doc.head !== head) return refuse('kit-gate-runner.json is for another HEAD');
+	return { present: true, ok: true };
+}
+
+// The units a plan row says must close first: the ids after "after" in its Runs cell, or the previous row when it runs alone.
+function predecessorsOf(text, unit) {
+	const lines = String(text).replace(/\r\n/g, '\n').split('\n');
+	const at = lines.findIndex((l) => /^## Units\b/.test(l));
+	let head = null;
+	let prev = null;
+	for (const l of at < 0 ? [] : lines.slice(at + 1)) {
+		if (/^#{1,6} /.test(l)) break;
+		if (!/^\s*\|/.test(l)) { if (head) break; continue; }
+		const cells = l.trim().split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim());
+		if (!head) { head = cells.map((c) => c.toLowerCase()); continue; }
+		if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+		const id = (cells[head.findIndex((h) => h.startsWith('id'))] || '').replace(/[*_`]/g, '').trim().toUpperCase();
+		if (id === unit) {
+			const runs = cells[head.findIndex((h) => h.startsWith('runs'))] || '';
+			const after = /\bafter\s+([^|]*)/i.exec(runs);
+			if (after) return idsOf(after[1]);
+			return /\balone\b/i.test(runs) && prev ? [prev] : [];
+		}
+		prev = id;
+	}
+	return null;
+}
+
+// Door 1 (PREFLIGHT_LOCK) and the unit close gate, for a builder, tester or writer spawn under an active batch plan (a kit-gate-lock.json
+// naming a plan). Door 1: <common>/kit-plan-lock.json and kit-preflight-lock.json both name the live plan (CRLF-normalized sha256),
+// pass their contracts, and carry a baseSha that is an ancestor of HEAD (or the same patch rebased). Unit N: a builder or tester for a
+// unit that runs after another is held until `flow-check next <that unit> --order --build-base <startedCommit>` passes. Fail-closed.
+function lockGate(cwd, type, prompt, role) {
+	let common = null;
+	try {
+		common = commonDir(cwd);
+		if (common === null) return null;
+		const lock = readLockJson(path.join(common, 'kit-gate-lock.json'));
+		if (!lock || typeof lock !== 'object' || typeof lock.plan !== 'string' || lock.plan === '' || lock.plan === 'none') return null;
+		const top = gitLine(cwd, ['--show-toplevel']);
+		if (top === null) throw new Error('git cannot read the top folder');
+		const planFile = path.resolve(top, lock.plan);
+		const text = fs.readFileSync(planFile, 'utf8');
+		const live = sha256(text.replace(/\r\n/g, '\n'));
+		const contracts = kitTool('contracts.mjs');
+		const need = (why) => deny(`a ${role} spawn is held: ${why}`);
+		let planLock;
+		let pre;
+		try { planLock = readLockJson(path.join(common, 'kit-plan-lock.json')); } catch (err) { return need(`kit-plan-lock.json cannot be read (${err.message})`); }
+		try { pre = readLockJson(path.join(common, 'kit-preflight-lock.json')); } catch (err) { return need(`kit-preflight-lock.json cannot be read (${err.message})`); }
+		if (planLock === null) return need('there is no kit-plan-lock.json: run the Stage 0 plan lock first');
+		if (pre === null) return need('there is no kit-preflight-lock.json: run plan-check --preflight first');
+		const pl = contracts.validatePlanLockReceipt(planLock);
+		if (!pl.ok) return need(`kit-plan-lock.json is not a valid receipt: ${pl.errors.join('; ')}`);
+		if (planLock.planSha256 !== live) return need('kit-plan-lock.json names another version of the plan than the live one');
+		if (!contracts.shaIsAncestor(cwd, planLock.baseSha)) return need('the plan lock baseSha is no ancestor of HEAD');
+		const pf = contracts.validatePreflightReceipt(pre, { cwd, planSha256: live });
+		if (!pf.ok) return need(`kit-preflight-lock.json is not valid: ${pf.errors.join('; ')}`);
+		if (role === 'writer') return null;
+		const unit = unitsOf(prompt)[0];
+		if (!unit) return need('the brief has no Unit: line, so the plan cannot say which units must close first');
+		const preds = predecessorsOf(text, unit);
+		if (preds === null) return need(`unit ${unit} is not a row of the locked plan's Units table`);
+		for (const pred of preds) {
+			if (typeof lock.startedCommit !== 'string' || !/^[0-9a-f]{40}$/.test(lock.startedCommit)) return need('kit-gate-lock.json has no startedCommit to re-run the close checks from');
+			const flow = path.join(__dirname, '..', 'kit-tools', 'flow-check.mjs');
+			const r = spawnSync(process.execPath, [flow, 'next', pred, '--order', '--build-base', lock.startedCommit], { cwd, encoding: 'utf8', timeout: 110000, windowsHide: true });
+			if (r.status !== 0) return need(`${unit} follows ${pred}, and flow-check next ${pred} does not pass: ${`${r.stderr || ''}${r.stdout || ''}`.trim().split('\n').slice(0, 3).join(' | ').slice(0, 400)}`);
+		}
+		return null;
+	} catch (err) {
+		return hookError(cwd, common, err);
+	}
+}
+
+// The spend breaker for a spawn that every other gate let through: 20 spawns per HEAD, 64 per run, $35 per run, from event-log.mjs. A
+// swarm add of n agents counts n. A breaker that cannot run lets the call through and logs a row (the cap is a brake, not a lock).
+function spendGate(cwd, input, count) {
+	try {
+		const common = commonDir(cwd);
+		if (common === null) return null;
+		const head = gitLine(cwd, ['HEAD']) || 'unknown';
+		const r = kitTool('event-log.mjs').recordSpawn(common, { head, usd: 0, source: 'sub', _kitSwarmCount: count, run: String(input.session_id || '') || undefined });
+		return r && r.ok === false ? deny(`spawn limit: ${r.reason}; the owner's yes lifts it`) : null;
+	} catch (err) {
+		openRow(cwd, `the spend breaker could not run: ${String((err && err.message) || err)}`);
+		return null;
+	}
+}
+
+// The seats a role may hold at once (3 test-reviewers, 2 checkers, 1 e40), and the role a spawn leases for.
+const LEASE_ROLES = new Set(['test-reviewer', 'checker', 'e40']);
+function leaseRoleOf(type, prompt) {
+	const bare = String(type).split(':').pop().trim().toLowerCase();
+	if (!GENERAL_TYPES.has(bare)) return bare || 'general';
+	return roleOf(prompt) || 'general';
+}
+// A spawn that runs beside the lead: invoke_subagent, a call run in the background or in async mode, or a delegate_task that does not wait.
+function isConcurrent(tool, call) {
+	if (tool === 'invoke_subagent' || call.run_in_background === true || call.mode === 'async') return true;
+	return /delegate_task$/.test(String(tool)) && call.mode !== 'wait';
+}
+
+// A concurrent spawn takes a lease slot and logs a row to kit-events.jsonl, both under kit-events.lock (event-log.mjs). Under the
+// warm-agents hold's enforce mode a role at its cap (3 test-reviewers, 2 checkers, 1 e40) is refused, fail-closed. Any other
+// error lets the call through and logs it, as the warm hold does.
+function leaseAndEvent(cwd, input, type, prompt, call, swarmSpawn = false) {
+	if (!swarmSpawn && !isConcurrent(input.tool_name, call)) return null;
+	let enforce = false;
+	let role = null;
+	let common = null;
+	try {
+		role = leaseRoleOf(type, prompt);
+		enforce = holdMode('warm-agents').mode === 'enforce';
+		common = commonDir(cwd);
+		if (common === null) return null;
+		const unit = unitsOf(prompt)[0] || '';
+		const events = kitTool('event-log.mjs');
+		if (LEASE_ROLES.has(role)) {
+			const got = events.acquireSlot(common, { id: `${role}-${require('crypto').randomBytes(4).toString('hex')}`, role, unit, session: String(input.session_id || '') });
+			if (got.ok === false) {
+				if (enforce) return deny(`${role} limit: ${got.reason}; wait for one to finish`);
+				logRow(cwd, { type, model: null, want: null, why: `warm-agents would hold: ${role} limit: ${got.reason}` }, { mode: 'log' });
+				return null;
+			}
+			return null;
+		}
+		events.appendEvent(common, { kind: 'spawn', at: new Date().toISOString(), unit: unit.slice(0, 32), role: role.slice(0, 32), msg: `${input.tool_name} concurrent`.slice(0, 160) });
+		return null;
+	} catch (err) {
+		openRow(cwd, `leaseAndEvent failed: ${String((err && err.message) || err)}`);
+		// A seat-capped role under the warm-agents hold's enforce mode is refused when its slot cannot be checked (fail-closed).
+		if (enforce && role !== null && LEASE_ROLES.has(role)) return hookError(cwd, common, err);
+		return null;
+	}
+}
+
+// The agents swarm tool: add starts agents (the spend breaker counts each one), model switches one agent's model (the same tier and
+// role rules a spawn meets), and status, models, title and kill start nothing and pass.
+const SWARM_PASS = new Set(['status', 'models', 'title', 'kill']);
+const SWARM_SPAWN = new Set(['add', 'fork']);
+// The role a call's role field names, as the adapter maps it; a name it does not map stands as given.
+const ROLE_NAMES = { implementation: 'builder', test: 'tester', review: 'reviewer', research: 'researcher', general: 'general' };
+
+// The fields of a spawn call, read one way by check(), lifted() and the swarm model switch: the type (subagent_type; else an
+// invoke_subagent's TypeName, or its Role when TypeName is a general one; else the role field; else a swarm agent's name), the
+// model, and the prompt (prompt, Prompt, task or brief).
+function fieldsOf(tool, call) {
+	const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : '');
+	let type = text(call.subagent_type);
+	if (!type && String(tool).toLowerCase() === 'invoke_subagent') {
+		const named = text(call.TypeName);
+		type = named && !GENERAL_TYPES.has(named.toLowerCase()) ? named : (text(call.Role) || named);
+	}
+	if (!type) {
+		const role = (text(call.role) || text(call.target && call.target.role)).toLowerCase();
+		if (role) type = ROLE_NAMES[role] || role;
+	}
+	if (!type && tool === 'swarm') type = text(call.name).replace(/-\d+$/, '').toLowerCase();
+	const model = text(call.model) || text(call.Model) || text(call.target && call.target.model) || null;
+	const raw = call.prompt ?? call.Prompt ?? call.task ?? call.brief;
+	return { type, model, prompt: raw == null ? '' : String(raw) };
+}
+
+// The swarm action of a call whose tool is the swarm tool or that the adapter tagged with _kitSwarmAction; '' for any other call.
+// A swarm call with no action is an add, as the adapter reads it.
+// A call that only carries the adapter's tag (it is not the swarm tool) takes the read-only or model early return only when it has
+// no brief to run: a caller can write _kitSwarmAction into any spawn call, and a spawn with a prompt is a spawn whatever it says.
+function swarmActOf(tool, call, prompt = '') {
+	const act = tool === 'swarm' || call._kitSwarmAction ? swarmActionOf(call) || 'add' : '';
+	if (act === '' || tool === 'swarm' || SWARM_SPAWN.has(act) || String(prompt).trim() === '') return act;
+	return '';
+}
+
+// A swarm model switch is read as the role's spawn: the tier rule and the role-family rule, under the agent-model hold's enforce
+// mode. It starts no agent, so no spawn gate or counter runs.
+function swarmModel(f, call) {
+	const want = roleModel(f.type);
+	if (holdMode('agent-model').mode !== 'enforce') return null;
+	const tier = tierWhy(f.type, f.prompt, call, f.model, want === undefined ? null : want);
+	if (tier) return deny(tier);
+	if (want && f.model && family(f.model) !== family(want)) return deny(`the call names ${f.model}, the role file ${f.type} names ${want}: a role runs on its own model family. Call it with the role's model.`);
+	return null;
+}
+
 // The hook's answer for one Agent call: a deny when the hold reads enforce and the model is of another family, else nothing.
 // An error anywhere in it on a checker spawn refuses with "hook error: lead review" (fail-closed, one kit-guard-open.log row);
 // on any other spawn the call passes and a row says it passed unchecked (fail-open).
@@ -750,12 +1034,26 @@ function check(input) {
 	let gate = 'lead-state';
 	const pending = { row: null };
 	try {
-		const call = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-		const type = call.subagent_type == null ? '' : String(call.subagent_type);
-		const model = call.model == null || call.model === '' ? null : String(call.model);
 		cwd = String((input && input.cwd) || process.cwd());
+		const call = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+		const tool = input && input.tool_name;
+		const fields = fieldsOf(tool, call);
+		const type = fields.type;
+		const model = fields.model;
+		// The swarm tool (or a call the adapter tagged with a swarm action): status, models, title and kill start nothing and pass; a
+		// model switch meets the tier and role-family rules and nothing else; add and fork start agents and meet every spawn gate.
+		const swarmAct = swarmActOf(tool, call, fields.prompt);
+		if (SWARM_PASS.has(swarmAct)) return null;
+		if (swarmAct === 'model') {
+			gate = 'agent-model';
+			return swarmModel(fields, call);
+		}
+		const swarmSpawn = SWARM_SPAWN.has(swarmAct);
+		const spawnTool = !!input && (isSpawnTool(tool) || swarmSpawn);
+		// A subagent started by a subagent (a transcript two "subagents" folders down) is refused: depth 1 may start one, depth 2 may not.
+		if (spawnTool && depthOf(input) >= 2) return deny('a subagent started by a subagent may not start another: the lead starts every agent');
 		// K374 (U6) runs first, so every spawn form gets the same refusal whatever the other gates would say.
-		if (input && (input.tool_name === 'Agent' || input.tool_name === 'Task' || input.tool_name === 'SendMessage')) {
+		if (spawnTool || (input && input.tool_name === 'SendMessage')) {
 			gate = 'lead-state';
 			const lead = leadGate(cwd, input, type);
 			if (lead) return lead;
@@ -764,13 +1062,22 @@ function check(input) {
 			gate = 'sweep-lock';
 			return sweepMessage(cwd, input) || warmMessage(cwd, input);
 		}
-		const prompt = call.prompt == null ? '' : String(call.prompt);
+		const prompt = fields.prompt;
 		// K399 (U20) runs before the other gates, so a refused review or check starts no later gate's log row.
-		if (input && (input.tool_name === 'Agent' || input.tool_name === 'Task')) {
+		if (spawnTool) {
 			gate = 'sweep-lock';
 			const sweep = sweepGate(cwd, input, type, prompt, pending);
 			if (sweep) return sweep;
 		}
+		// A brief that carries a Gate-Runner-Token is authorized by the signed gate-runner file or refused outright, before any round
+		// is counted. The refusal is no hold's: it stands whatever the hold modes read.
+		let runner = { present: false, ok: false };
+		try {
+			runner = gateRunnerAuthorized(cwd, prompt, input && input.session_id);
+		} catch (err) {
+			return hookError(cwd, null, err);
+		}
+		if (runner.present && !runner.ok) return deny(`the Gate-Runner-Token is refused: ${runner.why}`);
 		checkerSpawn = isChecker(type, prompt);
 		// The closeout check (K369) runs before any log write below, so a log that cannot be written does not let a tester or
 		// writer through in closeout. It comes first in precedence: a checker in closeout is refused, a tester or writer names
@@ -780,9 +1087,18 @@ function check(input) {
 		const want = roleModel(type);
 		const hold = holdMode('agent-model');
 		const whys = [];
-		if (type === 'checker') {
+		// Every spelling of a checker meets checkerWhy; only a spawn the gate runner authorized skips it.
+		if (checkerSpawn && !runner.ok) {
 			const why = checkerWhy(prompt, cwd);
-			if (why) whys.push(why);
+			if (why) {
+				whys.push(why);
+				if (hold.mode === 'enforce') refuse = deny(`${why}: a checker is for a unit whose files hit a guard path, named by a Plan: line`);
+			}
+		}
+		const tier = tierWhy(type, prompt, call, model, want === undefined ? null : want);
+		if (tier) {
+			whys.push(tier);
+			if (hold.mode === 'enforce') refuse = refuse || deny(tier);
 		}
 		if (want === undefined) whys.push(type ? `no role file for ${type}` : 'no subagent_type named');
 		else if (want !== null && model && family(model) !== family(want)) {
@@ -805,8 +1121,14 @@ function check(input) {
 			} else if (!fs.existsSync(list)) {
 				const why = `a ${role} spawn names worktree ${wt}, which has no ${LIST}`;
 				logRow(cwd, { type: role, model, want: null, why }, gate);
-				if (gate.mode === 'enforce') refuse = deny(`${why}. Run ${LIST_COMMAND} <test files> from that worktree, then spawn.`);
+				if (gate.mode === 'enforce') refuse = deny(`${why}. Run ${listCommand(role)} <${role === 'writer' ? 'files' : 'test files'}> from that worktree, then spawn.`);
 			}
+		}
+		// Door 1 and the unit close gate (build 4): a builder, tester or writer spawn under an active batch plan waits for the plan lock,
+		// the preflight lock and the predecessor's signed close receipt. Isolated spawns are held too: the locks are the lead's, not the worktree's.
+		if (role && !refuse) {
+			gate = 'spawn-list';
+			refuse = lockGate(cwd, type, prompt, role);
 		}
 		// The round cap: a checker spawn on a unit with two counted check rounds already is refused (K366). roundGate still
 		// runs for every checker, so its check rows are written as before.
@@ -815,6 +1137,14 @@ function check(input) {
 		refuse = closed || capped || refuse;
 		// The warm check (K364): a fresh tester or builder spawn while an open one of its lane is under the limit.
 		refuse = refuse || warmSpawn(cwd, input, type, prompt);
+		// The lease slot and the spend breaker come last, so a spawn another gate refused takes no slot and counts no spawn. The
+		// breaker counts a session's spawns, so a call with no session id (a test) is not counted.
+		if (!refuse && spawnTool) {
+			refuse = leaseAndEvent(cwd, input, type, prompt, call, swarmSpawn);
+			// A swarm add or fork counts every agent it starts; it is counted even with no session id, an ordinary spawn is not.
+			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : 1;
+			if (!refuse && (swarmSpawn || input.session_id)) refuse = spendGate(cwd, input, count);
+		}
 		// The sweep's ticket row is written only when the whole check lets the spawn through.
 		if (!refuse && pending.row) {
 			try {
@@ -834,10 +1164,14 @@ function check(input) {
 // The guard calls this when the owner's yes lifted a warm-agents hold: the sweep's ticket row is written for the spawn it
 // let through, so the same ticket cannot spawn again. A ticket the sweep would refuse writes no row.
 function lifted(input) {
-	if (!input || (input.tool_name !== 'Agent' && input.tool_name !== 'Task')) return;
+	if (!input) return;
 	const call = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+	const f = fieldsOf(input.tool_name, call);
+	const swarmAct = swarmActOf(input.tool_name, call, f.prompt);
+	if (!isSpawnTool(input.tool_name) && !SWARM_SPAWN.has(swarmAct)) return;
+	if (swarmAct && !SWARM_SPAWN.has(swarmAct)) return;
 	const pending = { row: null };
-	sweepGate(String(input.cwd || process.cwd()), input, call.subagent_type == null ? '' : String(call.subagent_type), call.prompt == null ? '' : String(call.prompt), pending);
+	sweepGate(String(input.cwd || process.cwd()), input, f.type, f.prompt, pending);
 	if (pending.row) pending.row();
 }
 

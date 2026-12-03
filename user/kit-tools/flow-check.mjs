@@ -5,15 +5,27 @@
 // - reviews <unit> --dir <folder> - one review record (a second needs the lead's note), findings need a fix record
 // - reviewers <ledger.jsonl> - more than 3 units waiting while at most one reviewer is active
 // - rounds <unit> --dir <folder> - at most 2 FIX rounds from the checker per unit
-// - checklist <log.jsonl> --plan <plan.md> [--hooks <file>] - each unit's last step, and the flow faults; the hook log (default <git common dir>/kit-guard-open.log when it exists) needs a lead report per hook error
+// - checklist <log.jsonl> --plan <plan.md> [--hooks <file>] [--require-close] - each unit's last step, and the flow faults; the hook log (default <git common dir>/kit-guard-open.log when it exists) needs a lead report per hook error
 // Exit 0 clean, 1 a fault named on stderr, 2 usage or unreadable input. Hand-backs are read with handoff.mjs's check.
 // A lead note is text in the record an agent writes, so these checks only log in this release; a lead-only answer file comes before they enforce.
+// The six subcommands above are the manual ones: when the KIT_MANUAL stamp is set, their output says so. The four below never read it.
+// Build 4 (the signed per-unit gate and the fault check; the proof key is red-run.key, kept outside the repo):
+// - red <commit> - runs the red commit's tests and signs a row {at, commit, short, source, tests, alg, hmac} into kit-red-runs.jsonl and kit-handback-reds.jsonl
+// - close <unit> --base <sha> [--reexec] [--plan <plan.md>] - runs the kit's own test-integrity and unit-check on base..HEAD (never the repo's copy), with --reexec
+//   re-runs each claimed red test on the base (green there rejects the claim), and signs {unit, base, head, testIntegrity, unitCheck, at, alg, hmac} into kit-unit-close.jsonl
+// - next <unit> --order --build-base <sha> - the unit's signed close receipt is genuine, its head is on HEAD, and both kit scripts pass again from the build base
+// - break <faults.json> [--repo <dir>] [--concurrency <n>] [--json] - plants each fault in a temp copy and runs its test: CAUGHT, SURVIVED or CRASHED
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { check } from './handoff.mjs';
 import { checklist, InputError } from './checklist.mjs';
+import { readRedRunKey, shaIsAncestor, signProofRow, verifyProofRow } from './contracts.mjs';
+import { appendEvent } from './event-log.mjs';
+import kitTemp from './kit-temp.cjs';
 
 const UNIT_BAD = /[\\/]|\.\./;
 const MAX_UNITS = 3;
@@ -21,10 +33,12 @@ const MAX_LANES = 2;
 const MAX_WAITING = 3;
 const MAX_FIX = 2;
 
-const say = (msg) => { process.stdout.write(`flow-check: ${msg}\n`); return 0; };
+// The manual subcommands carry the KIT_MANUAL stamp when it is set; the signed ones (red, close, next, break) print through note and never read it.
+const say = (msg) => { process.stdout.write(`flow-check: ${msg}${process.env.KIT_MANUAL ? ' [KIT_MANUAL]' : ''}\n`); return 0; };
+const note = (msg) => { process.stdout.write(`flow-check: ${msg}\n`); return 0; };
 const fault = (lines) => { for (const l of lines) process.stderr.write(`flow-check: ${l}\n`); return 1; };
 const bad = (msg) => { process.stderr.write(`flow-check: ${msg}\n`); return 2; };
-const usage = (msg = '') => bad(`${msg ? `${msg}; ` : ''}usage: flow-check.mjs start <plan.md> --role builder | agents <folder> | reviews <unit> --dir <folder> | reviewers <ledger.jsonl> | rounds <unit> --dir <folder> | checklist <log.jsonl> --plan <plan.md> [--hooks <file>]`);
+const usage = (msg = '') => bad(`${msg ? `${msg}; ` : ''}usage: flow-check.mjs start <plan.md> --role builder | agents <folder> | reviews <unit> --dir <folder> | reviewers <ledger.jsonl> | rounds <unit> --dir <folder> | checklist <log.jsonl> --plan <plan.md> [--hooks <file>] [--require-close] | red <commit> | close <unit> --base <sha> [--reexec] [--plan <plan.md>] | next <unit> --order --build-base <sha> | break <faults.json> [--repo <dir>] [--concurrency <n>] [--json]`);
 const readText = (file) => fs.readFileSync(file, 'utf8');
 const lastRecordAt = (lines) => lines.map((l) => l.trim()).lastIndexOf('RECORD:');
 
@@ -214,11 +228,15 @@ function writeLeadState(planFile) {
 
 // checklist <log.jsonl> --plan <plan.md> [--hooks <file>]: one line per plan unit on stdout (its last step, or not started), the flow
 // faults on stderr with exit 1. A log, plan or hook log that cannot be read, or a line that is not a step, exits 2.
-function checklistCmd(logFile, planFile, hooksFile) {
+function checklistCmd(logFile, planFile, hooksFile, requireFlag) {
 	let lines;
 	let faults;
 	try {
-		({ lines, faults } = checklist(readText(planFile), readText(logFile), hookLogOf(planFile, hooksFile)));
+		// requireClose is on when asked for, or when the repo holds a gate lock or a close log (an active build). The checklist of this
+		// release ignores it; the next one reads it to hold a unit's merged step until its close receipt is there.
+		const common = commonOf(path.dirname(path.resolve(planFile)));
+		const active = common !== null && (fs.existsSync(path.join(common, 'kit-gate-lock.json')) || fs.existsSync(path.join(common, 'kit-unit-close.jsonl')));
+		({ lines, faults } = checklist(readText(planFile), readText(logFile), hookLogOf(planFile, hooksFile), { requireClose: Boolean(requireFlag || active) }));
 	} catch (e) {
 		if (e instanceof InputError) return bad(e.message);
 		throw e;
@@ -228,15 +246,321 @@ function checklistCmd(logFile, planFile, hooksFile) {
 	return faults.length ? fault(faults) : 0;
 }
 
-function main(argv) {
+// ---- Build 4: the signed per-unit gate and the fault check ----
+
+const SHA40 = /^[0-9a-f]{40}$/;
+const CLOSE_KEYS = ['alg', 'at', 'base', 'head', 'hmac', 'testIntegrity', 'unit', 'unitCheck'];
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// The child runs keep the kit runner's switches out, so a leaked NODE_TEST_CONTEXT never turns a run into a child run.
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^KIT_|^NODE_TEST_CONTEXT$/.test(k)));
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The repo's top folder and its git common folder from a folder; null outside a repo.
+function topOf(folder) {
+	const g = gitIn(folder, ['rev-parse', '--show-toplevel']);
+	return g.status === 0 ? path.resolve(g.stdout.trim()) : null;
+}
+function commonOf(folder) {
+	const g = gitIn(folder, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	return g.status === 0 ? path.resolve(g.stdout.trim()) : null;
+}
+const revOf = (top, rev) => {
+	const g = gitIn(top, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]);
+	return g.status === 0 ? g.stdout.trim() : null;
+};
+
+// One row to kit-guard-open.log in the git common folder: why a signed step could not be taken. A failure to write it is swallowed.
+function openLog(common, cause) {
+	try {
+		if (common) fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'flow-check', cause })}\n`);
+	} catch { /* the log itself failed: the refusal still stands */ }
+}
+
+// The proof key of a repo, or null (logged, so the refusal names red-run.key).
+function proofKey(top, common) {
+	const key = readRedRunKey([top, process.cwd()]);
+	if (key === null) openLog(common, 'red-run.key cannot be read: no signed row can be written or verified');
+	return key;
+}
+
+// The kit's own copy of a script under scripts/, never the repo's: kitDir from kit-install.json when it names the script, else the
+// scripts folder beside kit-tools (an install), else the one above it (the kit's own source tree).
+function kitScript(name) {
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	const dirs = [];
+	try {
+		const kitDir = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')).kitDir;
+		if (typeof kitDir === 'string' && kitDir) dirs.push(path.join(kitDir, 'scripts'));
+	} catch { /* no install record */ }
+	dirs.push(path.join(HERE, '..', 'scripts'), path.join(HERE, '..', '..', 'scripts'));
+	return dirs.map((d) => path.join(d, name)).find((f) => fs.existsSync(f)) || null;
+}
+
+// A node script run in a folder: { status, text } of stdout and stderr.
+function runNode(script, args, cwd) {
+	const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 900000, windowsHide: true, maxBuffer: 1 << 26 });
+	return { status: r.status === null ? 2 : r.status, text: `${r.stdout || ''}${r.stderr || ''}`.trim() };
+}
+
+// The kit's test-integrity and unit-check on base..head: the faults (a list) when either fails, [] when both pass.
+function kitChecks(top, base, head, planArgs = []) {
+	const ti = kitScript('test-integrity.mjs');
+	if (ti === null) return ['test-integrity.mjs was not found in the kit, so the unit cannot be checked'];
+	const faults = [];
+	const t = runNode(ti, [base], top);
+	if (t.status !== 0) faults.push(`test-integrity failed from ${base.slice(0, 12)} (exit ${t.status}): ${t.text.split('\n').slice(0, 3).join(' | ').slice(0, 400)}`);
+	const u = runNode(path.join(HERE, 'unit-check.mjs'), [`${base}..${head}`, '--repo', top, ...planArgs], top);
+	if (u.status !== 0) faults.push(`unit-check failed on ${base.slice(0, 12)}..${head.slice(0, 12)} (exit ${u.status}): ${u.text.split('\n').slice(0, 3).join(' | ').slice(0, 400)}`);
+	return faults;
+}
+
+// A test file run in a tree with TAP: the state of each test name, from unit-check's reader.
+function tapStates(dir, file, parseTap, patterns = []) {
+	const args = ['--test', '--test-reporter=tap', ...patterns.flatMap((p) => ['--test-name-pattern', p]), path.join(dir, file)];
+	const r = spawnSync(process.execPath, args, { cwd: dir, encoding: 'utf8', timeout: 300000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: cleanEnv() });
+	return parseTap(r.stdout);
+}
+const exact = (name) => `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+
+// red <commit>: the red commit's tests are run on its own tree; each test it touches that fails on an assertion is a red claim. One
+// that crashes is no claim and stops the row; with no claim there is nothing to sign.
+async function redCmd(commitArg) {
+	const top = topOf(process.cwd());
+	if (top === null) return bad('red: not inside a git repository');
+	const common = commonOf(top);
+	const full = revOf(top, commitArg);
+	if (full === null) return bad(`red: ${commitArg} is not a commit`);
+	const key = proofKey(top, common);
+	if (key === null) return fault(['red: the proof key (red-run.key) cannot be read, so no row is signed']);
+	const { commitOf } = await import('./count-gate.mjs');
+	const { parseTap, touchedTests, withTree } = await import('./unit-check.mjs');
+	const c = commitOf(top, full);
+	if (c.tests.length === 0) return fault([`red: ${c.short} changes no test file`]);
+	const tests = [];
+	const stopped = [];
+	await withTree(top, full, async (dir) => {
+		for (const f of c.tests) {
+			const names = [...touchedTests(top, full, f)];
+			if (names.length === 0) continue;
+			const states = tapStates(dir, f, parseTap);
+			for (const n of names) {
+				const s = states.get(n);
+				if (s === 'assertion') tests.push({ name: n, redState: 'assertion-fail' });
+				else if (s === 'crash' || s === 'fail') stopped.push(`${n} fails without an assertion`);
+				else stopped.push(`${n} ${s === undefined ? 'did not run' : 'passes'}`);
+			}
+		}
+	});
+	if (tests.length === 0 || stopped.length) return fault([`red: ${c.short} is not a red commit: ${tests.length === 0 ? 'no touched test fails on an assertion' : stopped.join('; ')}`]);
+	const row = signProofRow({ at: new Date().toISOString(), commit: full, short: c.short, source: 'flow-check red', tests }, key);
+	for (const name of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl']) fs.appendFileSync(path.join(common, name), `${JSON.stringify(row)}\n`);
+	return note(`red: ${c.short} signed, ${tests.length} red test(s)`);
+}
+
+// --reexec: each red claim of the range (a touched test of a test: commit) is run on the base with the claim's test file written in.
+// A claim that passes there was never red (REJECT); one that fails on an assertion is genuine. Returns the faults.
+async function reexecClaims(top, base, head) {
+	const { commitOf } = await import('./count-gate.mjs');
+	const { parseTap, touchedTests, withTree } = await import('./unit-check.mjs');
+	const faults = [];
+	const hashes = gitIn(top, ['rev-list', '--reverse', `${base}..${head}`]).stdout.split('\n').filter(Boolean);
+	for (const h of hashes) {
+		const c = commitOf(top, h);
+		if (c.type !== 'test' || c.cls !== 'test') continue;
+		for (const f of c.tests) {
+			const names = [...touchedTests(top, h, f)];
+			if (names.length === 0) continue;
+			const shown = gitIn(top, ['show', `${h}:${f}`]);
+			if (shown.status !== 0) { faults.push(`REJECT ${c.short}: ${f} cannot be read at that commit`); continue; }
+			await withTree(top, base, async (dir) => {
+				fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+				fs.writeFileSync(path.join(dir, f), shown.stdout);
+				const states = tapStates(dir, f, parseTap, names.map(exact));
+				for (const n of names) {
+					const s = states.get(n);
+					if (s === 'assertion') continue;
+					faults.push(`REJECT ${c.short} ${JSON.stringify(n)}: ${s === undefined ? 'it did not run on the base' : s === 'crash' ? 'it crashes on the base, no assertion fails' : 'it passes on the base, so it was never red'}`);
+				}
+			});
+		}
+	}
+	return faults;
+}
+
+// close <unit> --base <sha> [--reexec] [--plan <plan.md>]: the kit's checks pass, and one signed row of exactly 8 keys is appended.
+async function closeCmd(unit, flags) {
+	if (flags.base === undefined) return usage('close needs --base <sha>');
+	const top = topOf(process.cwd());
+	if (top === null) return bad('close: not inside a git repository');
+	const common = commonOf(top);
+	const base = revOf(top, flags.base);
+	const head = revOf(top, 'HEAD');
+	if (base === null || head === null) return bad(`close: ${flags.base} or HEAD is not a commit`);
+	const key = proofKey(top, common);
+	if (key === null) return fault(['close: the proof key (red-run.key) cannot be read, so no row is signed']);
+	const faults = kitChecks(top, base, head, flags.plan === undefined ? [] : ['--plan', flags.plan, '--unit', unit]);
+	if (flags.reexec) faults.push(...await reexecClaims(top, base, head));
+	if (faults.length) return fault([`close ${unit} refused:`, ...faults]);
+	const row = signProofRow({ unit, base, head, testIntegrity: 0, unitCheck: 0, at: new Date().toISOString(), alg: 'hmac-sha256' }, key);
+	fs.appendFileSync(path.join(common, 'kit-unit-close.jsonl'), `${JSON.stringify(row)}\n`);
+	try {
+		appendEvent(common, { kind: 'unit-close', unit, base, head, testIntegrity: 0, unitCheck: 0, at: row.at });
+	} catch (e) {
+		process.stderr.write(`flow-check: the unit-close event was not logged: ${e.message}\n`);
+	}
+	return note(`close: ${unit} closed at ${head.slice(0, 12)}`);
+}
+
+// next <unit> --order --build-base <sha>: the unit has a signed close receipt of exactly 8 keys whose head is on HEAD, and the kit's
+// test-integrity and unit-check pass again from the build base (never the receipt's own base, never the repo's scripts).
+async function nextCmd(unit, flags) {
+	if (!flags.order || flags['build-base'] === undefined) return usage('next needs --order and --build-base <sha>');
+	const top = topOf(process.cwd());
+	if (top === null) return bad('next: not inside a git repository');
+	const common = commonOf(top);
+	const build = revOf(top, flags['build-base']);
+	if (build === null) return bad(`next: ${flags['build-base']} is not a commit`);
+	const key = proofKey(top, common);
+	if (key === null) return fault([`next ${unit}: the proof key (red-run.key) cannot be read, so no receipt can be verified`]);
+	let text = '';
+	try { text = readText(path.join(common, 'kit-unit-close.jsonl')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+	const rows = text.split('\n').filter((l) => l.trim()).flatMap((l) => { try { const o = JSON.parse(l); return o && typeof o === 'object' && !Array.isArray(o) ? [o] : []; } catch { return []; } });
+	const genuine = rows.filter((r) => r.unit === unit && Object.keys(r).sort().join() === CLOSE_KEYS.join() && SHA40.test(r.base) && SHA40.test(r.head)
+		&& r.testIntegrity === 0 && r.unitCheck === 0 && !Number.isNaN(Date.parse(r.at)) && verifyProofRow(r, key));
+	if (genuine.length === 0) return fault([`next ${unit}: no signed close receipt for ${unit} in kit-unit-close.jsonl (it is missing, unsigned, edited, signed with another key or has other keys)`]);
+	const row = genuine.filter((r) => shaIsAncestor(top, r.head) && gitIn(top, ['merge-base', '--is-ancestor', build, r.head]).status === 0).pop();
+	if (row === undefined) return fault([`next ${unit}: no close receipt of ${unit} has a head that is on HEAD and above the build base ${build.slice(0, 12)}`]);
+	const faults = kitChecks(top, build, row.head);
+	return faults.length ? fault([`next ${unit} refused:`, ...faults]) : note(`next: ${unit} has a genuine close receipt at ${row.head.slice(0, 12)}`);
+}
+
+// A folder removed with a retry: read-only files are made writable and each wait doubles. true when it is gone.
+function rmSafe(dir) {
+	for (let i = 0; i < 5; i++) {
+		try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 }); } catch { /* retried below */ }
+		if (!fs.existsSync(dir)) return true;
+		try {
+			for (const e of fs.readdirSync(dir, { recursive: true })) { try { fs.chmodSync(path.join(dir, e), 0o777); } catch { /* skipped */ } }
+		} catch { /* the folder is already half gone */ }
+		sleepMs(50 * 2 ** i);
+	}
+	return !fs.existsSync(dir);
+}
+
+// A copy of a repo in a temp folder, without .git and node_modules (a link to the repo's node_modules is made instead).
+function copyRepo(repo, label) {
+	const dest = kitTemp.makeTemp(label);
+	fs.cpSync(repo, dest, { recursive: true, filter: (src) => { const rel = path.relative(repo, src).split(path.sep); return !rel.includes('.git') && !rel.includes('node_modules'); } });
+	if (fs.existsSync(path.join(repo, 'node_modules'))) {
+		try { fs.symlinkSync(path.join(repo, 'node_modules'), path.join(dest, 'node_modules'), 'junction'); } catch { /* a copy with no link still runs the tests that need none */ }
+	}
+	return dest;
+}
+
+// node --test with TAP in a folder, without blocking: { code, stdout, timedOut }.
+function tapRun(dir, file, testName, ms = 120000) {
+	return new Promise((resolve) => {
+		const args = ['--test', '--test-reporter=tap', ...(testName ? ['--test-name-pattern', testName] : []), file];
+		const child = spawn(process.execPath, args, { cwd: dir, env: cleanEnv(), windowsHide: true });
+		const out = [];
+		let timedOut = false;
+		const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, ms);
+		child.stdout.on('data', (b) => out.push(b));
+		child.stderr.on('data', () => {});
+		child.on('error', () => { clearTimeout(timer); resolve({ code: null, stdout: '', timedOut }); });
+		child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout: Buffer.concat(out).toString('utf8'), timedOut }); });
+	});
+}
+
+const MAX_CONCURRENCY = Math.min(os.cpus().length, 8);
+
+// break <faults.json>: each fault {id, file, was, to, testFile, testName?} is planted once in a temp copy of the repo and its test run.
+// CAUGHT: it fails on an assertion. SURVIVED: it passes. CRASHED: it fails any other way (a load or syntax error, a timeout).
+// A clean baseline runs first; a failing one stops everything (BASELINE_FAILED, exit 2).
+async function breakCmd(faultsFile, flags) {
+	const json = Boolean(flags.json);
+	let concurrency = Math.min(os.cpus().length, 4);
+	if (flags.concurrency !== undefined) {
+		if (!/^\d+$/.test(flags.concurrency) || Number(flags.concurrency) < 1 || Number(flags.concurrency) > MAX_CONCURRENCY) return bad(`break: --concurrency takes a whole number from 1 to ${MAX_CONCURRENCY}, got ${JSON.stringify(flags.concurrency)}`);
+		concurrency = Number(flags.concurrency);
+	}
+	const repo = path.resolve(flags.repo === undefined ? process.cwd() : flags.repo);
+	let list;
+	try { list = JSON.parse(readText(faultsFile)); } catch (e) { return bad(`break: ${faultsFile} cannot be read as JSON (${e.code || e.message})`); }
+	if (!Array.isArray(list) || list.length === 0) return bad('break: the faults file must be a non-empty array');
+	const inside = (rel) => { const abs = path.resolve(repo, rel); return !path.isAbsolute(rel) && (abs === repo || abs.startsWith(repo + path.sep)); };
+	for (const [i, f] of list.entries()) {
+		const at = `break: fault ${i + 1}`;
+		if (!f || typeof f !== 'object' || ![f.id, f.file, f.was, f.testFile].every((x) => typeof x === 'string' && x !== '') || typeof f.to !== 'string' || (f.testName !== undefined && typeof f.testName !== 'string')) return bad(`${at} needs string id, file, was, to and testFile`);
+		if (!inside(f.file) || !inside(f.testFile)) return bad(`${at} names a path outside the repo`);
+		let text;
+		try { text = readText(path.resolve(repo, f.file)); } catch { return bad(`${at}: ${f.file} cannot be read`); }
+		if (!fs.existsSync(path.resolve(repo, f.testFile))) return bad(`${at}: ${f.testFile} does not exist`);
+		if (text.split(f.was).length !== 2) return bad(`${at}: ${JSON.stringify(f.was.slice(0, 60))} is not found exactly once in ${f.file}`);
+	}
+	const tempLeaks = [];
+	const clean = (dir) => { if (!rmSafe(dir)) { tempLeaks.push(dir); process.stderr.write(`flow-check: could not remove ${dir}\n`); } };
+	const out = (obj, text) => { process.stdout.write(json ? `${JSON.stringify(obj)}\n` : `${text}\n`); };
+	// Baseline: the distinct test files run clean in one temp copy before anything is planted.
+	const base = copyRepo(repo, 'flow-break-base-');
+	let failedBase = null;
+	try {
+		for (const tf of [...new Set(list.map((f) => f.testFile))]) {
+			const r = await tapRun(base, tf);
+			if (r.code !== 0) { failedBase = `${tf} does not pass on the clean copy${r.timedOut ? ' (timed out)' : ''}`; break; }
+		}
+	} finally {
+		clean(base);
+	}
+	if (failedBase !== null) {
+		process.stderr.write(`flow-check: BASELINE_FAILED: ${failedBase}\n`);
+		out({ ok: false, status: 'BASELINE_FAILED', concurrency, detail: failedBase, results: [], tempLeaks }, `BASELINE_FAILED: ${failedBase}`);
+		return 2;
+	}
+	const results = new Array(list.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < list.length) {
+			const i = next++;
+			const f = list[i];
+			const started = Date.now();
+			const dir = copyRepo(repo, 'flow-break-');
+			let res;
+			try {
+				const abs = path.resolve(dir, f.file);
+				fs.writeFileSync(abs, readText(abs).replace(f.was, () => f.to));
+				const r = await tapRun(dir, f.testFile, f.testName ? exact(f.testName) : undefined);
+				const { parseTap } = await import('./unit-check.mjs');
+				const states = parseTap(r.stdout);
+				const names = [...states].filter(([, s]) => s !== 'pass' && s !== 'skip');
+				if (!r.timedOut && r.code === 0) res = { status: 'SURVIVED' };
+				else if (!r.timedOut && [...states.values()].includes('assertion')) res = { status: 'CAUGHT', detail: names.map(([n]) => n)[0] };
+				else res = { status: 'CRASHED', detail: r.timedOut ? 'timed out' : 'the run failed without an assertion' };
+			} finally {
+				clean(dir);
+			}
+			results[i] = { id: f.id, status: res.status, file: f.file, testFile: f.testFile, durationMs: Date.now() - started, ...(res.detail ? { detail: res.detail } : {}) };
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, worker));
+	const ok = results.every((r) => r.status === 'CAUGHT') && tempLeaks.length === 0;
+	const text = [...results.map((r) => `${r.status} ${r.id} ${r.file} (${r.testFile}) ${r.durationMs} ms`), ...(tempLeaks.length ? [`TEMP LEAKS: ${tempLeaks.join(', ')}`] : [])].join('\n');
+	out({ ok, status: ok ? 'CAUGHT' : 'FAULTS', concurrency, results, tempLeaks }, text);
+	return ok ? 0 : 1;
+}
+
+async function main(argv) {
 	const [cmd, ...rest] = argv;
 	const flags = {};
 	const pos = [];
+	const VALUE_FLAGS = new Set(['--role', '--dir', '--plan', '--hooks', '--base', '--build-base', '--repo', '--concurrency']);
+	const BOOL_FLAGS = new Set(['--reexec', '--order', '--json', '--require-close']);
 	for (let i = 0; i < rest.length; i++) {
-		if (rest[i] === '--role' || rest[i] === '--dir' || rest[i] === '--plan' || rest[i] === '--hooks') {
+		if (VALUE_FLAGS.has(rest[i])) {
 			if (rest[i + 1] === undefined) return usage(`${rest[i]} needs a value`);
 			flags[rest[i].slice(2)] = rest[++i];
-		} else pos.push(rest[i]);
+		} else if (BOOL_FLAGS.has(rest[i])) flags[rest[i].slice(2)] = true;
+		else pos.push(rest[i]);
 	}
 	const unitOk = (u) => u !== undefined && u.trim() !== '' && !UNIT_BAD.test(u);
 	switch (cmd) {
@@ -253,16 +577,37 @@ function main(argv) {
 			if (pos.length !== 1 || flags.dir === undefined) return usage('rounds needs one unit and --dir <folder>');
 			return unitOk(pos[0]) ? rounds(pos[0], flags.dir) : bad(`unit ${JSON.stringify(pos[0])} is not a plain name`);
 		case 'checklist':
-			return pos.length === 1 && flags.plan !== undefined ? checklistCmd(pos[0], flags.plan, flags.hooks) : usage('checklist needs one log and --plan <plan.md>');
+			return pos.length === 1 && flags.plan !== undefined ? checklistCmd(pos[0], flags.plan, flags.hooks, flags['require-close']) : usage('checklist needs one log and --plan <plan.md>');
+		case 'red':
+			return pos.length === 1 ? redCmd(pos[0]) : usage('red needs one commit');
+		case 'close':
+			if (pos.length !== 1) return usage('close needs one unit and --base <sha>');
+			return unitOk(pos[0]) ? closeCmd(pos[0], flags) : bad(`unit ${JSON.stringify(pos[0])} is not a plain name`);
+		case 'next':
+			if (pos.length !== 1) return usage('next needs one unit, --order and --build-base <sha>');
+			return unitOk(pos[0]) ? nextCmd(pos[0], flags) : bad(`unit ${JSON.stringify(pos[0])} is not a plain name`);
+		case 'break':
+			return pos.length === 1 ? breakCmd(pos[0], flags) : usage('break needs one faults file');
 		default:
 			return usage();
 	}
 }
 
-try {
-	process.exitCode = await main(process.argv.slice(2));
-} catch (e) {
-	if (!e.code) throw e;
-	process.stderr.write(`flow-check: cannot read ${e.path ?? ''}: ${e.code}\n`);
-	process.exitCode = 2;
+// Run as a command, not when a test or another script imports this file.
+function runDirectly() {
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+
+if (runDirectly()) {
+	try {
+		process.exitCode = await main(process.argv.slice(2));
+	} catch (e) {
+		if (!e.code) throw e;
+		process.stderr.write(`flow-check: cannot read ${e.path ?? ''}: ${e.code}\n`);
+		process.exitCode = 2;
+	}
 }

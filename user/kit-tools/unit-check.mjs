@@ -1,19 +1,30 @@
 #!/usr/bin/env node
 // A unit's history proves test-first only with the right commit shape: a red test-only commit before each feat or fix.
-// Usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] (0 pass, 1 fault, 2 bad use)
+// Usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <1..min(cpus,8)>]
+// [--mode hybrid-sharded|kit-only] (0 pass, 1 fault, 2 bad use)
+// hybrid-sharded (the default): a red commit is checked on the tests it touches, and the last green commit is checked on every test
+// file of its tree, split across a bounded pool of workers, so a test the unit never touched that the code broke is a fault too.
+// kit-only: the touched tests only, allowed only when <git common>/kit-precheck-pass.jsonl holds a signed pass receipt for the live HEAD.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import kitTemp from './kit-temp.cjs';
-import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, testsIn } from './count-gate.mjs';
+import { BLANK, commitOf, countGate, gitOut, gitRun, gitShow, isTestFile, testsIn } from './count-gate.mjs';
+import { readRedRunKey, verifyProofRow } from './contracts.mjs';
 
 const UNCHECKED = new Set(['chore', 'docs', 'build', 'ci']);
 const MIXED = 'mixed: the commit touches source and test files; split it';
 const NO_RED = 'no red commit before it';
 const NO_RED_TEST = 'test changed without a red test; use retest:';
-const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] (node:test projects only)\n';
+const USAGE = 'usage: node unit-check.mjs <base>..<head> [--repo <dir>] [--timeout <ms>] [--plan <plan.md> --unit <id>] [--workers <n>] [--mode hybrid-sharded|kit-only] (node:test projects only)\n';
+const MODES = new Set(['hybrid-sharded', 'kit-only']);
+const MAX_WORKERS = Math.min(os.cpus().length, 8);
+// A node:test file of a tree: the files the full run takes, not the helpers that sit in a tests folder.
+const RUNNABLE = /\.(test|spec)\.(mjs|cjs|js)$/;
+const SKIPPED_DIRS = /(^|\/)(node_modules|vendor)\//;
 // A TAP result line at any indent; a SKIP or TODO directive is read.
 const TAP = /^\s*(not ok|ok) \d+ - (.*?)(?: # (SKIP|TODO)\b.*)?$/;
 const HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
@@ -32,7 +43,7 @@ function addedLines(repo, hash, file) {
 }
 
 // The tests a commit adds or changes in one file: those holding an added code line.
-function touchedTests(repo, hash, file) {
+export function touchedTests(repo, hash, file) {
 	const names = new Set();
 	const text = gitShow(repo, hash, file);
 	if (text === null) return names;
@@ -161,8 +172,18 @@ function stateOf(states = new Map(), name) {
 // The touched names that meet keep in their file's run.
 const pick = (touched, run, keep) => [...new Set([...touched].flatMap(([f, names]) => [...names].filter((n) => keep(stateOf(run.states.get(f), n)))))];
 
-// A commit's tree in a temp folder, read through a temp index.
-function withTree(repo, rev, fn) {
+/**
+ * Runs fn(dir) on a commit's tree, written to a temp folder through a temp index, and removes the folder after.
+ *
+ * Args:
+ *     repo: the repo folder
+ *     rev: the commit
+ *     fn: gets the tree's folder; may be async
+ *
+ * Returns:
+ *     What fn returns (a promise)
+ */
+export async function withTree(repo, rev, fn) {
 	const dir = kitTemp.makeTemp('unit-check-');
 	try {
 		const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, 'index') };
@@ -171,26 +192,53 @@ function withTree(repo, rev, fn) {
 		if (gitRun(repo, ['read-tree', rev], { env }).status !== 0) throw new Error(`cannot read the tree of ${rev}`);
 		const out = gitRun(repo, ['checkout-index', '-a', `--prefix=${dest.split(path.sep).join('/')}/`], { env });
 		if (out.status !== 0) throw new Error(`cannot write the tree of ${rev}: ${String(out.stderr).trim()}`);
-		return fn(dest);
+		return await fn(dest);
 	} finally {
 		kitTemp.removeTemp(dir);
 	}
 }
 
-// Runs each file in the tree; one past the time limit is listed as timed out.
-function runFiles(dir, files, ms) {
+// One node --test run of a file in a folder, without blocking: { stdout, timedOut }.
+function runOne(dir, file, ms) {
+	return new Promise((resolve) => {
+		const child = spawn(process.execPath, ['--test', '--test-reporter=tap', path.join(dir, file)], { cwd: dir, env: childEnv(), windowsHide: true });
+		const out = [];
+		let size = 0;
+		let timedOut = false;
+		const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, ms);
+		child.stdout.on('data', (b) => { if (size < (1 << 26)) { out.push(b); size += b.length; } });
+		child.stderr.on('data', () => {});
+		child.on('error', () => { clearTimeout(timer); resolve({ stdout: '', timedOut }); });
+		child.on('close', () => { clearTimeout(timer); resolve({ stdout: Buffer.concat(out).toString('utf8'), timedOut }); });
+	});
+}
+
+// Runs each file in the tree on a pool of at most `workers` runs at once; one past the time limit is listed as timed out.
+async function runFiles(dir, files, ms, workers = 1) {
 	const states = new Map();
 	const timedOut = [];
-	for (const f of files) {
-		const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(dir, f)], { cwd: dir, encoding: 'utf8', timeout: ms, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: childEnv() });
-		if (r.error && r.error.code === 'ETIMEDOUT') timedOut.push(f);
-		states.set(f, parseTap(r.stdout));
-	}
+	let next = 0;
+	const worker = async () => {
+		while (next < files.length) {
+			const f = files[next++];
+			const r = await runOne(dir, f, ms);
+			if (r.timedOut) timedOut.push(f);
+			states.set(f, parseTap(r.stdout));
+		}
+	};
+	await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, files.length)) }, worker));
 	return { states, timedOut };
 }
 
-// Runs the rules over the commits, oldest first: fault lines (stderr), retest lines for the merge yes (stdout).
-function check(repo, hashes, ms) {
+// TAP names a file that could not load by its path; that is the file's own result, not a test of it.
+const isFileEntry = (name, file) => name.replace(/\\/g, '/').endsWith(file);
+
+// The runnable test files of a commit's tree, in order.
+const treeTestFiles = (repo, rev) => gitOut(repo, ['ls-tree', '-r', '--name-only', rev]).split('\n').filter((f) => f && RUNNABLE.test(f) && isTestFile(f) && !SKIPPED_DIRS.test(f)).sort();
+
+// Runs the rules over the commits, oldest first: fault lines (stderr), retest lines for the merge yes (stdout). In hybrid-sharded mode
+// the last feat: or fix: commit's tree is then run whole, so a test the unit never touched that the code broke is a fault.
+async function check(repo, hashes, ms, { workers = Math.min(MAX_WORKERS, 4), mode = 'hybrid-sharded' } = {}) {
 	const commits = hashes.map((h) => commitOf(repo, h));
 	const rangeTests = [...new Set(commits.flatMap((c) => c.tests))].sort();
 	const faults = [];
@@ -199,10 +247,10 @@ function check(repo, hashes, ms) {
 	const memo = new Map();
 	const fault = (c, why) => faults.push(`${c.short} ${c.subject}: ${why}`);
 	// Files run in one commit's tree, memoized; one past the limit is a fault on that commit.
-	const runOn = (c, rev, files) => {
+	const runOn = async (c, rev, files) => {
 		const key = `${rev}|${files.join(',')}`;
-		if (!memo.has(key)) memo.set(key, rev === undefined || files.length === 0 ? { states: new Map(), timedOut: [] } : withTree(repo, rev, (dir) => runFiles(dir, files, ms)));
-		const run = memo.get(key);
+		if (!memo.has(key)) memo.set(key, rev === undefined || files.length === 0 ? { states: new Map(), timedOut: [] } : withTree(repo, rev, (dir) => runFiles(dir, files, ms, workers)));
+		const run = await memo.get(key);
 		for (const f of run.timedOut) {
 			const k = `${c.short}|${f}`;
 			if (!reported.has(k)) {
@@ -213,7 +261,9 @@ function check(repo, hashes, ms) {
 		return run;
 	};
 	let window = []; // test commits since the last source commit: the red candidates
-	for (const c of commits) {
+	// The last feat: or fix: commit is the green point whose whole tree is run (hybrid-sharded only).
+	const lastGreen = mode === 'hybrid-sharded' ? commits.map((c, i) => (c.cls !== 'mixed' && c.cls !== 'test' && (c.type === 'feat' || c.type === 'fix') ? i : -1)).reduce((a, b) => Math.max(a, b), -1) : -1;
+	for (const [at, c] of commits.entries()) {
 		if (c.type === 'retest') notes.push(`retest, listed for the merge yes: ${c.short} ${c.subject}`);
 		if (c.cls === 'mixed') {
 			fault(c, MIXED);
@@ -225,7 +275,7 @@ function check(repo, hashes, ms) {
 				const removed = removedNames(repo, c);
 				if (removed.length) fault(c, `deletes ${removed.map((n) => JSON.stringify(n)).join(', ')}; use retest:`);
 				const touched = new Map(c.tests.map((f) => [f, touchedTests(repo, c.hash, f)]));
-				const run = runOn(c, c.hash, [...touched.keys()]);
+				const run = await runOn(c, c.hash, [...touched.keys()]);
 				if (pick(touched, run, (s) => s !== 'pass').length === 0) fault(c, NO_RED_TEST);
 				window.push(c);
 			}
@@ -236,7 +286,7 @@ function check(repo, hashes, ms) {
 				const all = new Map();
 				for (const r of window) {
 					const touched = new Map(r.tests.map((f) => [f, touchedTests(repo, r.hash, f)]));
-					const early = pick(touched, runOn(r, r.hash, [...touched.keys()]), (s) => s === 'pass');
+					const early = pick(touched, await runOn(r, r.hash, [...touched.keys()]), (s) => s === 'pass');
 					if (early.length) fault(r, `passed before the code: ${early.join(', ')}`);
 					for (const [f, names] of touched) all.set(f, new Set([...(all.get(f) || []), ...names]));
 				}
@@ -245,16 +295,41 @@ function check(repo, hashes, ms) {
 					const now = new Set(testsIn(gitShow(repo, c.hash, f) || '').map((t) => t.name));
 					all.set(f, new Set([...names].filter((n) => now.has(n))));
 				}
-				const run = runOn(c, c.hash, [...all.keys()]);
+				const whole = at === lastGreen ? treeTestFiles(repo, c.hash) : [];
+				const files = [...new Set([...all.keys(), ...whole])].sort();
+				const run = await runOn(c, c.hash, files);
 				const late = pick(all, run, failed);
 				const skipped = pick(all, run, (s) => s === 'skip');
 				if (late.length) fault(c, `still fails after the code: ${late.join(', ')}`);
 				if (skipped.length) fault(c, `skipped after the code: ${skipped.join(', ')}`);
+				// Every other test of the tree that the unit never touched and now fails. Every file is read before any is named, and a
+				// test that already failed on the range's base is an old failure, not this unit's regression.
+				const suspects = new Map();
+				for (const f of whole) {
+					const mine = all.get(f) || new Set();
+					const states = [...(run.states.get(f) || [])];
+					const broken = states.filter(([n, s]) => failed(s) && !mine.has(n) && !isFileEntry(n, f)).map(([n]) => n);
+					// An untouched file that fails as a whole (a load error, a missing export) has no failing test of its own, only the
+					// file's entry: that entry is the suspect, and it counts when the file ran on the base.
+					const wholeFail = all.has(f) ? [] : states.filter(([n, s]) => failed(s) && isFileEntry(n, f)).map(([n]) => n);
+					if (broken.length) suspects.set(f, { names: broken, fileLevel: false });
+					else if (wholeFail.length) suspects.set(f, { names: wholeFail, fileLevel: true });
+				}
+				if (suspects.size && commits[0].parent) {
+					const old = await runOn(c, commits[0].parent, [...suspects.keys()]);
+					for (const [f, s] of suspects) {
+						const was = [...(old.states.get(f) || [])];
+						const regressed = s.fileLevel
+							? (!was.some(([n, st]) => failed(st) && isFileEntry(n, f)) && was.some(([, st]) => st === 'pass') ? s.names : [])
+							: s.names.filter((n) => (old.states.get(f) || new Map()).get(n) === 'pass');
+						if (regressed.length) fault(c, `still fails after the code, in a test it did not touch: ${f}: ${regressed.join(', ')}`);
+					}
+				}
 			} else if (c.type === 'refactor') {
 				const passing = (run, f) => new Set([...(run.states.get(f) || [])].filter(([, s]) => s === 'pass').map(([n]) => n));
 				const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
-				const before = runOn(c, c.parent, rangeTests);
-				const after = runOn(c, c.hash, rangeTests);
+				const before = await runOn(c, c.parent, rangeTests);
+				const after = await runOn(c, c.hash, rangeTests);
 				if (!rangeTests.every((f) => same(passing(before, f), passing(after, f)))) fault(c, 'refactor changed which tests pass');
 			}
 			window = [];
@@ -263,14 +338,23 @@ function check(repo, hashes, ms) {
 	return { faults, notes };
 }
 
+// The arguments, or { error } naming the bad one, or null for a usage fault.
 function parseArgs(argv) {
-	const out = { repo: process.cwd(), timeout: 120000 };
+	const out = { repo: process.cwd(), timeout: 120000, mode: 'hybrid-sharded', workers: Math.min(MAX_WORKERS, 4) };
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
-		if (['--repo', '--timeout', '--plan', '--unit'].includes(a)) {
+		if (['--repo', '--timeout', '--plan', '--unit', '--workers', '--mode'].includes(a)) {
 			const v = argv[++i];
-			if (v === undefined || (a === '--timeout' && !(/^\d+$/.test(v) && Number(v) > 0))) return null;
-			out[a.slice(2)] = a === '--timeout' ? Number(v) : v;
+			if (a === '--workers') {
+				if (v === undefined || !/^\d+$/.test(v) || Number(v) < 1 || Number(v) > MAX_WORKERS) return { error: `--workers takes a whole number from 1 to ${MAX_WORKERS} (min of the cpus and 8), got ${JSON.stringify(v)}` };
+				out.workers = Number(v);
+			} else if (a === '--mode') {
+				if (!MODES.has(v)) return { error: `--mode is hybrid-sharded or kit-only, got ${JSON.stringify(v)}` };
+				out.mode = v;
+			} else {
+				if (v === undefined || (a === '--timeout' && !(/^\d+$/.test(v) && Number(v) > 0))) return null;
+				out[a.slice(2)] = a === '--timeout' ? Number(v) : v;
+			}
 		} else if (out.range === undefined) out.range = a;
 		else return null;
 	}
@@ -279,7 +363,34 @@ function parseArgs(argv) {
 	return out;
 }
 
-function run(args) {
+// The kit-only gate: <git common>/kit-precheck-pass.jsonl holds a row of exactly {unit, head, at, alg, hmac}, signed under the proof
+// key, whose head is the live HEAD. Returns null when one is there, else the reason it is not.
+function precheckRefusal(repo, unit) {
+	const common = gitRun(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const head = gitRun(repo, ['rev-parse', 'HEAD']);
+	if (common.status !== 0 || head.status !== 0) return 'cannot read the git common folder or HEAD';
+	const file = path.join(common.stdout.trim(), 'kit-precheck-pass.jsonl');
+	let text;
+	try { text = fs.readFileSync(file, 'utf8'); } catch { return 'there is no kit-precheck-pass.jsonl: the pre-checker pass has not run at this HEAD'; }
+	const top = gitRun(repo, ['rev-parse', '--show-toplevel']).stdout.trim();
+	const key = readRedRunKey([top || repo, repo]);
+	if (key === null) return 'the proof key (red-run.key) cannot be read, so no receipt can be verified';
+	const live = head.stdout.trim();
+	const KEYS = ['alg', 'at', 'head', 'hmac', 'unit'];
+	for (const line of text.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+		if (Object.keys(row).sort().join() !== KEYS.join()) continue;
+		if (typeof row.unit !== 'string' || row.unit === '' || /[\\/]|\.\./.test(row.unit) || (unit !== undefined && row.unit !== unit)) continue;
+		if (row.head !== live || Number.isNaN(Date.parse(row.at)) || !verifyProofRow(row, key)) continue;
+		return null;
+	}
+	return 'kit-precheck-pass.jsonl holds no signed pass receipt for the live HEAD';
+}
+
+async function run(args) {
 	const { range, repo, timeout } = args;
 	if (gitRun(repo, ['rev-parse', '--git-dir']).status !== 0) {
 		process.stderr.write(`not a git repo: ${repo}\n`);
@@ -299,7 +410,14 @@ function run(args) {
 		process.stderr.write(`merge commit ${gitOut(repo, ['rev-parse', '--short', m]).trim()}: a merge is not checked; check the commits it brings in\n`);
 		return 2;
 	}
-	const { faults, notes } = check(repo, hashes, timeout);
+	if (args.mode === 'kit-only') {
+		const why = precheckRefusal(repo, args.unit);
+		if (why !== null) {
+			process.stderr.write(`unit-check: --mode kit-only is refused: ${why}\n`);
+			return 1;
+		}
+	}
+	const { faults, notes } = await check(repo, hashes, timeout, { workers: args.workers, mode: args.mode });
 	if (args.plan !== undefined) faults.push(...countGate(repo, hashes, args.plan, args.unit));
 	for (const n of notes) process.stdout.write(`${n}\n`);
 	if (faults.length) {
@@ -309,14 +427,14 @@ function run(args) {
 	return 0;
 }
 
-function main(argv) {
+async function main(argv) {
 	const args = parseArgs(argv);
-	if (!args) {
-		process.stderr.write(USAGE);
+	if (!args || args.error) {
+		process.stderr.write(`${args ? `unit-check: ${args.error}\n` : ''}${USAGE}`);
 		return 2;
 	}
 	try {
-		return run(args);
+		return await run(args);
 	} catch (e) {
 		process.stderr.write(`unit-check: ${e.message}\n`);
 		return 2;
@@ -331,4 +449,67 @@ function runDirectly() {
 		return false;
 	}
 }
-if (runDirectly()) process.exitCode = main(process.argv.slice(2));
+if (runDirectly()) process.exitCode = await main(process.argv.slice(2));
+
+// The planted tags of a test's comment head: the "// planted: {file, was, to}" lines above its test( call, as scripts/test-check.mjs
+// reads them (a copy: that file is frozen). An object for a tag that is JSON naming file, was and to as text, else null. A tag inside
+// the body is no tag of the head.
+export function plantsOfTest(text) {
+	const head = [];
+	for (const line of String(text).split('\n')) {
+		if (!BLANK.test(line)) break;
+		head.push(line);
+	}
+	return head.flatMap((l) => {
+		const m = /^\s*\/\/ planted: (.*)$/.exec(l);
+		if (!m) return [];
+		try {
+			const p = JSON.parse(m[1]);
+			if (p && [p.file, p.was, p.to].every((x) => typeof x === 'string' && x)) return [p];
+		} catch { /* named by the caller */ }
+		return [null];
+	});
+}
+
+/**
+ * The faults of one test's planted-bug proof: each bug its head names is planted once in the named source file under root, the
+ * test is run, and it must fail on an assertion. The source is restored after every plant. A bug tagged for Windows is left off
+ * Windows.
+ *
+ * Args:
+ *     root: the tree the test and its source live in
+ *     testFile: the test file, relative to root
+ *     testName: the test's name
+ *
+ * Returns:
+ *     A list of fault texts; empty when every planted bug turns the test red
+ */
+export function verifyPlantedForTest(root, testFile, testName) {
+	const text = fs.readFileSync(path.join(root, testFile), 'utf8');
+	const found = testsIn(text).find((t) => t.name === testName);
+	if (!found) return [`${testFile}: no test named ${JSON.stringify(testName)}`];
+	const lines = text.split('\n');
+	const plants = plantsOfTest(lines.slice(found.head, found.end + 1).join('\n')).filter((p) => !p || !p.os || p.os === process.platform);
+	const faults = [];
+	for (const p of plants) {
+		if (!p) { faults.push(`${testFile}: ${testName}: a planted tag is not JSON naming its file, was and to`); continue; }
+		// A tag's file is a path inside the tree: never absolute, never up through "..", so a planted tag cannot write elsewhere.
+		const src = path.resolve(root, p.file);
+		const within = path.relative(path.resolve(root), src);
+		if (path.isAbsolute(p.file) || p.file.split(/[\\/]/).includes('..') || within === '' || within.startsWith('..') || path.isAbsolute(within)) { faults.push(`${testFile}: ${testName}: its planted file ${JSON.stringify(p.file)} is not a path inside the repo`); continue; }
+		const was = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : '';
+		if (was.split(p.was).length !== 2) { faults.push(`${testFile}: ${testName}: its planted text is not found once in ${p.file}`); continue; }
+		try {
+			fs.writeFileSync(src, was.replace(p.was, () => p.to));
+			const pattern = `^${testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+			const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, path.join(root, testFile)], { cwd: root, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 1 << 26, env: childEnv() });
+			const state = parseTap(r.stdout).get(testName);
+			if (state === undefined) faults.push(`${testFile}: ${testName}: it did not run with its planted bug in ${p.file}`);
+			else if (state === 'pass' || state === 'skip') faults.push(`${testFile}: ${testName}: passes with its planted bug in ${p.file} (${JSON.stringify(p.was.slice(0, 60))})`);
+			else if (state === 'crash') faults.push(`${testFile}: ${testName}: fails with its planted bug in ${p.file} only by a crash`);
+		} finally {
+			fs.writeFileSync(src, was);
+		}
+	}
+	return faults;
+}

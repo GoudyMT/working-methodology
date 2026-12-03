@@ -6,11 +6,31 @@
 // takes source files only, and writes nothing); exit 2 when the red point is not a commit, or the arguments are wrong.
 // node unit-lock.mjs --tester --files a.test.mjs,... writes the tester's list: the test files only, with no red line,
 // since the tester writes the red commit's tests before any lock exists. A source file is refused, naming it (exit 1).
+// node unit-lock.mjs --writer --files reports/pr-body.md writes the writer's list: plain repo-relative paths only, no red line.
+// The lead may widen a lock later: node unit-lock.mjs [--tester] --expand <file> --unit <id> --plan <plan.md> --reason <why>
+// adds one source file (a test file with --tester) when no other unit, lease or worktree holds it, and logs a fence-expand
+// event first; a log or plan lock that cannot be read or written refuses the expansion and leaves the list alone.
+// node unit-lock.mjs --stage <unit> <red sha> --files a.js (or --tester / --writer --files ...) writes the list to
+// <git common dir>/kit-unit-locks/staged-<role>-<unit>.txt instead, whole or not at all, and leaves the default list alone.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { appendEvent } from './event-log.mjs';
 
 const LIST = 'kit-unit-files.txt';
+const UNIT_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+// Files no expansion may ever add, and the top folders a writer never edits.
+const FROZEN = new Set(['scripts/test-integrity.mjs', 'scripts/test-check.mjs', 'scripts/test-run.mjs', 'user/kit-hooks/holds.json']);
+const WRITER_BARRED = new Set(['.git', '.githooks', '.github', '.claude', 'node_modules', 'scripts']);
+// The kit's guard and tool folders, in lower case: a writer's file is never in one (the FROZEN names are lower case too).
+const WRITER_GUARDED = ['user/kit-hooks/', 'user/kit-tools/', 'project/.claude/', 'project/.githooks/', 'user/skills/pre-pr-sweep/approve.mjs'];
+const REASON_MAX = 120;
+// The files the recall and behaviour scores grade (the same pattern as GRADED in scripts/recall.mjs) and the ruler files among them.
+const GRADED = /^(rules\/|project\/.*\.md$|memory\/|user\/CLAUDE\.md$|scripts\/(kit|recall|recall-score|recall-behave)\.mjs$|docs\/evals\/(recall-(questions|scorer-brief)\.md|behaviour-scenarios\.json)$)/i;
+const RULER = /^(scripts\/(recall|recall-score|recall-behave)\.mjs$|docs\/evals\/(recall-(questions|scorer-brief)\.md|behaviour-scenarios\.json)$)/i;
+// The guard and gate files no unit widens into: each name, or a folder (a name and a slash before the rest of the path).
+const FROZEN_U0A = ['.github/workflows', 'user/kit-hooks/holds.json', 'scripts/test-run.mjs', 'scripts/test-integrity.mjs', 'scripts/test-check.mjs', 'scripts/round-zero.mjs', 'user/kit-tools/merge-gate.mjs', 'user/kit-hooks/edit-fence.cjs', 'project/.claude/pr-body-audit.mjs', 'project/.claude/pr-body-audit-lean.mjs', 'project/.claude/kit-temp.cjs'];
 // A test file, as unit-check counts it: in a test, tests, __tests__ or spec folder, or named *.test.* or *.spec.*.
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 const isTestFile = (rel) => {
@@ -19,13 +39,14 @@ const isTestFile = (rel) => {
 };
 
 // git in the current folder, started from node's own folder with the lookup switched off, as pr-size.mjs starts it.
-const git = (args) => spawnSync('git', ['-C', process.cwd(), '-c', 'core.fsmonitor=false', ...args], {
+const gitAt = (dir, args) => spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', ...args], {
 	encoding: 'utf8',
 	timeout: 60000,
 	windowsHide: true,
 	cwd: path.dirname(process.execPath),
 	env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
 });
+const git = (args) => gitAt(process.cwd(), args);
 
 // The file list's path in this worktree's git folder, written in full; 0 on success, 2 when git cannot name the path.
 function writeList(text) {
@@ -39,62 +60,335 @@ function writeList(text) {
 	return 0;
 }
 
-// The tester's list: test files only, refused as a whole when any named file is not a test file.
-function tester(argv) {
+const cleanList = (list) => list.split(',').map((f) => f.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean);
+
+// Each role's list text: { text } to write, or { code } once the reason has been printed.
+function testerList(argv) {
 	const [flag, list] = argv;
 	if (flag !== '--files' || list === undefined) {
 		console.error('usage: node unit-lock.mjs --tester --files a.test.mjs,b.test.mjs');
-		return 2;
+		return { code: 2 };
 	}
-	const files = list.split(',').map((f) => f.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean);
+	const files = cleanList(list);
 	if (files.length === 0) {
 		console.error('unit-lock: --files names no test file');
-		return 2;
+		return { code: 2 };
 	}
 	const source = files.filter((f) => !isTestFile(f));
 	if (source.length > 0) {
 		for (const s of source) console.error(`unit-lock: ${s} is not a test file; the tester's list takes test files only, and nothing was written`);
-		return 1;
+		return { code: 1 };
 	}
-	return writeList(`${files.join('\n')}\n`);
+	return { text: `${files.join('\n')}\n` };
 }
 
-function main(argv) {
-	if (argv[0] === '--tester') return tester(argv.slice(1));
-	const [sha, flag, list] = argv;
+// Why a writer's path is refused, or null. A writer takes plain repo-relative paths: no ./ prefix, no spaces at the ends, no
+// .. part, nothing under .git or the kit's protected folders, and no test path in any letter case.
+function writerProblem(f) {
+	if (f === '' || f !== f.trim()) return 'is empty or has a space at an end';
+	if (f.includes('\\') || f.startsWith('/') || /^[A-Za-z]:/.test(f) || f.startsWith('./')) return 'is not a plain repo-relative path';
+	const parts = f.split('/');
+	if (parts.some((p) => p === '' || p === '.' || p === '..')) return 'has an empty, . or .. part';
+	if (parts.some((p) => p.toLowerCase() === '.git') || WRITER_BARRED.has(parts[0].toLowerCase())) return `is under ${parts[0]}/, which a writer never edits`;
+	if (isTestFile(f.toLowerCase())) return 'is a test path';
+	const lower = f.toLowerCase();
+	if (FROZEN.has(lower) || WRITER_GUARDED.some((d) => lower.startsWith(d))) return 'is a guard or gate file';
+	return null;
+}
+
+function writerList(argv) {
+	const [flag, list] = argv;
+	if (flag !== '--files' || list === undefined) {
+		console.error('usage: node unit-lock.mjs --writer --files reports/pr-body.md');
+		return { code: 2 };
+	}
+	const files = [...new Set(list.split(','))];
+	const refused = files.flatMap((f) => { const why = writerProblem(f); return why ? [`unit-lock: ${JSON.stringify(f)} ${why}, and nothing was written`] : []; });
+	if (refused.length > 0) {
+		for (const r of refused) console.error(r);
+		return { code: 1 };
+	}
+	return { text: `${files.join('\n')}\n` };
+}
+
+// The builder's list: the red line, then the source files; the red point must be a commit.
+function builderList(sha, flag, list) {
 	if (!sha || sha.startsWith('-') || flag !== '--files' || list === undefined) {
 		console.error('usage: node unit-lock.mjs <red sha> --files a.js,b.js');
-		return 2;
+		return { code: 2 };
 	}
 	const inside = git(['rev-parse', '--is-inside-work-tree']);
 	if (inside.status !== 0 || inside.stdout.trim() !== 'true') {
 		console.error('unit-lock: not inside a git repository');
-		return 2;
+		return { code: 2 };
 	}
 	const red = git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]);
 	if (red.status !== 0) {
 		console.error(`unit-lock: ${sha} is not a commit, so the unit cannot be locked to it`);
-		return 2;
+		return { code: 2 };
 	}
-	const files = list.split(',').map((f) => f.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean);
+	const files = cleanList(list);
 	if (files.length === 0) {
 		console.error('unit-lock: --files names no source file');
-		return 2;
+		return { code: 2 };
 	}
 	const tests = files.filter(isTestFile);
 	if (tests.length > 0) {
 		for (const t of tests) console.error(`unit-lock: ${t} is a test file; a unit lock takes source files only, and nothing was written`);
-		return 1;
+		return { code: 1 };
 	}
-	const where = git(['rev-parse', '--path-format=absolute', '--git-path', LIST]);
-	if (where.status !== 0) {
-		console.error(`unit-lock: cannot find ${LIST}: ${String(where.stderr).trim()}`);
+	return { text: [`# red ${red.stdout.trim()}`, ...files].join('\n') + '\n' };
+}
+
+// The list a role's arguments name: (--tester | --writer) --files ... or <red sha> --files ...
+function listFor(argv) {
+	if (argv[0] === '--tester') return { role: 'tester', ...testerList(argv.slice(1)) };
+	if (argv[0] === '--writer') return { role: 'writer', ...writerList(argv.slice(1)) };
+	return { role: 'builder', ...builderList(argv[0], argv[1], argv[2]) };
+}
+
+// <git common dir>/kit-unit-locks/staged-<role>-<unit>.txt, written to a temp name beside it and renamed whole.
+function stage(argv) {
+	const [unit, ...rest] = argv;
+	if (unit === undefined || !UNIT_NAME.test(unit)) {
+		console.error(`unit-lock: --stage needs a unit of 1 to 64 letters, digits, dots, underscores or dashes, got ${JSON.stringify(unit)}`);
 		return 2;
 	}
-	const text = [`# red ${red.stdout.trim()}`, ...files].join('\n') + '\n';
-	fs.writeFileSync(where.stdout.trim(), text);
+	const r = listFor(rest);
+	if (r.code !== undefined) return r.code;
+	const common = commonDir();
+	if (common === null) {
+		console.error('unit-lock: not inside a git repository, so there is no folder to stage the list in');
+		return 2;
+	}
+	const dir = path.join(common, 'kit-unit-locks');
+	const target = path.join(dir, `staged-${r.role}-${unit}.txt`);
+	const tmp = path.join(dir, `.tmp-${process.pid}-${Date.now()}`);
+	// Nothing on the way is a link: the git folder, the staging folder and the staged file are what they look like, so a planted
+	// junction or symlink cannot send the list somewhere else. Each is checked before the write, and the folder again after it is made.
+	const refuseLink = (what, st, wantDir) => {
+		if (st.isSymbolicLink() || (wantDir ? !st.isDirectory() : !st.isFile())) {
+			console.error(`unit-lock: ${what} is a link or not a ${wantDir ? 'folder' : 'plain file'}, so nothing was staged`);
+			return 1;
+		}
+		return null;
+	};
+	const real = (p, wantDir, what) => {
+		const st = fs.lstatSync(p, { throwIfNoEntry: false });
+		return st ? refuseLink(what, st, wantDir) : null;
+	};
+	const top = fs.lstatSync(common, { throwIfNoEntry: false });
+	if (!top) {
+		console.error(`unit-lock: ${common} does not exist, so nothing was staged`);
+		return 1;
+	}
+	let bad = refuseLink(`the git folder ${common}`, top, true) ?? real(dir, true, `the staging folder ${dir}`) ?? real(target, false, `the staged file ${target}`);
+	if (bad !== null) return bad;
+	fs.mkdirSync(dir, { recursive: true });
+	bad = real(dir, true, `the staging folder ${dir}`);
+	if (bad !== null) return bad;
+	try {
+		fs.writeFileSync(tmp, r.text, { flag: 'wx' });
+		fs.renameSync(tmp, target);
+	} finally {
+		fs.rmSync(tmp, { force: true });
+	}
+	process.stdout.write(r.text);
+	return 0;
+}
+
+function commonDir() {
+	const g = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	return g.status === 0 ? path.resolve(g.stdout.trim()) : null;
+}
+
+// One row in kit-guard-open.log in the git common dir: why an action was blocked. A failure to write it is swallowed.
+function guardOpen(common, cause) {
+	try {
+		fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'unit-lock', cause })}\n`);
+	} catch { /* the log itself failed: the refusal still stands */ }
+}
+
+const readJsonIfThere = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null);
+
+// The files of each plan unit that has a lock in <plan>.locks.json, other than the unit being widened: [{ id, files }].
+function lockedRows(planFile, unit) {
+	const text = fs.readFileSync(planFile, 'utf8');
+	const locks = readJsonIfThere(`${planFile}.locks.json`) || {};
+	const lines = text.split(/\r?\n/);
+	const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+	const at = lines.findIndex((l) => l.trim().startsWith('|') && cells(l).some((c) => c.toLowerCase() === 'id') && cells(l).some((c) => c.toLowerCase().startsWith('files')));
+	if (at < 0) return [];
+	const head = cells(lines[at]).map((c) => c.toLowerCase());
+	const idCol = head.indexOf('id');
+	const filesCol = head.findIndex((c) => c.startsWith('files'));
+	const rows = [];
+	for (let i = at + 1; i < lines.length && lines[i].trim().startsWith('|'); i++) {
+		const c = cells(lines[i]);
+		const id = (c[idCol] || '').replace(/[*_`]/g, '').trim();
+		if (!id || id === unit || !Object.prototype.hasOwnProperty.call(locks, id)) continue;
+		rows.push({ id, files: [...(c[filesCol] || '').matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\\/g, '/')) });
+	}
+	return rows;
+}
+
+// Lead only: add one file to a unit's list. Returns 0 when it is added, 1 when refused (nothing changed), 2 for wrong arguments.
+function expand(argv) {
+	let role = 'builder';
+	const o = {};
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === '--tester') role = 'tester';
+		else if (['--expand', '--unit', '--plan', '--reason'].includes(argv[i]) && argv[i + 1] !== undefined) o[argv[i].slice(2)] = argv[++i];
+		else {
+			console.error(`usage: node unit-lock.mjs [--tester] --expand <file> --unit <id> --plan <plan.md> --reason <why> (got ${JSON.stringify(argv[i])})`);
+			return 2;
+		}
+	}
+	if (o.expand === undefined || o.unit === undefined || o.plan === undefined || !o.reason || !o.reason.trim()) {
+		console.error('usage: node unit-lock.mjs [--tester] --expand <file> --unit <id> --plan <plan.md> --reason <why>');
+		return 2;
+	}
+	if (!UNIT_NAME.test(o.unit)) {
+		console.error(`unit-lock: ${JSON.stringify(o.unit)} is not a unit name`);
+		return 2;
+	}
+	const top = gitAt(process.cwd(), ['rev-parse', '--show-toplevel']);
+	const common = commonDir();
+	const where = git(['rev-parse', '--path-format=absolute', '--git-path', LIST]);
+	if (top.status !== 0 || common === null || where.status !== 0) {
+		console.error('unit-lock: not inside a git repository');
+		return 2;
+	}
+	const root = path.resolve(top.stdout.trim());
+	const listFile = where.stdout.trim();
+	const refuse = (why) => { console.error(`unit-lock: --expand ${o.expand} refused: ${why}; nothing was changed`); return 1; };
+	// The file: one plain path inside this worktree.
+	const rel = o.expand.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+	const abs = path.resolve(root, rel);
+	const inside = path.relative(root, abs);
+	if (rel === '' || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || inside === '' || inside.startsWith('..') || path.isAbsolute(inside) || rel.split('/').includes('..')) return refuse('it is outside this worktree');
+	const low = rel.toLowerCase();
+	if (rel.split('/').some((p) => p.toLowerCase() === '.git') || FROZEN.has(low)) return refuse('it is a protected frozen file');
+	if (GRADED.test(low) || RULER.test(low)) return refuse('it is a file the recall and behaviour scores grade');
+	if (FROZEN_U0A.some((f) => low === f || low.startsWith(`${f}/`))) return refuse('it is a guard or gate file no unit may widen into');
+	// The project's own folder list: a folder it names is never written by a tool. A list that cannot be read stops the expansion.
+	try {
+		const listed = path.join(root, '.claude', 'protected-folders.json');
+		if (fs.existsSync(listed)) {
+			let raw = fs.readFileSync(listed, 'utf8');
+			if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+			const folders = JSON.parse(raw).folders;
+			if (!Array.isArray(folders) || !folders.every((x) => typeof x === 'string' && x.trim())) throw new Error('"folders" is not a list of paths');
+			for (const x of folders) {
+				const f = path.relative(root, path.resolve(root, x)).replace(/\\/g, '/').toLowerCase();
+				if (f === '' || (!f.startsWith('..') && !path.isAbsolute(f) && (low === f || low.startsWith(`${f}/`)))) return refuse(`the project's protected-folders.json lists ${x}`);
+			}
+		}
+	} catch (e) {
+		guardOpen(common, `.claude/protected-folders.json cannot be read (${e.code || e.message}), so --expand ${rel} was refused`);
+		return refuse('.claude/protected-folders.json cannot be read');
+	}
+	// The path as the disk resolves it (through any link) stays inside this worktree: the file, or its nearest existing parent.
+	try {
+		const realRoot = fs.realpathSync(root);
+		let probe = abs;
+		while (!fs.lstatSync(probe, { throwIfNoEntry: false })) {
+			const up = path.dirname(probe);
+			if (up === probe) break;
+			probe = up;
+		}
+		const out = path.relative(realRoot, fs.realpathSync(probe));
+		if (out.startsWith('..') || path.isAbsolute(out)) return refuse('a link on its path leads outside this worktree');
+	} catch (e) {
+		return refuse(`its path cannot be resolved (${e.code || e.message})`);
+	}
+	if (role === 'builder' && isTestFile(low)) return refuse('it is a test file, and a builder list takes source files only');
+	if (role === 'tester' && !isTestFile(low)) return refuse('it is not a test file, and a tester list takes test files only');
+	if (!fs.existsSync(listFile)) {
+		console.error(`unit-lock: there is no unit list to widen (${LIST}); lock the unit first`);
+		return 2;
+	}
+	const current = fs.readFileSync(listFile, 'utf8');
+	const hasRed = /^# red /.test(current);
+	if (role === 'builder' && !hasRed) return refuse('the list has no red line, so it is not a builder list');
+	if (role === 'tester' && hasRed) return refuse('the list has a red line, so it is a builder list');
+	// Fail closed: a plan lock, lease file or plan that cannot be read stops the expansion, and the cause is logged.
+	let planFile;
+	try {
+		planFile = path.resolve(o.plan);
+		const lockFile = path.join(common, 'kit-plan-lock.json');
+		if (fs.existsSync(lockFile)) {
+			const doc = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+			if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('not an object');
+		}
+	} catch (e) {
+		guardOpen(common, `kit-plan-lock.json cannot be read (${e.code || e.message}), so --expand ${rel} was refused`);
+		return refuse('kit-plan-lock.json cannot be read');
+	}
+	let leases = [];
+	try {
+		const doc = readJsonIfThere(path.join(common, 'kit-leases.json'));
+		leases = doc && Array.isArray(doc.leases) ? doc.leases : [];
+	} catch (e) {
+		guardOpen(common, `kit-leases.json cannot be read (${e.code || e.message}), so --expand ${rel} was refused`);
+		return refuse('kit-leases.json cannot be read');
+	}
+	const now = Date.now();
+	for (const l of leases) {
+		const end = typeof l.expiresAtMs === 'number' ? l.expiresAtMs : Date.parse(l.expiresAt);
+		const active = Number.isNaN(end) || end > now;
+		if (active && l.unit !== o.unit && Array.isArray(l.files) && l.files.some((f) => String(f).replace(/\\/g, '/') === rel)) return refuse(`unit ${l.unit} holds it under an active lease`);
+	}
+	let rows;
+	try {
+		rows = lockedRows(planFile, o.unit);
+	} catch (e) {
+		console.error(`unit-lock: the plan ${o.plan} cannot be read (${e.code || e.message})`);
+		return 2;
+	}
+	const held = rows.find((r) => r.files.includes(rel));
+	if (held) return refuse(`${held.id}'s locked plan row holds it`);
+	// Another worktree's list that names the file.
+	const own = process.platform === 'win32' ? root.toLowerCase() : root;
+	const trees = gitAt(root, ['worktree', 'list', '--porcelain']).stdout.split(/\r?\n/).filter((l) => l.startsWith('worktree ')).map((l) => path.resolve(l.slice(9)));
+	for (const t of trees) {
+		if ((process.platform === 'win32' ? t.toLowerCase() : t) === own) continue;
+		const there = gitAt(t, ['rev-parse', '--path-format=absolute', '--git-path', LIST]);
+		if (there.status !== 0 || !fs.existsSync(there.stdout.trim())) continue;
+		if (fs.readFileSync(there.stdout.trim(), 'utf8').split(/\r?\n/).some((l) => l.trim() === rel)) return refuse(`the worktree ${t} holds it in its own list`);
+	}
+	if (current.split(/\r?\n/).some((l) => l.trim() === rel)) {
+		process.stdout.write(current);
+		return 0;
+	}
+	// The event is logged before the list changes; a log that cannot be written refuses the expansion.
+	try {
+		appendEvent(common, { kind: 'fence-expand', unit: o.unit, role, file: rel, reason: o.reason.replace(/[\r\n]+/g, ' ').trim().slice(0, REASON_MAX) });
+	} catch (e) {
+		guardOpen(common, `the fence-expand event for ${rel} could not be logged (${e.code || e.message}), so the list was not changed`);
+		console.error(`unit-lock: the fence-expand event could not be logged (${e.code || e.message}); nothing was changed`);
+		return 1;
+	}
+	const text = `${current.endsWith('\n') ? current : `${current}\n`}${rel}\n`;
+	fs.writeFileSync(listFile, text);
 	process.stdout.write(text);
 	return 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+function main(argv) {
+	if (argv.includes('--expand')) return expand(argv);
+	if (argv[0] === '--stage') return stage(argv.slice(1));
+	const r = listFor(argv);
+	return r.code !== undefined ? r.code : writeList(r.text);
+}
+
+// Run as a command, not when a test or another script imports this file.
+function runDirectly() {
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+
+if (runDirectly()) process.exitCode = main(process.argv.slice(2));
