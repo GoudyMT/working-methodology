@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.54.1 - 2026-12-02
+
+CI digest separates progress, cut timeout and budget notices from failures, the Antigravity installer resolves linked node paths, and tests use static JSON stubs.
+
+### Fixed
+- CI digest splits test check progress, cut time-budget rows and K401 budget warnings into notices while leaving real cut findings and other warnings in items or the tail.
+
+### Security
+- The Antigravity installer allows a linked node binary, resolves its real path for the metacharacter check, and rejects missing node paths with a clear Held error.
+- The multi-hold adapter test uses fixed stub scripts that read plain JSON fixtures instead of building module code strings at runtime.
+
 ## 1.54.0 - 2026-12-02
 
 One test contract is checked at write time by the project guard and the Antigravity adapter, closeout and the CI watcher get harder, a recall gate harness and eval fixtures arrive, and plan, unit and run checks plus honest build records follow.
