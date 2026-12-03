@@ -92,17 +92,17 @@ test('NEW-2 settings.json hardening sets git, attribution, env, workflow, ultrac
 	if (JSON.stringify(s.skillOverrides) !== JSON.stringify({ 'ship-local': 'off', steward: 'off' })) faults.push(`skillOverrides is ${JSON.stringify(s.skillOverrides)}`);
 	// The sample env files stay readable; every real env file is denied to Read, Bash and PowerShell alike.
 	for (const sample of ['.env.example', '.env.sample', '.env.template']) if (!allow.includes(`Read(**/${sample})`)) faults.push(`Read of ${sample} is not allowed`);
-	for (const tool of ['Read', 'Bash', 'PowerShell']) {
-		for (const name of ['.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test', '.env.secret']) {
-			const named = new RegExp(`${name.replace(/\./g, '\\.')}(?![\\w.-])`);
-			if (!deny.some((d) => d.startsWith(`${tool}(`) && named.test(d))) faults.push(`${tool} of ${name} is not denied`);
-		}
+	// Each rule is read as the exact string Claude Code matches: a rule that only names the file somewhere (Read(**/.env.bak)
+	// for .env, or a Bash rule that needs a word after it) would leave the file itself readable.
+	for (const name of ['.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test', '.env.secret']) {
+		for (const rule of [`Read(**/${name})`, `Bash(* ${name})`, `Bash(* ${name} *)`, `PowerShell(* ${name})`, `PowerShell(* ${name} *)`]) if (!deny.includes(rule)) faults.push(`${rule} is not denied`);
 	}
 	// A broad Read(**/.env.*) deny would shadow the sample allows above.
 	for (const d of deny) if (/^Read\(\*\*\/\.env(\.\*|\*)\)$/.test(d)) faults.push(`broad deny ${d}`);
-	for (const piece of ['.claude/settings.json', '.claude/bounds.json', 'holds.json']) if (!deny.some((d) => d.startsWith('Edit(') && d.includes(piece))) faults.push(`Edit of ${piece} is not denied`);
+	for (const g of ['Edit(**/.claude/settings.json)', 'Edit(**/.claude/bounds.json)', 'Edit(**/holds.json)']) if (!deny.includes(g)) faults.push(`${g} is not denied`);
 	for (const g of ['Edit(**/.claude/approvals.yml)', 'Edit(**/.claude/approvals.yaml)', 'Edit(**/.claude/classifiers/**)', 'Edit(**/.claude/hooks.json)']) if (!deny.includes(g)) faults.push(`${g} is not denied`);
-	for (const piece of ['.ssh/', '.aws/credentials', '.config/gh/hosts.yml', '.git-credentials', '.gnupg/', '.kube/config', '.docker/config.json']) if (!deny.some((d) => d.startsWith('Read(') && d.includes(piece))) faults.push(`Read of ${piece} is not denied`);
+	// ~/.ssh/id_rsa and ~/.gnupg/secring.gpg sit under the folder rules; the rest are named file by file.
+	for (const g of ['Read(~/.ssh/**)', 'Read(~/.aws/credentials)', 'Read(~/.config/gh/hosts.yml)', 'Read(~/.git-credentials)', 'Read(~/.gnupg/**)', 'Read(~/.kube/config)', 'Read(~/.docker/config.json)']) if (!deny.includes(g)) faults.push(`${g} is not denied`);
 	// The launcher must still accept the kit's own settings file.
 	const { settingsProblem } = require(LAUNCH);
 	if (settingsProblem(text) !== '') faults.push(`kit-launch refuses the kit's own settings: ${settingsProblem(text)}`);
@@ -127,7 +127,12 @@ test('K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocki
 		}
 		for (const event of ['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop']) {
 			for (const flag of ['async', 'asyncRewake']) {
-				if (!held(validate(settings({ ...clean, [event]: { onFailure: 'block', [flag]: true } })))) faults.push(`${label} took ${flag} on blocking ${event}`);
+				// UserPromptSubmit holds onFailure block for its own sake (above), so its entry carries the flag alone; each
+				// hold must name async, so it is the flag that is held and not something else in the entry.
+				const entry = event === 'UserPromptSubmit' ? { [flag]: true } : { onFailure: 'block', [flag]: true };
+				const r = validate(settings({ ...clean, [event]: entry }));
+				if (!held(r)) faults.push(`${label} took ${flag} on blocking ${event}`);
+				else if (!/async/.test(JSON.stringify(r))) faults.push(`${label} held ${flag} on ${event} without naming async: ${JSON.stringify(r)}`);
 			}
 		}
 	}
@@ -172,6 +177,31 @@ test('K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocki
 	pluginRun(root, { hook_event_name: 'SessionStart', source: 'startup', cwd: repo }, 'session-start', { KIT_RED_RUN_SECRET: SECRET });
 	if (!fs.existsSync(seen)) faults.push('control: the plugin start-up hook did not run');
 	else if (JSON.parse(fs.readFileSync(seen, 'utf8')).includes('KIT_RED_RUN_SECRET')) faults.push('plugin-launch handed KIT_RED_RUN_SECRET to a child process');
+	// The same probe on the pre-tool path: a builder's role hook is a process the plugin launcher starts for each call.
+	const preSeen = path.join(kitTemp.makeTemp('sh-env-pre-'), 'env.json');
+	const preCapture = `require('fs').writeFileSync(${JSON.stringify(preSeen)}, JSON.stringify(Object.keys(process.env)));\n`;
+	fs.writeFileSync(path.join(root, 'kit-hooks', 'edit-fence.cjs'), preCapture);
+	manifest.files['kit-hooks/edit-fence.cjs'] = sha(Buffer.from(preCapture));
+	fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+	pluginRun(root, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: repo, agent_id: 'a1', agent_type: 'kit:builder' }, 'pre-tool', { KIT_RED_RUN_SECRET: SECRET });
+	if (!fs.existsSync(preSeen)) faults.push('control: the plugin pre-tool role hook did not run');
+	else if (JSON.parse(fs.readFileSync(preSeen, 'utf8')).includes('KIT_RED_RUN_SECRET')) faults.push('plugin-launch handed KIT_RED_RUN_SECRET to a pre-tool role hook');
+	// And through kit-launch in its pre-tool mode: in a repo with no kit record it loads guard-read from the kit folder
+	// install user recorded, so a kit folder whose guard-read records the env it runs with shows what the guards see.
+	const fakeKit = kitTemp.makeTemp('sh-env-kit-');
+	fs.mkdirSync(path.join(fakeKit, 'project', '.claude'), { recursive: true });
+	const launchSeen = path.join(kitTemp.makeTemp('sh-env-launch-'), 'env.json');
+	// The real reader sits beside it, so every other check the launcher makes with it still runs.
+	fs.copyFileSync(path.resolve('project/.claude/guard-read.cjs'), path.join(fakeKit, 'project', '.claude', 'real-guard-read.cjs'));
+	fs.writeFileSync(path.join(fakeKit, 'project', '.claude', 'guard-read.cjs'), `const real = require('./real-guard-read.cjs');\nmodule.exports = { ...real, checkEnvRead: (i) => { require('fs').writeFileSync(${JSON.stringify(launchSeen)}, JSON.stringify(Object.keys(process.env))); return real.checkEnvRead(i); } };\n`);
+	const launchHome = kitTemp.makeTemp('sh-env-home-');
+	fs.mkdirSync(path.join(launchHome, 'kit-tools'));
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(launchHome, 'kit-tools', f));
+	fs.writeFileSync(path.join(launchHome, 'kit-install.json'), JSON.stringify({ kitDir: fakeKit, node: process.execPath, version: '1.55.0', files: {} }));
+	const unrecorded = repoWith({ 'CLAUDE.md': '# c\n' });
+	launcherRun(path.join(launchHome, 'kit-tools', 'kit-launch.cjs'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: unrecorded }, '', { KIT_RED_RUN_SECRET: SECRET });
+	if (!fs.existsSync(launchSeen)) faults.push('control: kit-launch in pre-tool mode did not run the kit folder guard-read');
+	else if (JSON.parse(fs.readFileSync(launchSeen, 'utf8')).includes('KIT_RED_RUN_SECRET')) faults.push('kit-launch in pre-tool mode left KIT_RED_RUN_SECRET for the guards');
 	assert.deepEqual(faults, []);
 });
 
@@ -236,17 +266,22 @@ test('kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChar
 	for (const key of ['ANTHROPIC_MODEL', 'MAX_THINKING_TOKENS']) {
 		if (settingsProblem(JSON.stringify({ env: { [key]: '1' } })) !== '') faults.push(`${key} is held`);
 	}
-	for (const bad of [4000, 10000, 14999, 40001, 128000]) if (settingsProblem(JSON.stringify({ bashOutputMaxChars: bad })) === '') faults.push(`bashOutputMaxChars ${bad} passed`);
-	for (const good of [15000, 30000, 40000]) if (settingsProblem(JSON.stringify({ bashOutputMaxChars: good })) !== '') faults.push(`bashOutputMaxChars ${good} was held`);
-	if (settingsProblem(JSON.stringify({ autoCompactEnabled: false })) === '') faults.push('autoCompactEnabled false passed');
-	if (settingsProblem(JSON.stringify({ autoCompactEnabled: true })) !== '') faults.push('autoCompactEnabled true was held');
-	for (const value of [true, false]) if (settingsProblem(JSON.stringify({ disableDirectMcpSkills: value })) === '') faults.push(`disableDirectMcpSkills ${value} passed`);
+	// Each rule below holds in the JSON reading and in the text fallback (a file with a comment JSON cannot read), the
+	// good value passing in both.
+	const both = (o) => [['JSON', JSON.stringify(o)], ['text', `// note\n${JSON.stringify(o)}`]];
+	for (const bad of [4000, 10000, 14999, 40001, 128000]) for (const [how, s] of both({ bashOutputMaxChars: bad })) if (settingsProblem(s) === '') faults.push(`${how} bashOutputMaxChars ${bad} passed`);
+	for (const good of [15000, 30000, 40000]) for (const [how, s] of both({ bashOutputMaxChars: good })) if (settingsProblem(s) !== '') faults.push(`${how} bashOutputMaxChars ${good} was held`);
+	for (const [how, s] of both({ autoCompactEnabled: false })) if (settingsProblem(s) === '') faults.push(`${how} autoCompactEnabled false passed`);
+	for (const [how, s] of both({ autoCompactEnabled: true })) if (settingsProblem(s) !== '') faults.push(`${how} autoCompactEnabled true was held`);
+	for (const value of [true, false]) for (const [how, s] of both({ disableDirectMcpSkills: value })) if (settingsProblem(s) === '') faults.push(`${how} disableDirectMcpSkills ${value} passed`);
 	// The ship skills stay off: any other override, and a ship switch not set to 1, is a hold.
 	for (const skill of ['ship-local', 'steward']) {
-		if (settingsProblem(JSON.stringify({ skillOverrides: { [skill]: 'on' } })) === '') faults.push(`skillOverrides ${skill} on passed`);
-		if (settingsProblem(JSON.stringify({ skillOverrides: { [skill]: 'off' } })) !== '') faults.push(`skillOverrides ${skill} off was held`);
+		for (const [how, s] of both({ skillOverrides: { [skill]: 'on' } })) if (settingsProblem(s) === '') faults.push(`${how} skillOverrides ${skill} on passed`);
+		for (const [how, s] of both({ skillOverrides: { [skill]: 'off' } })) if (settingsProblem(s) !== '') faults.push(`${how} skillOverrides ${skill} off was held`);
 	}
-	if (settingsProblem(JSON.stringify({ env: { CLAUDE_CODE_DISABLE_SHIP: '0' } })) === '') faults.push('CLAUDE_CODE_DISABLE_SHIP 0 passed');
+	if (settingsProblem('// note\n{"skillOverrides":{"ship-local":"on"}}') === '') faults.push('text skillOverrides "ship-local":"on" passed');
+	for (const [how, s] of both({ env: { CLAUDE_CODE_DISABLE_SHIP: '0' } })) if (settingsProblem(s) === '') faults.push(`${how} CLAUDE_CODE_DISABLE_SHIP 0 passed`);
+	for (const [how, s] of both({ env: { CLAUDE_CODE_DISABLE_SHIP: '1' } })) if (settingsProblem(s) !== '') faults.push(`${how} CLAUDE_CODE_DISABLE_SHIP 1 was held`);
 	if (settingsProblem(JSON.stringify({ promptCacheTtl: '1h', subagentPromptCacheTtl: '5m' })) !== '') faults.push('the cache TTL keys were held');
 	// The guard process also loads kit-tools files whose bytes install user recorded, and nothing else beside them.
 	const home = kitTemp.makeTemp('sh-load-home-');
@@ -338,10 +373,21 @@ test('kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectA
 		assert.equal(r.status, 0, r.stderr);
 		return r.stdout;
 	};
-	if (!/AGENTS\.md/.test(start(shadowed))) faults.push('the start-up hook did not name a shadowed AGENTS.md');
+	// Context, never a block: the answer is JSON with no decision, its text in hookSpecificOutput.additionalContext.
+	const asContext = (label, stdout, named) => {
+		let out = null;
+		try { out = JSON.parse(stdout); } catch { faults.push(`${label}: the start-up hook did not answer JSON: ${stdout.slice(0, 120)}`); return; }
+		const h = out.hookSpecificOutput || {};
+		if ('decision' in out || 'permissionDecision' in h) faults.push(`${label}: the start-up hook answered with a decision: ${stdout.slice(0, 160)}`);
+		if (!named.test(String(h.additionalContext || ''))) faults.push(`${label}: the notice is not in hookSpecificOutput.additionalContext: ${stdout.slice(0, 160)}`);
+	};
+	const shadowOut = start(shadowed);
+	if (!/AGENTS\.md/.test(shadowOut)) faults.push('the start-up hook did not name a shadowed AGENTS.md');
+	asContext('shadowed AGENTS.md', shadowOut, /AGENTS\.md/);
 	if (/AGENTS\.md/.test(start(imported))) faults.push('the start-up hook named an AGENTS.md that is imported');
 	const keyed = start(imported, { ANTHROPIC_API_KEY: SECRET });
 	if (!/ANTHROPIC_API_KEY/.test(keyed)) faults.push('no coexistence notice for ANTHROPIC_API_KEY beside a login');
+	asContext('coexistence notice', keyed, /ANTHROPIC_API_KEY/);
 	if (keyed.includes(SECRET)) faults.push('the coexistence notice printed the key');
 	if (/ANTHROPIC_API_KEY/.test(start(imported))) faults.push('a coexistence notice with no key set');
 	// The skill-shell check: a real inline shell directive is named, prose and fenced examples are not.
@@ -422,6 +468,8 @@ test('kit-launch unrecorded repo falls back to hash-verified core guards with ch
 	if (verdict(call('npm install --ignore-scripts').out) === 'deny') faults.push('npm install --ignore-scripts was held');
 	if (verdict(call('yarn --ignore-scripts').out) === 'deny') faults.push('yarn --ignore-scripts was held');
 	if (verdict(call('yarn --version').out) === 'deny') faults.push('yarn --version was held');
+	// The plain reads of an unrecorded repo pass with no answer at all.
+	for (const benign of ['git status', 'ls', 'git log --oneline -3', 'cat CLAUDE.md']) must(`${benign} in an unrecorded repo`, call(benign), 'pass');
 	// Outside any repo the launcher keeps saying nothing (the guards-outside case).
 	const outside = call('git push origin main', plain);
 	if (outside.stdout.trim() !== '') faults.push(`a folder with no repo answered ${outside.stdout.trim().slice(0, 120)}`);
@@ -549,6 +597,9 @@ test('agy-adapter blocks unrecorded installed-home project require RCE and mirro
 	expect('subagent swarm status', call('swarm', { action: 'status' }, sub), 'allow');
 	expect('subagent swarm kill', call('swarm', { action: 'kill', id: 'x' }, sub), 'deny');
 	expect('subagent swarm add', call('swarm', { action: 'add', n: 2, prompt: 'x', workspace: 'share' }, sub), 'deny');
+	// The limit is 8: a lead's 8 workers pass the guards (the host's own ask, no hold), a 9th waits for the owner's yes.
+	expect('lead swarm of 8, the limit', call('swarm', { action: 'add', n: 8, prompt: 'x', workspace: 'share' }), 'ask');
+	expect('lead swarm of 9, past the limit', call('swarm', { action: 'add', n: 9, prompt: 'x', workspace: 'share' }), 'deny', /9 swarm workers \(limit 8\)/);
 	// t3_thread_launch counts across separate adapter subprocesses in one session and holds on the 3rd launch.
 	const launchSub = (k) => {
 		const res = spawnSync(process.execPath, [ADAPTER], {
@@ -582,12 +633,26 @@ test('agy-adapter blocks unrecorded installed-home project require RCE and mirro
 	expect('a subagent write of the close log', call('write_file', { Path: close, Content: 'x\n' }, sub), 'deny', /kit-unit-close/);
 	expect('a subagent append to the close log', call('run_command', { CommandLine: 'echo x >> .git/kit-unit-close.jsonl' }, sub), 'deny', /kit-unit-close/);
 	for (const log of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl']) expect(`a subagent append to ${log}`, call('run_command', { CommandLine: `echo x >> .git/${log}` }, sub), 'deny');
+	// The close-log rule is the subagent's alone: the same write by the lead, outside the protected .git folder, is no hold.
+	const leadClose = path.join(repo, 'kit-unit-close.jsonl');
+	expect('control: a subagent write of a close log outside .git', call('write_file', { Path: leadClose, Content: 'x\n' }, sub), 'deny', /kit-unit-close/);
+	expect('control: the lead write of a close log outside .git', call('write_file', { Path: leadClose, Content: 'x\n' }), 'ask');
+	expect('control: the lead append to a close log outside .git', call('run_command', { CommandLine: 'echo x >> kit-unit-close.jsonl' }), 'ask');
 	// Host credential files are denied to read, whichever tool asks.
 	const user = os.homedir();
 	for (const rel of ['.kube/config', '.docker/config.json', '.git-credentials', '.config/gh/hosts.yml', '.gnupg/secring.gpg', '.ssh/id_rsa', '.aws/credentials']) {
 		expect(`a read of ~/${rel}`, call('read_file', { Path: path.join(user, ...rel.split('/')) }), 'deny');
 		expect(`a shell read of ~/${rel}`, call('run_command', { CommandLine: `cat ~/${rel}` }), 'deny');
 	}
+	// A search rooted at a credential folder reads the files in it, in the adapter and in the guard it mirrors.
+	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	for (const dir of ['.ssh', '.aws', '.gnupg']) {
+		const where = path.join(user, dir);
+		expect(`a grep_search of ~/${dir}`, call('grep_search', { Query: 'x', Pattern: 'x', SearchPath: where, Path: where }), 'deny');
+		const own = gr.checkEnvRead({ tool_name: 'Grep', tool_input: { pattern: 'x', path: where }, cwd: repo });
+		if (!(own && own.hookSpecificOutput && own.hookSpecificOutput.permissionDecision === 'deny')) faults.push(`guard-read passed a Grep of ~/${dir}`);
+	}
+	expect('a find_by_name over ~/.ssh', call('find_by_name', { Pattern: '*', SearchDirectory: path.join(user, '.ssh'), Path: path.join(user, '.ssh') }), 'deny');
 	expect('secret-tool', call('run_command', { CommandLine: 'secret-tool lookup service x' }), 'deny');
 	expect('a clean read', call('read_file', { Path: path.join(repo, 'README.md') }), 'allow');
 	assert.deepEqual(faults, []);
@@ -616,6 +681,13 @@ test('recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit,
 	if (control.ANTHROPIC_API_KEY !== SECRET) faults.push('the no-kit control lost its API key');
 	const billed = recallArmEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: '1' }, 'cand-x-1');
 	if (billed.ANTHROPIC_API_KEY !== SECRET) faults.push('KIT_ALLOW_API_KEY_BILLING=1 did not keep the key');
+	// Only the exact switch keeps it: any other value scrubs the key, and the base arm scrubs both keys as a candidate does.
+	for (const value of ['0', 'true', '']) {
+		const e = recallArmEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: value }, 'cand-x-1');
+		if ('ANTHROPIC_API_KEY' in e) faults.push(`KIT_ALLOW_API_KEY_BILLING=${JSON.stringify(value)} kept the key`);
+	}
+	const baseArm = recallArmEnv(env, 'base-x-1');
+	for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (key in baseArm) faults.push(`the base arm kept ${key}`);
 	assert.deepEqual(faults, []);
 });
 
