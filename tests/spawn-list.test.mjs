@@ -85,7 +85,8 @@ test('a tester spawn whose brief names a worktree with no kit-unit-files.txt is 
 	assert.ok(reason(tester).includes(COMMAND), `the refusal names the command: ${reason(tester)}`);
 	assert.ok(denied(writer), `the writer spawn is refused too, got ${JSON.stringify(writer)}`);
 	assert.ok(denied(unnamed), `a tester spawn with no Worktree line is checked against the hook's cwd, got ${JSON.stringify(unnamed)}`);
-	for (const d of [tester, writer]) assert.ok(reason(d).includes(`${COMMAND} --tester --files`), `the full command is named: ${reason(d)}`);
+	assert.ok(reason(tester).includes(`${COMMAND} --tester --files`), `the full tester command is named: ${reason(tester)}`);
+	assert.ok(reason(writer).includes(`${COMMAND} --writer --files`), `the full writer command is named: ${reason(writer)}`);
 	assert.ok(fs.existsSync(COMMAND_PATH), 'the path in the message exists on disk');
 	const listed = worktree(true);
 	const [named] = checkCalls(listed, [spawnCall('tester', wt)]);
