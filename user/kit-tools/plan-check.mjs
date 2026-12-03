@@ -310,12 +310,25 @@ function securityFaults(text, raw) {
 	return found;
 }
 
+// The Units table's Id and Files cells, without requiring a Title column (checkPlan does not require Title).
+function unitFileRows(text) {
+	const table = unitsTable(text);
+	if (table === null) return [];
+	const idAt = table.head.findIndex((h) => h.startsWith('id'));
+	const filesAt = table.head.findIndex((h) => h.startsWith('files'));
+	if (idAt < 0 || filesAt < 0) return [];
+	return table.rows.map((row) => ({
+		id: (row[idAt] || '').replace(/[*_`]/g, '').trim(),
+		files: row[filesAt] || '',
+	})).filter((u) => u.id);
+}
+
 // The Dual-Horizon block a plan carries when its files meet a horizon trigger (horizon-trigger.mjs reads the same six on a
 // diff). The plan only knows paths and "(new)" marks, so a new file counts as added and the rest as changed; the trigger that
 // reads added lines (a public export) cannot fire from a plan.
 const DUAL_HORIZON = /^#{2,3} Dual-Horizon\b/m;
 export function evaluateHorizon(text) {
-	const list = unitsTable(text) === null ? [] : planUnits(text);
+	const list = unitFileRows(text);
 	const seen = new Map();
 	for (const u of list) for (const f of fileMarks(u.files)) seen.set(f.file, seen.get(f.file) || f.isNew);
 	const files = [...seen].map(([file, isNew]) => ({ status: isNew ? 'A' : 'M', file, added: [] }));
@@ -805,7 +818,7 @@ function preflightFaults(plan, text, base) {
 	const graph = units(text);
 	if (graph === null || graph.length === 0) return { found: ['the plan has no units to check'], baseline: null };
 	found.push(...faults(graph));
-	const marks = new Map(planUnits(text).map((u) => [u.id, fileMarks(u.files)]));
+	const marks = new Map(unitFileRows(text).map((u) => [u.id, fileMarks(u.files)]));
 	for (const [id, files] of marks) {
 		for (const f of files) {
 			if (f.file.endsWith('/')) continue;

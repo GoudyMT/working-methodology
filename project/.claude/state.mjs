@@ -1054,7 +1054,12 @@ function listCommand(cmd, rest, { fail, usage }) {
 		if (!src) return fail(`${clean(rest[i + 1])} is not a plain file inside this project`);
 		let r;
 		try { r = JSON.parse(fs.readFileSync(src, 'utf8')); } catch { return fail(`${clean(rest[i + 1])} is not a JSON file`); }
-		if (r && typeof r === 'object' && !Array.isArray(r) && r.severity === undefined) r.severity = 'to set';
+		if (r && typeof r === 'object' && !Array.isArray(r)) {
+			if (r.severity === undefined) r.severity = 'to set';
+			// Bridge until Build 5 updates GRADED scripts/kit.mjs addModelRows() to pass origin: 'self'.
+			const relSrc = path.relative(ROOT, src).replace(/\\/g, '/');
+			if (r.origin === undefined && r.tag === 'owner' && typeof r.id === 'string' && /^model-[A-Za-z0-9-]{1,20}-[0-9a-f]{8}$/.test(r.id) && /^\.kit\/model-row-[0-9a-f]{12}\.json$/.test(relSrc)) r.origin = 'self';
+		}
 		const { state: s, why } = loadState();
 		if (why) return fail(why);
 		// A new row owes its labels now, even where an imported row of the same id once did not.
