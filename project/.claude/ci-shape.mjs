@@ -84,9 +84,19 @@ export function policyShapeOf(source) {
 			gaps.push('policy pin: kit-policy.yml must pin a 40-char non-zero commit SHA');
 		}
 	}
-	const joined = text.replace(/\\\n\s*/g, ' ');
+	const joined = text.replace(/\\\n\s*/g, ' ').replace(/(\|\||&&|\|)[ \t]*\n\s*/g, '$1 ');
 	for (const line of joined.split('\n')) {
-		if (/\|\|\s*(?:true\b|:(?:\s|$|;|&&|\|\||#)|exit\s+0\b)/.test(line)) {
+		let swallow = /\|\|\s*(?:true\b|:(?=\s|$|;|&&|\|\||#))/.test(line);
+		if (!swallow) {
+			for (const m of line.matchAll(/\|\|\s*exit(?=[ \t]*(?:$|[\s;|&)#]))(?:[ \t]+([^\s;|&)#]+))?/g)) {
+				const raw = (m[1] || '').replace(/^(['"])(.*)\1$/, '$2');
+				if (!raw || (/^[+-]?\d+$/.test(raw) && Number(raw) % 256 === 0)) {
+					swallow = true;
+					break;
+				}
+			}
+		}
+		if (swallow) {
 			gaps.push(`policy swallow: ${line.trim()}`);
 		}
 	}
@@ -111,7 +121,11 @@ export function verifyRulesets(ruleset) {
 	if (strict !== true) problems.push('strict must be true');
 	if (workflowProtected !== true) problems.push('workflowProtected must be true');
 	if (nonAdminBypass !== false) problems.push('nonAdminBypass must be false');
-	if (ownerArmRequired === true && ownerArmed !== true) problems.push('ownerArmed must be true when ownerArmRequired is true');
+	if (ownerArmRequired !== false && ownerArmed !== true) {
+		problems.push(ownerArmRequired === true
+			? 'ownerArmed must be true when ownerArmRequired is true'
+			: 'ownerArmRequired must be explicitly false when ownerArmed is not true');
+	}
 	return { ok: problems.length === 0, problems };
 }
 

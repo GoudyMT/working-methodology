@@ -99,6 +99,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
         run: |
           if git cat-file -e "$BASE_SHA:.claude/test-integrity.mjs" 2>/dev/null; then
             mkdir -p "$RUNNER_TEMP/base"
@@ -106,6 +107,9 @@ jobs:
             node "$RUNNER_TEMP/base/.claude/test-integrity.mjs" "$BASE_SHA"
           elif [ -f .claude/test-integrity.mjs ]; then
             node .claude/test-integrity.mjs "$BASE_SHA"
+          else
+            echo "test-integrity: .claude/test-integrity.mjs is missing on base and head" >&2
+            exit 1
           fi
   ci:
     # The one required check: it fails if any lane failed, and passes when the slow lane had nothing to run.
