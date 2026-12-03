@@ -759,3 +759,43 @@ test('the act digest in a held Agent card is 32 hex characters', () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
+
+// K494 (build 4, U1): the strike key was a hash of the whole tool_input, so a loop that changed a field the act does not
+// depend on (a description, a timeout, a background flag) started a fresh count at one every time and never reached the card.
+// why: catches K494 guard.cjs normalizes pause strike key so tweaking an extra tool_input field never resets strike counts (U1 B4-5)
+test('K494 guard.cjs normalizes pause strike key so tweaking an extra tool_input field never resets strike counts', () => {
+	const root = kitTemp.makeTemp('valve-');
+	try {
+		const src = path.resolve('project/.claude');
+		const guards = path.join(root, 'g');
+		const repo = path.join(root, 'repo');
+		const hooks = path.join(root, 'cfg', 'kit-hooks');
+		fs.mkdirSync(guards);
+		fs.mkdirSync(repo);
+		fs.mkdirSync(hooks, { recursive: true });
+		for (const f of fs.readdirSync(src)) if (f.endsWith('.cjs')) fs.copyFileSync(path.join(src, f), path.join(guards, f));
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo }).status, 0, 'git init');
+		const hold = 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"cap held"}}));';
+		fs.writeFileSync(path.join(hooks, 'call-cap.cjs'), hold);
+		fs.writeFileSync(path.join(hooks, 'holds.json'), JSON.stringify({ holds: [{ id: 'call-cap', hook: 'call-cap.cjs', mode: 'enforce', tier: 'process' }] }));
+		fs.writeFileSync(path.join(root, 'cfg', 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/call-cap.cjs': crypto.createHash('sha256').update(hold).digest('hex') } }));
+		const call = (tool_input) => {
+			const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input, cwd: repo, session_id: 'sess-a' };
+			const r = spawnSync(process.execPath, [path.join(guards, 'guard.cjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(root, 'cfg'), KIT_CLAUDE_HOME: path.join(root, 'cfg') } });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		};
+		// The same command three times, each with another extra field: one act, so the third is the card.
+		assert.doesNotMatch(call({ command: 'echo hi' }).permissionDecisionReason, /pause card/i, 'strike 1');
+		assert.doesNotMatch(call({ command: 'echo hi', description: 'first look' }).permissionDecisionReason, /pause card/i, 'strike 2');
+		const third = call({ command: 'echo hi', description: 'second look', timeout: 5000, run_in_background: false });
+		assert.match(third.permissionDecisionReason, /^Owner's yes needed: a pause card: /, 'strike 3 after two changed fields');
+		const file = path.join(repo, '.git', 'kit-process-strikes.json');
+		assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(file, 'utf8'))), [3], 'one key for the three field sets');
+		// A different command is still its own act and counts alone.
+		assert.doesNotMatch(call({ command: 'echo other', description: 'first look' }).permissionDecisionReason, /pause card/i);
+		assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(file, 'utf8'))).sort(), [1, 3], 'a second command counts apart');
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});

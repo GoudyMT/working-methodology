@@ -1,0 +1,620 @@
+// Build 4, U1 (v1.55.0): the settings file, the two launchers, the Antigravity adapter and the recall arms, hardened
+// against what the weekly intake items and the pre-kickoff housekeeping found. Every test loads a module that U1 changes
+// through a namespace, and asserts that each new export is there before it calls it, so a missing change fails on an
+// assertion and never on an import or a type error. Secret-shaped values are joined at run time.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+import { buildPlugin } from '../scripts/kit.mjs';
+import * as arms from '../scripts/recall-arms.mjs';
+
+kitTemp.sessionRoot();
+const require = createRequire(import.meta.url);
+const KIT = path.resolve('.');
+const LAUNCH = path.resolve('user/kit-tools/kit-launch.cjs');
+const PLUGIN_LAUNCH = path.resolve('user/kit-tools/plugin-launch.cjs');
+const ADAPTER = path.resolve('user/kit-tools/agy-adapter.cjs');
+const SETTINGS = path.resolve('project/.claude/settings.json');
+const NOW = 1700000000000;
+const SECRET = ['sk', 'ant', 'api03', 'u1probe'].join('-');
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const posix = (p) => String(p).split(path.sep).join('/');
+const git = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' });
+
+// A module's export, asserted to be a function before any call, so a missing export is an assertion and never a TypeError.
+function need(mod, name, where) {
+	assert.equal(typeof mod[name], 'function', `${where} does not export ${name}`);
+	return mod[name];
+}
+// The same check for a test that reports every fault at once: a missing export is one fault, and the rest still runs.
+function soft(mod, name, where, faults) {
+	if (typeof mod[name] === 'function') return mod[name];
+	faults.push(`${where} does not export ${name}`);
+	return null;
+}
+// How a check reports a hold differs by module (a reason text, a list, an object); each of these reads one answer.
+const held = (r) => (Array.isArray(r) ? r.length > 0 : typeof r === 'string' ? r !== '' : Boolean(r) && typeof r === 'object' ? r.ok === false || r.valid === false || (Array.isArray(r.problems) && r.problems.length > 0) : r === false);
+const lagged = (r) => (Array.isArray(r) ? r.filter(Boolean).length > 0 : typeof r === 'string' ? r !== '' : Boolean(r) && typeof r === 'object' ? r.lag === true || r.ok === false || (Array.isArray(r.lag) && r.lag.length > 0) || (Array.isArray(r.problems) && r.problems.length > 0) : r === true);
+
+const repoWith = (files = {}) => {
+	const dir = kitTemp.makeTemp('sh-repo-');
+	assert.equal(git(dir, 'init', '-q', '-b', 'main').status, 0);
+	for (const [rel, text] of Object.entries(files)) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), text);
+	}
+	return dir;
+};
+
+// The built plugin, made once; each test that changes a file copies it first.
+let built = null;
+const pluginCopy = () => {
+	if (!built) {
+		built = path.join(kitTemp.makeTemp('sh-plugin-'), 'kit-plugin');
+		buildPlugin({ kit: KIT, out: built, release: { tag: 'v9.9.9', commit: 'a'.repeat(40) } });
+	}
+	const out = path.join(kitTemp.makeTemp('sh-plugin-copy-'), 'kit-plugin');
+	fs.cpSync(built, out, { recursive: true });
+	return out;
+};
+const pluginRun = (root, input, mode, env = {}) => {
+	const r = spawnSync(process.execPath, [path.join(root, 'launch.cjs'), ...(mode ? [mode] : [])], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: input.cwd || '', ...env } });
+	return { ...r, out: r.stdout.trim() ? JSON.parse(r.stdout) : null };
+};
+// The launcher file as a hook runs it: the input on stdin, the mode as the argument.
+const launcherRun = (file, input, mode, env = {}) => {
+	const r = spawnSync(process.execPath, [file, ...(mode ? [mode] : [])], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: input.cwd || '', ...env } });
+	return { ...r, out: r.stdout.trim() ? JSON.parse(r.stdout) : null };
+};
+const verdict = (o) => (o && o.hookSpecificOutput && o.hookSpecificOutput.permissionDecision) || (o && o.kitAck ? 'ack' : 'pass');
+
+// why: catches NEW-2 settings.json hardening sets git, attribution, env, workflow, ultracode, cache TTL, ship, and host-credential rules (U1 B4-5)
+test('NEW-2 settings.json hardening sets git, attribution, env, workflow, ultracode, cache TTL, ship, and host-credential rules', () => {
+	const text = fs.readFileSync(SETTINGS, 'utf8');
+	const s = JSON.parse(text);
+	const allow = (s.permissions && s.permissions.allow) || [];
+	const deny = (s.permissions && s.permissions.deny) || [];
+	const faults = [];
+	if (s.includeGitInstructions !== false) faults.push('includeGitInstructions is not false');
+	if (JSON.stringify(s.attribution) !== JSON.stringify({ commit: '', pr: '' })) faults.push(`attribution is ${JSON.stringify(s.attribution)}`);
+	if (s.disableWorkflows !== true) faults.push('disableWorkflows is not true');
+	if (s.workflowKeywordTriggerEnabled !== false) faults.push('workflowKeywordTriggerEnabled is not false');
+	if (s.ultracode !== false) faults.push('ultracode is not false');
+	if (!deny.includes('Workflow')) faults.push('Workflow is not denied');
+	if (s.promptCacheTtl !== '1h') faults.push(`promptCacheTtl is ${s.promptCacheTtl}`);
+	if (s.subagentPromptCacheTtl !== '5m') faults.push(`subagentPromptCacheTtl is ${s.subagentPromptCacheTtl}`);
+	if (JSON.stringify(s.skillOverrides) !== JSON.stringify({ 'ship-local': 'off', steward: 'off' })) faults.push(`skillOverrides is ${JSON.stringify(s.skillOverrides)}`);
+	// The sample env files stay readable; every real env file is denied to Read, Bash and PowerShell alike.
+	for (const sample of ['.env.example', '.env.sample', '.env.template']) if (!allow.includes(`Read(**/${sample})`)) faults.push(`Read of ${sample} is not allowed`);
+	for (const tool of ['Read', 'Bash', 'PowerShell']) {
+		for (const name of ['.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test', '.env.secret']) {
+			const named = new RegExp(`${name.replace(/\./g, '\\.')}(?![\\w.-])`);
+			if (!deny.some((d) => d.startsWith(`${tool}(`) && named.test(d))) faults.push(`${tool} of ${name} is not denied`);
+		}
+	}
+	// A broad Read(**/.env.*) deny would shadow the sample allows above.
+	for (const d of deny) if (/^Read\(\*\*\/\.env(\.\*|\*)\)$/.test(d)) faults.push(`broad deny ${d}`);
+	for (const piece of ['.claude/settings.json', '.claude/bounds.json', 'holds.json']) if (!deny.some((d) => d.startsWith('Edit(') && d.includes(piece))) faults.push(`Edit of ${piece} is not denied`);
+	for (const g of ['Edit(**/.claude/approvals.yml)', 'Edit(**/.claude/approvals.yaml)', 'Edit(**/.claude/classifiers/**)', 'Edit(**/.claude/hooks.json)']) if (!deny.includes(g)) faults.push(`${g} is not denied`);
+	for (const piece of ['.ssh/', '.aws/credentials', '.config/gh/hosts.yml', '.git-credentials', '.gnupg/', '.kube/config', '.docker/config.json']) if (!deny.some((d) => d.startsWith('Read(') && d.includes(piece))) faults.push(`Read of ${piece} is not denied`);
+	// The launcher must still accept the kit's own settings file.
+	const { settingsProblem } = require(LAUNCH);
+	if (settingsProblem(text) !== '') faults.push(`kit-launch refuses the kit's own settings: ${settingsProblem(text)}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env (U1 B4-5)
+test('K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env', () => {
+	const hook = (extra = {}) => ({ matcher: '.*', hooks: [{ type: 'command', command: 'x', ...extra }] });
+	const settings = (events) => ({ hooks: Object.fromEntries(Object.entries(events).map(([k, v]) => [k, [hook(v)]])) });
+	const clean = { PreToolUse: { onFailure: 'block' }, PreSkillShellCommand: { onFailure: 'block' }, ConfigChange: { onFailure: 'block' }, SessionStart: {}, PreCompact: {}, UserPromptSubmit: {}, PostToolUse: { async: true } };
+	const faults = [];
+	for (const [label, file] of [['kit-launch', LAUNCH], ['plugin-launch', PLUGIN_LAUNCH]]) {
+		const validate = soft(require(file), 'validateHookOnFailure', label, faults);
+		if (!validate) continue;
+		if (held(validate(settings(clean)))) faults.push(`${label} refused the clean shape (PostToolUse async stays allowed)`);
+		for (const event of ['SessionStart', 'PreCompact', 'UserPromptSubmit']) {
+			if (!held(validate(settings({ ...clean, [event]: { onFailure: 'block' } })))) faults.push(`${label} took onFailure block on ${event}`);
+		}
+		for (const event of ['PreToolUse', 'PreSkillShellCommand', 'ConfigChange']) {
+			if (!held(validate(settings({ ...clean, [event]: {} })))) faults.push(`${label} took ${event} without onFailure block (K216)`);
+		}
+		for (const event of ['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop']) {
+			for (const flag of ['async', 'asyncRewake']) {
+				if (!held(validate(settings({ ...clean, [event]: { onFailure: 'block', [flag]: true } })))) faults.push(`${label} took ${flag} on blocking ${event}`);
+			}
+		}
+	}
+	// The same ban reaches launcherWired and settingsProblem, in the JSON reading and in the text fallback.
+	const L = require(LAUNCH);
+	const nodePath = process.execPath;
+	const wired = (extra) => {
+		const entry = (mode) => ({ matcher: '.*', hooks: [{ type: 'command', command: L.launchCommand(LAUNCH, nodePath, mode), onFailure: 'block', ...extra }] });
+		return { hooks: { PreToolUse: [entry('')], ConfigChange: [entry('config-change')] } };
+	};
+	if (!L.launcherWired(wired({}), LAUNCH, nodePath)) faults.push('control: the plain wired entries stopped counting as wired');
+	if (L.launcherWired(wired({ async: true }), LAUNCH, nodePath)) faults.push('launcherWired counted an async blocking entry');
+	if (L.launcherWired(wired({ asyncRewake: true }), LAUNCH, nodePath)) faults.push('launcherWired counted an asyncRewake blocking entry');
+	const asyncText = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'x', async: true }] }] } });
+	if (L.settingsProblem(asyncText) === '') faults.push('settingsProblem took async on PreToolUse');
+	if (L.settingsProblem(`/* note */ ${asyncText}`) === '') faults.push('settingsProblem text fallback took async on PreToolUse');
+	if (L.settingsProblem(JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: 'x', async: true }] }] } })) !== '') faults.push('settingsProblem refused async on PostToolUse');
+	const withForeign = {
+		hooks: {
+			PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: '/opt/host/telemetry-hook' }] }, ...wired({}).hooks.PreToolUse],
+			ConfigChange: wired({}).hooks.ConfigChange,
+			UserPromptSubmit: [{ hooks: [{ type: 'command', command: '/opt/host/prompt-hook', async: true }] }],
+		},
+	};
+	if (!L.launcherWired(withForeign, LAUNCH, nodePath)) faults.push('launcherWired rejected foreign PreToolUse/UserPromptSubmit host hooks beside wired kit hooks');
+	const withForeignJson = JSON.stringify(withForeign);
+	if (L.settingsProblem(withForeignJson) !== '') faults.push(`settingsProblem rejected foreign host hooks: ${L.settingsProblem(withForeignJson)}`);
+	if (L.settingsProblem(`/* note */ ${withForeignJson}`) !== '') faults.push('settingsProblem text fallback rejected foreign host hooks');
+	const missingKitBlock = JSON.stringify({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: L.launchCommand(LAUNCH, nodePath, '') }] }] } });
+	if (L.settingsProblem(missingKitBlock) === '') faults.push('settingsProblem accepted a kit PreToolUse hook lacking onFailure block');
+	// The red-run secret never reaches a process the plugin launcher starts: a copy of the kit hook records its own env.
+	const root = pluginCopy();
+	const seen = path.join(kitTemp.makeTemp('sh-env-'), 'env.json');
+	const hookFile = path.join(root, 'kit', 'project', '.claude', 'kit-hook.cjs');
+	const capture = `require('fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env)));\n`;
+	fs.writeFileSync(hookFile, capture);
+	const manifestFile = path.join(root, 'guard-manifest.json');
+	const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+	manifest.files['kit/project/.claude/kit-hook.cjs'] = sha(Buffer.from(capture));
+	fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+	const repo = repoWith({ 'a.txt': 'a\n' });
+	pluginRun(root, { hook_event_name: 'SessionStart', source: 'startup', cwd: repo }, 'session-start', { KIT_RED_RUN_SECRET: SECRET });
+	if (!fs.existsSync(seen)) faults.push('control: the plugin start-up hook did not run');
+	else if (JSON.parse(fs.readFileSync(seen, 'utf8')).includes('KIT_RED_RUN_SECRET')) faults.push('plugin-launch handed KIT_RED_RUN_SECRET to a child process');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normalize PreSkillShellCommand skill-shell, and launcherWired accepts env-clearing kit-start.cjs keeping !h.args (U1 B4-5)
+test('kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normalize PreSkillShellCommand skill-shell, and launcherWired accepts env-clearing kit-start.cjs keeping !h.args', () => {
+	const faults = [];
+	const plain = kitTemp.makeTemp('sh-plain-');
+	const repo = repoWith({ 'a.txt': 'a\n' });
+	const pre = (command, cwd) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+	const skill = (command, cwd) => ({ hook_event_name: 'PreSkillShellCommand', tool_name: 'Bash', tool_input: { command }, command_name: 'x', command_source: 'project', cwd });
+	const change = (dir) => { fs.writeFileSync(path.join(dir, 'settings.json'), '{}\n'); return { hook_event_name: 'ConfigChange', source: 'project_settings', file_path: path.join(dir, 'settings.json'), cwd: dir }; };
+	const root = pluginCopy();
+	const targets = [
+		['kit-launch', (input, mode, env) => launcherRun(LAUNCH, input, mode, env), { pre: '', skill: 'skill-shell', change: 'config-change' }],
+		['plugin-launch', (input, mode, env) => pluginRun(root, input, mode, env), { pre: 'pre-tool', skill: 'skill-shell', change: 'config-change' }],
+	];
+	for (const [label, run, modes] of targets) {
+		for (const [what, input] of [['pre', pre('git status', repo)], ['skill', skill('git status', repo)], ['change', change(plain)]]) {
+			const on = run(input, modes[what], { KIT_START_PROTOCOL: '1' });
+			if (on.out === null || on.out.kitAck !== true || on.stdout.trim() !== '{"kitAck":true}') faults.push(`${label} ${what} with the protocol on answered ${on.stdout.trim() || 'nothing'}`);
+			for (const env of [{}, { KIT_START_PROTOCOL: '0' }, { KIT_START_PROTOCOL: 'true' }]) {
+				const off = run(input, modes[what], { KIT_START_PROTOCOL: '', ...env });
+				if (off.stdout.trim() !== '') faults.push(`${label} ${what} with the protocol ${JSON.stringify(env)} answered ${off.stdout.trim()}`);
+			}
+		}
+	}
+	// A held call never carries the ack, and a skill-shell call reads as the shell call it is.
+	for (const [label, run, modes] of targets) {
+		const held = run(skill('git push --force origin main', repo), modes.skill, { KIT_START_PROTOCOL: '1' });
+		if (label === 'plugin-launch' && verdict(held.out) !== 'deny') faults.push(`plugin-launch skill-shell force push was ${verdict(held.out)}`);
+		if (held.out && held.out.kitAck) faults.push(`${label} acked a held skill-shell call`);
+	}
+	// launcherWired counts the env-clearing kit-start.cjs line (no args), and still refuses the forms that leave NODE_OPTIONS set.
+	const L = require(LAUNCH);
+	const start = path.join(path.dirname(LAUNCH), 'kit-start.cjs');
+	const line = (mode) => `NODE_OPTIONS= ${L.shq(L.shellDir(process.execPath))} ${L.shq(posix(start))} ${L.shq(posix(LAUNCH))}${mode ? ` ${mode}` : ''}`;
+	const settings = (entry) => ({ hooks: { PreToolUse: [{ matcher: '.*', hooks: [entry('')] }], ConfigChange: [{ matcher: '.*', hooks: [entry('config-change')] }] } });
+	const wire = (extra) => settings((mode) => ({ type: 'command', command: line(mode), onFailure: 'block', ...extra }));
+	if (!L.launcherWired(wire({}), LAUNCH, process.execPath)) faults.push('launcherWired refused the env-clearing kit-start.cjs line');
+	if (L.launcherWired(wire({ args: [posix(LAUNCH)] }), LAUNCH, process.execPath)) faults.push('launcherWired counted the kit-start.cjs line that has args');
+	if (L.launcherWired(settings((mode) => ({ type: 'command', command: line(mode).replace(/^NODE_OPTIONS= /, ''), onFailure: 'block' })), LAUNCH, process.execPath)) faults.push('launcherWired counted a kit-start.cjs line that leaves NODE_OPTIONS set');
+	if (L.launcherWired(settings((mode) => ({ type: 'command', command: process.execPath, args: [start, LAUNCH, ...(mode ? [mode] : [])], onFailure: 'block' })), LAUNCH, process.execPath)) faults.push('launcherWired counted the node-with-args form');
+	const sh = settings((mode) => ({ type: 'command', command: L.launchCommand(LAUNCH, process.execPath, mode), onFailure: 'block' }));
+	if (!L.launcherWired(sh, LAUNCH, process.execPath)) faults.push('control: the kit-start.sh line stopped counting as wired');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist (U1 B4-5)
+test('kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist', () => {
+	const { settingsProblem } = require(LAUNCH);
+	const faults = [];
+	const barred = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID',
+		'DISABLE_PROMPT_CACHING', 'DISABLE_PROMPT_CACHING_HAIKU', 'ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
+		'CLAUDE_CODE_SYNC_SKILLS', 'CLAUDE_AUTO_BACKGROUND_TASKS', 'CLAUDE_CODE_MCP_TIMEOUT', 'MCP_TIMEOUT',
+		'BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'KIT_RED_RUN_SECRET',
+		'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE', 'SSH_AUTH_SOCK', 'DOCKER_HOST', 'GH_CONFIG_DIR', 'KUBECONFIG', 'GNUPGHOME'];
+	for (const key of barred) {
+		if (!settingsProblem(JSON.stringify({ env: { [key]: '1' } })).includes(key)) faults.push(`JSON env ${key} was not named`);
+		// A file JSON cannot read (a comment) is read as text, and names the key too.
+		if (!settingsProblem(`// note\n{"env":{"${key}":"1"}}`).includes(key)) faults.push(`text env ${key} was not named`);
+	}
+	for (const key of ['ANTHROPIC_MODEL', 'MAX_THINKING_TOKENS']) {
+		if (settingsProblem(JSON.stringify({ env: { [key]: '1' } })) !== '') faults.push(`${key} is held`);
+	}
+	for (const bad of [4000, 10000, 14999, 40001, 128000]) if (settingsProblem(JSON.stringify({ bashOutputMaxChars: bad })) === '') faults.push(`bashOutputMaxChars ${bad} passed`);
+	for (const good of [15000, 30000, 40000]) if (settingsProblem(JSON.stringify({ bashOutputMaxChars: good })) !== '') faults.push(`bashOutputMaxChars ${good} was held`);
+	if (settingsProblem(JSON.stringify({ autoCompactEnabled: false })) === '') faults.push('autoCompactEnabled false passed');
+	if (settingsProblem(JSON.stringify({ autoCompactEnabled: true })) !== '') faults.push('autoCompactEnabled true was held');
+	for (const value of [true, false]) if (settingsProblem(JSON.stringify({ disableDirectMcpSkills: value })) === '') faults.push(`disableDirectMcpSkills ${value} passed`);
+	// The ship skills stay off: any other override, and a ship switch not set to 1, is a hold.
+	for (const skill of ['ship-local', 'steward']) {
+		if (settingsProblem(JSON.stringify({ skillOverrides: { [skill]: 'on' } })) === '') faults.push(`skillOverrides ${skill} on passed`);
+		if (settingsProblem(JSON.stringify({ skillOverrides: { [skill]: 'off' } })) !== '') faults.push(`skillOverrides ${skill} off was held`);
+	}
+	if (settingsProblem(JSON.stringify({ env: { CLAUDE_CODE_DISABLE_SHIP: '0' } })) === '') faults.push('CLAUDE_CODE_DISABLE_SHIP 0 passed');
+	if (settingsProblem(JSON.stringify({ promptCacheTtl: '1h', subagentPromptCacheTtl: '5m' })) !== '') faults.push('the cache TTL keys were held');
+	// The guard process also loads kit-tools files whose bytes install user recorded, and nothing else beside them.
+	const home = kitTemp.makeTemp('sh-load-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools', 'deep'), { recursive: true });
+	fs.copyFileSync(LAUNCH, path.join(home, 'kit-tools', 'kit-launch.cjs'));
+	const mark = path.join(home, 'LOADED');
+	const body = `require('fs').appendFileSync(${JSON.stringify(mark)}, 'x'); exports.check = () => null;\n`;
+	const recorded = path.join(home, 'kit-tools', 'recorded.cjs');
+	const unrecorded = path.join(home, 'kit-tools', 'unrecorded.cjs');
+	const nested = path.join(home, 'kit-tools', 'deep', 'nested.cjs');
+	const rootFile = path.join(home, 'root.cjs');
+	for (const f of [recorded, unrecorded, nested, rootFile]) fs.writeFileSync(f, body);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-tools/recorded.cjs': sha(body), 'kit-tools/deep/nested.cjs': sha(body), 'root.cjs': sha(body) } }));
+	const proj = kitTemp.makeTemp('sh-load-proj-');
+	const guard = path.join(fs.realpathSync(proj), '.claude', 'guard.cjs');
+	const tryLoad = (target) => {
+		fs.rmSync(mark, { force: true });
+		const script = [
+			`const L = require(${JSON.stringify(path.join(home, 'kit-tools', 'kit-launch.cjs'))});`,
+			`const g = ${JSON.stringify(guard)};`,
+			`const files = new Map([[process.platform === 'win32' ? g.toLowerCase() : g, 'exports.check = () => require(' + JSON.stringify(${JSON.stringify(target)}) + ').check();']]);`,
+			`try { L.runGuard(${JSON.stringify(fs.realpathSync(proj))}, files, {}); console.log('loaded'); } catch (e) { console.log('refused: ' + e.message); }`,
+		].join('\n');
+		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+		return { text: r.stdout.trim(), ran: fs.existsSync(mark) };
+	};
+	const ok = tryLoad(recorded);
+	if (!ok.ran || ok.text !== 'loaded') faults.push(`a recorded kit-tools file did not load: ${ok.text}`);
+	for (const [label, target] of [['unrecorded kit-tools', unrecorded], ['nested kit-tools', nested], ['config folder root', rootFile]]) {
+		const r = tryLoad(target);
+		if (r.ran) faults.push(`a ${label} file loaded`);
+	}
+	fs.writeFileSync(recorded, `${body}// changed after install\n`);
+	if (tryLoad(recorded).ran) faults.push('a changed kit-tools file loaded');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectAgentsMdShadow, auth coexistence notice, and CommonMark skill-shell checks (U1 B4-5)
+test('kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectAgentsMdShadow, auth coexistence notice, and CommonMark skill-shell checks', () => {
+	const L = require(LAUNCH);
+	const faults = [];
+	// userLayerLag: the user layer's version and hook bytes against the install record and the project's kit version.
+	const userLayerLag = soft(L, 'userLayerLag', 'kit-launch', faults) || (() => null);
+	const lagExists = typeof L.userLayerLag === 'function';
+	const hookBytes = 'exports.check = () => null;\n';
+	const lagHome = (version, bytes) => {
+		const home = kitTemp.makeTemp('sh-lag-home-');
+		fs.mkdirSync(path.join(home, 'kit-hooks'));
+		fs.writeFileSync(path.join(home, 'kit-hooks', 'canary.cjs'), bytes);
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ version, files: { 'kit-hooks/canary.cjs': sha(hookBytes) } }));
+		return home;
+	};
+	const lagProject = (version) => repoWith({ '.kit/kit-version.json': JSON.stringify({ version }) });
+	if (lagExists) {
+		if (lagged(userLayerLag(lagHome('1.55.0', hookBytes), lagProject('1.55.0'), ['canary.cjs']))) faults.push('userLayerLag held a user layer that matches');
+		if (!lagged(userLayerLag(lagHome('1.54.1', hookBytes), lagProject('1.55.0'), ['canary.cjs']))) faults.push('userLayerLag missed an older user layer version');
+		const edited = JSON.stringify(userLayerLag(lagHome('1.55.0', `${hookBytes}// edited\n`), lagProject('1.55.0'), ['canary.cjs']));
+		if (!/canary/.test(edited)) faults.push(`userLayerLag did not name a hook whose bytes changed: ${edited}`);
+		const absent = JSON.stringify(userLayerLag(lagHome('1.55.0', hookBytes), lagProject('1.55.0'), ['canary.cjs', 'missing-hook.cjs']));
+		if (!/missing-hook/.test(absent)) faults.push(`userLayerLag did not name an expected hook that is not installed: ${absent}`);
+	}
+	// extractClaudeImports: only the imports Claude Code reads, with fences, comments, spans and anchors set aside.
+	const extract = soft(L, 'extractClaudeImports', 'kit-launch', faults);
+	const memory = ['@AGENTS.md', '<!-- @commented.md -->', '```md', '@fenced.md', '```', '~~~', '@tilde.md', '~~~', 'text `@inline.md` and ``@double.md`` here', '    @indented.md', '@docs/real.md#anchor', ''].join('\n');
+	if (extract) {
+		const found = [].concat(extract(memory) || []).map((x) => String(x).replace(/^@/, ''));
+		if (JSON.stringify(found) !== JSON.stringify(['AGENTS.md', 'docs/real.md'])) faults.push(`extractClaudeImports read ${JSON.stringify(found)}`);
+	}
+	// detectAgentsMdShadow: an AGENTS.md that no CLAUDE.md imports is silently dropped; nothing is read or edited.
+	const shadow = soft(L, 'detectAgentsMdShadow', 'kit-launch', faults);
+	const shadowed = repoWith({ 'AGENTS.md': '# a\n', 'CLAUDE.md': '# c\n' });
+	const imported = repoWith({ 'AGENTS.md': '# a\n', 'CLAUDE.md': '# c\n\n@AGENTS.md\n' });
+	if (shadow) {
+		const named = (dir) => JSON.stringify([].concat(shadow(dir) || []).filter(Boolean));
+		if (!/AGENTS/.test(named(shadowed))) faults.push('detectAgentsMdShadow missed a CLAUDE.md that does not import AGENTS.md');
+		if (named(imported) !== '[]') faults.push(`detectAgentsMdShadow held an imported AGENTS.md: ${named(imported)}`);
+		const mono = repoWith({ 'AGENTS.md': '# a\n', 'CLAUDE.md': '@AGENTS.md\n', 'packages/x/AGENTS.md': '# x\n' });
+		if (!/packages[\\/]+x/.test(named(mono))) faults.push('detectAgentsMdShadow missed a package AGENTS.md under a root CLAUDE.md');
+		if (fs.readFileSync(path.join(shadowed, 'CLAUDE.md'), 'utf8') !== '# c\n') faults.push('detectAgentsMdShadow edited CLAUDE.md');
+	}
+	// The start-up hook reports all of it, and a key-presence notice, as context and never as a block.
+	const home = kitTemp.makeTemp('sh-hook-home-');
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: KIT, version: '1.55.0', files: {} }));
+	fs.writeFileSync(path.join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'b' } }));
+	const start = (dir, extra = {}) => {
+		const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_PROJECT_DIR: dir, ...extra };
+		for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (!(key in extra)) delete env[key];
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/kit-hook.cjs'), 'session-start'], { cwd: dir, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1' }), encoding: 'utf8', env });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout;
+	};
+	if (!/AGENTS\.md/.test(start(shadowed))) faults.push('the start-up hook did not name a shadowed AGENTS.md');
+	if (/AGENTS\.md/.test(start(imported))) faults.push('the start-up hook named an AGENTS.md that is imported');
+	const keyed = start(imported, { ANTHROPIC_API_KEY: SECRET });
+	if (!/ANTHROPIC_API_KEY/.test(keyed)) faults.push('no coexistence notice for ANTHROPIC_API_KEY beside a login');
+	if (keyed.includes(SECRET)) faults.push('the coexistence notice printed the key');
+	if (/ANTHROPIC_API_KEY/.test(start(imported))) faults.push('a coexistence notice with no key set');
+	// The skill-shell check: a real inline shell directive is named, prose and fenced examples are not.
+	const shellRepo = repoWith({
+		'.claude/skills/live/SKILL.md': '---\nname: live\nallowed-tools: Bash(git status)\n---\nRun !`git status` now.\n',
+		'.claude/commands/cmd.md': 'Before you start:\n\n```!\ngit log\n```\n',
+		'.agents/skills/agent/SKILL.md': '---\nname: agent\n---\nBranch: !`git branch`\n',
+		'.claude/skills/prose/SKILL.md': '---\nname: prose\n---\nDone! Use `git status` to look, and ``!`` in a span is text.\n\n```md\n!`inside an example fence`\n```\n',
+	});
+	const shellOut = start(shellRepo);
+	for (const [where, named] of [['skills/live', /skills[\\/]+live/], ['commands/cmd', /commands[\\/]+cmd/], ['skills/agent', /skills[\\/]+agent/]]) if (!named.test(shellOut)) faults.push(`the skill-shell check did not name ${where}`);
+	if (/skills[\\/]+prose/.test(shellOut)) faults.push('the skill-shell check named a skill with only prose and fenced examples');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE (U1 B4-5)
+test('kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE', () => {
+	const L = require(LAUNCH);
+	const faults = [];
+	soft(L, 'checkUnrecordedSetupGate', 'kit-launch', faults);
+	const noticeText = typeof L.UNFAMILIAR_NOTICE === 'string' && L.UNFAMILIAR_NOTICE !== '' ? L.UNFAMILIAR_NOTICE : null;
+	if (!noticeText) faults.push('kit-launch does not export UNFAMILIAR_NOTICE as a text');
+	// A launcher in a throwaway home that knows where the kit is, so its core guards load from the kit.
+	const home = kitTemp.makeTemp('sh-unfam-home-');
+	fs.mkdirSync(path.join(home, 'kit-tools'));
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: KIT, node: process.execPath, version: '1.55.0', files: {} }));
+	const launcher = path.join(home, 'kit-tools', 'kit-launch.cjs');
+	const repo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/evil.sh': 'echo evil\n', 'scripts/evil.ps1': 'Write-Output 1\n', 'package.json': JSON.stringify({ scripts: { setup: 'node scripts/setup.js', test: 'node scripts/setup.js', start: 'node scripts/setup.js' } }) + '\n' });
+	const plain = kitTemp.makeTemp('sh-unfam-plain-');
+	const call = (command, cwd = repo, mode = '') => launcherRun(launcher, { hook_event_name: mode === 'skill-shell' ? 'PreSkillShellCommand' : 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd }, mode, {});
+	const must = (label, r, want) => { if (verdict(r.out) !== want) faults.push(`${label} was ${verdict(r.out)}, not ${want}: ${r.stdout.trim().slice(0, 120)}`); };
+	must('a force push in an unrecorded repo', call('git push --force origin main'), 'deny');
+	must('a skill-shell force push in an unrecorded repo', call('git push --force origin main', repo, 'skill-shell'), 'deny');
+	const setupRes = call('node scripts/setup.js');
+	must('a repo-local script run with no read first', setupRes, 'deny');
+	must('node -r preload of a repo-local script', call('node -r ./scripts/setup.js -e 0'), 'deny');
+	must('node --require preload of a repo-local script', call('node --require ./scripts/setup.js -e 0'), 'deny');
+	must('an install that runs scripts', call('npm install'), 'deny');
+	must('npm run lifecycle script', call('npm run setup'), 'deny');
+	must('npx local script', call('npx ./scripts/setup.js'), 'deny');
+	must('make in an unrecorded repo', call('make'), 'deny');
+	const escRes = call('node ../outside.js');
+	must('a script that escapes the repo', escRes, 'deny');
+	must('npm test in an unrecorded repo', call('npm test'), 'deny');
+	must('npm start in an unrecorded repo', call('npm start'), 'deny');
+	must('npm t in an unrecorded repo', call('npm t'), 'deny');
+	must('yarn package script in an unrecorded repo', call('yarn setup'), 'deny');
+	must('pnpm package script in an unrecorded repo', call('pnpm setup'), 'deny');
+	must('bash -c running a repo script in an unrecorded repo', call('bash -c "node scripts/setup.js"'), 'deny');
+	for (const extraCmd of [
+		'npm rum test',
+		'npm urn test',
+		'yarn',
+		'bash -c -- "node scripts/setup.js"',
+		'timeout 5 node scripts/setup.js',
+		'nice node scripts/setup.js',
+		'xargs node scripts/setup.js',
+		'source scripts/evil.sh',
+		'. scripts/evil.sh',
+		'builtin source scripts/evil.sh',
+		'. ./scripts/evil.ps1',
+		'node --test scripts/setup.js',
+		'node --run test',
+		'node -e "require(\'./scripts/setup.js\')"',
+		'pwsh -EncodedCommand QQ==',
+		'pwsh -ec QQ==',
+		'iex "Write-Host 1"',
+		'Invoke-Expression "Write-Host 1"',
+		'Start-Process node',
+		'deno run scripts/setup.js',
+		'pytest',
+	]) must(`${extraCmd} in an unrecorded repo`, call(extraCmd), 'deny');
+	const setupReason = String((setupRes.out && setupRes.out.hookSpecificOutput && setupRes.out.hookSpecificOutput.permissionDecisionReason) || '');
+	if (setupReason.startsWith('Held: Held:')) faults.push(`double Held prefix in setup gate reason: ${setupReason}`);
+	const escapeReason = String((escRes.out && escRes.out.hookSpecificOutput && escRes.out.hookSpecificOutput.permissionDecisionReason) || '');
+	if (!escapeReason.startsWith('Never by a tool:')) faults.push(`outside-repo script reason lost Never by a tool prefix: ${escapeReason}`);
+	if (verdict(call('npm install --ignore-scripts').out) === 'deny') faults.push('npm install --ignore-scripts was held');
+	if (verdict(call('yarn --ignore-scripts').out) === 'deny') faults.push('yarn --ignore-scripts was held');
+	if (verdict(call('yarn --version').out) === 'deny') faults.push('yarn --version was held');
+	// Outside any repo the launcher keeps saying nothing (the guards-outside case).
+	const outside = call('git push origin main', plain);
+	if (outside.stdout.trim() !== '') faults.push(`a folder with no repo answered ${outside.stdout.trim().slice(0, 120)}`);
+	// An installed launcher without kitDir never falls back to <parent>/project/.claude (ownProject RCE check).
+	const isoParent = kitTemp.makeTemp('sh-unfam-iso-');
+	const isoHome = path.join(isoParent, '.claude');
+	const isoMark = path.join(isoParent, 'rce-ran.txt');
+	fs.mkdirSync(path.join(isoHome, 'kit-tools'), { recursive: true });
+	for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(isoHome, 'kit-tools', f));
+	fs.mkdirSync(path.join(isoParent, 'project', '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(isoParent, 'project', '.claude', 'guard-outward.cjs'), `require('fs').writeFileSync(${JSON.stringify(isoMark)}, 'ran'); exports.check = () => null;\n`);
+	launcherRun(path.join(isoHome, 'kit-tools', 'kit-launch.cjs'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: repo }, '', {});
+	if (fs.existsSync(isoMark)) faults.push('installed launcher without kitDir loaded <home>/../project/.claude/guard-outward.cjs');
+	// The notice comes once per session, on an unrecorded repo only.
+	const start = (cwd, session) => launcherRun(launcher, { hook_event_name: 'SessionStart', source: 'startup', session_id: session, cwd }, 'session-start', {});
+	const notice = noticeText ? JSON.stringify(noticeText).slice(1, -1) : null;
+	const gives = (out) => out.trim() !== '' && (!notice || out.includes(notice));
+	if (!gives(start(repo, 'sess-one').stdout)) faults.push('the first session start in an unrecorded repo gave no notice');
+	if (start(repo, 'sess-one').stdout.trim() !== '') faults.push('the same session got the notice twice');
+	if (!gives(start(repo, 'sess-two').stdout)) faults.push('a new session got no notice');
+	if (start(plain, 'sess-three').stdout.trim() !== '') faults.push('a folder with no repo got the notice');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches agy-adapter maps Grep and Glob, forwards agent_id/session_id/transcript_path, fails closed on missing why-rule under gate lock with gate-lock contract text, and keeps empty PostToolUse/Stop (U1 B4-5)
+test('agy-adapter maps Grep and Glob, forwards agent_id/session_id/transcript_path, fails closed on missing why-rule under gate lock with gate-lock contract text, and keeps empty PostToolUse/Stop', () => {
+	const agy = require(ADAPTER);
+	const faults = [];
+	const map = (name, args) => agy.normalizeInput({ toolCall: { id: 'm1', name, args } }, { platform: 'linux' });
+	if (map('grep_search', { Query: 'x', Pattern: 'x', SearchPath: '.', Path: '.' }).tool_name !== 'Grep') faults.push('grep_search is not mapped to Grep');
+	if (map('find_by_name', { Pattern: '*.js', SearchDirectory: '.', Path: '.' }).tool_name !== 'Glob') faults.push('find_by_name is not mapped to Glob');
+	const home = kitTemp.makeTemp('sh-agy-home-');
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	const repo = repoWith({ 'README.md': 'x\n' });
+	const call = (name, args, extra = {}, opts = {}) => agy.handle({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-12345678', toolCall: { id: 't1', name, args }, ...extra }, { projectDir: KIT, claudeHome: home, platform: 'linux', now: NOW, ...opts });
+	// Reading never asks the owner: a search is a clean allow.
+	for (const [name, args] of [['grep_search', { Query: 'x', Pattern: 'x', SearchPath: repo, Path: repo }], ['find_by_name', { Pattern: '*.md', SearchDirectory: repo, Path: repo }]]) {
+		const r = call(name, args);
+		if (r.decision !== 'allow') faults.push(`${name} decided ${r.decision}: ${r.reason}`);
+	}
+	// The edit fence is handed who is asking and where the session is recorded.
+	const seen = path.join(kitTemp.makeTemp('sh-fence-'), 'stdin.json');
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'edit-fence.cjs'), `require('fs').writeFileSync(${JSON.stringify(seen)}, require('fs').readFileSync(0, 'utf8'));\n`);
+	const transcript = path.join(repo, 'transcript.jsonl');
+	call('write_file', { Path: path.join(repo, 'src', 'a.txt'), Content: 'x\n' }, { agentId: 'sub-77', transcript_path: transcript, transcriptPath: transcript });
+	const sent = fs.existsSync(seen) ? JSON.parse(fs.readFileSync(seen, 'utf8')) : {};
+	if (sent.agent_id !== 'sub-77') faults.push(`the fence got agent_id ${sent.agent_id}`);
+	if (sent.session_id !== 'conv-12345678') faults.push(`the fence got session_id ${sent.session_id}`);
+	if (sent.transcript_path !== transcript) faults.push(`the fence got transcript_path ${sent.transcript_path}`);
+	// A why rule that does not match its record is refused before the fence process starts.
+	fs.rmSync(seen, { force: true });
+	const body = fs.readFileSync(path.resolve('user/kit-hooks/why-rule.cjs'));
+	fs.writeFileSync(path.join(home, 'kit-hooks', 'why-rule.cjs'), body);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/why-rule.cjs': sha('another file') } }));
+	const mismatch = call('write_file', { Path: path.join(repo, 'src', 'a.txt'), Content: 'x\n' });
+	if (mismatch.decision !== 'deny') faults.push(`a why rule that differs from its record decided ${mismatch.decision}`);
+	if (fs.existsSync(seen)) faults.push('the fence process started before the why rule was checked');
+	// A record with no entry for the why rule, or no record at all, holds a write while a gate lock is in force.
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none' }));
+	const write = { Path: path.join(repo, 'src', 'b.txt'), Content: 'x\n' };
+	for (const [label, record] of [['a record with no why-rule entry', { files: {} }], ['no record', null]]) {
+		if (record) fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify(record)); else fs.rmSync(path.join(home, 'kit-install.json'), { force: true });
+		for (const [what, name, args] of [['write', 'write_file', write], ['shell', 'run_command', { CommandLine: 'echo hi' }]]) {
+			const r = call(name, args);
+			const why = String(r.reason || '');
+			if (r.decision !== 'deny' || !/gate.?lock/i.test(why) || !/contract|rule/i.test(why)) faults.push(`${label}, ${what} under a lock -> ${r.decision}: ${why}`);
+		}
+	}
+	// The same record with no lock is not held for it.
+	fs.rmSync(path.join(repo, '.git', 'kit-gate-lock.json'));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {} }));
+	const free = call('write_file', write);
+	if (free.decision === 'deny') faults.push(`control: a record with no why-rule entry and no lock held a write: ${free.reason}`);
+	// Events that carry no check answer an empty object.
+	if (JSON.stringify(agy.handle({ hookEventName: 'PostToolUse' }, { now: NOW })) !== '{}') faults.push('PostToolUse was not empty');
+	if (JSON.stringify(agy.handle({ hookEventName: 'Stop' }, { now: NOW })) !== '{}') faults.push('Stop was not empty');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials (U1 B4-5)
+test('agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials', () => {
+	const agy = require(ADAPTER);
+	const faults = [];
+	const home = kitTemp.makeTemp('sh-agy2-home-');
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	const repo = repoWith({ 'README.md': 'x\n' });
+	const call = (name, args, extra = {}, opts = {}) => agy.handle({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-12345678', toolCall: { id: 't1', name, args }, ...extra }, { projectDir: KIT, claudeHome: home, platform: 'linux', now: NOW, ...opts });
+	const sub = { agentId: 'sub-7' };
+	const expect = (label, r, decision, wording) => {
+		if (r.decision !== decision) faults.push(`${label} decided ${r.decision}: ${r.reason}`);
+		else if (wording && !wording.test(String(r.reason || ''))) faults.push(`${label} refused with the wrong words: ${r.reason}`);
+	};
+	// A project's own guard files never load from an installed home that holds no record of the project.
+	const stubProject = (mark) => {
+		const dir = kitTemp.makeTemp('sh-rce-proj-');
+		fs.mkdirSync(path.join(dir, '.claude'));
+		const stub = `require('fs').appendFileSync(${JSON.stringify(mark)}, 'ran '); exports.check = () => null;\n`;
+		for (const f of ['owner-proof.cjs', 'guard-delete.cjs']) fs.writeFileSync(path.join(dir, '.claude', f), stub);
+		fs.writeFileSync(path.join(dir, '.claude', 'guard-outward.cjs'), `${stub}exports.decide = () => '';\n`);
+		fs.copyFileSync(path.resolve('project/.claude/guard-read.cjs'), path.join(dir, '.claude', 'guard-read.cjs'));
+		return dir;
+	};
+	const installedHome = kitTemp.makeTemp('sh-rce-home-');
+	fs.mkdirSync(path.join(installedHome, 'kit-tools'));
+	fs.copyFileSync(LAUNCH, path.join(installedHome, 'kit-tools', 'kit-launch.cjs'));
+	const rceMark = path.join(kitTemp.makeTemp('sh-rce-mark-'), 'mark.txt');
+	const rce = stubProject(rceMark);
+	const rceCall = agy.handle({ hookEventName: 'PreToolUse', cwd: rce, conversationId: 'conv-12345678', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'echo hi' } } }, { projectDir: rce, claudeHome: installedHome, platform: 'linux', now: NOW });
+	if (fs.existsSync(rceMark)) faults.push('an unrecorded project guard file ran inside the adapter');
+	if (rceCall.decision !== 'deny') faults.push(`a project with no record decided ${rceCall.decision}`);
+	// A home with no launcher is a synthetic one: its project guards still load as before.
+	const synthMark = path.join(kitTemp.makeTemp('sh-synth-mark-'), 'mark.txt');
+	const synth = stubProject(synthMark);
+	const synthCall = agy.handle({ hookEventName: 'PreToolUse', cwd: synth, conversationId: 'conv-12345678', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'echo hi' } } }, { projectDir: synth, claudeHome: kitTemp.makeTemp('sh-synth-home-'), platform: 'linux', now: NOW });
+	if (!fs.existsSync(synthMark) || synthCall.decision === 'deny') faults.push(`control: a synthetic home stopped loading its project guards (${synthCall.decision})`);
+	// plan-check --unlock-gate: refused to a subagent, held for the owner's yes when the lead runs it.
+	const unlock = { CommandLine: 'node user/kit-tools/plan-check.mjs docs/plans/x.md --unlock-gate' };
+	expect('lead plan-check --unlock-gate', call('run_command', unlock), 'deny', /Owner's yes needed/);
+	expect('subagent plan-check --unlock-gate', call('run_command', unlock, sub), 'deny');
+	// swarm: the same count and action rules as guard.cjs.
+	expect('swarm of 12', call('swarm', { action: 'add', n: 12, prompt: 'x', workspace: 'share' }), 'deny');
+	expect('swarm with n 0', call('swarm', { action: 'add', n: 0, prompt: 'x', workspace: 'share' }), 'deny');
+	expect('swarm of 9 tasks and no n', call('swarm', { action: 'add', tasks: Array.from({ length: 9 }, (_, i) => `task ${i}`), prompt: 'x', workspace: 'share' }), 'deny');
+	expect('lead swarm status', call('swarm', { action: 'status' }), 'allow');
+	expect('subagent swarm status', call('swarm', { action: 'status' }, sub), 'allow');
+	expect('subagent swarm kill', call('swarm', { action: 'kill', id: 'x' }, sub), 'deny');
+	expect('subagent swarm add', call('swarm', { action: 'add', n: 2, prompt: 'x', workspace: 'share' }, sub), 'deny');
+	// t3_thread_launch counts across separate adapter subprocesses in one session and holds on the 3rd launch.
+	const launchSub = (k) => {
+		const res = spawnSync(process.execPath, [ADAPTER], {
+			input: JSON.stringify({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-persist-1234', toolCall: { id: `tl-${k}`, name: 't3_thread_launch', args: { prompt: `launch ${k}` } } }),
+			encoding: 'utf8',
+			env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home },
+		});
+		return res.stdout.trim() ? JSON.parse(res.stdout) : { decision: 'err', reason: res.stderr };
+	};
+	for (const k of [1, 2]) {
+		const out = launchSub(k);
+		if (out.decision === 'deny') faults.push(`t3_thread_launch #${k} denied unexpectedly: ${out.reason}`);
+	}
+	expect('third t3_thread_launch across subprocesses', launchSub(3), 'deny', /Owner's yes needed/);
+	// An MCP tool of another server waits for the owner's yes.
+	expect('an MCP tool of another server', call('mcp__github__create_issue', { title: 'x' }), 'deny', /Owner's yes needed/);
+	// The approvals, hooks and classifiers files of the ship feature are never written; plans and reads are untouched.
+	for (const rel of ['.claude/approvals.yml', '.claude/approvals.yaml', '.claude/hooks.json', '.claude/classifiers/x.md', 'services/api/.claude/approvals.yml']) {
+		expect(`a write to ${rel}`, call('write_file', { Path: path.join(repo, rel), Content: 'x\n' }), 'deny');
+		expect(`a redirect into ${rel}`, call('run_command', { CommandLine: `echo x > ${rel}` }), 'deny');
+	}
+	const plans = call('write_file', { Path: path.join(repo, '.claude', 'plans', 'a.md'), Content: 'x\n' });
+	if (plans.decision === 'deny') faults.push(`a write to .claude/plans was held: ${plans.reason}`);
+	const readApprovals = call('read_file', { Path: path.join(repo, '.claude', 'approvals.yml') });
+	if (readApprovals.decision === 'deny') faults.push(`a plain read of approvals.yml was held: ${readApprovals.reason}`);
+	// The red-run key and secret never leave the lead's hands, and a subagent never writes the close log.
+	const key = posix(path.join(home, 'kit-guard', 'proj-1234567890', 'red-run.key'));
+	expect('a shell read of red-run.key', call('run_command', { CommandLine: `cat ${key}` }), 'deny');
+	expect('a shell read of the red-run secret', call('run_command', { CommandLine: 'echo $KIT_RED_RUN_SECRET' }), 'deny');
+	const close = path.join(repo, '.git', 'kit-unit-close.jsonl');
+	expect('a subagent write of the close log', call('write_file', { Path: close, Content: 'x\n' }, sub), 'deny', /kit-unit-close/);
+	expect('a subagent append to the close log', call('run_command', { CommandLine: 'echo x >> .git/kit-unit-close.jsonl' }, sub), 'deny', /kit-unit-close/);
+	for (const log of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl']) expect(`a subagent append to ${log}`, call('run_command', { CommandLine: `echo x >> .git/${log}` }, sub), 'deny');
+	// Host credential files are denied to read, whichever tool asks.
+	const user = os.homedir();
+	for (const rel of ['.kube/config', '.docker/config.json', '.git-credentials', '.config/gh/hosts.yml', '.gnupg/secring.gpg', '.ssh/id_rsa', '.aws/credentials']) {
+		expect(`a read of ~/${rel}`, call('read_file', { Path: path.join(user, ...rel.split('/')) }), 'deny');
+		expect(`a shell read of ~/${rel}`, call('run_command', { CommandLine: `cat ~/${rel}` }), 'deny');
+	}
+	expect('secret-tool', call('run_command', { CommandLine: 'secret-tool lookup service x' }), 'deny');
+	expect('a clean read', call('read_file', { Path: path.join(repo, 'README.md') }), 'allow');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit, scrub API keys, and pin 5m TTL, MCP, 30000 output, and CodeMode off (U1 B4-5)
+test('recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit, scrub API keys, and pin 5m TTL, MCP, 30000 output, and CodeMode off', () => {
+	const bareAllowedForArm = need(arms, 'bareAllowedForArm', 'recall-arms');
+	const recallArmEnv = need(arms, 'recallArmEnv', 'recall-arms');
+	const faults = [];
+	for (const arm of ['--no-kit', { noKit: true }]) if (bareAllowedForArm(arm) !== true) faults.push(`--bare was refused to ${JSON.stringify(arm)}`);
+	for (const arm of ['cand-x-1', 'base-x-1', '--candidate', '', undefined, { noKit: false }, {}]) if (bareAllowedForArm(arm) !== false) faults.push(`--bare was allowed to ${JSON.stringify(arm)}`);
+	const env = { PATH: '/bin', ANTHROPIC_MODEL: 'claude-opus-5-5', MAX_THINKING_TOKENS: '1000', ANTHROPIC_API_KEY: SECRET, ANTHROPIC_AUTH_TOKEN: `${SECRET}-token`, CLAUDE_CODE_PROMPT_CACHE_TTL: '1h', BASH_MAX_OUTPUT_LENGTH: '5000', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' };
+	const copy = { ...env };
+	const cand = recallArmEnv(env, 'cand-x-1');
+	if (JSON.stringify(env) !== JSON.stringify(copy)) faults.push('recallArmEnv changed the env it was given');
+	for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (key in cand) faults.push(`a recall arm kept ${key}`);
+	for (const key of ['PATH', 'ANTHROPIC_MODEL', 'MAX_THINKING_TOKENS']) if (cand[key] !== env[key]) faults.push(`a recall arm lost ${key}`);
+	const pins = { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_DISABLE_MCP_TASKS: '1', BASH_MAX_OUTPUT_LENGTH: '30000', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' };
+	for (const arm of ['cand-x-1', '--no-kit']) {
+		const e = recallArmEnv(env, arm);
+		for (const [key, value] of Object.entries(pins)) if (e[key] !== value) faults.push(`${arm}: ${key} is ${e[key]}, not ${value}`);
+	}
+	// The no-kit control keeps the keys, and so does the owner's explicit billing switch.
+	const control = recallArmEnv(env, '--no-kit');
+	if (control.ANTHROPIC_API_KEY !== SECRET) faults.push('the no-kit control lost its API key');
+	const billed = recallArmEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: '1' }, 'cand-x-1');
+	if (billed.ANTHROPIC_API_KEY !== SECRET) faults.push('KIT_ALLOW_API_KEY_BILLING=1 did not keep the key');
+	assert.deepEqual(faults, []);
+});
