@@ -82,9 +82,11 @@ test('a pause resets the run to 0', () => {
   assert.equal(runOf([clean(), clean(), pause(), resume(), decision(), clean()]).n, '1');
 });
 
-// why: catches a warning that wrongly breaks the run of clean sweeps (K377 S1)
-test('a warning alone does not reset the run', () => {
-  assert.equal(runOf([clean(), clean(), warning(), clean()]).n, '3');
+// why: catches a drift warning that fails to reset the run of clean sweeps to 0 (O3, K377 S1)
+// renamed from: a warning alone does not reset the run
+test('a drift warning resets the run to 0 (O3)', () => {
+  assert.equal(runOf([clean(), clean(), warning(), clean()]).n, '1');
+  assert.equal(runOf([clean(), clean(), warning()]).n, '0');
 });
 
 // why: catches a hand-logged pause between clean sweeps that the count skips (K377 S1)
