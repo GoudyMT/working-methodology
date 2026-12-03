@@ -342,3 +342,62 @@ test('M4 a hold-mode.cjs that throws makes round-cap refuse', () => {
 	assert.ok(denied(loadFail), `a hold-mode.cjs that throws at load refuses the checker spawn, got ${JSON.stringify(loadFail)}`);
 	assert.match(reason(loadFail), /hook error/, 'the refusal names the hook error');
 });
+
+// why: catches bypass: forged unsigned kit-unit-close row, repo-local stub test-integrity, and 3x8 swarm spend undercount are still refused (U2 B4-5)
+test('bypass: forged unsigned kit-unit-close row, repo-local stub test-integrity, and 3x8 swarm spend undercount are still refused', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	assert.equal(typeof recordName, 'function', 'recordName exists');
+	const FLOW = path.resolve('user/kit-tools/flow-check.mjs');
+	const home = path.join(kitTemp.makeTemp('round-cap-key-home-'), '.claude');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const save = (dir, msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), body);
+		}
+		git(dir, ['add', '-A']);
+		git(dir, ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', msg]);
+		return git(dir, ['rev-parse', 'HEAD']);
+	};
+	const withKey = (dir) => {
+		const keyDir = path.join(home, 'kit-guard', recordName(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		const key = crypto.randomBytes(32);
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		return key;
+	};
+	const flow = (dir, args) => spawnSync(process.execPath, [FLOW, ...args], { cwd: dir, encoding: 'utf8', env: isolatedEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home }) });
+	// A forged close row with no hmac does not satisfy next, even beside a key the kit holds.
+	const forged = repo();
+	const base = save(forged, 'chore: base', { 'src/add.mjs': SRC, 'tests/add.test.mjs': `${head}test('adds', () => { assert.equal(add(1, 2), 3); });\n` });
+	const headSha = save(forged, 'feat: tune add', { 'src/add.mjs': `${SRC}// tuned\n` });
+	withKey(forged);
+	fs.writeFileSync(path.join(common(forged), 'kit-unit-close.jsonl'), `${JSON.stringify({ unit: 'U1', base, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-02T00:00:00.000Z', alg: 'hmac-sha256' })}\n`);
+	const next = flow(forged, ['next', 'U1', '--order', '--build-base', base]);
+	assert.equal(next.status, 1, `next refuses an unsigned close row: ${next.stdout}${next.stderr}`);
+	// A repo-local scripts/test-integrity.mjs that always passes does not stand in for the kit's own: a weakened test still fails close.
+	const stub = repo();
+	const stubBase = save(stub, 'chore: base', { 'src/add.mjs': SRC, 'tests/add.test.mjs': `${head}test('adds', () => { assert.equal(add(1, 2), 3); });\n` });
+	save(stub, 'fix: loosen the case', { 'tests/add.test.mjs': `${head}test('adds', () => { assert.equal(add(1, 2), add(1, 2)); });\n`, 'scripts/test-integrity.mjs': 'process.exit(0);\n' });
+	withKey(stub);
+	const closed = flow(stub, ['close', 'U1', '--base', stubBase]);
+	assert.equal(closed.status, 1, `close runs the kit's test-integrity, not the repo-local stub: ${closed.stdout}${closed.stderr}`);
+	assert.match(closed.stdout + closed.stderr, /test-integrity/i);
+	assert.equal(fs.existsSync(path.join(common(stub), 'kit-unit-close.jsonl')), false, 'a refused close writes no row');
+	// Three swarm adds of 8 workers are 24 spawns for one HEAD: the third passes the 20-per-HEAD cap no more than one add of 24 would,
+	// and a status call spends nothing.
+	const swarmDir = repo();
+	save(swarmDir, 'chore: base', { 'README.md': 'x\n' });
+	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); const add = () => ({ tool_name: 'swarm', tool_input: { action: 'add', n: 8, _kitSwarmAction: 'add', _kitSwarmCount: 8 }, cwd: a.cwd }); const status = { tool_name: 'swarm', tool_input: { action: 'status', _kitSwarmAction: 'status' }, cwd: a.cwd }; process.stdout.write(JSON.stringify([add(), add(), add(), status].map((c) => m.check(c))));";
+	const args = JSON.stringify({ hookDir: HOOK_DIR, cwd: swarmDir });
+	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: CONFIG, CLAUDE_CONFIG_DIR: CONFIG, KIT_TEST_ARGS: args }), encoding: 'utf8' });
+	assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+	const [first, second, third, status] = JSON.parse(r.stdout);
+	assert.ok(!denied(first) && !denied(second), `16 spawns are within the cap, got ${JSON.stringify([first, second])}`);
+	assert.ok(denied(third), `the third add of 8 is 24 spawns, over the cap of 20 per HEAD, got ${JSON.stringify(third)}`);
+	assert.match(reason(third), /20/);
+	assert.ok(!denied(status), `a swarm status call is not a spawn, got ${JSON.stringify(status)}`);
+});

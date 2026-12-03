@@ -1336,4 +1336,184 @@ test("the kit's own pre-push holds a main push with a test change and the owner'
 	}
 });
 
+// why: catches O5a agent-model.cjs branches spawn-list to --writer and --tester, unit-lock.mjs hardens --writer path checks, writer.md names --writer --files, and README documents --owner-yes (U2 B4-5)
+test('O5a agent-model.cjs branches spawn-list to --writer and --tester, unit-lock.mjs hardens --writer path checks, writer.md names --writer --files, and README documents --owner-yes', () => {
+	const config = kitTemp.makeTemp('lock-roles-');
+	fs.mkdirSync(path.join(config, 'agents'), { recursive: true });
+	for (const name of ['tester', 'writer']) fs.writeFileSync(path.join(config, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: sonnet\n---\nrole\n`);
+	const bare = repo();
+	// The spawn-list refusal's text for a role whose worktree holds no kit-unit-files.txt.
+	const refusalFor = (type) => {
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', tool_input: { subagent_type: a.type, prompt: 'Worktree: ' + a.dir + '\\nWrite it.' }, cwd: a.dir })));";
+		const args = JSON.stringify({ hookDir: path.resolve('user/kit-hooks'), type, dir: bare });
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_TEST_ARGS: args }), encoding: 'utf8' });
+		assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+		const d = JSON.parse(r.stdout);
+		return (d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecisionReason) || '';
+	};
+	assert.match(refusalFor('tester'), /unit-lock\.mjs"? --tester --files/, 'a tester spawn is told the --tester command');
+	const writerText = refusalFor('writer');
+	assert.match(writerText, /unit-lock\.mjs"? --writer --files/, 'a writer spawn is told the --writer command');
+	assert.doesNotMatch(writerText, /--tester --files/, 'a writer spawn is not told the tester command');
+	// unit-lock --writer takes plain repo-relative paths only.
+	const wdir = repo();
+	const writer = (files) => spawnSync(process.execPath, [LOCK, '--writer', '--files', files], { cwd: wdir, env: isolatedEnv(), encoding: 'utf8' });
+	const good = writer('reports/pr-body.md');
+	assert.equal(good.status, 0, `--writer --files reports/pr-body.md is accepted: ${good.stdout}${good.stderr}`);
+	assert.deepEqual(listLines(wdir), ['reports/pr-body.md']);
+	for (const bad of ['reports/../scripts/x.mjs', './reports/pr-body.md', 'reports/pr-body.md ', 'Tests/pr-body.md', 'TESTS/notes.md', '.git/config']) {
+		const r = writer(bad);
+		assert.equal(r.status, 1, `--writer --files ${JSON.stringify(bad)} is refused: ${r.stdout}${r.stderr}`);
+		assert.deepEqual(listLines(wdir), ['reports/pr-body.md'], `a refused path ${JSON.stringify(bad)} writes nothing`);
+	}
+	// The writer role file and the README name the same commands the tools take.
+	const writerMd = fs.readFileSync(path.resolve('user/agents/writer.md'), 'utf8');
+	assert.match(writerMd, /unit-lock\.mjs --writer --files/);
+	assert.doesNotMatch(writerMd, /unit-lock\.mjs --tester --files/);
+	assert.match(fs.readFileSync(path.resolve('README.md'), 'utf8'), /test-run\.mjs[^\n]*--owner-yes|--owner-yes[^\n]*test-run\.mjs/);
+});
+
+// why: catches unit-lock.mjs Lead-only --expand and --tester --expand enforce lease, worktree, and protected-file limits and fail closed on log errors (U2 B4-5)
+test('unit-lock.mjs Lead-only --expand and --tester --expand enforce lease, worktree, and protected-file limits and fail closed on log errors', () => {
+	const planDir = kitTemp.makeTemp('lock-plan-');
+	const plan = path.join(planDir, 'plan.md');
+	fs.writeFileSync(plan, '# Batch plan - x\n\n## Units\n\n| Id | Files | Tests |\n|---|---|---|\n| U1 | `src/add.js` | a |\n| U2 | `src/u2-owned.js` | b |\n');
+	fs.writeFileSync(`${plan}.locks.json`, JSON.stringify({ U2: 'a'.repeat(64) }));
+	const expand = (dir, role, file) => spawnSync(process.execPath, [LOCK, ...(role === 'tester' ? ['--tester'] : []), '--expand', file, '--unit', 'U1', '--plan', plan, '--reason', 'needs the util helper'], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+	const common = (dir) => git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const eventRows = (dir) => {
+		const file = path.join(common(dir), 'kit-events.jsonl');
+		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+	};
+	const { dir, red } = redRepo();
+	put(dir, { 'src/other.js': 'export const o = 1;\n', 'src/leased.js': 'export const l = 1;\n', 'src/u2-owned.js': 'export const u2 = 1;\n', 'scripts/test-integrity.mjs': '// frozen\n' });
+	commit(dir, 'chore: more files');
+	assert.equal(lock(dir, red, ['src/add.js']).code, 0);
+	// Unit U2 holds src/leased.js under an active lease: the contracts.mjs lease schema, expiring far in the future.
+	const LEASE_END = '2099-01-01T00:00:00.000Z';
+	fs.writeFileSync(path.join(common(dir), 'kit-leases.json'), JSON.stringify({ leases: [{ id: 'builder-U2', role: 'builder', unit: 'U2', files: ['src/leased.js'], expiresAt: LEASE_END, expiresAtMs: Date.parse(LEASE_END) }] }));
+	// A builder expansion adds a source file, keeps the red line first, and logs one fence-expand row within 512 bytes.
+	const added = expand(dir, 'builder', 'src/util.js');
+	assert.equal(added.status, 0, `--expand a source file: ${added.stdout}${added.stderr}`);
+	assert.deepEqual(listLines(dir), [`# red ${red}`, 'src/add.js', 'src/util.js']);
+	const rows = eventRows(dir).filter((l) => JSON.parse(l).kind === 'fence-expand');
+	assert.equal(rows.length, 1, 'one fence-expand row is logged');
+	const row = JSON.parse(rows[0]);
+	assert.equal(row.unit, 'U1');
+	assert.equal(row.role, 'builder');
+	assert.equal(row.file, 'src/util.js');
+	assert.match(row.reason, /needs the util helper/);
+	assert.ok(Buffer.byteLength(rows[0]) <= 512, 'a row stays within 512 bytes');
+	// Refused: a test file, a path outside the worktree, a protected frozen file, a file another unit's lease or locked plan row holds, and a file a sibling worktree holds.
+	const sibling = path.join(kitTemp.makeTemp('lock-sib-'), 'wt');
+	git(dir, ['worktree', 'add', '-q', '-b', 'lane2', sibling]);
+	assert.equal(lock(sibling, red, ['src/other.js']).code, 0);
+	const before = listLines(dir);
+	for (const bad of ['tests/add.test.mjs', '../outside.js', 'scripts/test-integrity.mjs', 'src/other.js', 'src/leased.js', 'src/u2-owned.js']) {
+		const r = expand(dir, 'builder', bad);
+		assert.equal(r.status, 1, `--expand ${bad} is refused: ${r.stdout}${r.stderr}`);
+		assert.deepEqual(listLines(dir), before, `a refused ${bad} changes nothing`);
+	}
+	// A tester expansion takes test files only and keeps the list a plain test list with no red line.
+	const t = redRepo();
+	put(t.dir, { 'tests/extra.test.mjs': 'x\n' });
+	commit(t.dir, 'chore: extra test file');
+	const tl = spawnSync(process.execPath, [LOCK, '--tester', '--files', 'tests/add.test.mjs'], { cwd: t.dir, env: isolatedEnv(), encoding: 'utf8' });
+	assert.equal(tl.status, 0, tl.stderr);
+	const tAdded = expand(t.dir, 'tester', 'tests/extra.test.mjs');
+	assert.equal(tAdded.status, 0, `--tester --expand a test file: ${tAdded.stdout}${tAdded.stderr}`);
+	assert.deepEqual(listLines(t.dir), ['tests/add.test.mjs', 'tests/extra.test.mjs']);
+	assert.equal(JSON.parse(eventRows(t.dir).find((l) => JSON.parse(l).file === 'tests/extra.test.mjs')).role, 'tester');
+	const tSource = expand(t.dir, 'tester', 'src/add.js');
+	assert.equal(tSource.status, 1, `--tester --expand a source file is refused: ${tSource.stdout}${tSource.stderr}`);
+	// Fail closed: when the event log cannot be written the list is not changed.
+	const broken = redRepo();
+	assert.equal(lock(broken.dir, broken.red, ['src/add.js']).code, 0);
+	fs.mkdirSync(path.join(common(broken.dir), 'kit-events.jsonl'));
+	const closed = expand(broken.dir, 'builder', 'src/util.js');
+	assert.equal(closed.status, 1, `--expand with an unwritable event log is refused: ${closed.stdout}${closed.stderr}`);
+	assert.match(closed.stderr, /fence-expand|event/i);
+	assert.deepEqual(listLines(broken.dir).filter((l) => !l.startsWith('#')), ['src/add.js'], 'an expansion that could not be logged is not granted');
+});
+
+// why: catches unit-lock.mjs --stage writes atomic staged-<role>-<unit>.txt in kit-unit-locks while preserving default cwd kit-unit-files.txt (U2 B4-5)
+test('unit-lock.mjs --stage writes atomic staged-<role>-<unit>.txt in kit-unit-locks while preserving default cwd kit-unit-files.txt', () => {
+	const { dir, red } = redRepo();
+	const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const stage = (...args) => spawnSync(process.execPath, [LOCK, '--stage', ...args], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+	const staged = (name) => path.join(common, 'kit-unit-locks', name);
+	const lines = (file) => fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+	// The default list, written with no --stage, is where the edit fence reads it.
+	assert.equal(lock(dir, red, ['src/add.js']).code, 0);
+	const defaultList = listLines(dir);
+	const builder = stage('U1', red, '--files', 'src/util.js');
+	assert.equal(builder.status, 0, `--stage U1 for a builder: ${builder.stdout}${builder.stderr}`);
+	assert.deepEqual(lines(staged('staged-builder-U1.txt')), [`# red ${red}`, 'src/util.js']);
+	const tester = stage('U1', '--tester', '--files', 'tests/add.test.mjs');
+	assert.equal(tester.status, 0, `--stage U1 --tester: ${tester.stdout}${tester.stderr}`);
+	assert.deepEqual(lines(staged('staged-tester-U1.txt')), ['tests/add.test.mjs']);
+	const writer = stage('U1', '--writer', '--files', 'reports/pr-body.md');
+	assert.equal(writer.status, 0, `--stage U1 --writer: ${writer.stdout}${writer.stderr}`);
+	assert.deepEqual(lines(staged('staged-writer-U1.txt')), ['reports/pr-body.md']);
+	assert.deepEqual(listLines(dir), defaultList, 'staging leaves the default kit-unit-files.txt alone');
+	// Atomic: no temp file is left beside the staged lists.
+	assert.deepEqual(fs.readdirSync(path.join(common, 'kit-unit-locks')).sort(), ['staged-builder-U1.txt', 'staged-tester-U1.txt', 'staged-writer-U1.txt']);
+	// A unit name must be 1 to 64 of letters, digits, dot, underscore or dash; nothing else is written.
+	for (const bad of ['../x', 'a/b', '', 'x'.repeat(65), 'a b']) {
+		const r = stage(bad, red, '--files', 'src/util.js');
+		assert.notEqual(r.status, 0, `--stage ${JSON.stringify(bad)} is refused: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /unit/i);
+	}
+	assert.deepEqual(fs.readdirSync(path.join(common, 'kit-unit-locks')).sort(), ['staged-builder-U1.txt', 'staged-tester-U1.txt', 'staged-writer-U1.txt']);
+});
+
+// why: catches fail-closed: unreadable red-run.key, unwritable fence-expand event log, or corrupt kit-plan-lock blocks the action and is logged (U2 B4-5)
+test('fail-closed: unreadable red-run.key, unwritable fence-expand event log, or corrupt kit-plan-lock blocks the action and is logged', async () => {
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	assert.equal(typeof recordName, 'function', 'recordName exists');
+	const FLOW = path.resolve('user/kit-tools/flow-check.mjs');
+	const plan = path.join(kitTemp.makeTemp('lock-plan-'), 'plan.md');
+	fs.writeFileSync(plan, '# Batch plan - x\n\n## Units\n\n| Id | Files | Tests |\n|---|---|---|\n| U1 | `src/add.js` | a |\n');
+	const common = (dir) => git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const expand = (dir, file) => spawnSync(process.execPath, [LOCK, '--expand', file, '--unit', 'U1', '--plan', plan, '--reason', 'needs a helper'], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+	// Where a blocked action leaves its row: the guard-open log or the event log in the git common dir.
+	const logged = (dir) => ['kit-guard-open.log', 'kit-events.jsonl'].map((n) => {
+		const f = path.join(common(dir), n);
+		return fs.existsSync(f) && fs.statSync(f).isFile() ? fs.readFileSync(f, 'utf8') : '';
+	}).join('\n');
+	const fresh = () => {
+		const r = redRepo();
+		assert.equal(lock(r.dir, r.red, ['src/add.js']).code, 0);
+		return r;
+	};
+	// Control: with no kit-plan-lock.json at all, an expansion is granted.
+	const open = fresh();
+	const granted = expand(open.dir, 'src/util.js');
+	assert.equal(granted.status, 0, `--expand with no plan lock file is granted: ${granted.stdout}${granted.stderr}`);
+	// A corrupt kit-plan-lock.json blocks the expansion and names the file in a log.
+	const corrupt = fresh();
+	fs.writeFileSync(path.join(common(corrupt.dir), 'kit-plan-lock.json'), '{ not json');
+	const blocked = expand(corrupt.dir, 'src/util.js');
+	assert.notEqual(blocked.status, 0, `--expand beside a corrupt plan lock is refused: ${blocked.stdout}${blocked.stderr}`);
+	assert.deepEqual(listLines(corrupt.dir).filter((l) => !l.startsWith('#')), ['src/add.js'], 'a blocked expansion changes nothing');
+	assert.match(logged(corrupt.dir), /kit-plan-lock/, 'the corrupt plan lock is logged');
+	// An event log that cannot be written blocks the expansion and the failure is logged elsewhere.
+	const noLog = fresh();
+	fs.mkdirSync(path.join(common(noLog.dir), 'kit-events.jsonl'));
+	const unwritable = expand(noLog.dir, 'src/util.js');
+	assert.notEqual(unwritable.status, 0, `--expand with an unwritable event log is refused: ${unwritable.stdout}${unwritable.stderr}`);
+	assert.match(logged(noLog.dir), /fence-expand/, 'the failed fence-expand is logged');
+	// An unreadable red-run.key blocks flow-check close: no signed row is written and the key is named in a log.
+	const keyed = fresh();
+	put(keyed.dir, { 'src/add.js': 'export const add = (a, b) => a + b + 0;\n' });
+	commit(keyed.dir, 'feat: tune add');
+	const home = path.join(kitTemp.makeTemp('lock-key-home-'), '.claude');
+	fs.mkdirSync(path.join(home, 'kit-guard', recordName(keyed.dir), 'red-run.key'), { recursive: true });
+	const close = spawnSync(process.execPath, [FLOW, 'close', 'U1', '--base', keyed.red], { cwd: keyed.dir, env: isolatedEnv({ KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home }), encoding: 'utf8' });
+	assert.notEqual(close.status, 0, `flow-check close with an unreadable key is refused: ${close.stdout}${close.stderr}`);
+	assert.equal(fs.existsSync(path.join(common(keyed.dir), 'kit-unit-close.jsonl')), false, 'no close row is written');
+	assert.match(logged(keyed.dir), /red-run\.key/, 'the unreadable key is logged');
+});
+
 

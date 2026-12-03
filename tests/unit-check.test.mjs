@@ -884,3 +884,174 @@ test('unit-check TAP YAML with code ERR_ASSERTION and no name line', async () =>
 	// Control: a different code with no name line stays a plain failure.
 	assert.equal(states.get('other code only'), 'fail');
 });
+
+// why: catches H1 count-gate.mjs closes initial count at first feat, allows at most 2 paired test-fix rounds and retest commits, and blocks backfill or trailing orphan test commits (U2 B4-5)
+test('H1 count-gate.mjs closes initial count at first feat, allows at most 2 paired test-fix rounds and retest commits, and blocks backfill or trailing orphan test commits', async () => {
+	const crypto = await import('node:crypto');
+	const mod = await import(new URL('../user/kit-tools/count-gate.mjs', import.meta.url).href);
+	assert.equal(typeof mod.countGate, 'function', 'countGate exists');
+	const HEAD = '| Id | Title | Files (exact; mark new files) | Tests to write first, and the failure each must show | Done when | Risk | Tester | Runs | Built by |';
+	const ROW = '| U1 | t | `src/add.mjs`, `tests/add.test.mjs` | one<br>two | x | low | | alone | builder |';
+	const planDir = kitTemp.makeTemp('unit-check-plan-');
+	const plan = path.join(planDir, 'plan.md');
+	fs.writeFileSync(plan, ['# Batch plan - x', '', '## Units', '', HEAD, '|---|---|---|---|---|---|---|---|---|', ROW, '', '## Collision list', ''].join('\n'));
+	fs.writeFileSync(`${plan}.locks.json`, JSON.stringify({ U1: crypto.createHash('sha256').update(ROW).digest('hex') }));
+	// Each scenario is a list of steps after the repo's base commit; the unit's locked row has 2 Tests lines.
+	const scenario = (steps) => {
+		const dir = repo();
+		const cases = [CASE_ONE];
+		let src = GOOD_SRC;
+		let round = 0;
+		const doStep = {
+			red2: () => { cases.push(ADDS, NEGS); commit(dir, 'test: add two cases', { 'tests/add.test.mjs': testFile(...cases) }); },
+			red1: () => { cases.push(ADDS); commit(dir, 'test: add one case', { 'tests/add.test.mjs': testFile(...cases) }); },
+			feat: () => commit(dir, 'feat: add two numbers', { 'src/add.mjs': src }),
+			test: () => { round++; cases.push([`extra ${round}`, 'assert.equal(add(0, 0), 0);']); commit(dir, `test: extra case ${round}`, { 'tests/add.test.mjs': testFile(...cases) }); },
+			fix: () => { src += `// round ${round}\n`; commit(dir, `fix: handle extra case ${round}`, { 'src/add.mjs': src }); },
+			feat2: () => { src += '// late\n'; commit(dir, 'feat: late addition', { 'src/add.mjs': src }); },
+			retest: () => { cases[0] = ['add case one', 'assert.equal(add(5, 0), 5);']; commit(dir, 'retest: reword the first case', { 'tests/add.test.mjs': testFile(...cases) }); },
+		};
+		for (const s of steps) doStep[s]();
+		const hashes = gitOut(dir, 'rev-list', '--reverse', 'base..HEAD').split('\n').filter(Boolean);
+		return mod.countGate(dir, hashes, plan, 'U1');
+	};
+	// The plain good history is clean, so a fault below is the rule under test and not the fixture.
+	assert.deepEqual(scenario(['red2', 'feat']), [], 'red then feat with the locked count is clean');
+	// Paired post-feat rounds (test: then fix:) do not count against the initial lock, up to 2 of them.
+	assert.deepEqual(scenario(['red2', 'feat', 'test', 'fix']), [], 'one paired round after feat is allowed');
+	assert.deepEqual(scenario(['red2', 'feat', 'test', 'fix', 'test', 'fix']), [], 'two paired rounds after feat are allowed');
+	const third = scenario(['red2', 'feat', 'test', 'fix', 'test', 'fix', 'test', 'fix']);
+	assert.ok(third.some((f) => /round/i.test(f)), `a third paired round is refused naming rounds, got ${JSON.stringify(third)}`);
+	// A retest: commit after feat is exempt from the count.
+	assert.deepEqual(scenario(['red2', 'feat', 'retest']), [], 'a retest: commit after feat is not counted');
+	// Backfill: the initial red short of the locked count, topped up by a test: after feat.
+	const backfill = scenario(['red1', 'feat', 'test', 'fix']);
+	assert.ok(backfill.some((f) => /backfill/i.test(f)), `a count topped up after feat is refused as backfill, got ${JSON.stringify(backfill)}`);
+	// A trailing test: commit with no fix: after it is an orphan.
+	const orphan = scenario(['red2', 'feat', 'test']);
+	assert.ok(orphan.some((f) => /orphan/i.test(f)), `a trailing test: with no fix: is refused as an orphan, got ${JSON.stringify(orphan)}`);
+	// A second feat: after the first is a late feat.
+	const late = scenario(['red2', 'feat', 'feat2']);
+	assert.ok(late.some((f) => /feat/i.test(f)), `a second feat: commit is refused, got ${JSON.stringify(late)}`);
+});
+
+// why: catches H2 unit-check.mjs supports bounded --workers, default hybrid-sharded mode, and HMAC-gated --mode kit-only via kit-precheck-pass.jsonl (U2 B4-5)
+test('H2 unit-check.mjs supports bounded --workers, default hybrid-sharded mode, and HMAC-gated --mode kit-only via kit-precheck-pass.jsonl', async () => {
+	const { createRequire } = await import('node:module');
+	const crypto = await import('node:crypto');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	assert.equal(typeof recordName, 'function', 'recordName exists');
+	const home = path.join(kitTemp.makeTemp('unit-check-home-'), '.claude');
+	const dir = repo();
+	redCommit(dir);
+	featCommit(dir);
+	const run = (...extra) => spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', dir, ...extra], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	// Workers: a bounded pool, a whole number from 1 to min(cpus, 8).
+	const two = run('--workers', '2');
+	assert.equal(two.status, 0, `--workers 2 is accepted on a good range: ${two.stderr}`);
+	for (const bad of ['0', '9', 'abc', '1.5', '-1']) {
+		const r = run('--workers', bad);
+		assert.equal(r.status, 2, `--workers ${bad} is bad use: ${r.stderr}`);
+		assert.match(r.stderr, /workers/i);
+	}
+	// Mode: hybrid-sharded is the default and may be named; an unknown mode is bad use.
+	const hybrid = run('--mode', 'hybrid-sharded');
+	assert.equal(hybrid.status, 0, `--mode hybrid-sharded is accepted: ${hybrid.stderr}`);
+	const unknown = run('--mode', 'bogus');
+	assert.equal(unknown.status, 2, `an unknown --mode is bad use: ${unknown.stderr}`);
+	// Hybrid-sharded runs the whole file set after the code: five test files, four of them (a to d) untouched by the unit.
+	// The unit's feat: fixes add; in the broken repo it also breaks shared(), which only the untouched tests/d.test.mjs reads.
+	const SHARED_BASE = 'export function add(a, b) {\n\treturn a;\n}\nexport function shared() {\n\treturn 1;\n}\n';
+	const sharedSrc = (sum, one) => `export function add(a, b) {\n\treturn ${sum};\n}\nexport function shared() {\n\treturn ${one};\n}\n`;
+	const okTest = (name) => "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('" + name + " ok', () => { assert.equal(1, 1); });\n";
+	const sharedTest = (name) => `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { shared } from '../src/add.mjs';\ntest('${name} sees shared one', () => { assert.equal(shared(), 1); });\n`;
+	const multi = (feat) => {
+		const m = repo({ 'src/add.mjs': SHARED_BASE, 'tests/a.test.mjs': okTest('a'), 'tests/b.test.mjs': okTest('b'), 'tests/c.test.mjs': okTest('c'), 'tests/d.test.mjs': sharedTest('d') });
+		redCommit(m);
+		featCommit(m, feat);
+		return m;
+	};
+	const runIn = (d, ...extra) => spawnSync(process.execPath, [MODULE, 'base..HEAD', '--repo', d, ...extra], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	const passing = multi(sharedSrc('a + b', 1));
+	const byDefault = runIn(passing);
+	assert.equal(byDefault.status, 0, `the default mode passes a good 5-file repo: ${byDefault.stderr}`);
+	const sharded = runIn(passing, '--mode', 'hybrid-sharded', '--workers', '2');
+	assert.equal(sharded.status, 0, `hybrid-sharded with 2 workers passes a good 5-file repo: ${sharded.stderr}`);
+	const broken = runIn(multi(sharedSrc('a + b', 2)), '--mode', 'hybrid-sharded', '--workers', '2');
+	assert.equal(broken.status, 1, `a feat that breaks shared() fails the untouched tests/d.test.mjs after the code: ${broken.stdout}${broken.stderr}`);
+	assert.match(broken.stderr, /d\.test|shared/);
+	// kit-only needs an HMAC-verified pass receipt for the live HEAD in the git common dir.
+	const common = path.join(dir, '.git');
+	const keyDir = path.join(home, 'kit-guard', recordName(dir));
+	fs.mkdirSync(keyDir, { recursive: true });
+	const key = crypto.randomBytes(32);
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+	const sign = (row, k) => {
+		const body = {};
+		for (const f of Object.keys(row).filter((x) => x !== 'hmac').sort()) body[f] = row[f];
+		return { ...row, hmac: crypto.createHmac('sha256', k).update(JSON.stringify(body)).digest('hex') };
+	};
+	const live = gitOut(dir, 'rev-parse', 'HEAD');
+	const stale = gitOut(dir, 'rev-parse', 'base');
+	const AT = '2026-12-02T00:00:00.000Z';
+	const row = { unit: 'U1', head: live, at: AT, alg: 'hmac-sha256' };
+	const put = (r) => fs.writeFileSync(path.join(common, 'kit-precheck-pass.jsonl'), `${JSON.stringify(r)}\n`);
+	const kitOnly = () => run('--mode', 'kit-only');
+	const none = kitOnly();
+	assert.notEqual(none.status, 0, 'kit-only with no receipt is refused');
+	assert.match(none.stderr, /kit-only|precheck/i);
+	const refused = {
+		unsigned: row,
+		tampered: { ...sign(row, key), at: '2026-12-03T00:00:00.000Z' },
+		'wrong key': sign(row, crypto.randomBytes(32)),
+		'stale head': sign({ ...row, head: stale }, key),
+		'extra key': sign({ ...row, note: 'x' }, key),
+	};
+	for (const [name, r] of Object.entries(refused)) {
+		put(r);
+		const res = kitOnly();
+		assert.notEqual(res.status, 0, `kit-only with a ${name} receipt is refused: ${res.stdout}${res.stderr}`);
+	}
+	put(sign(row, key));
+	const ok = kitOnly();
+	assert.equal(ok.status, 0, `kit-only with a signed receipt at HEAD passes: ${ok.stderr}`);
+});
+
+// why: catches unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-check.mjs // planted: mutation proofs (U2 B4-5)
+test('unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-check.mjs // planted: mutation proofs', async () => {
+	const mod = await import(new URL('../user/kit-tools/unit-check.mjs', import.meta.url).href);
+	assert.equal(typeof mod.plantsOfTest, 'function', 'plantsOfTest exists');
+	assert.equal(typeof mod.verifyPlantedForTest, 'function', 'verifyPlantedForTest exists');
+	const TAG = ['//', 'planted:'].join(' ');
+	const plant = (o) => `${TAG} ${JSON.stringify(o)}`;
+	const good = { file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' };
+	const BODY = ["test('adds two numbers', () => {", '\tassert.equal(add(1, 2), 3);', '});', ''];
+	const withHead = (...lines) => [...lines, ...BODY].join('\n');
+	// plantsOfTest reads the tags in the comment head: parsed objects, null for a tag that is not JSON naming file, was and to.
+	assert.deepEqual(mod.plantsOfTest(withHead('// why: catches a wrong sum', plant(good))), [good]);
+	assert.deepEqual(mod.plantsOfTest(withHead(plant(good), plant({ ...good, os: 'win32' }))), [good, { ...good, os: 'win32' }]);
+	assert.deepEqual(mod.plantsOfTest(withHead(`${TAG} {not json`)), [null]);
+	assert.deepEqual(mod.plantsOfTest(withHead(plant({ file: 'src/add.mjs', was: 'a' }))), [null]);
+	assert.deepEqual(mod.plantsOfTest(withHead('// why: no tag')), []);
+	// A tag inside the test's body is no tag of the head.
+	assert.deepEqual(mod.plantsOfTest(["test('t', () => {", `\t${TAG} ${JSON.stringify(good)}`, '});', ''].join('\n')), []);
+	// verifyPlantedForTest(root, testFile, testName): the faults of the test's planted proof, [] when each planted bug turns it red.
+	const root = kitTemp.makeTemp('unit-check-plant-');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+	fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'src/add.mjs'), SRC);
+	const writeTest = (...lines) => fs.writeFileSync(path.join(root, 'tests/add.test.mjs'), ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { add } from '../src/add.mjs';", withHead(...lines)].join('\n'));
+	const verify = () => mod.verifyPlantedForTest(root, 'tests/add.test.mjs', 'adds two numbers');
+	writeTest(plant(good));
+	const proven = verify();
+	assert.deepEqual(proven, [], 'a planted bug the test catches leaves no fault');
+	assert.equal(fs.readFileSync(path.join(root, 'src/add.mjs'), 'utf8'), SRC, 'the planted source is restored after the proof');
+	writeTest(plant({ ...good, was: 'return a * b;' }));
+	assert.ok(verify().some((f) => /not found once/.test(f)), 'a was text that is not in the file once is a fault');
+	writeTest(plant({ ...good, to: 'return b + a;' }));
+	assert.ok(verify().some((f) => /passes with its planted bug/.test(f)), 'a planted bug the test survives is a fault');
+	writeTest(`${TAG} {not json`);
+	assert.ok(verify().some((f) => /not JSON/.test(f)), 'a tag that is not JSON is a fault');
+	assert.equal(fs.readFileSync(path.join(root, 'src/add.mjs'), 'utf8'), SRC, 'the source is untouched after every proof');
+});
