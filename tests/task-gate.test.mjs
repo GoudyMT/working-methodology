@@ -113,3 +113,245 @@ test('a read in another letter case counts on Windows, where it is the same file
 	const upper = (dir) => [read(path.join(dir, RELEASE).toUpperCase())];
 	assert.equal(gate(upper, 'Bash', { command: 'git commit -m x' }).decision, process.platform === 'win32' ? 'pass' : 'deny');
 });
+
+// Build 4 (U4, I1b): the compact hold. After a compact, with a resume packet written, the lead's writes, agent spawns,
+// mutating shell commands and REPL wait until the session reads _Active Plan.md or runs the pinned resume-packet check.
+// New exports are loaded by dynamic import and asserted before use. This file reads no clock. Each test below holds its
+// own helpers: a new test block may add no line outside itself (scripts/test-integrity.mjs).
+
+// why: catches a compact that leaves writes, agents, mutating shells and REPL open until the session is oriented, or a gate that re-reads a whole long transcript on every call
+test('I1b task-gate.cjs tail-caps and memoizes transcript reads and holds writes, agents, mutating shells, and REPL after compact_boundary', () => {
+	const WRITE = { file_path: 'src/a.txt', content: 'x' };
+	const CHECK_CMD = 'node .claude/resume-packet.mjs check';
+	// What a compact hold stops, and what it lets a session do to recover.
+	const HELD_CALLS = [['Write', WRITE], ['Edit', { file_path: 'src/a.txt', old_string: 'x', new_string: 'y' }], ['MultiEdit', { file_path: 'src/a.txt', edits: [] }], ['NotebookEdit', { notebook_path: 'n.ipynb', new_source: 'x' }],
+		['Agent', { subagent_type: 'builder', prompt: 'build unit 1' }], ['Task', { subagent_type: 'builder', prompt: 'build unit 1' }], ['REPL', { code: '1 + 1' }],
+		['Bash', { command: 'rm -rf build' }], ['Bash', { command: 'git commit -m x' }], ['Bash', { command: 'git push origin feat' }], ['Bash', { command: 'echo x > out.txt' }], ['PowerShell', { command: 'git push origin feat' }]];
+	const OPEN_CALLS = [['Read', { file_path: 'src/a.txt' }], ['Grep', { pattern: 'x' }], ['Glob', { pattern: '*.md' }], ['Bash', { command: 'git status' }], ['Bash', { command: 'git log --oneline -3' }],
+		['Bash', { command: 'git diff --stat' }], ['Bash', { command: CHECK_CMD }], ['Bash', { command: 'cat "_Active Plan.md"' }]];
+	// A project with a plan and a written resume packet; the transcript is the rows given.
+	const plan = (dir) => {
+		fs.writeFileSync(path.join(dir, '_Active Plan.md'), '# plan\n');
+		fs.mkdirSync(path.join(dir, '.kit'));
+		fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+	};
+	const held = (rows, tool, input, extra) => gate((dir) => { plan(dir); return rows; }, tool, input, extra, false);
+	for (const [tool, input] of HELD_CALLS) {
+		const out = held([compact], tool, input);
+		assert.equal(out.decision, 'deny', `${tool} ${JSON.stringify(input)} waits after a compact`);
+		assert.match(out.reason, /resume-packet\.mjs check/, 'the refusal names the check');
+		assert.match(out.reason, /_Active Plan\.md/, 'and the plan');
+	}
+	for (const [tool, input] of OPEN_CALLS) assert.equal(held([compact], tool, input).decision, 'pass', `${tool} ${JSON.stringify(input)} is how a session gets oriented`);
+	assert.equal(held([], 'Write', WRITE).decision, 'pass', 'no compact: nothing waits');
+	assert.equal(gate([compact], 'Write', WRITE, {}, false).decision, 'pass', 'no resume packet: nothing waits');
+	assert.equal(held([compact], 'Write', WRITE, { agent_id: 'a1' }).decision, 'pass', 'the hold is the lead\'s, a subagent is not held by it');
+	// The transcript of a long session is read from its tail, and an unchanged one is answered from memory.
+	const dir = kitTemp.makeTemp('hold-long-');
+	plan(dir);
+	const t = path.join(dir, 'long.jsonl');
+	const filler = `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(900) }] } })}\n`;
+	fs.writeFileSync(t, `${filler.repeat(12000)}${JSON.stringify(compact)}\n`);
+	const size = fs.statSync(t).size;
+	const input = { tool_name: 'Write', tool_input: WRITE, transcript_path: t, cwd: dir };
+	// Counts the bytes of the transcript this process reads, through readFileSync or openSync + readSync.
+	const meterReads = (fn) => {
+		const real = { readFileSync: fs.readFileSync, openSync: fs.openSync, readSync: fs.readSync };
+		const fds = new Set();
+		const mine = (p) => typeof p === 'string' && path.resolve(p) === path.resolve(t);
+		let bytes = 0;
+		fs.readFileSync = function patched(p, ...rest) {
+			const out = real.readFileSync.call(this, p, ...rest);
+			if (mine(p)) bytes += typeof out === 'string' ? Buffer.byteLength(out) : out.length;
+			return out;
+		};
+		fs.openSync = function patched(p, ...rest) {
+			const fd = real.openSync.call(this, p, ...rest);
+			if (mine(p)) fds.add(fd);
+			return fd;
+		};
+		fs.readSync = function patched(fd, ...rest) {
+			const n = real.readSync.call(this, fd, ...rest);
+			if (fds.has(fd)) bytes += n;
+			return n;
+		};
+		try { fn(); } finally { Object.assign(fs, real); }
+		return bytes;
+	};
+	// An in-process call, with the project folder taken from the call as the hook does with no CLAUDE_PROJECT_DIR.
+	const inProcess = (call) => {
+		const saved = process.env.CLAUDE_PROJECT_DIR;
+		delete process.env.CLAUDE_PROJECT_DIR;
+		try { return require(HOOK).check(call); } finally { if (saved !== undefined) process.env.CLAUDE_PROJECT_DIR = saved; }
+	};
+	let first = null;
+	const readFirst = meterReads(() => { first = inProcess(input); });
+	assert.equal(first && first.hookSpecificOutput.permissionDecision, 'deny', 'the compact at the end of a long transcript holds');
+	assert.ok(readFirst > 0 && readFirst < size / 2, `a 12 MB transcript is read from its tail, not whole: read ${readFirst} of ${size} bytes`);
+	let second = null;
+	const readSecond = meterReads(() => { second = inProcess(input); });
+	assert.equal(readSecond, 0, 'an unchanged transcript is answered from memory');
+	assert.deepEqual(second, first);
+	// The memory follows the file: once the session reads the plan, the next call goes through.
+	const reads = [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'p1', name: 'Read', input: { file_path: path.join(dir, '_Active Plan.md') } }] } }, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'done', is_error: false }] } }];
+	fs.appendFileSync(t, `${reads.map((l) => JSON.stringify(l)).join('\n')}\n`);
+	assert.equal(inProcess(input), null, 'a changed transcript is read again');
+});
+
+// why: catches a compact hold that a lookalike lifts (another file's read, an errored read, a command that only names the check), or one that never lifts
+test('task-gate.cjs clears compact hold only on verified Read _Active Plan.md or non-error tool_result from pinned resume-packet.mjs check', () => {
+	const WRITE = { file_path: 'src/a.txt', content: 'x' };
+	const CHECK_CMD = 'node .claude/resume-packet.mjs check';
+	const used = (id, name, input) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+	const answered = (id, isError = false) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'done', is_error: isError }] } });
+	const planRead = (dir, id = 'p1', isError = false) => [used(id, 'Read', { file_path: path.join(dir, '_Active Plan.md') }), answered(id, isError)];
+	const held = (rows, tool = 'Write', input = WRITE) => gate((dir) => {
+		fs.writeFileSync(path.join(dir, '_Active Plan.md'), '# plan\n');
+		fs.mkdirSync(path.join(dir, '.kit'));
+		fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+		return typeof rows === 'function' ? rows(dir) : rows;
+	}, tool, input, {}, false).decision;
+	assert.equal(held([compact]), 'deny', 'held with nothing read');
+	// Lifts: the plan read since the compact, or the pinned check answered without an error.
+	assert.equal(held((dir) => [compact, ...planRead(dir)]), 'pass', 'a read of this project\'s _Active Plan.md');
+	assert.equal(held([compact, used('c1', 'Bash', { command: CHECK_CMD }), answered('c1')]), 'pass', 'the pinned check, answered');
+	for (const [tool, input] of [['Edit', { file_path: 'a', old_string: 'x', new_string: 'y' }], ['Agent', { subagent_type: 'builder', prompt: 'x' }], ['REPL', { code: '1 + 1' }], ['Bash', { command: 'rm -rf build' }]]) {
+		assert.equal(held((dir) => [compact, ...planRead(dir)], tool, input), 'pass', `${tool} goes once the hold is lifted`);
+	}
+	// A new compact holds again: a read before the last boundary counts for nothing.
+	assert.equal(held((dir) => [compact, ...planRead(dir), compact]), 'deny', 'a second compact');
+	assert.equal(held((dir) => [...planRead(dir), compact]), 'deny', 'a read before the compact');
+	// Not lifts.
+	assert.equal(held((dir) => [compact, used('r1', 'Read', { file_path: path.join(dir, '_Working Memory.md') }), answered('r1')]), 'deny', 'another file');
+	assert.equal(held([compact, used('r1', 'Read', { file_path: '/elsewhere/_Active Plan.md' }), answered('r1')]), 'deny', 'another folder\'s plan');
+	assert.equal(held((dir) => [compact, ...planRead(dir, 'r1', true)]), 'deny', 'a read that returned an error');
+	assert.equal(held((dir) => [compact, used('r1', 'Read', { file_path: path.join(dir, '_Active Plan.md') })]), 'deny', 'a read with no answer yet');
+	assert.equal(held([compact, used('s1', 'Bash', { command: 'cat "_Active Plan.md"' }), answered('s1')]), 'deny', 'a shell cat is no Read');
+	assert.equal(held([compact, used('c1', 'Bash', { command: CHECK_CMD }), answered('c1', true)]), 'deny', 'a check that returned an error');
+	assert.equal(held([compact, used('c1', 'Bash', { command: CHECK_CMD })]), 'deny', 'a check with no answer yet');
+	for (const command of [`echo ${CHECK_CMD}`, 'node .claude/resume-packet.mjs write', 'node other/resume-packet.mjs check', 'node .claude/resume-packet.mjs']) {
+		assert.equal(held([compact, used('c1', 'Bash', { command }), answered('c1')]), 'deny', `${command} is not the pinned check`);
+	}
+});
+
+// why: catches a git read told to write a file or run a program getting through the knee fence at 100 percent or the compact hold
+test('bypass: git status --output or --ext-diff at 100% knee fence or during compact hold is still refused', async () => {
+	const warm = await import((await import('node:url')).pathToFileURL(path.resolve('user/kit-tools/warm.mjs')).href);
+	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');
+	const held = (tool, command) => gate((dir) => {
+		fs.mkdirSync(path.join(dir, '.kit'));
+		fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+		return [compact];
+	}, tool, { command }, {}, false).decision;
+	const atLimit = (command) => warm.evaluateKneeFence({ tokens: 10000, limit: 10000, tool_name: 'Bash', tool_input: { command } }).decision;
+	const bypass = ['git status --output=out.txt', 'git status --out=out.txt', 'git status --ext-diff', 'git diff --ext-diff', 'git diff --textconv', 'git diff --output out.txt', 'git log -o out.txt'];
+	for (const command of bypass) {
+		assert.equal(atLimit(command), 'deny', `${command} at 100%`);
+		assert.equal(held('Bash', command), 'deny', `${command} during the compact hold`);
+	}
+	assert.equal(held('PowerShell', 'git status --output=out.txt'), 'deny', 'PowerShell is held the same way');
+	for (const command of ['git status', 'git diff --stat', 'git log --oneline -3']) {
+		assert.notEqual(atLimit(command), 'deny', `${command} at 100%`);
+		assert.equal(held('Bash', command), 'pass', `${command} during the compact hold`);
+	}
+});
+
+// why: catches a fence or a compact hold whose verdict changes between two runs on the same transcript, as a stale memory would
+test('repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the same transcript return identical verdicts', async () => {
+	const warm = await import((await import('node:url')).pathToFileURL(path.resolve('user/kit-tools/warm.mjs')).href);
+	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');
+	const WRITE = { file_path: 'src/a.txt', content: 'x' };
+	for (const [tokens, tool, input, want] of [[8500, 'Write', WRITE, 'warn'], [10000, 'Write', WRITE, 'deny'], [10000, 'Bash', { command: 'git status --output=x' }, 'deny'], [10000, 'Read', { file_path: 'a' }, null]]) {
+		const call = { tokens, limit: 10000, tool_name: tool, tool_input: input };
+		const one = warm.evaluateKneeFence(call);
+		assert.deepEqual(warm.evaluateKneeFence(call), one, `${tool} at ${tokens}`);
+		if (want) assert.equal(one.decision, want);
+	}
+	// The gate over a held and a lifted transcript: a fresh process each time, then one process twice (its memory).
+	const planRows = (dir) => [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'p1', name: 'Read', input: { file_path: path.join(dir, '_Active Plan.md') } }] } }, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'done', is_error: false }] } }];
+	const verdictOf = (out) => (out ? out.hookSpecificOutput.permissionDecision : 'pass');
+	for (const [name, rows, want] of [['held', () => [compact], 'deny'], ['lifted', (dir) => [compact, ...planRows(dir)], 'pass']]) {
+		const files = (dir) => {
+			fs.writeFileSync(path.join(dir, '_Active Plan.md'), '# plan\n');
+			fs.mkdirSync(path.join(dir, '.kit'));
+			fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+			return rows(dir);
+		};
+		const first = gate(files, 'Write', WRITE, {}, false);
+		assert.equal(first.decision, want, `${name}: the transcript gives its verdict`);
+		assert.deepEqual(gate(files, 'Write', WRITE, {}, false), first, `${name}: a second process agrees`);
+		const dir = kitTemp.makeTemp('hold-twice-');
+		const t = path.join(dir, 's.jsonl');
+		fs.writeFileSync(t, `${files(dir).map((l) => JSON.stringify(l)).join('\n')}\n`);
+		const call = { tool_name: 'Write', tool_input: WRITE, transcript_path: t, cwd: dir };
+		const saved = process.env.CLAUDE_PROJECT_DIR;
+		delete process.env.CLAUDE_PROJECT_DIR;
+		try {
+			const one = require(HOOK).check(call);
+			assert.deepEqual(require(HOOK).check(call), one, `${name}: one process, twice`);
+			assert.equal(verdictOf(one), want, `${name}: and the same verdict as the fresh process`);
+		} finally { if (saved !== undefined) process.env.CLAUDE_PROJECT_DIR = saved; }
+	}
+});
+
+// why: catches a gate that lets writes through when it cannot tell whether the session compacted, or says nothing about it
+test('fail-closed: unreadable transcript or corrupt compact boundary under active resume-packet holds mutating calls and is logged', () => {
+	const WRITE = { file_path: 'src/a.txt', content: 'x' };
+	const CHECK_CMD = 'node .claude/resume-packet.mjs check';
+	const OPEN_CALLS = [['Read', { file_path: 'src/a.txt' }], ['Grep', { pattern: 'x' }], ['Bash', { command: 'git status' }], ['Bash', { command: CHECK_CMD }], ['Bash', { command: 'cat "_Active Plan.md"' }]];
+	// A project in its own git repo (the log lands in its .git), with a packet unless told not to.
+	const project = (packet = true) => {
+		const dir = kitTemp.makeTemp('hold-fail-');
+		fs.writeFileSync(path.join(dir, '_Active Plan.md'), '# plan\n');
+		if (packet) {
+			fs.mkdirSync(path.join(dir, '.kit'));
+			fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
+		}
+		const r = spawnSync('git', ['init', '-q', dir], { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return dir;
+	};
+	// The shipped hook on one call over this transcript path (a file, a missing file or a folder).
+	const at = (dir, transcript, tool_name, tool_input) => {
+		const { CLAUDE_PROJECT_DIR: _p, ...env } = process.env;
+		const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, transcript_path: transcript, cwd: dir }), encoding: 'utf8', env });
+		assert.equal(r.status, 0, `the gate crashed: ${r.stderr}`);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'pass';
+	};
+	const withText = (dir, text, tool_name, tool_input) => {
+		const t = path.join(dir, `s-${++seq}.jsonl`);
+		fs.writeFileSync(t, text);
+		return at(dir, t, tool_name, tool_input);
+	};
+	const rows = (dir) => {
+		const file = path.join(dir, '.git', 'kit-guard-open.log');
+		const all = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+		return all.filter((r) => /task-gate/.test(JSON.stringify(r)));
+	};
+	// A transcript that is not there, and one that is a folder.
+	const gone = project();
+	assert.equal(at(gone, path.join(gone, 'none.jsonl'), 'Write', WRITE), 'deny', 'a missing transcript holds the write');
+	assert.ok(rows(gone).some((r) => r.at && Object.keys(r).length > 1), `the hold is logged in kit-guard-open.log, got ${JSON.stringify(rows(gone))}`);
+	const folder = project();
+	fs.mkdirSync(path.join(folder, 'as-folder.jsonl'));
+	assert.equal(at(folder, path.join(folder, 'as-folder.jsonl'), 'Write', WRITE), 'deny', 'a folder where the transcript should be holds it');
+	assert.ok(rows(folder).length >= 1, 'and is logged');
+	for (const [tool, input] of OPEN_CALLS) assert.equal(at(gone, path.join(gone, 'none.jsonl'), tool, input), 'pass', `${tool} ${JSON.stringify(input)} still goes: the session must be able to orient`);
+	// A boundary line cut off mid-write: whether the session compacted is unknown.
+	const cut = '{"type":"system","subtype":"compact_boundary","content":"Conversation comp';
+	for (const text of [`${cut}\n`, `${JSON.stringify(compact)}\n${cut}`]) {
+		const dir = project();
+		assert.equal(withText(dir, text, 'Write', WRITE), 'deny', `a corrupt boundary holds: ${text.length} bytes`);
+		assert.ok(rows(dir).length >= 1, 'and is logged');
+		assert.equal(withText(dir, text, 'Bash', { command: CHECK_CMD }), 'pass', 'the check still runs');
+	}
+	// Without a packet nothing is active: the gate passes as it always did, and says nothing.
+	const idle = project(false);
+	assert.equal(at(idle, path.join(idle, 'none.jsonl'), 'Write', WRITE), 'pass');
+	assert.equal(withText(idle, `${cut}\n`, 'Write', WRITE), 'pass');
+	assert.deepEqual(rows(idle), []);
+	// A garbage line that is no boundary is read past, as it always was.
+	const noisy = project();
+	assert.equal(withText(noisy, 'not json at all\n{"type":"assistant"\n', 'Write', WRITE), 'pass', 'noise is no compact');
+	assert.deepEqual(rows(noisy), []);
+});

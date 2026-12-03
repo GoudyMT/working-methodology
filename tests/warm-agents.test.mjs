@@ -286,3 +286,274 @@ test('an unreadable transcript lets the call through and is logged', () => {
 	assert.equal(rows[0].hook, 'agent-model');
 	assert.ok(rows[0].cause && rows[0].at, 'the row carries its cause and time');
 });
+
+// Build 4 (U4): the three-provider context meter, the knee fence and the role ceilings. New exports are loaded by dynamic
+// import and asserted before use, so a file without them fails on an assertion and never on loading. Each test below
+// holds its own helpers: a new test block may add no line outside itself (scripts/test-integrity.mjs).
+
+// why: catches a context meter that reads only Claude transcripts, or drops Gemini's last positive count when a usage block comes back empty
+test('NEW-8 warm.mjs liveContextMeter reads Claude JSONL, Gemini PLANNER_RESPONSE preserving prior positive counts, and Grok signals or usage files', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.liveContextMeter, 'function', 'warm.mjs exports liveContextMeter');
+	const lines = (...rows) => `${rows.join('\n')}\n`;
+	// Claude: the last call's input + cache read + cache creation + output, as contextSize reads it.
+	const claude = warm.liveContextMeter(sizedTranscript());
+	assert.equal(claude.tokens, 5 + 20 + 200 + 3000);
+	assert.equal(claude.provider, 'claude');
+	// Gemini: a PLANNER_RESPONSE line is input + cache read + output tokens; a block with no counts keeps the last positive size.
+	const gemini = path.join(kitTemp.makeTemp('warm-gemini-'), 'transcript.jsonl');
+	const planner = (extra) => JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon', ...extra });
+	fs.writeFileSync(gemini, lines(JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'hi' }), planner({ input_tokens: 1000, cache_read_tokens: 200, output_tokens: 300 })));
+	assert.equal(warm.liveContextMeter(gemini).tokens, 1500);
+	assert.equal(warm.liveContextMeter(gemini).provider, 'gemini');
+	fs.appendFileSync(gemini, lines(planner({ usageMetadata: {} })));
+	assert.equal(warm.liveContextMeter(gemini).tokens, 1500, 'an empty usage block keeps the prior positive count');
+	fs.appendFileSync(gemini, lines(planner({ input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 })));
+	assert.equal(warm.liveContextMeter(gemini).tokens, 1500, 'a block of zeros keeps it too');
+	fs.appendFileSync(gemini, lines(planner({ input_tokens: 5000, cache_read_tokens: 1000, output_tokens: 500 })));
+	assert.equal(warm.liveContextMeter(gemini).tokens, 6500, 'a later positive count replaces it');
+	// Grok: signals.json contextTokensUsed, from the folder or the file; usage.json's last turn when signals holds none.
+	const grok = kitTemp.makeTemp('warm-grok-');
+	fs.writeFileSync(path.join(grok, 'signals.json'), JSON.stringify({ turnCount: 3, contextTokensUsed: 42000, contextWindowTokens: 1000000 }));
+	assert.equal(warm.liveContextMeter(grok).tokens, 42000, 'a session folder is read through its signals.json');
+	assert.equal(warm.liveContextMeter(grok).provider, 'grok');
+	assert.equal(warm.liveContextMeter(path.join(grok, 'signals.json')).tokens, 42000, 'so is the file itself');
+	const turn = { inputTokens: 1000, cachedReadTokens: 30000, cacheCreationTokens: 2000, outputTokens: 500, reasoningTokens: 0, totalTokens: 33500 };
+	fs.writeFileSync(path.join(grok, 'usage.json'), JSON.stringify({ session: { totalTokens: 90000 }, turns: [{ ...turn, turnNumber: 1, totalTokens: 9000 }, { ...turn, turnNumber: 2 }] }));
+	fs.writeFileSync(path.join(grok, 'signals.json'), JSON.stringify({ turnCount: 2, contextTokensUsed: 0 }));
+	assert.equal(warm.liveContextMeter(grok).tokens, 33500, 'signals with no size falls back to the last turn of usage.json');
+	fs.rmSync(path.join(grok, 'signals.json'));
+	assert.equal(warm.liveContextMeter(grok).tokens, 33500, 'a folder with only usage.json is read from it');
+	assert.throws(() => warm.liveContextMeter(path.join(kitTemp.makeTemp('warm-none-'), 'nothing.jsonl')), 'an unreadable source throws, as contextSize does');
+});
+
+// why: catches a meter that re-reads a whole transcript each call, or counts a half-written last line, or a growth summary that counts tool answers as turns
+test('warm.mjs readContextIncremental tracks byte cursor and summarizeTurnGrowth returns turns, tokTurn, callTurn, and shChars', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.readContextIncremental, 'function', 'warm.mjs exports readContextIncremental');
+	assert.equal(typeof warm.summarizeTurnGrowth, 'function', 'warm.mjs exports summarizeTurnGrowth');
+	const lines = (...rows) => `${rows.join('\n')}\n`;
+	const file = path.join(kitTemp.makeTemp('warm-incr-'), 'agent-i1.jsonl');
+	const first = lines(user('Role: tester\nbrief'), assistant('m1', usage(1000)));
+	fs.writeFileSync(file, first);
+	const one = warm.readContextIncremental(file);
+	assert.equal(one.tokens, 1000);
+	assert.equal(one.cursor, Buffer.byteLength(first), 'the cursor is the byte after the last whole line');
+	// A half-written last line is not read: the cursor stays and the size holds.
+	const second = assistant('m2', usage(2500));
+	fs.appendFileSync(file, second.slice(0, 40));
+	const half = warm.readContextIncremental(file, one);
+	assert.equal(half.cursor, one.cursor, 'the cursor stops before a line with no newline');
+	assert.equal(half.tokens, 1000);
+	fs.appendFileSync(file, `${second.slice(40)}\n`);
+	const two = warm.readContextIncremental(file, half);
+	assert.equal(two.tokens, 2500, 'the finished line sets the size');
+	assert.equal(two.cursor, fs.statSync(file).size);
+	// A line that holds no usage moves the cursor and keeps the size.
+	fs.appendFileSync(file, lines(user('a tool answer')));
+	const three = warm.readContextIncremental(file, two);
+	assert.equal(three.tokens, 2500);
+	assert.equal(three.cursor, fs.statSync(file).size);
+	assert.deepEqual(warm.readContextIncremental(file, three), three, 'a read with nothing new returns the same state');
+	// Growth: two turns (user prompts; a tool answer is no turn), six calls, 10000 -> 60000 tokens, 350 shell characters.
+	const call = (id, size, uses = []) => JSON.stringify({ message: { role: 'assistant', id, usage: usage(size), content: [{ type: 'text', text: 'x' }, ...uses.map(([uid, name]) => ({ type: 'tool_use', id: uid, name, input: {} }))] } });
+	const answer = (id, content) => JSON.stringify({ message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+	const growth = path.join(kitTemp.makeTemp('warm-growth-'), 'session.jsonl');
+	fs.writeFileSync(growth, lines(
+		user('first prompt'), call('a1', 10000, [['u1', 'Bash']]), answer('u1', 'x'.repeat(100)),
+		call('a2', 20000, [['u2', 'Read']]), answer('u2', 'y'.repeat(999)), call('a3', 30000),
+		user('second prompt'), call('a4', 40000, [['u3', 'PowerShell']]), answer('u3', [{ type: 'text', text: 'z'.repeat(250) }]),
+		call('a5', 50000), call('a6', 60000),
+	));
+	assert.deepEqual(warm.summarizeTurnGrowth(growth), { turns: 2, tokTurn: 25000, callTurn: 3, shChars: 350 });
+	const empty = path.join(kitTemp.makeTemp('warm-empty-'), 'session.jsonl');
+	fs.writeFileSync(empty, '');
+	assert.deepEqual(warm.summarizeTurnGrowth(empty), { turns: 0, tokTurn: 0, callTurn: 0, shChars: 0 }, 'a transcript with no turn is all zeros, never NaN');
+});
+
+// why: catches a knee fence that stops a role before 100 percent or lets a write, an agent or a git read told to write a file through at the limit
+test('warm.mjs evaluateKneeFence warns at 85% and denies mutating tools at 100% while allowing reads, safe git queries, and handoff phase-write', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');
+	const LIMIT_TOKENS = 10000;
+	const fence = (tokens, tool_name, tool_input = {}) => warm.evaluateKneeFence({ tokens, limit: LIMIT_TOKENS, tool_name, tool_input });
+	const write = { file_path: 'src/a.txt', content: 'x' };
+	assert.equal(fence(8499, 'Write', write).decision, 'allow', 'under 85% nothing is said');
+	const warned = fence(8500, 'Write', write);
+	assert.equal(warned.decision, 'warn', '85% warns');
+	assert.equal(warned.pct, 85);
+	assert.ok(typeof warned.msg === 'string' && warned.msg.length > 0 && warned.msg.length <= 160, 'the warning is one short line');
+	assert.equal(fence(9999, 'Write', write).decision, 'warn', 'one token under the limit still only warns');
+	const denied100 = fence(10000, 'Write', write);
+	assert.equal(denied100.decision, 'deny', '100% denies a write');
+	assert.equal(denied100.pct, 100);
+	assert.ok(denied100.msg.length > 0 && denied100.msg.length <= 160);
+	assert.equal(fence(12000, 'Write', write).decision, 'deny');
+	assert.equal(fence(12000, 'Write', write).pct, 120);
+	const mutating = [['Edit', { file_path: 'a', old_string: 'x', new_string: 'y' }], ['MultiEdit', { file_path: 'a', edits: [] }], ['NotebookEdit', { notebook_path: 'n.ipynb', new_source: 'x' }], ['Agent', { subagent_type: 'builder', prompt: 'x' }], ['Task', { subagent_type: 'builder', prompt: 'x' }],
+		['Bash', { command: 'rm -rf build' }], ['Bash', { command: 'git commit -m x' }], ['Bash', { command: 'echo x > out.txt' }], ['PowerShell', { command: 'git push origin feat' }],
+		['Bash', { command: 'node other/evil.mjs phase-write' }]];
+	for (const [tool, input] of mutating) assert.equal(fence(10000, tool, input).decision, 'deny', `${tool} ${JSON.stringify(input)} is denied at 100%`);
+	const reads = [['Read', { file_path: '_Active Plan.md' }], ['Grep', { pattern: 'x' }], ['Glob', { pattern: '*.md' }], ['Bash', { command: 'git status' }], ['Bash', { command: 'git diff --stat' }], ['Bash', { command: 'git log --oneline -3' }],
+		['Bash', { command: 'node user/kit-tools/handoff.mjs phase-write --unit U4' }]];
+	for (const [tool, input] of reads) assert.notEqual(fence(10000, tool, input).decision, 'deny', `${tool} ${JSON.stringify(input)} is allowed at 100%`);
+});
+
+// why: catches a knee fence in call-cap.cjs that never stops a subagent past its limit, writes an oversize or unlocked ctx-knee row, or holds the lead's Read
+test('call-cap.cjs applies 3-provider kneeFenceCheck, logs ctx-knee rows under withKneeEventsLock within 512 B, and keeps lead Read exemption', async () => {
+	const { spawn } = await import('node:child_process');
+	const { validateEvent } = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const CALL_CAP = path.join(HOOK_DIR, 'call-cap.cjs');
+	const lines = (...rows) => `${rows.join('\n')}\n`;
+	const modelCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const stops = (o) => Boolean(o) && o.permissionDecision === 'deny';
+	// call-cap.cjs as the dispatcher runs it: the call on stdin; no output is a pass.
+	const capRun = (cwd, s, input) => {
+		const r = spawnSync(process.execPath, [CALL_CAP], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...input }), encoding: 'utf8', env: isolatedEnv() });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const dir = repo();
+	const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const s = session();
+	// 400000 cache-read tokens is over every role's context limit, and costs far under every dollar ceiling.
+	const big = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 400000 };
+	fs.writeFileSync(path.join(s.subagents, 'agent-b1.jsonl'), lines(user('Role: builder\nDo the unit.'), modelCall('m-b1-0', big)));
+	fs.writeFileSync(path.join(s.subagents, 'agent-s1.jsonl'), lines(user('Role: builder\nDo the unit.'), modelCall('m-s1-0', { input_tokens: 1000, output_tokens: 0 })));
+	const call = (id, tool_name, tool_input) => ({ agent_id: id, agent_type: 'builder', tool_name, tool_input });
+	const stopped = capRun(dir, s, call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }));
+	assert.ok(stops(stopped), `a builder over its context limit cannot write, got ${JSON.stringify(stopped)}`);
+	assert.match(stopped.permissionDecisionReason, /context/i);
+	assert.equal(capRun(dir, s, call('b1', 'Read', { file_path: 'src/a.txt' })), null, 'a read still goes through at 100%');
+	assert.equal(capRun(dir, s, call('b1', 'Bash', { command: 'git status' })), null, 'a git status still goes through');
+	assert.ok(stops(capRun(dir, s, call('b1', 'Bash', { command: 'git status --output=out.txt' }))), 'a git status told to write a file does not');
+	assert.equal(capRun(dir, s, call('s1', 'Write', { file_path: 'src/a.txt', content: 'x' })), null, 'a builder far under its limit writes');
+	// A Gemini subagent: its transcript.jsonl holds PLANNER_RESPONSE rows, and no subagents/agent-<id>.jsonl sits beside it.
+	const planner = (extra) => JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon', ...extra });
+	const geminiDir = kitTemp.makeTemp('cap-gemini-');
+	const geminiHigh = path.join(geminiDir, 'transcript.jsonl');
+	const geminiLow = path.join(geminiDir, 'transcript-low.jsonl');
+	fs.writeFileSync(geminiHigh, lines(planner({ input_tokens: 100000, cache_read_tokens: 300000, output_tokens: 0 })));
+	fs.writeFileSync(geminiLow, lines(planner({ input_tokens: 500, cache_read_tokens: 200, output_tokens: 300 })));
+	const geminiStop = capRun(dir, { transcript: geminiHigh }, call('g1', 'Write', { file_path: 'src/a.txt', content: 'x' }));
+	assert.ok(stops(geminiStop), `a Gemini subagent at 400000 tokens cannot write, got ${JSON.stringify(geminiStop)}`);
+	assert.equal(capRun(dir, { transcript: geminiHigh }, call('g1', 'Read', { file_path: 'src/a.txt' })), null, 'a Gemini subagent still reads at 100%');
+	assert.equal(capRun(dir, { transcript: geminiLow }, call('g2', 'Write', { file_path: 'src/a.txt', content: 'x' })), null, 'a Gemini subagent far under its limit writes');
+	// A Grok subagent: its signals.json holds contextTokensUsed, again with no agent-<id>.jsonl beside it.
+	const grokDir = kitTemp.makeTemp('cap-grok-');
+	const grokHigh = path.join(grokDir, 'signals.json');
+	fs.writeFileSync(grokHigh, JSON.stringify({ turnCount: 4, contextTokensUsed: 400000, contextWindowTokens: 1000000 }));
+	fs.mkdirSync(path.join(grokDir, 'low'));
+	const grokLow = path.join(grokDir, 'low', 'signals.json');
+	fs.writeFileSync(grokLow, JSON.stringify({ turnCount: 1, contextTokensUsed: 1000 }));
+	const grokStop = capRun(dir, { transcript: grokHigh }, call('x1', 'Write', { file_path: 'src/a.txt', content: 'x' }));
+	assert.ok(stops(grokStop), `a Grok subagent at 400000 tokens cannot write, got ${JSON.stringify(grokStop)}`);
+	assert.equal(capRun(dir, { transcript: grokHigh }, call('x1', 'Read', { file_path: 'src/a.txt' })), null, 'a Grok subagent still reads at 100%');
+	assert.equal(capRun(dir, { transcript: grokLow }, call('x2', 'Write', { file_path: 'src/a.txt', content: 'x' })), null, 'a Grok subagent far under its limit writes');
+	// The lead's Read is never held, whatever its own context holds.
+	fs.writeFileSync(s.transcript, lines(modelCall('lead-1', { input_tokens: 600000, output_tokens: 0 })));
+	assert.equal(capRun(dir, s, { tool_name: 'Read', tool_input: { file_path: 'src/a.txt' }, session_id: 'lead-knee' }), null, 'the lead reads at any context size');
+	// The rows: one JSON object a line, at most 512 bytes, a short msg, the contract's own fields.
+	const file = path.join(common, 'kit-events.jsonl');
+	const rowLines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+	const rows = rowLines.map((l) => JSON.parse(l)).filter((r) => r.ev === 'ctx-knee');
+	assert.ok(rows.length >= 3, `each provider's stop is logged as a ctx-knee row, got ${rows.length}`);
+	for (const line of rowLines) assert.ok(Buffer.byteLength(line) <= 512, `a row is at most 512 bytes, got ${Buffer.byteLength(line)}`);
+	for (const r of rows) {
+		assert.equal(r.role, 'builder');
+		assert.equal(r.tokens, 400000);
+		assert.ok(Number.isFinite(r.limit) && r.limit > 0 && r.pct >= 100, `limit and pct are numbers, got ${JSON.stringify(r)}`);
+		assert.ok(typeof r.msg === 'string' && r.msg.length <= 160, 'msg is at most 160 characters');
+		assert.equal(validateEvent(r).ok, true, `contracts.validateEvent takes the row, got ${JSON.stringify(validateEvent(r))}`);
+	}
+	assert.equal(fs.existsSync(path.join(common, 'kit-events.lock')), false, 'the lock is released');
+	// The append waits for kit-events.lock: with a live holder, no row lands until it lets go.
+	const other = repo();
+	const otherCommon = git(other, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const lock = path.join(otherCommon, 'kit-events.lock');
+	fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: '2026-12-03T00:00:00.000Z' }));
+	const child = spawn(process.execPath, [CALL_CAP], { env: isolatedEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+	child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: other, transcript_path: s.transcript, ...call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }) }));
+	const exited = new Promise((resolve) => child.on('close', resolve));
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	const eventsFile = path.join(otherCommon, 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile) && fs.readFileSync(eventsFile, 'utf8').includes('ctx-knee'), false, 'no row is written while another process holds the lock');
+	fs.rmSync(lock);
+	assert.equal(await exited, 0);
+	assert.ok(fs.readFileSync(eventsFile, 'utf8').includes('"ctx-knee"'), 'the row lands once the lock is free');
+});
+
+// why: catches a non-reviewer agent that runs past its role's call or dollar ceiling, a 1-hour cache write billed as a 5-minute one, or an external MCP wait that idles past 5 minutes
+test('call-cap.cjs enforces role-scaled non-reviewer call and dollar ceilings using 1h-aware prices.dollars and blocks external MCP task waits >5m', () => {
+	const modelCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const stops = (o) => Boolean(o) && o.permissionDecision === 'deny';
+	const capRun = (cwd, s, input) => {
+		const r = spawnSync(process.execPath, [path.join(HOOK_DIR, 'call-cap.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...input }), encoding: 'utf8', env: isolatedEnv() });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	// A subagent transcript of `count` calls, each with this usage; the brief names no cap, so only the role's own ceilings apply.
+	const manyCalls = (s, id, count, u) => fs.writeFileSync(path.join(s.subagents, `agent-${id}.jsonl`), `${[user('Do the unit.'), ...Array.from({ length: count }, (_, i) => modelCall(`m-${id}-${i}`, u))].join('\n')}\n`);
+	const dir = repo();
+	const s = session();
+	const tiny = { input_tokens: 1, output_tokens: 1 };
+	const grep = (id, type) => ({ agent_id: id, agent_type: type, tool_name: 'Grep', tool_input: { pattern: 'x' } });
+	// Calls: builder and tester 120, checker and scanner 60, Explore and researcher 40. Margins are wide of any off-by-one.
+	manyCalls(s, 'b60', 60, tiny);
+	manyCalls(s, 'b135', 135, tiny);
+	manyCalls(s, 'c30', 30, tiny);
+	manyCalls(s, 'c65', 65, tiny);
+	manyCalls(s, 'e20', 20, tiny);
+	manyCalls(s, 'e45', 45, tiny);
+	assert.equal(capRun(dir, s, grep('b60', 'builder')), null, 'a builder at 60 calls is under 120');
+	assert.ok(stops(capRun(dir, s, grep('b135', 'builder'))), 'a builder past 120 calls is stopped');
+	assert.ok(stops(capRun(dir, s, grep('b135', 'tester'))), 'so is a tester');
+	assert.equal(capRun(dir, s, grep('c30', 'checker')), null, 'a checker at 30 calls is under 60');
+	assert.ok(stops(capRun(dir, s, grep('c65', 'checker'))), 'a checker past 60 calls is stopped, where a builder at 65 is not');
+	assert.equal(capRun(dir, s, grep('c65', 'builder')), null, 'the builder ceiling is not the checker one');
+	assert.ok(stops(capRun(dir, s, grep('c65', 'scanner'))), 'a scanner past 60 calls is stopped');
+	assert.equal(capRun(dir, s, grep('e20', 'Explore')), null, 'Explore at 20 calls is under 40');
+	assert.ok(stops(capRun(dir, s, grep('e45', 'Explore'))), 'Explore past 40 calls is stopped');
+	assert.ok(stops(capRun(dir, s, grep('e45', 'researcher'))), 'so is a researcher');
+	// Dollars at list price: 34 calls of a 10,000-token cache write. As a 1-hour write each is $0.08 (2.72 in all, over a
+	// builder's $2.50); as a 5-minute write each is $0.05 (1.70 in all: under it, over a checker's $1.00 and Explore's $0.25).
+	const oneHour = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 10000, cache_creation: { ephemeral_1h_input_tokens: 10000, ephemeral_5m_input_tokens: 0 } };
+	const fiveMin = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 10000 };
+	const { dollars } = require(path.join(HOOK_DIR, 'prices.cjs'));
+	assert.ok(Math.abs(34 * dollars(oneHour, 'claude-opus-5-5') - 2.72) < 1e-9 && Math.abs(34 * dollars(fiveMin, 'claude-opus-5-5') - 1.7) < 1e-9, 'the fixture prices as planned');
+	manyCalls(s, 'h34', 34, oneHour);
+	manyCalls(s, 'f34', 34, fiveMin);
+	const stopped = capRun(dir, s, grep('h34', 'builder'));
+	assert.ok(stops(stopped), `a builder at $2.72 of 1-hour writes is over $2.50, got ${JSON.stringify(stopped)}`);
+	assert.match(stopped.permissionDecisionReason, /\$|dollar/i);
+	assert.equal(capRun(dir, s, grep('f34', 'builder')), null, 'the same writes as 5-minute ones cost $1.70 and pass');
+	assert.ok(stops(capRun(dir, s, grep('f34', 'checker'))), 'a checker is over its $1.00 at $1.70');
+	assert.ok(stops(capRun(dir, s, grep('f34', 'researcher'))), 'a researcher is over its $0.25 at $1.70');
+	// An external MCP wait past 5 minutes idles the agent while its cache expires; t3-code's own tools and the lead are not held.
+	const wait = (name, timeout, extra = { agent_id: 'b60', agent_type: 'builder' }) => ({ ...extra, tool_name: name, tool_input: { timeout } });
+	assert.ok(stops(capRun(dir, s, wait('mcp__acme__task_wait', 600000))), 'a 10-minute external wait is refused');
+	assert.equal(capRun(dir, s, wait('mcp__acme__task_wait', 60000)), null, 'a 1-minute one is not');
+	assert.equal(capRun(dir, s, wait('mcp__t3-code__t3_thread_wait', 600000)), null, 't3-code waits are not held here');
+	assert.equal(capRun(dir, s, wait('mcp__acme__task_wait', 600000, {})), null, 'the lead is not held');
+});
+
+// why: catches a subagent that runs code in the REPL sandbox past every call-cap check, or the lead's own REPL held by the same rule
+test('call-cap.cjs denies subagent REPL calls while leaving top-level Lead REPL calls exempt', () => {
+	const modelCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const capRun = (cwd, s, input) => {
+		const r = spawnSync(process.execPath, [path.join(HOOK_DIR, 'call-cap.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...input }), encoding: 'utf8', env: isolatedEnv() });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const dir = repo();
+	const s = session();
+	const small = { input_tokens: 1, output_tokens: 1 };
+	fs.writeFileSync(path.join(s.subagents, 'agent-r1.jsonl'), `${[user('Do the unit.'), modelCall('m-r1-0', small)].join('\n')}\n`);
+	fs.writeFileSync(path.join(s.subagents, 'agent-rv.jsonl'), `${[user('Call cap: 40\nDollar ceiling: $5.00\nReview it.'), modelCall('m-rv-0', small)].join('\n')}\n`);
+	for (const [id, type] of [['r1', 'builder'], ['r1', 'checker'], ['r1', ''], ['rv', 'reviewer']]) {
+		const out = capRun(dir, s, { agent_id: id, agent_type: type, tool_name: 'REPL', tool_input: { code: '1 + 1' } });
+		assert.ok(out && out.permissionDecision === 'deny', `a ${type || 'typeless'} subagent's REPL call is refused, got ${JSON.stringify(out)}`);
+		assert.match(out.permissionDecisionReason, /REPL/);
+	}
+	assert.equal(capRun(dir, s, { tool_name: 'REPL', tool_input: { code: '1 + 1' } }), null, 'the lead\'s REPL call passes this hook');
+});
