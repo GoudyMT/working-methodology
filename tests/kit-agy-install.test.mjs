@@ -254,6 +254,35 @@ test('kit-agy-install run from a consumer project with no skillsDir -> uses the 
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), true);
 });
 
+// why: guards the owner's junction nodePath check so a link to a metacharacter target or missing node fails closed with Held:
+test('antigravity install refuses a clean junction whose target holds a metacharacter and refuses a missing nodePath with Held: (F3)', async () => {
+	const installAgy = await load();
+	const metaDir = path.join(kitTemp.makeTemp('f3-meta-'), 'node & bin');
+	fs.mkdirSync(metaDir, { recursive: true });
+	const fakeNode = path.join(metaDir, process.platform === 'win32' ? 'node.exe' : 'node');
+	fs.writeFileSync(fakeNode, '');
+	const cleanLink = path.join(kitTemp.makeTemp('f3-link-'), 'bin');
+	fs.symlinkSync(metaDir, cleanLink, process.platform === 'win32' ? 'junction' : 'dir');
+	const linkedNode = path.join(cleanLink, path.basename(fakeNode));
+	const proj1 = kitTemp.makeTemp('f3-proj1-');
+	const home1 = kitTemp.makeTemp('f3-home1-');
+	await assert.rejects(
+		() => installAgy({ projectDir: proj1, claudeHome: home1, grokHome: kitTemp.makeTemp('f3-grok1-'), skillsDir: skillTree(), nodePath: linkedNode }),
+		/Held: hook launch failure: metacharacter in path/
+	);
+	assert.equal(fs.existsSync(path.join(proj1, '.agents')), false, 'metacharacter target wrote .agents');
+	assert.equal(fs.existsSync(path.join(home1, 'kit-agy', 'adapter.sha')), false, 'metacharacter target wrote adapter.sha');
+	const missingNode = path.join(kitTemp.makeTemp('f3-miss-'), 'no-such-node');
+	const proj2 = kitTemp.makeTemp('f3-proj2-');
+	const home2 = kitTemp.makeTemp('f3-home2-');
+	await assert.rejects(
+		() => installAgy({ projectDir: proj2, claudeHome: home2, grokHome: kitTemp.makeTemp('f3-grok2-'), skillsDir: skillTree(), nodePath: missingNode }),
+		/Held:.*node path.*cannot be read/i
+	);
+	assert.equal(fs.existsSync(path.join(proj2, '.agents')), false, 'missing nodePath wrote .agents');
+	assert.equal(fs.existsSync(path.join(home2, 'kit-agy', 'adapter.sha')), false, 'missing nodePath wrote adapter.sha');
+});
+
 // why: catches kit-agy-install with a missing skills folder (U1 exit)
 test('kit-agy-install with a missing skills folder -> exit 1, no adapter or adapter.sha written', async () => {
 	const { spawnSync } = await import('node:child_process');
