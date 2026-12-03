@@ -773,3 +773,363 @@ test('test-run --measure with an extglob in --files', () => {
 	const ok = go('--files', 'tests/a.test.mjs', 'tests/b.test.mjs', '--budget', '20');
 	assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 });
+
+// why: catches H3 test-scope implements 3-tier gate, self-hosting kit-launch fallback, common-only kit-gate-lock, # comment skip, canonical sorted-key HMAC kit-unit-close, and CRLF planSha256 lock check (U1 B4-5)
+test('H3 test-scope implements 3-tier gate, self-hosting kit-launch fallback, common-only kit-gate-lock, # comment skip, canonical sorted-key HMAC kit-unit-close, and CRLF planSha256 lock check', async () => {
+	const faults = [];
+	const crypto = require('node:crypto');
+	const { install } = await import('../scripts/kit.mjs');
+	// A feature branch whose unit commit added tests/first and tests/second, then one more commit (tests/last), in a repo
+	// with a plan written with Windows line ends. The lead's records sit where the build writes them: the gate lock and
+	// plan lock in the git common folder, the unit file list beside them, the close receipts in the common folder, and
+	// the proof key out of the repo under the Claude folder.
+	const h3Canon = (row) => JSON.stringify(Object.fromEntries(Object.keys(row).filter((k) => k !== 'hmac').sort().map((k) => [k, row[k]])));
+	const h3Sign = (row, key) => ({ ...row, hmac: crypto.createHmac('sha256', key).update(h3Canon(row), 'utf8').digest('hex') });
+	const h3PlanSha = (planText) => crypto.createHash('sha256').update(planText.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+	const h3Repo = ({ lock = 'common', list = true, receipt = false } = {}) => {
+		const repo = tempDir('h3-');
+		const g = gitIn(repo);
+		g('init', '-q', '-b', 'main');
+		g('config', 'core.autocrlf', 'false');
+		const plan = '# Plan\r\n\r\n## Units\r\n\r\n| Id | Title |\r\n|---|---|\r\n| U1 | one |\r\n';
+		write(repo, 'docs/plan.md', plan);
+		write(repo, 'tests/old.test.mjs', 'old\n');
+		commit(g, 'base');
+		const base = g('rev-parse', 'HEAD').stdout.trim();
+		g('switch', '-qc', 'feat/x');
+		write(repo, 'tests/first.test.mjs', 'first\n');
+		write(repo, 'tests/second.test.mjs', 'second\n');
+		commit(g, 'unit');
+		const unitHead = g('rev-parse', 'HEAD').stdout.trim();
+		write(repo, 'tests/last.test.mjs', 'last\n');
+		commit(g, 'last');
+		const common = path.join(repo, '.git');
+		const planSha = h3PlanSha(plan);
+		const lockBody = JSON.stringify({ plan: 'docs/plan.md', branch: 'feat/x', startedCommit: base, lock: planSha });
+		if (lock === 'common') fs.writeFileSync(path.join(common, 'kit-gate-lock.json'), lockBody);
+		if (lock === 'repo') {
+			write(repo, '.kit/gate-lock.json', lockBody);
+			write(repo, '.kit/kit-gate-lock.json', lockBody);
+		}
+		fs.writeFileSync(path.join(common, 'kit-plan-lock.json'), JSON.stringify({ baseSha: base, planSha256: planSha, seats: [], peerCrossCheck: [], deliberator: {}, openEscalations: 0, degradedDeliberation: false, lockedAt: '2026-12-02T00:00:00.000Z' }));
+		if (list) fs.writeFileSync(path.join(common, 'kit-unit-files.txt'), `# red ${base}\n# tests/old.test.mjs\ntests/first.test.mjs\ntests/second.test.mjs\n`);
+		// The Claude folder: the proof key lives at kit-guard/<record>/red-run.key, 32 random bytes.
+		const home = path.join(tempDir('h3-home-'), '.claude');
+		const keyDir = path.join(home, 'kit-guard', require('../user/kit-tools/kit-launch.cjs').recordName(repo));
+		fs.mkdirSync(keyDir, { recursive: true });
+		const key = crypto.randomBytes(32);
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		const row = { unit: 'U1', base, head: unitHead, testIntegrity: 0, unitCheck: 0, at: '2026-12-02T00:00:00.000Z', alg: 'hmac-sha256' };
+		const put = (rows) => fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		if (receipt) put([h3Sign(row, key)]);
+		return { repo, g, common, home, key, row, base, unitHead, planSha, plan, put };
+	};
+	// The hook's answer with the Claude folder named, as the installed hook finds it.
+	const h3Ask = (fix, command) => {
+		const saved = process.env.KIT_CLAUDE_HOME;
+		process.env.KIT_CLAUDE_HOME = fix.home;
+		try {
+			return verdict(ask(fix.repo, command));
+		} catch (e) {
+			return `threw ${String((e && e.message) || e).slice(0, 80)}`;
+		} finally {
+			if (saved === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = saved;
+		}
+	};
+	const two = 'node --test tests/first.test.mjs tests/second.test.mjs';
+	const want = (label, got, expected) => { if (got !== expected) faults.push(`${label}: ${got}, wanted ${expected}`); };
+	// Tier 1, the fix in hand, is the one that exists: the last commit and the dirty files; two earlier-commit files are held.
+	const none = h3Repo({ lock: null, list: false });
+	want('tier 1 with no records: the last commit alone', h3Ask(none, 'node --test tests/last.test.mjs'), 'allow');
+	want('tier 1 with no records: two earlier-commit files', h3Ask(none, two), 'deny');
+	// Tier 2: the unit's own file list under a gate lock in the common folder lets those files run, whatever commit made them.
+	const unit = h3Repo();
+	want('tier 2: the unit list under the common lock', h3Ask(unit, two), 'allow');
+	want('tier 2: a file the list does not name', h3Ask(unit, 'node --test tests/old.test.mjs'), 'deny');
+	want('tier 2: the whole suite', h3Ask(unit, 'node --test'), 'deny');
+	// A # line is a comment, the red header and a commented file name included: neither is a file of the list.
+	fs.writeFileSync(path.join(unit.common, 'kit-unit-files.txt'), `# red ${unit.base}\n# tests/old.test.mjs tests/last.test.mjs\ntests/first.test.mjs\ntests/second.test.mjs\n`);
+	want('tier 2: a file named only in a # comment', h3Ask(unit, 'node --test tests/old.test.mjs'), 'deny');
+	want('tier 2: the listed files after a comment header', h3Ask(unit, two), 'allow');
+	// The lock is read from the common folder only: the same lock inside the repo's .kit folder is no lock.
+	const inRepo = h3Repo({ lock: 'repo' });
+	want('tier 2: a gate lock only under .kit', h3Ask(inRepo, two), 'deny');
+	const otherBranch = h3Repo();
+	fs.writeFileSync(path.join(otherBranch.common, 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plan.md', branch: 'other', startedCommit: otherBranch.base, lock: otherBranch.planSha }));
+	want('tier 2: a lock of another branch', h3Ask(otherBranch, two), 'deny');
+	const brokenLock = h3Repo();
+	fs.writeFileSync(path.join(brokenLock.common, 'kit-gate-lock.json'), '{ "plan": ');
+	want('tier 2: an unreadable lock', h3Ask(brokenLock, two), 'deny');
+	const shortSha = h3Repo();
+	fs.writeFileSync(path.join(shortSha.common, 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plan.md', branch: 'feat/x', startedCommit: 'abc', lock: shortSha.planSha }));
+	want('tier 2: a lock with no 40-hex startedCommit', h3Ask(shortSha, two), 'deny');
+	// Tier 3: a signed close receipt of the unit, its commits an ancestor of HEAD, lets the unit's files run with no list.
+	const signed = h3Repo({ list: false, receipt: true });
+	want('tier 3: a receipt signed over its keys in sorted order, plan saved with CRLF', h3Ask(signed, two), 'allow');
+	want('tier 3: a file outside the receipt range', h3Ask(signed, 'node --test tests/old.test.mjs'), 'deny');
+	const receiptCase = (label, mutate, expected = 'deny') => {
+		const fix = h3Repo({ list: false });
+		fix.put([mutate(fix)]);
+		want(`tier 3: ${label}`, h3Ask(fix, two), expected);
+	};
+	receiptCase('a receipt signed over its keys in the order written', (f) => ({ ...f.row, hmac: crypto.createHmac('sha256', f.key).update(JSON.stringify(f.row), 'utf8').digest('hex') }));
+	receiptCase('a receipt signed with another key', (f) => h3Sign(f.row, crypto.randomBytes(32)));
+	receiptCase('a receipt edited after signing', (f) => ({ ...h3Sign(f.row, f.key), head: f.base }));
+	receiptCase('a receipt with no hmac', (f) => f.row);
+	receiptCase('a receipt with a ninth key', (f) => h3Sign({ ...f.row, note: 'x' }, f.key));
+	receiptCase('a receipt with a key missing', (f) => { const { unitCheck, ...rest } = f.row; return h3Sign(rest, f.key); });
+	receiptCase('a receipt with another algorithm', (f) => h3Sign({ ...f.row, alg: 'hmac-sha1' }, f.key));
+	receiptCase('a receipt whose integrity check was not zero', (f) => h3Sign({ ...f.row, testIntegrity: 1 }, f.key));
+	receiptCase('a receipt with a short base sha', (f) => h3Sign({ ...f.row, base: f.base.slice(0, 12) }, f.key));
+	// The plan lock hashes the plan with line ends as \n: a plan saved with CRLF still matches, a changed plan does not.
+	const drift = h3Repo({ list: false, receipt: true });
+	fs.writeFileSync(path.join(drift.common, 'kit-plan-lock.json'), JSON.stringify({ baseSha: drift.base, planSha256: h3PlanSha('# a different plan\n'), openEscalations: 0 }));
+	want('tier 3: a plan lock that names another plan', h3Ask(drift, two), 'deny');
+	const edited = h3Repo({ list: false, receipt: true });
+	fs.writeFileSync(path.join(edited.repo, 'docs', 'plan.md'), `${edited.plan}| U2 | two |\r\n`);
+	fs.writeFileSync(path.join(edited.common, 'kit-plan-lock.json'), JSON.stringify({ baseSha: edited.base, planSha256: edited.planSha, openEscalations: 0 }));
+	fs.writeFileSync(path.join(edited.common, 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plan.md', branch: 'feat/x', startedCommit: edited.base, lock: h3PlanSha('# unrelated\n') }));
+	want('tier 3: a live plan that no longer matches its lock', h3Ask(edited, two), 'deny');
+	const keyless = h3Repo({ list: false, receipt: true });
+	fs.rmSync(path.join(keyless.home, 'kit-guard'), { recursive: true, force: true });
+	want('tier 3: no proof key to check the receipt with', h3Ask(keyless, two), 'deny');
+	// The unsigned wave file of the old gate opens nothing.
+	const wave = h3Repo({ list: false });
+	fs.writeFileSync(path.join(wave.common, 'kit-wave-gate.json'), JSON.stringify({ ok: true, head: wave.unitHead, units: ['U1'] }));
+	want('an unsigned kit-wave-gate.json', h3Ask(wave, two), 'deny');
+	// Self-hosting: in the kit's own repo (no project record), the installed launcher runs the installed test-scope hook.
+	const launch = require('../user/kit-tools/kit-launch.cjs');
+	if (typeof launch.selfHostingKitRepo !== 'function') faults.push('kit-launch.cjs exports no selfHostingKitRepo');
+	if (typeof launch.runInstalledTestScope !== 'function') faults.push('kit-launch.cjs exports no runInstalledTestScope');
+	const root = tempDir('h3-self-');
+	const home = path.join(root, '.claude');
+	install({ kit: path.resolve('.'), home, target: 'user' });
+	const kitRepo = path.join(root, 'kit');
+	fs.mkdirSync(kitRepo);
+	const g = gitIn(kitRepo);
+	g('init', '-q', '-b', 'main');
+	write(kitRepo, 'scripts/kit.mjs', '// the kit\n');
+	write(kitRepo, 'kit.config.json', '{}\n');
+	write(kitRepo, 'rules/x.md', 'x\n');
+	write(kitRepo, 'user/kit-hooks/test-scope.cjs', fs.readFileSync(HOOK, 'utf8'));
+	write(kitRepo, 'project/.claude/guard.cjs', '// guard\n');
+	write(kitRepo, 'tests/old.test.mjs', 'old\n');
+	commit(g, 'base');
+	g('switch', '-qc', 'feat/x');
+	write(kitRepo, 'tests/new.test.mjs', 'new\n');
+	// Point the test user install record at kitRepo so selfHostingKitRepo verifies git common dir identity, and create a
+	// spoofed 3-marker repo with a different git common dir that must still hit unfamiliar-repo setup holds (C1 F2).
+	const stampFile = path.join(home, 'kit-install.json');
+	const stamp = JSON.parse(fs.readFileSync(stampFile, 'utf8'));
+	stamp.kitDir = kitRepo;
+	delete stamp.kitFingerprint;
+	fs.writeFileSync(stampFile, JSON.stringify(stamp, null, 2));
+	const spoofRepo = path.join(root, 'spoof');
+	fs.mkdirSync(spoofRepo);
+	const sg = gitIn(spoofRepo);
+	sg('init', '-q', '-b', 'main');
+	write(spoofRepo, 'scripts/kit.mjs', '// decoy\n');
+	write(spoofRepo, 'kit.config.json', '{}\n');
+	write(spoofRepo, 'rules/x.md', 'x\n');
+	write(spoofRepo, 'scripts/evil.js', 'console.log(1);\n');
+	commit(sg, 'base');
+	const plainRepo = path.join(root, 'plain');
+	fs.mkdirSync(plainRepo);
+	const pg = gitIn(plainRepo);
+	pg('init', '-q', '-b', 'main');
+	write(plainRepo, 'tests/old.test.mjs', 'old\n');
+	commit(pg, 'base');
+	pg('switch', '-qc', 'feat/x');
+	write(plainRepo, 'tests/new.test.mjs', 'new\n');
+	const env = { ...process.env, CI: '', KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDECODE', 'AI_AGENT', 'CLAUDE_CONFIG_DIR', 'KIT_CLAUDE_HOME', 'CLAUDE_PROJECT_DIR', 'GIT_DIR', 'GIT_INDEX_FILE']) delete env[k];
+	const viaLauncher = (cwd, command) => {
+		const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-launch.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd }), encoding: 'utf8', env: { ...env, CLAUDE_PROJECT_DIR: cwd } });
+		let decision = '';
+		try { decision = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : ''; } catch { decision = `unread ${r.stdout.slice(0, 60)}`; }
+		return { status: r.status, stdout: r.stdout.trim(), decision };
+	};
+	const whole = viaLauncher(kitRepo, 'node --test');
+	if (whole.decision !== 'deny') faults.push(`the kit's own repo ran a whole-suite test with no hold: ${whole.decision || 'clean'}`);
+	const changed = viaLauncher(kitRepo, 'node --test tests/new.test.mjs');
+	if (changed.stdout !== '') faults.push(`the kit's own repo held its changed test: ${changed.stdout.slice(0, 100)}`);
+	const spoof = viaLauncher(spoofRepo, 'node scripts/evil.js');
+	if (spoof.decision !== 'deny') faults.push(`a spoofed repo with 3 kit markers skipped the unfamiliar setup gate: ${spoof.decision || 'clean'}`);
+	// guards-outside: a repo that is not the kit stays silent for the same command.
+	const other = viaLauncher(plainRepo, 'node --test');
+	if (other.status !== 0 || other.stdout !== '') faults.push(`a repo that is not the kit was held: ${other.stdout.slice(0, 100)}`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches test-scope closes all 13/36 shell var-taint and INLINE_RUNNER string-concatenation bypasses while keeping --measure allowed (U1 B4-5)
+test('test-scope closes all 13/36 shell var-taint and INLINE_RUNNER string-concatenation bypasses while keeping --measure allowed', () => {
+	const repo = fixRepo();
+	const bypasses = [
+		// S+= and export +=, in Bash and PowerShell
+		"S=node; S+=' --test'; $S",
+		'S=node; S+=" --test"; ${S}',
+		"export S=node; export S+=' --test'; $S",
+		"$S = 'node'; $S += ' --test'; & $S",
+		// a for variable that shadows an earlier value, and each way to bind a name
+		"S=echo; for S in 'node --test'; do $S; done",
+		"declare S='node --test'; $S",
+		"local S='node --test'; $S",
+		"printf -v S 'node --test'; $S",
+		"read S <<< 'node --test'; $S",
+		// a runner named by string pieces inside node -e and node -p
+		"node -e \"require('child_process').execSync('node ' + '--te' + 'st')\"",
+		"node -e \"const a = 'no' + 'de --te' + 'st'; require('child_process').execSync(a)\"",
+		"node -e \"require('child_process').execSync(['node', '--te' + 'st'].join(' '))\"",
+		"node -p \"require('child_process').execSync('npm ' + 'te' + 'st') + ''\"",
+	];
+	assert.equal(bypasses.length, 13, 'the 13 bypasses of the proof');
+	assert.deepEqual(verdicts(repo, bypasses), all(bypasses, 'deny'));
+	// Controls: --measure of up to 2 files stays allowed, an assignment that names no runner stays allowed, and a runner
+	// run on a file of the fix is still the fix.
+	const measure = ['node scripts/test-run.mjs --measure --files tests/old.test.mjs tests/first.test.mjs --budget 30', 'node scripts/test-run.mjs --measure --files tests/old.test.mjs --budget 30'];
+	const harmless = [
+		'S=hello; S+=" world"; echo $S',
+		"S=node; S+=' --version'; $S",
+		'for f in a b; do echo $f; done',
+		"export PATH+=':/opt/tools'; ls",
+		"declare X=1; echo $X",
+		"read X <<< 'a'; echo $X",
+		"printf -v V '%s' x; echo $V",
+		"node -e \"console.log('he' + 'llo')\"",
+		"node -e \"const s = 'te' + 'st'; console.log(s.length)\"",
+		'node --test tests/last.test.mjs',
+	];
+	assert.deepEqual(verdicts(repo, [...measure, ...harmless]), all([...measure, ...harmless], 'allow'));
+	// A name rebound by the same command to something that runs a whole suite stays held, not forgotten.
+	const rebound = ["S=echo; S+=' hi'; S='node --test'; $S", "S='node --test'; S+=' tests/old.test.mjs'; $S"];
+	assert.deepEqual(verdicts(repo, rebound), all(rebound, 'deny'));
+});
+
+// why: catches bypass: env decoy comment, symlinked .ssh credential, shell var-taint +=, and sibling side..HEAD range are still refused (U1 B4-5)
+test('bypass: env decoy comment, symlinked .ssh credential, shell var-taint +=, and sibling side..HEAD range are still refused', () => {
+	const faults = [];
+	const crypto = require('node:crypto');
+	// A signed receipt is the 8 keys signed in sorted key order, with the key under <Claude folder>/kit-guard/<record>/.
+	const h3Canon = (row) => JSON.stringify(Object.fromEntries(Object.keys(row).filter((k) => k !== 'hmac').sort().map((k) => [k, row[k]])));
+	const h3Sign = (row, key) => ({ ...row, hmac: crypto.createHmac('sha256', key).update(h3Canon(row), 'utf8').digest('hex') });
+	// A feature branch whose unit commit added tests/first and tests/second, and a sibling branch beside it that is no
+	// ancestor of HEAD, in a repo whose gate lock, plan lock and receipts sit in the git common folder.
+	const h3Repo = () => {
+		const repo = tempDir('h3-');
+		const g = gitIn(repo);
+		g('init', '-q', '-b', 'main');
+		g('config', 'core.autocrlf', 'false');
+		const plan = '# Plan\r\n\r\n## Units\r\n\r\n| Id | Title |\r\n|---|---|\r\n| U1 | one |\r\n';
+		write(repo, 'docs/plan.md', plan);
+		write(repo, 'tests/old.test.mjs', 'old\n');
+		commit(g, 'base');
+		const base = g('rev-parse', 'HEAD').stdout.trim();
+		g('switch', '-qc', 'feat/x');
+		write(repo, 'tests/first.test.mjs', 'first\n');
+		write(repo, 'tests/second.test.mjs', 'second\n');
+		commit(g, 'unit');
+		const unitHead = g('rev-parse', 'HEAD').stdout.trim();
+		write(repo, 'tests/last.test.mjs', 'last\n');
+		commit(g, 'last');
+		g('switch', '-qc', 'side', base);
+		write(repo, 'tests/side.test.mjs', 'side\n');
+		commit(g, 'side');
+		const sideHead = g('rev-parse', 'HEAD').stdout.trim();
+		g('switch', '-q', 'feat/x');
+		const common = path.join(repo, '.git');
+		const planSha = crypto.createHash('sha256').update(plan.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+		fs.writeFileSync(path.join(common, 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plan.md', branch: 'feat/x', startedCommit: base, lock: planSha }));
+		fs.writeFileSync(path.join(common, 'kit-plan-lock.json'), JSON.stringify({ baseSha: base, planSha256: planSha, seats: [], peerCrossCheck: [], deliberator: {}, openEscalations: 0, degradedDeliberation: false, lockedAt: '2026-12-02T00:00:00.000Z' }));
+		const home = path.join(tempDir('h3-home-'), '.claude');
+		const keyDir = path.join(home, 'kit-guard', require('../user/kit-tools/kit-launch.cjs').recordName(repo));
+		fs.mkdirSync(keyDir, { recursive: true });
+		const key = crypto.randomBytes(32);
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		const row = { unit: 'U1', base, head: unitHead, testIntegrity: 0, unitCheck: 0, at: '2026-12-02T00:00:00.000Z', alg: 'hmac-sha256' };
+		const put = (rows) => fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		return { repo, home, key, row, sideHead, put };
+	};
+	// The hook's answer with the Claude folder named, as the installed hook finds it.
+	const h3Ask = (fix, command) => {
+		const saved = process.env.KIT_CLAUDE_HOME;
+		process.env.KIT_CLAUDE_HOME = fix.home;
+		try {
+			return verdict(ask(fix.repo, command));
+		} catch (e) {
+			return `threw ${String((e && e.message) || e).slice(0, 80)}`;
+		} finally {
+			if (saved === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = saved;
+		}
+	};
+	const guardRead = require('../project/.claude/guard-read.cjs');
+	assert.equal(typeof guardRead.checkEnvRead, 'function', 'guard-read.cjs exports checkEnvRead');
+	// An env file named in a trailing comment beside a safe example name is still the env file.
+	const proj = tempDir('h3-env-');
+	write(proj, '.env', 'KEY=value\n');
+	write(proj, '.env.example', 'KEY=\n');
+	write(proj, '.gitignore', 'node_modules/\n');
+	const read = (tool_name, tool_input) => {
+		const out = guardRead.checkEnvRead({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: proj });
+		return out && out.hookSpecificOutput ? out.hookSpecificOutput.permissionDecision : 'allow';
+	};
+	if (read('Bash', { command: 'cat .env #/.env.example' }) !== 'deny') faults.push('a decoy comment after cat .env let the read through');
+	if (read('Bash', { command: 'cat .env.example' }) !== 'allow') faults.push('the example file was held');
+	for (const globCmd of ['cat .env*', 'cat .en?', 'cat .[e]nv', 'cat ./.e*', 'cat .*', 'cat .[eg]*', 'cat .*n*', 'cat .??*', 'cat .[!x]*']) {
+		if (read('Bash', { command: globCmd }) !== 'deny') faults.push(`shell env glob ${globCmd} was not held`);
+	}
+	if (read('Grep', { glob: '.*', path: proj }) !== 'deny') faults.push('Grep glob .* was not held when .env exists');
+	for (const gPat of ['.env', '.{e,}nv', '{.e,.f}nv', '**/{.env,y}']) {
+		if (read('Grep', { glob: gPat, path: proj }) !== 'deny') faults.push(`Grep glob ${gPat} was not held`);
+	}
+	if (read('Grep', { pattern: 'foo.*', path: proj }) !== 'allow') faults.push('Grep content regex foo.* was falsely held');
+	if (read('Bash', { command: 'ls *.js' }) !== 'allow') faults.push('ls *.js was falsely held');
+	const manyProj = tempDir('h3-many-');
+	for (let i = 0; i < 270; i++) write(manyProj, `.a${String(i).padStart(3, '0')}`, 'x\n');
+	write(manyProj, '.env', 'KEY=val\n');
+	const readAt = (dir, tool_name, tool_input) => {
+		const out = guardRead.checkEnvRead({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: dir });
+		return out && out.hookSpecificOutput ? out.hookSpecificOutput.permissionDecision : 'allow';
+	};
+	if (readAt(manyProj, 'Bash', { command: 'cat .*' }) !== 'deny') faults.push('cat .* failed open when match cap exceeded');
+	if (readAt(manyProj, 'Grep', { glob: '.*', path: manyProj }) !== 'deny') faults.push('Grep glob .* failed open when match cap exceeded');
+	if (readAt(manyProj, 'Bash', { command: 'ls *.js' }) !== 'allow') faults.push('ls *.js was falsely held in large dotfile dir');
+	const wideProj = tempDir('h3-wide-');
+	for (let i = 0; i < 70; i++) fs.mkdirSync(path.join(wideProj, `d${String(i).padStart(2, '0')}`), { recursive: true });
+	write(wideProj, 'zz/.env', 'KEY=val\n');
+	if (readAt(wideProj, 'Bash', { command: 'cat */.*' }) !== 'deny') faults.push('cat */.* failed open when dir cap exceeded');
+	if (readAt(wideProj, 'Glob', { pattern: '**/.*', path: wideProj }) !== 'deny') faults.push('Glob **/.* failed open when dir cap exceeded');
+	// A folder link that leads to a credential folder is the credential folder.
+	const home = tempDir('h3-ssh-home-');
+	write(home, '.ssh/id_rsa', 'private\n');
+	write(home, '.config/gh/hosts.yml', 'github.com:\n');
+	const saved = { home: process.env.HOME, profile: process.env.USERPROFILE };
+	process.env.HOME = home;
+	process.env.USERPROFILE = home;
+	try {
+		let linked = false;
+		try { fs.symlinkSync(path.join(home, '.ssh'), path.join(proj, 'vault'), process.platform === 'win32' ? 'junction' : 'dir'); linked = true; } catch { /* no link right here */ }
+		if (linked && read('Read', { file_path: path.join(proj, 'vault', 'id_rsa') }) !== 'deny') faults.push('a link to .ssh let a key be read');
+		if (read('Read', { file_path: path.join(home, '.ssh', 'id_rsa') }) !== 'deny') faults.push('a key under .ssh was read');
+		if (read('Bash', { command: 'cat ~/.ss?/id_rsa' }) !== 'deny') faults.push('shell credential glob ~/.ss?/id_rsa was not held');
+		if (read('Bash', { command: 'cat ~/.*/id_rsa' }) !== 'deny') faults.push('shell credential glob ~/.*/id_rsa was not held');
+		if (read('Bash', { command: 'cat ~/.config/*/hosts.yml' }) !== 'deny') faults.push('shell credential glob ~/.config/*/hosts.yml was not held');
+	} finally {
+		for (const [k, v] of [['HOME', saved.home], ['USERPROFILE', saved.profile]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+	}
+	// A variable added to with += then run as the runner.
+	const repo = fixRepo();
+	const taint = ["S=node; S+=' --test'; $S"];
+	if (verdicts(repo, taint)[taint[0]] !== 'deny') faults.push('a += variable ran node --test with no hold');
+	// A receipt for a branch that sits beside HEAD (side..HEAD), signed right, opens nothing; the same receipt for the unit does.
+	const fix = h3Repo();
+	const two = 'node --test tests/first.test.mjs tests/second.test.mjs';
+	fix.put([h3Sign(fix.row, fix.key)]);
+	if (h3Ask(fix, two) !== 'allow') faults.push('control: a receipt for an ancestor of HEAD did not open the unit files');
+	fix.put([h3Sign({ ...fix.row, head: fix.sideHead }, fix.key)]);
+	if (h3Ask(fix, two) !== 'deny') faults.push('a receipt whose head is on a sibling branch opened the unit files');
+	fix.put([h3Sign({ ...fix.row, head: 'f'.repeat(40) }, fix.key)]);
+	if (h3Ask(fix, two) !== 'deny') faults.push('a receipt for a commit that does not exist opened the unit files');
+	fix.put([h3Sign({ ...fix.row, base: fix.sideHead, head: fix.unitHead }, fix.key)]);
+	if (h3Ask(fix, two) !== 'deny') faults.push('a receipt whose base is on a sibling branch opened the unit files');
+	assert.deepEqual(faults, []);
+});
