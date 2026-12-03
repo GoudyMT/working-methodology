@@ -24,6 +24,13 @@ const TEMP = /temp growth: (\d+) in /;
 const CAP = /over the cap: .*?(tests\/[^\s,]+\.test\.mjs), (\d+) ms \(cap (\d+) ms\)/;
 const ERROR_LINE = /^(\w*Error): (.+)$/;
 const CHECK = /^test check: (.+)$/;
+// Lines that are reported, never failures (Gate 1e, Priority 3): test-check.mjs says where it is (A1 and A2 progress), and
+// ci-budget.mjs reports a slow job (K401: OVER, TREND and the ::warning:: beside them). They are split off as notices.
+const CHECK_PROGRESS = /^test check: A[12]: \d+ (?:untagged )?test\(s\) /;
+const K401_NOTICE = /^(?:OVER|TREND) \S|^::warning::.+ over the \d+ s (?:limit|budget)\b/;
+// A time-budget row cut off from its "Test check: ... finding(s)" line never fails strict mode (K24): split it off as a
+// notice so it never replaces real findings in the unparsed tail.
+const TRUNC_TIMEOUT_NOTICE = /^ {4}A[125] .+(?:not checked|not measured).*the time budget ran out$/;
 const STALE = /^(\S+) is stale: run (.+)$/;
 const SCORE = /score gate: (.+)$/;
 
@@ -93,7 +100,7 @@ function checkItems(lines) {
 	const groups = new Map();
 	for (const l of lines) {
 		const m = CHECK.exec(l);
-		if (!m || /finding\(s\)$/.test(m[1])) continue;
+		if (!m || /finding\(s\)$/.test(m[1]) || CHECK_PROGRESS.test(l)) continue;
 		const body = m[1];
 		const s = body.replace(/^R\d+: /, '').replace(/^[\w./-]+\.test\.mjs::[^:]*: /, '').replace(/ \([^)]*\)/, '');
 		const reason = ((/^A\d+: ([^:]+)/.exec(s) || /^([^:]+)/.exec(s))[1]).trim();
@@ -225,9 +232,16 @@ export function parseLog(text) {
 	const lines = cleanLog(text);
 	const steps = stepsOf(lines);
 	const found = [...readers(steps.flatMap((s) => s.output)), ...steps.flatMap(recallItems)];
-	if (!found.length) return [{ shape: 'unparsed', name: 'unparsed', file: '', line: 0, message: tail(lines) }];
+	// The notices ride on the array, not in it: a notice is never an item, so no count of items changes.
+	const notices = steps.flatMap((s) => s.output).filter((l) => CHECK_PROGRESS.test(l) || K401_NOTICE.test(l) || TRUNC_TIMEOUT_NOTICE.test(l));
+	const withNotices = (items) => Object.defineProperty(items, 'notices', { value: notices, enumerable: false });
+	if (!found.length) {
+		// A log of notices alone still ends as one unparsed item, so a failed job is never counted as none.
+		const rest = lines.filter((l) => !notices.includes(l));
+		return withNotices([{ shape: 'unparsed', name: 'unparsed', file: '', line: 0, message: tail(rest.some((l) => l.trim() !== '') ? rest : lines) }]);
+	}
 	const unread = steps.filter((s) => s.failed && !readers(s.output).length && !recallItems(s).length);
-	return [...found, ...unread.map((s) => item('unparsed', 'partly covered', tail(s.output)))];
+	return withNotices([...found, ...unread.map((s) => item('unparsed', 'partly covered', tail(s.output)))]);
 }
 
 // The kind: fixable (a fixer exists), escalate (the owner's: a score gate miss, a security finding, an unreported required
@@ -266,13 +280,15 @@ const ANNOTATIONS_MAX = 20;
  * annotations?: [{ path, start_line, message }] }]); doc.checksUnread says why they could not be read.
  *
  * Returns:
- *     { items, jobsFailed, jobsCovered } - items numbered from 1, key `<job>::<name>`, or `check::<name>` for a check
- *     no job names; jobsCovered counts the failed jobs (rollups left out) that gave at least one item
+ *     { items, jobsFailed, jobsCovered, notices } - items numbered from 1, key `<job>::<name>`, or `check::<name>` for a check
+ *     no job names; jobsCovered counts the failed jobs (rollups left out) that gave at least one item; notices are the
+ *     report-only lines ({ job, line }: test-check progress, K401 OVER, TREND and ::warning::), never items
  */
 export function digest(doc, readLog, prior = new Set()) {
 	const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
 	const failed = jobs.filter((j) => j && FAILED.includes(j.conclusion));
 	const items = [];
+	const notices = [];
 	const seen = new Map();
 	let covered = 0;
 	for (const job of failed) {
@@ -280,7 +296,9 @@ export function digest(doc, readLog, prior = new Set()) {
 		if (ROLLUP_NAMES.includes(job.name) || (step && ROLLUP_STEP.test(step.name))) continue;
 		covered++;
 		const text = readLog(job) ?? '';
-		for (const it of ranNoStep(job) ? [runnerItem(job, text)] : parseLog(text)) {
+		const parsed = ranNoStep(job) ? [runnerItem(job, text)] : parseLog(text);
+		for (const line of parsed.notices || []) notices.push({ job: String(job.name), line });
+		for (const it of parsed) {
 			if (it.shape === 'unparsed' && job.conclusion !== 'failure') it.message = `the job ${job.conclusion}${it.message ? `: ${it.message}` : ''}`;
 			const base = `${job.name}::${it.name}`;
 			const k = (seen.get(base) || 0) + 1;
@@ -308,7 +326,7 @@ export function digest(doc, readLog, prior = new Set()) {
 		if (!marks.length) push(`check::${name}`, name, item('check', name, bounded(said.length ? said : [`the check ${name} ended ${c.conclusion}`])));
 	}
 	if (doc?.checksUnread) push('checks::unread', 'checks', item('unparsed', 'checks unread', `the commit's check runs could not be read (${doc.checksUnread}): a failed check may be missing here`));
-	return { items, jobsFailed: failed.length, jobsCovered: covered };
+	return { items, jobsFailed: failed.length, jobsCovered: covered, notices };
 }
 
 /** The git folders of the repo that holds start: the folder with .git, its git dir, and the common dir (fs reads only). */

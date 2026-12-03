@@ -1,0 +1,148 @@
+{
+  "version": "1.54.1",
+  "date": "2026-12-02",
+  "level": "patch",
+  "area": "Kit tooling",
+  "title": "fix: digest notices, junction node installs and static stubs",
+  "headline": "CI digest separates progress, cut timeout and budget notices from failures, the Antigravity installer resolves linked node paths, and tests use static JSON stubs.",
+  "alignment": "v1.54.1 is a small pre-Build 4 patch closing CodeQL alerts 64 and 65, digest noise filtering and linked node installs.",
+  "items": [
+    {
+      "id": "CI-DIGEST-NOISE",
+      "kind": "fixed",
+      "reach": "projects",
+      "text": "CI digest splits test check progress, cut time-budget rows and K401 budget warnings into notices while leaving real cut findings and other warnings in items or the tail.",
+      "evidence": "user/kit-tools/ci-digest.mjs, project/.claude/ci-digest.mjs",
+      "where": "CI digest reading failed runs",
+      "before": "Progress lines and K401 warnings mixed into failure output",
+      "after": "Progress, cut timeout and budget notices split from failures",
+      "tests": [
+        "tests/ci-fix.test.mjs::parseLog keeps test check A1 and A2 progress lines out of its items and names them as notices",
+        "tests/ci-fix.test.mjs::parseLog splits K401 OVER, TREND and ::warning:: lines into notices and keeps a FAIL and an ci-budget: failure as the time-budget item"
+      ]
+    },
+    {
+      "id": "K517-JUNCTION",
+      "kind": "security",
+      "reach": "kit",
+      "text": "The Antigravity installer allows a linked node binary, resolves its real path for the metacharacter check, and rejects missing node paths with a clear Held error.",
+      "evidence": "scripts/kit-agy-install.mjs",
+      "where": "Antigravity install with linked node binary",
+      "before": "Refused node behind a junction before checking paths",
+      "after": "Resolves real node path before check and refuses missing node with Held",
+      "test": "tests/kit-agy-install.test.mjs::antigravity install accepts a nodePath behind a junction and records the real node path in the hook command (K517)"
+    },
+    {
+      "id": "CODEQL-64-65",
+      "kind": "security",
+      "reach": "kit",
+      "text": "The multi-hold adapter test uses fixed stub scripts that read plain JSON fixtures instead of building module code strings at runtime.",
+      "evidence": "tests/agy-adapter.test.mjs",
+      "where": "Multi-hold adapter test fixtures",
+      "before": "Built stub module source text with JSON.stringify",
+      "after": "Fixed stub scripts read plain JSON fixture files",
+      "test": "tests/agy-adapter.test.mjs::a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F3)"
+    }
+  ],
+  "verification": [
+    "retest: 4911f5f static ans.json stubs for CodeQL 64 and 65",
+    "retest: 491b8cd add planted proof and owner why tags",
+    "retest: 9c2dd97 cover mixed cut logs and plain warnings"
+  ],
+  "decisions": [
+    {
+      "decision": "Release as patch v1.54.1",
+      "why": "Both digest copies and the Antigravity installer change files outside the test-only lane, so a version bump and build record are owed."
+    },
+    {
+      "decision": "Keep notices off the item list",
+      "why": "Progress and budget warning lines remain readable on digest.notices without shifting failure item counts or hiding real cut findings."
+    }
+  ],
+  "upgrading": "Run install user, then install project to update both copies of ci-digest.mjs.",
+  "limits": "ci-wait state files still record failed items only; notices stay on ci-fix digest output (F4). All non-digest tests run in CI.",
+  "tests": {
+    "before": 2696,
+    "after": 2701,
+    "flips": "declared tests at main and on this branch; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Fix (security-sensitive)",
+    "commit": "491b8cdda95feb07f9e5ea51570a3268e527b811",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Not touched: no personal text, tokens or extra paths added beyond node and install temp paths"
+      },
+      {
+        "name": "Supply chain",
+        "result": "Not touched: no new package, external download or install step added"
+      },
+      {
+        "name": "Legal",
+        "result": "Not touched: no third-party code, license or notice text added"
+      },
+      {
+        "name": "Code security",
+        "result": "Linked node resolves via realpath before metacharacter check and missing node now throws Held; static JSON stubs clear CodeQL alerts"
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Two medium and two low findings caught cut-log masking, warning over-filtering and missing nodePath tests; all four fixed"
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 2,
+      "low": 2
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": [
+      {
+        "id": "fix-F1",
+        "finding": "F1",
+        "severity": "medium",
+        "security": false,
+        "text": "cut time-budget rows move to notices so real A6 and E-4 findings stay in the unparsed tail",
+        "commit": "86c2930f",
+        "test": "tests/ci-fix.test.mjs::parseLog splits cut time-budget rows into notices so real A6 and E-4 findings stay in the unparsed tail",
+        "reason": "renamed this patch's own cut-log test to match real wording"
+      },
+      {
+        "id": "fix-F2",
+        "finding": "F2",
+        "severity": "medium",
+        "security": false,
+        "text": "cut-log test uses real A1 and A2 timeout wording with a mixed A6 and E-4 control",
+        "commit": "9c2dd97",
+        "test": "tests/ci-fix.test.mjs::parseLog splits cut time-budget rows into notices so real A6 and E-4 findings stay in the unparsed tail",
+        "reason": "renamed this patch's own cut-log test to match real wording"
+      },
+      {
+        "id": "fix-F3",
+        "finding": "F3",
+        "severity": "low",
+        "security": true,
+        "text": "resolved nodePath metacharacter target and missing nodePath fail closed with Held",
+        "commit": "b8c356b8",
+        "test": "tests/kit-agy-install.test.mjs::antigravity install refuses a clean junction whose target holds a metacharacter and refuses a missing nodePath with Held: (F3)"
+      },
+      {
+        "id": "fix-F4",
+        "finding": "F4",
+        "severity": "low",
+        "security": false,
+        "text": "K401 notice filter matches K401 budget warnings only so other warnings stay in the tail",
+        "commit": "86c2930f",
+        "test": "tests/ci-fix.test.mjs::parseLog splits K401 OVER, TREND and ::warning:: lines into notices and keeps a FAIL and an ci-budget: failure as the time-budget item",
+        "reason": "a row added to this patch's own new test"
+      }
+    ]
+  }
+}

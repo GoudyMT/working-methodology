@@ -1,0 +1,37 @@
+{
+  "version": "1.54.1",
+  "head": "491b8cdda95feb07f9e5ea51570a3268e527b811",
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "TRUNC_FINDING turns non-failing truncated time-budget rows into a check item, hiding real A6, A7 or E-4 failures on a cut log"
+    },
+    {
+      "id": "F2",
+      "severity": "medium",
+      "security": false,
+      "owner": false,
+      "text": "ci-fix truncated-log test uses invented A7 and E-4 time-budget wording and lacks a mixed cut-log control"
+    },
+    {
+      "id": "F3",
+      "severity": "low",
+      "security": true,
+      "owner": false,
+      "text": "kit-agy-install resolved nodePath metacharacter check and missing nodePath error handling have no test"
+    },
+    {
+      "id": "F4",
+      "severity": "low",
+      "security": false,
+      "owner": false,
+      "text": "K401_NOTICE drops non-K401 ::warning:: lines from the unparsed fallback tail"
+    }
+  ],
+  "tickets": [
+    "F3"
+  ]
+}

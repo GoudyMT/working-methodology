@@ -135,9 +135,17 @@ export async function installAgy({ projectDir, claudeHome, grokHome, skillsDir, 
   const kitSkills = path.resolve(HERE, '..', 'user', 'skills');
   const skills = skillsDir !== undefined ? skillsDir : fs.existsSync(kitSkills) ? kitSkills : path.join(claudeHome, 'skills');
   // Every input is checked and every source read before the first write, so a failure never leaves half an install.
-  for (const p of [projectDir, claudeHome, grokHome, skills, nodePath, ADAPTER_SOURCE]) refuseLinks(p);
+  for (const p of [projectDir, claudeHome, grokHome, skills, ADAPTER_SOURCE]) refuseLinks(p);
 
-  const nodePosix = posix(nodePath);
+  // K517: node itself often sits behind a link (an fnm, nvm-windows or Volta junction), which is how the owner installs it, so
+  // it is not refused as a link. The hook records the real path the link leads to, and that path gets the metacharacter check.
+  let realNodePath;
+  try {
+    realNodePath = fs.realpathSync(nodePath);
+  } catch (e) {
+    throw new Error(`Held: the node path ${nodePath} cannot be read (${e.code || e.message})`);
+  }
+  const nodePosix = posix(realNodePath);
   const adapterInstalled = path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs');
   const adapterPosix = posix(adapterInstalled);
   if (SHELL_META.test(nodePosix) || SHELL_META.test(adapterPosix)) {

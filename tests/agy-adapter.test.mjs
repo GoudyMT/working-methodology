@@ -397,29 +397,35 @@ test('a credential read is denied in any case, stream, dot or linked spelling (F
 	assert.deepEqual(faults, []);
 });
 
-// why: catches a grant that lifts two holds, or a hold naming a missing pop-up
+// why: guard proof: a grant never lifts two holds and an unlifted hold names grant.mjs (F3)
+// planted: {"file": "user/kit-tools/agy-adapter.cjs", "was": "['owner-proof.cjs', WRITES.has(tool) || SHELLS.has(tool)],", "to": "['owner-proof.cjs', false],"}
+// planted: {"file": "user/kit-tools/agy-adapter.cjs", "was": "const popUp = reason.search(/AskUserQuestion|pop-up/);", "to": "const popUp = -1;"}
 test('a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F3)', () => {
 	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
 	const grants = require(path.resolve('user/kit-tools/owner-grant.cjs'));
 	const forced = 'git push --force origin main';
 	const faults = [];
-	const answer = (decision, why) => `exports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: ${JSON.stringify(decision)}, permissionDecisionReason: ${JSON.stringify(why)} } });\n`;
-	const held = (cid, proofText) => {
+	// Two fixed stubs that read their answer from a json file beside them, so no test data is ever built into code text (CodeQL 64 and 65).
+	const OUTWARD_STUB = "exports.decide = () => '';\nconst a = require('./ans.json');\nexports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: a.decision, permissionDecisionReason: a.reason } });\n";
+	const PROOF_STUB = "const a = require('./proof-ans.json');\nexports.check = () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: a.decision, permissionDecisionReason: a.reason } });\n";
+	const held = (cid, proofAnswer) => {
 		const dir = kitTemp.makeTemp('agy-multi-');
 		fs.mkdirSync(path.join(dir, '.claude'));
-		fs.writeFileSync(path.join(dir, '.claude', 'owner-proof.cjs'), proofText);
+		if (proofAnswer) fs.writeFileSync(path.join(dir, '.claude', 'proof-ans.json'), JSON.stringify(proofAnswer));
+		fs.writeFileSync(path.join(dir, '.claude', 'owner-proof.cjs'), proofAnswer ? PROOF_STUB : 'exports.check = () => null;\n');
 		fs.writeFileSync(path.join(dir, '.claude', 'guard-delete.cjs'), 'exports.check = () => null;\n');
 		fs.copyFileSync(path.resolve('project/.claude/guard-read.cjs'), path.join(dir, '.claude', 'guard-read.cjs'));
-		fs.writeFileSync(path.join(dir, '.claude', 'guard-outward.cjs'), `exports.decide = () => '';\n${answer('deny', "Owner's yes needed: outward act")}`);
+		fs.writeFileSync(path.join(dir, '.claude', 'ans.json'), JSON.stringify({ decision: 'deny', reason: "Owner's yes needed: outward act" }));
+		fs.writeFileSync(path.join(dir, '.claude', 'guard-outward.cjs'), OUTWARD_STUB);
 		const home = kitTemp.makeTemp('agy-multi-home-');
 		handle({ hookEventName: 'SessionStart', conversationId: cid }, { claudeHome: home, now: NOW });
 		grants.writeGrant({ home, session: cid, tool: 'PowerShell', act: forced, card: 'cmsg_m2', provider: 'antigravity', conversationId: cid, now: NOW });
 		return handle({ hookEventName: 'PreToolUse', cwd: dir, conversationId: cid, toolCall: { id: 'toolu_1', name: 'run_command', args: { CommandLine: forced } } }, { projectDir: dir, claudeHome: home, grantHome: home, platform: 'win32', now: NOW });
 	};
-	const single = held('conv-single-1234', 'exports.check = () => null;\n');
+	const single = held('conv-single-1234', null);
 	if (!single || single.decision !== 'allow') faults.push(`control: a lone hold with a matching grant decided ${single && single.decision}: ${single && single.reason}`);
-	const double = held('conv-double-1234', answer('ask', 'second hold'));
+	const double = held('conv-double-1234', { decision: 'ask', reason: 'second hold' });
 	if (!double || double.decision !== 'deny') faults.push(`two holds with a matching grant decided ${double && double.decision}: ${double && double.reason}`);
 	// An unlifted hold tells this host how to get the yes: a grant, never a pop-up it does not have.
 	const unlifted = handle({

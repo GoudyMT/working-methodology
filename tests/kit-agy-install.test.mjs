@@ -212,6 +212,30 @@ test('antigravity install merges keys inside their own grok tables without a dup
 	assert.deepEqual(faults, []);
 });
 
+// why: guards the owner's junction nodePath fix so fnm and Volta links install their real path while linked claudeHome stays refused
+test('antigravity install accepts a nodePath behind a junction and records the real node path in the hook command (K517)', async () => {
+	const installAgy = await load();
+	const realNode = fs.realpathSync(process.execPath);
+	const linkDir = path.join(kitTemp.makeTemp('k517-link-'), 'node-bin');
+	fs.symlinkSync(path.dirname(realNode), linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+	const linkedNode = path.join(linkDir, path.basename(realNode));
+	const claudeHome = kitTemp.makeTemp('k517-claude-');
+	const projectDir = kitTemp.makeTemp('k517-proj-');
+	let failed;
+	try {
+		await installAgy({ projectDir, claudeHome, grokHome: kitTemp.makeTemp('k517-grok-'), skillsDir: skillTree(), nodePath: linkedNode });
+	} catch (e) { failed = e; }
+	assert.equal(failed, undefined, `a junction nodePath was refused: ${failed && failed.message}`);
+	const hooks = fs.readFileSync(path.join(projectDir, '.agents', 'hooks.json'), 'utf8');
+	assert.equal(hooks.includes(realNode.split('\\').join('/')), true, 'the hook command does not hold the real node path');
+	assert.equal(hooks.includes(linkDir.split('\\').join('/')), false, 'the hook command holds the link path');
+	// control: a linked claudeHome is still refused with the same node
+	const realHome = kitTemp.makeTemp('k517-real-');
+	const linkHome = path.join(kitTemp.makeTemp('k517-linkhome-'), 'home');
+	fs.symlinkSync(realHome, linkHome, process.platform === 'win32' ? 'junction' : 'dir');
+	await assert.rejects(() => installAgy({ projectDir: kitTemp.makeTemp('k517-proj2-'), claudeHome: linkHome, grokHome: kitTemp.makeTemp('k517-grok2-'), skillsDir: skillTree(), nodePath: linkedNode }), /symlink|junction|link/i);
+});
+
 // Build 3 U1 (K514): the installer is run by hand from a project folder, so nothing may depend on the folder it starts in.
 
 // why: catches kit-agy-install run from a consumer project with no skillsDir (U1 uses)
@@ -228,6 +252,35 @@ test('kit-agy-install run from a consumer project with no skillsDir -> uses the 
 	assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8'));
 	assert.equal(fs.existsSync(path.join(project, '.agents', 'skills', 'builder-rules')), false, 'control: a rule pack was copied');
 	assert.equal(fs.existsSync(path.join(claudeHome, 'kit-tools', 'agy-adapter.cjs')), true);
+});
+
+// why: guards the owner's junction nodePath check so a link to a metacharacter target or missing node fails closed with Held:
+test('antigravity install refuses a clean junction whose target holds a metacharacter and refuses a missing nodePath with Held: (F3)', async () => {
+	const installAgy = await load();
+	const metaDir = path.join(kitTemp.makeTemp('f3-meta-'), 'node & bin');
+	fs.mkdirSync(metaDir, { recursive: true });
+	const fakeNode = path.join(metaDir, process.platform === 'win32' ? 'node.exe' : 'node');
+	fs.writeFileSync(fakeNode, '');
+	const cleanLink = path.join(kitTemp.makeTemp('f3-link-'), 'bin');
+	fs.symlinkSync(metaDir, cleanLink, process.platform === 'win32' ? 'junction' : 'dir');
+	const linkedNode = path.join(cleanLink, path.basename(fakeNode));
+	const proj1 = kitTemp.makeTemp('f3-proj1-');
+	const home1 = kitTemp.makeTemp('f3-home1-');
+	await assert.rejects(
+		() => installAgy({ projectDir: proj1, claudeHome: home1, grokHome: kitTemp.makeTemp('f3-grok1-'), skillsDir: skillTree(), nodePath: linkedNode }),
+		/Held: hook launch failure: metacharacter in path/
+	);
+	assert.equal(fs.existsSync(path.join(proj1, '.agents')), false, 'metacharacter target wrote .agents');
+	assert.equal(fs.existsSync(path.join(home1, 'kit-agy', 'adapter.sha')), false, 'metacharacter target wrote adapter.sha');
+	const missingNode = path.join(kitTemp.makeTemp('f3-miss-'), 'no-such-node');
+	const proj2 = kitTemp.makeTemp('f3-proj2-');
+	const home2 = kitTemp.makeTemp('f3-home2-');
+	await assert.rejects(
+		() => installAgy({ projectDir: proj2, claudeHome: home2, grokHome: kitTemp.makeTemp('f3-grok2-'), skillsDir: skillTree(), nodePath: missingNode }),
+		/Held:.*node path.*cannot be read/i
+	);
+	assert.equal(fs.existsSync(path.join(proj2, '.agents')), false, 'missing nodePath wrote .agents');
+	assert.equal(fs.existsSync(path.join(home2, 'kit-agy', 'adapter.sha')), false, 'missing nodePath wrote adapter.sha');
 });
 
 // why: catches kit-agy-install with a missing skills folder (U1 exit)
