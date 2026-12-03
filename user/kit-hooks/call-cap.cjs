@@ -15,6 +15,7 @@
 // 40 KB is refused: results that size were 57% of reviewer tool bytes, re-read from cache on every later call, so a
 // reviewer reads the lines it needs. And nothing that waits past 5 minutes (a background run, a monitor, a longer
 // timeout): a reviewer idle that long had its whole cache written again, 50 times, 7% of dollars.
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -22,6 +23,31 @@ const { price, dollars, reportDollars } = require('./prices.cjs');
 
 const LARGE_READ = 40 * 1024;
 const IDLE_MS = 5 * 60 * 1000;
+const WARM_PATH = path.join(__dirname, '..', 'kit-tools', 'warm.mjs');
+const LOCK_STALE_MS = 30000;
+const LOCK_TIMEOUT_MS = 5000;
+const LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const ROLE_LIMITS = {
+	builder: { calls: 120, dollars: 2.5 },
+	tester: { calls: 120, dollars: 2.5 },
+	implementer: { calls: 120, dollars: 2.5 },
+	'test-writer': { calls: 120, dollars: 2.5 },
+	checker: { calls: 60, dollars: 1.0 },
+	scanner: { calls: 60, dollars: 1.0 },
+	explore: { calls: 40, dollars: 0.25 },
+	researcher: { calls: 40, dollars: 0.25 },
+};
+let cachedWarm = null;
+function loadWarm() {
+	if (cachedWarm) return cachedWarm;
+	try {
+		cachedWarm = require(WARM_PATH);
+		return cachedWarm;
+	} catch (e) {
+		if (e && (e.code === 'MODULE_NOT_FOUND' || e.code === 'ERR_MODULE_NOT_FOUND')) return null;
+		throw e;
+	}
+}
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 
 // The hook's answer for one tool call: a refusal, or nothing. The dispatcher (guard.cjs) calls this.
@@ -271,6 +297,124 @@ function watch(input) {
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `context at ${tokens.toLocaleString('en-US')}: state record written` } };
 }
 
+function commonDirFs(startDir) {
+	for (let dir = path.resolve(String(startDir || process.cwd())); ; dir = path.dirname(dir)) {
+		const dotGit = path.join(dir, '.git');
+		try {
+			const st = fs.statSync(dotGit);
+			if (st.isDirectory()) return dotGit;
+			if (st.isFile()) {
+				const raw = fs.readFileSync(dotGit, 'utf8');
+				const m = /^gitdir:\s*(.+)$/mi.exec(raw);
+				if (m) {
+					const gitDir = path.resolve(dir, m[1].trim());
+					try {
+						const c = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+						if (c) return path.resolve(gitDir, c);
+					} catch { /* normal non-worktree gitdir */ }
+					return gitDir;
+				}
+			}
+		} catch { /* walk up */ }
+		if (path.dirname(dir) === dir) return null;
+	}
+}
+
+function pidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+}
+
+function releaseLock(lockPath, token) {
+	try {
+		const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+		if (cur && cur.pid === process.pid && cur.token === token) fs.rmSync(lockPath, { force: true });
+	} catch { /* already gone */ }
+}
+
+// Exclusive wx lock with PID/token check so concurrent hook calls never interleave kit-events.jsonl rows.
+function withKneeEventsLock(common, fn) {
+	const lockPath = path.join(common, 'kit-events.lock');
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	while (Date.now() < deadline) {
+		const token = crypto.randomBytes(8).toString('hex');
+		try {
+			const fd = fs.openSync(lockPath, 'wx');
+			try { fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, token, at: Date.now() })}\n`, 'utf8'); } finally { fs.closeSync(fd); }
+			try { return fn(); } finally { releaseLock(lockPath, token); }
+		} catch (e) {
+			if (!e || e.code !== 'EEXIST') throw e;
+			let broken = false;
+			try {
+				const st = fs.statSync(lockPath);
+				if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+					let stale = false;
+					try {
+						const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+						if (!cur || !pidAlive(cur.pid)) stale = true;
+					} catch { stale = true; }
+					if (stale) { fs.rmSync(lockPath, { force: true }); broken = true; }
+				}
+			} catch { broken = true; }
+			if (!broken) Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 25);
+		}
+	}
+	return null;
+}
+
+function logCtxKnee(cwd, role, tokens, limit, fence) {
+	const common = commonDirFs(cwd);
+	if (!common) return;
+	const cleanRole = String(role || 'worker').replace(/[\r\n]+/g, ' ').trim().slice(0, 32) || 'worker';
+	const row = {
+		kind: 'ctx-knee',
+		ev: 'ctx-knee',
+		at: new Date().toISOString(),
+		role: cleanRole,
+		tokens: Math.trunc(Number(tokens) || 0),
+		limit: Math.trunc(Number(limit) || 0),
+		pct: Math.trunc(Number(fence.pct) || 0),
+		msg: String(fence.msg || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160),
+	};
+	while (Buffer.byteLength(`${JSON.stringify(row)}\n`, 'utf8') > 512 && row.msg.length > 0) {
+		row.msg = row.msg.slice(0, Math.max(0, row.msg.length - 8));
+	}
+	const eventsFile = path.join(common, 'kit-events.jsonl');
+	withKneeEventsLock(common, () => {
+		fs.appendFileSync(eventsFile, `${JSON.stringify(row)}\n`, 'utf8');
+	});
+}
+
+function subagentTranscriptFile(input) {
+	if (!input.transcript_path) return null;
+	const tp = String(input.transcript_path);
+	const sub = path.join(tp.replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	if (fs.existsSync(sub)) return sub;
+	if (fs.existsSync(tp)) return tp;
+	return null;
+}
+
+function kneeFenceCheck(input, type) {
+	if (!input.transcript_path) return null;
+	const warm = loadWarm();
+	if (!warm || typeof warm.liveContextMeter !== 'function' || typeof warm.evaluateKneeFence !== 'function') return null;
+	const source = subagentTranscriptFile(input);
+	if (!source) return null;
+	let meterRes;
+	try { meterRes = warm.liveContextMeter(source); } catch (e) { logOpen(input, e); return null; }
+	const isReviewer = /(^|:)reviewer$/i.test(type);
+	const limits = warm.CONTEXT_LIMITS || {};
+	const limit = Number(isReviewer ? (limits.reviewerCloseout || 315000) : (limits.worker || 110000));
+	const fence = warm.evaluateKneeFence({ tokens: meterRes.tokens, limit, tool_name: input.tool_name, tool_input: input.tool_input });
+	if (fence.decision === 'deny') {
+		const role = type.includes(':') ? type.split(':').pop().toLowerCase() : (type.toLowerCase() || 'worker');
+		try { logCtxKnee(String(input.cwd || process.cwd()), role, meterRes.tokens, limit, fence); } catch (e) { logOpen(input, e); }
+		return { deny: deny(`Context limit reached (${fence.pct}% of ${limit.toLocaleString('en-US')}): ${fence.msg}`) };
+	}
+	if (fence.decision === 'warn' && fence.msg) return { warn: fence.msg };
+	return null;
+}
+
 function check(input) {
 	if (!input.agent_id) return watch(input);
 	if (input.tool_name === 'SubagentHandback') return;
@@ -282,6 +426,13 @@ function check(input) {
 	if (shell && /approve\.mjs/i.test(String(t.command || '')) && /--owner-yes|--resume|--owner-setup/i.test(String(t.command || ''))) {
 		return deny('The owner\'s yes, a resume and naming the owner are the owner\'s: no agent logs one. Hand the owner\'s words back to the lead in your report.');
 	}
+	if (input.tool_name === 'REPL') {
+		return deny('Subagents do not run REPL; use Read, Grep, Glob, or foreground shell commands so each step stays visible.');
+	}
+	// External MCP calls (outside t3-code's own orchestration tools) waiting past 5 minutes idle the subagent cache.
+	if (/^mcp__(?!t3[-_]code(?:__|_|$))/i.test(String(input.tool_name || '')) && Math.max(Number(t.timeout) || 0, Number(t.timeoutMs) || 0) > IDLE_MS) {
+		return deny('A subagent runs no external MCP wait past 5 minutes: an idle agent has its whole context written to cache again. Poll in shorter steps or return what you found.');
+	}
 	// N1: a checker reads like a reviewer, so it waits on nothing past 5 minutes; a builder's own test run may be long,
 	// but a background run or a monitor leaves it idle while its cache expires. Neither has a call cap.
 	if (/(^|:)checker$/i.test(type) && (input.tool_name === 'Monitor' || (shell && (t.run_in_background || Number(t.timeout) > IDLE_MS)))) {
@@ -290,7 +441,15 @@ function check(input) {
 	if (/(^|:)builder$/i.test(type) && (input.tool_name === 'Monitor' || (shell && t.run_in_background))) {
 		return deny('A builder runs its checks in the foreground: a background run or a monitor leaves it idle while its cache expires. Run the targeted tests and wait for them.');
 	}
-	if (!/(^|:)reviewer$/i.test(type)) return;
+	const knee = kneeFenceCheck(input, type);
+	if (knee && knee.deny) return knee.deny;
+	if (!/(^|:)reviewer$/i.test(type)) {
+		let workerHeld = null;
+		try { workerHeld = roleMeter(input, type); } catch (e) { logOpen(input, e); }
+		if (workerHeld) return workerHeld;
+		if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', additionalContext: knee.warn } };
+		return;
+	}
 	// K151 (build 20): the cap and the ceiling answer before any other hold. Build 19's role 1 ran to 1,072,274 against
 	// 749,524: the fence answered six calls first, each a whole context read, and told it to use Read, so it went on. A
 	// meter that cannot read its transcript lets the call through and writes why in the git folder's log.
@@ -309,18 +468,14 @@ function check(input) {
 	if (fault) {
 		return deny(`A reviewer's shell runs reads, and writes only in its scratch folder (the Scratch line of your brief); this line has ${fault}. Read with the Read or Grep tool instead, or name your scratch folder in full as the only path.`);
 	}
+	if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', additionalContext: knee.warn } };
 }
 
-// The cap and the ceiling, from the reviewer's own transcript: a refusal, or nothing.
-function meter(input) {
-	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+function readCalls(file, input) {
 	// Each message id once, at its last line (streaming writes one line per content block), in the order calls began.
 	const calls = new Map();
-	let cap = null;
-	let ceiling = null;
-	let inDollars = false;
-	let twoCeilings = false;
-	// Only the brief, the first user message, sets them: a later one is a tool's answer and may hold any text (F37).
+	let briefText = null;
+	// Only the brief, the first user message, sets the cap and ceiling: a later one is a tool's answer and may hold any text (F37).
 	let brief = true;
 	const open = new Map();
 	for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -332,20 +487,7 @@ function meter(input) {
 			brief = false;
 			// The brief's own text, with its line breaks: its JSON has none, so a ceiling line could not be told from a
 			// ceiling the role's question quotes.
-			const text = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n') : JSON.stringify(m.content);
-			const x = text.match(/Call cap: (\d+)/);
-			if (x) cap = Number(x[1]);
-			// A ceiling line starts with its label (as the sweep guard reads it); a brief with no line that starts so
-			// (one written on a single line) is read wherever the words are.
-			const own = /^(?:Token|Dollar) ceiling:/m.test(text);
-			const at = (re, flags = '') => text.match(new RegExp(`${own ? '^' : ''}${re}`, own ? `m${flags}` : flags));
-			const t = at('Token ceiling: (\\d+)');
-			if (t) ceiling = Number(t[1]);
-			// K182 (build 22): a brief from approve.mjs 1.48.0 on carries its ceiling in list-price dollars.
-			const d = at('Dollar ceiling: \\$(\\d+(?:\\.\\d+)?)');
-			if (d) { ceiling = Number(d[1]); inDollars = true; }
-			// The commit security review: two ceiling lines could be read either way, so neither is.
-			twoCeilings = (at('(Token|Dollar) ceiling:', 'g') || []).length > 1;
+			briefText = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n') : JSON.stringify(m.content);
 		}
 		if (m.role === 'assistant' && m.usage && m.id) {
 			calls.set(m.id, { ...m.usage, model: m.model });
@@ -355,11 +497,54 @@ function meter(input) {
 	}
 	// The message making this call may be written before the hook runs or after it (the build 11 sweep: a race). A
 	// call still waiting on its answer is this one, so it is left out and the count is always the calls before it.
+	if (open.has(String(input.tool_use_id || ''))) calls.delete(open.get(String(input.tool_use_id)));
+	else if ([...open.values()].includes([...calls.keys()].pop())) calls.delete([...calls.keys()].pop());
+	return { briefText, calls };
+}
+
+function roleMeter(input, type) {
+	const roleName = type.includes(':') ? type.split(':').pop().toLowerCase() : type.toLowerCase();
+	const lim = ROLE_LIMITS[roleName];
+	if (!lim || !input.transcript_path) return null;
+	const file = subagentTranscriptFile(input);
+	if (!file || !fs.statSync(file).isFile()) return null;
+	const { calls } = readCalls(file, input);
+	if (calls.size >= lim.calls) {
+		return deny(`Role call ceiling reached for ${roleName} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`);
+	}
+	const spent = [...calls.values()].reduce((t, u) => t + dollars(u, u.model), 0);
+	if (spent >= lim.dollars) {
+		return deny(`Role dollar ceiling reached for ${roleName} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`);
+	}
+	return null;
+}
+
+// The cap and the ceiling, from the reviewer's own transcript: a refusal, or nothing.
+function meter(input) {
+	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	const { briefText, calls } = readCalls(file, input);
+	let cap = null;
+	let ceiling = null;
+	let inDollars = false;
+	let twoCeilings = false;
+	if (briefText !== null) {
+		const x = briefText.match(/Call cap: (\d+)/);
+		if (x) cap = Number(x[1]);
+		// A ceiling line starts with its label (as the sweep guard reads it); a brief with no line that starts so
+		// (one written on a single line) is read wherever the words are.
+		const own = /^(?:Token|Dollar) ceiling:/m.test(briefText);
+		const at = (re, flags = '') => briefText.match(new RegExp(`${own ? '^' : ''}${re}`, own ? `m${flags}` : flags));
+		const t = at('Token ceiling: (\\d+)');
+		if (t) ceiling = Number(t[1]);
+		// K182 (build 22): a brief from approve.mjs 1.48.0 on carries its ceiling in list-price dollars.
+		const d = at('Dollar ceiling: \\$(\\d+(?:\\.\\d+)?)');
+		if (d) { ceiling = Number(d[1]); inDollars = true; }
+		// The commit security review: two ceiling lines could be read either way, so neither is.
+		twoCeilings = (at('(Token|Dollar) ceiling:', 'g') || []).length > 1;
+	}
 	// The build 20 sweep: a brief with no cap or no ceiling line is a meter that cannot stop the reviewer, so it is logged
 	// as a fail-open and the sweep's outcome names the role.
 	if (cap === null || ceiling === null) logOpen(input, `no ${cap === null ? 'Call cap' : 'ceiling (Dollar or Token)'} line in the brief`);
-	if (open.has(String(input.tool_use_id || ''))) calls.delete(open.get(String(input.tool_use_id)));
-	else if ([...open.values()].includes([...calls.keys()].pop())) calls.delete([...calls.keys()].pop());
 	// The transcript holds the calls before this one, and this one is spent already: refused, it still counts, and the
 	// report is one call more (build 11: the 1.36.0 and 1.36.1 sweeps each ran a stopped role two calls past its stop).
 	// So the cap's last two calls are this refused one and the report.

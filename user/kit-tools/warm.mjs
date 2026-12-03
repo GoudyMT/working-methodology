@@ -4,13 +4,296 @@
 // The size is read the way call-cap.cjs reads a transcript: each assistant message id once (its last line), and the last
 // message in order sets the size, as input + cache read + cache creation + output tokens.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const DEFAULT_CONTEXT_LIMITS = { worker: 110000, warm: 150000, lead: 250000, reviewerCloseout: 315000, calibrated: false };
+
+// Context limits from kit.config.json (repo copy or installed kitDir), falling back to locked defaults when absent.
+function readContextLimits() {
+	const here = path.dirname(fileURLToPath(import.meta.url));
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+	const candidates = [path.resolve(here, '..', '..', 'kit.config.json'), path.join(home, 'kit.config.json')];
+	try {
+		const inst = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8'));
+		if (inst && typeof inst.kitDir === 'string' && inst.kitDir) candidates.push(path.join(inst.kitDir, 'kit.config.json'));
+	} catch { /* defaults stand */ }
+	for (const file of candidates) {
+		try {
+			const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+			if (cfg && cfg.contextLimits && typeof cfg.contextLimits === 'object') {
+				return Object.freeze({ ...DEFAULT_CONTEXT_LIMITS, ...cfg.contextLimits });
+			}
+		} catch { /* try next */ }
+	}
+	return Object.freeze({ ...DEFAULT_CONTEXT_LIMITS });
+}
+
+export const CONTEXT_LIMITS = readContextLimits();
 
 // An agent at or over this many context tokens is over the limit: it is reset, not messaged or continued.
-export const WARM_LIMIT = 150000;
+export const WARM_LIMIT = CONTEXT_LIMITS.warm;
 
 const SIZE_FIELDS = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'];
+
+const sumUsage = (u, fields) => fields.reduce((t, k) => t + (Number(u && u[k]) || 0), 0);
+
+function geminiRowTokens(row) {
+	if (!row || row.type !== 'PLANNER_RESPONSE') return 0;
+	const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
+	const inp = Number(row.input_tokens ?? (u && (u.input_tokens ?? u.promptTokenCount))) || 0;
+	const cache = Number(row.cache_read_tokens ?? (u && (u.cache_read_tokens ?? u.cachedContentTokenCount))) || 0;
+	const out = Number(row.output_tokens ?? (u && (u.output_tokens ?? u.candidatesTokenCount))) || 0;
+	return inp + cache + out;
+}
+
+function grokUsageTokens(doc) {
+	const turns = Array.isArray(doc) ? doc : doc && Array.isArray(doc.turns) ? doc.turns : [];
+	if (!turns.length) return 0;
+	const last = turns[turns.length - 1];
+	if (!last || typeof last !== 'object') return 0;
+	if (Number(last.totalTokens) > 0) return Number(last.totalTokens);
+	return (Number(last.inputTokens) || 0) + (Number(last.cachedReadTokens) || 0)
+		+ (Number(last.cacheCreationTokens) || 0) + (Number(last.outputTokens) || 0);
+}
+
+/**
+ * Live context size for a Claude JSONL, Gemini transcript JSONL, or Grok session folder / signals.json / usage.json.
+ * Throws when source cannot be read.
+ */
+export function liveContextMeter(source) {
+	const st = fs.statSync(source);
+	if (st.isDirectory()) {
+		const sigFile = path.join(source, 'signals.json');
+		const useFile = path.join(source, 'usage.json');
+		if (fs.existsSync(sigFile)) {
+			const sig = JSON.parse(fs.readFileSync(sigFile, 'utf8'));
+			if (Number(sig && sig.contextTokensUsed) > 0) return { tokens: Number(sig.contextTokensUsed), provider: 'grok' };
+			if (fs.existsSync(useFile)) return { tokens: grokUsageTokens(JSON.parse(fs.readFileSync(useFile, 'utf8'))), provider: 'grok' };
+			return { tokens: 0, provider: 'grok' };
+		}
+		if (fs.existsSync(useFile)) return { tokens: grokUsageTokens(JSON.parse(fs.readFileSync(useFile, 'utf8'))), provider: 'grok' };
+		const txFile = path.join(source, 'transcript.jsonl');
+		if (fs.existsSync(txFile)) return liveContextMeter(txFile);
+		throw new Error(`unreadable context source directory: ${source}`);
+	}
+	const raw = fs.readFileSync(source, 'utf8');
+	const base = path.basename(String(source)).toLowerCase();
+	if (base === 'signals.json' || base === 'usage.json') {
+		const doc = JSON.parse(raw);
+		if (base === 'signals.json') {
+			if (Number(doc && doc.contextTokensUsed) > 0) return { tokens: Number(doc.contextTokensUsed), provider: 'grok' };
+			const useFile = path.join(path.dirname(source), 'usage.json');
+			if (fs.existsSync(useFile)) return { tokens: grokUsageTokens(JSON.parse(fs.readFileSync(useFile, 'utf8'))), provider: 'grok' };
+			return { tokens: 0, provider: 'grok' };
+		}
+		return { tokens: grokUsageTokens(doc), provider: 'grok' };
+	}
+	const calls = new Map();
+	let anonUsage = null;
+	let isGemini = false;
+	let geminiTokens = 0;
+	for (const line of raw.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object') continue;
+		if (row.type === 'PLANNER_RESPONSE' || row.type === 'USER_INPUT' || row.source === 'MODEL' || row.source === 'USER_EXPLICIT') {
+			isGemini = true;
+			const n = geminiRowTokens(row);
+			if (n > 0) geminiTokens = n;
+			continue;
+		}
+		const m = row.message;
+		if (m && m.role === 'assistant' && m.usage) {
+			if (m.id) calls.set(m.id, m.usage);
+			else anonUsage = m.usage;
+		}
+	}
+	if (isGemini) return { tokens: geminiTokens, provider: 'gemini' };
+	const last = calls.size ? [...calls.values()].pop() : anonUsage;
+	return { tokens: last ? sumUsage(last, SIZE_FIELDS) : 0, provider: 'claude' };
+}
+
+/**
+ * Reads only newly appended complete newline-terminated lines after prev.cursor, never consuming a partial trailing line.
+ */
+export function readContextIncremental(file, prev = { cursor: 0, tokens: 0 }) {
+	const priorCursor = prev && Number.isInteger(prev.cursor) && prev.cursor >= 0 ? prev.cursor : 0;
+	let tokens = prev && Number.isFinite(prev.tokens) ? prev.tokens : 0;
+	const size = fs.statSync(file).size;
+	const from = size < priorCursor ? 0 : priorCursor;
+	if (size < priorCursor) tokens = 0;
+	if (from === size) return { cursor: from, tokens };
+	const fd = fs.openSync(file, 'r');
+	let buf;
+	try {
+		buf = Buffer.alloc(size - from);
+		fs.readSync(fd, buf, 0, buf.length, from);
+	} finally {
+		fs.closeSync(fd);
+	}
+	const lastNl = buf.lastIndexOf(0x0a);
+	if (lastNl < 0) return { cursor: from, tokens };
+	const text = buf.subarray(0, lastNl + 1).toString('utf8');
+	for (const line of text.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object') continue;
+		if (row.type === 'PLANNER_RESPONSE') {
+			const n = geminiRowTokens(row);
+			if (n > 0) tokens = n;
+			continue;
+		}
+		const m = row.message;
+		if (m && m.role === 'assistant' && m.usage) tokens = sumUsage(m.usage, SIZE_FIELDS);
+	}
+	return { cursor: from + lastNl + 1, tokens };
+}
+
+function toolResultChars(content) {
+	if (typeof content === 'string') return content.length;
+	if (!Array.isArray(content)) return 0;
+	let total = 0;
+	for (const b of content) {
+		if (typeof b === 'string') total += b.length;
+		else if (b && b.type === 'text' && typeof b.text === 'string') total += b.text.length;
+	}
+	return total;
+}
+
+/**
+ * Summarizes context growth across user turns: prompt turns, tokens/turn, assistant calls/turn, and shell output chars.
+ */
+export function summarizeTurnGrowth(file) {
+	const raw = fs.readFileSync(file, 'utf8');
+	let turns = 0;
+	const calls = new Map();
+	const toolNames = new Map();
+	let anonCount = 0;
+	let shChars = 0;
+	for (const line of raw.split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object') continue;
+		if (row.type === 'USER_INPUT') { turns++; continue; }
+		const m = row.message;
+		if (!m) continue;
+		if (m.role === 'user') {
+			if (typeof m.content === 'string') {
+				turns++;
+			} else if (Array.isArray(m.content)) {
+				let hasResult = false;
+				for (const b of m.content) {
+					if (b && b.type === 'tool_result') {
+						hasResult = true;
+						const name = toolNames.get(String(b.tool_use_id || '')) || '';
+						if (/^(?:bash|powershell)$/i.test(name)) shChars += toolResultChars(b.content);
+					}
+				}
+				if (!hasResult && m.content.length > 0) turns++;
+			}
+		} else if (m.role === 'assistant') {
+			if (m.usage) {
+				const id = m.id || `__anon_${++anonCount}`;
+				calls.set(id, sumUsage(m.usage, SIZE_FIELDS));
+			}
+			if (Array.isArray(m.content)) {
+				for (const b of m.content) {
+					if (b && b.type === 'tool_use' && b.id) toolNames.set(String(b.id), String(b.name || ''));
+				}
+			}
+		}
+	}
+	if (turns === 0) return { turns: 0, tokTurn: 0, callTurn: 0, shChars: 0 };
+	const sizes = [...calls.values()];
+	const firstTokens = sizes.length ? sizes[0] : 0;
+	const lastTokens = sizes.length ? sizes[sizes.length - 1] : 0;
+	return {
+		turns,
+		tokTurn: (lastTokens - firstTokens) / turns,
+		callTurn: sizes.length / turns,
+		shChars,
+	};
+}
+
+const READ_TOOLS = new Set(['Read', 'View', 'read_file', 'view_file', 'Grep', 'Glob', 'grep_search', 'find_by_name', 'SubagentHandback']);
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'run_command']);
+const UNSAFE_SHELL_RE = /[;&|<>$`{}\n\r()]/;
+const HIDING_RE = new RegExp(`[${['2018-201F', '0085', '2028', '2029', '000B', '000C'].map((h) => h.split('-').map((x) => String.fromCharCode(parseInt(x, 16))).join('-')).join('')}]`);
+const HANDOFF_DIR = path.dirname(fileURLToPath(import.meta.url)).replace(/\\/g, '/');
+
+function isUnsafeGitFlag(w) {
+	if (/^--./.test(w)) {
+		const flag = w.slice(2).split('=')[0].toLowerCase();
+		return ['output', 'output-directory', 'ext-diff', 'textconv', 'open-files-in-pager'].some((o) => o.startsWith(flag));
+	}
+	return /^-[^-]*[oO]/.test(w);
+}
+
+function isAllowedAtKneeShell(command) {
+	const raw = String(command || '').trim();
+	if (!raw || UNSAFE_SHELL_RE.test(raw) || HIDING_RE.test(raw)) return false;
+	const words = raw.split(/\s+/).filter(Boolean);
+	if (!words.length) return false;
+	const prog = words[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+	if (prog === 'node') {
+		const script = (words[1] || '').replace(/^['"]|['"]$/g, '').replace(/\\/g, '/');
+		const sub = words[2] || '';
+		const pinnedLocal = script === 'user/kit-tools/handoff.mjs' || script === `${HANDOFF_DIR}/handoff.mjs`;
+		return pinnedLocal && sub === 'phase-write';
+	}
+	if (prog !== 'git' || words.length < 2) return false;
+	const rest = words.slice(1);
+	if (rest.some((w) => /[*?[\]'"\\{}~$`,@()]/.test(w))) return false;
+	let k = 0;
+	while (k < rest.length && /^-/.test(rest[k])) {
+		if (rest[k] === '-C') k += 2;
+		else if (rest[k] === '--no-pager') k += 1;
+		else return false;
+	}
+	const sub = rest[k];
+	if (!sub || !['status', 'diff', 'log'].includes(sub)) return false;
+	return !rest.slice(k + 1).some(isUnsafeGitFlag);
+}
+
+function isToolAllowedAtKnee(toolName, toolInput) {
+	const name = String(toolName || '');
+	if (READ_TOOLS.has(name)) return true;
+	if (SHELL_TOOLS.has(name)) {
+		if (name === 'Monitor') return false;
+		const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
+		return isAllowedAtKneeShell(ti.command ?? ti.CommandLine ?? '');
+	}
+	return false;
+}
+
+/**
+ * Evaluates the 85%/100% two-zone context knee fence for a tool call.
+ */
+export function evaluateKneeFence({ tokens, limit, tool_name, tool_input } = {}) {
+	const tok = Number(tokens) || 0;
+	const lim = Number(limit) || 0;
+	if (lim <= 0 || tok <= 0) return { decision: 'allow', pct: 0, msg: '' };
+	const pct = Math.floor((tok * 100) / lim);
+	if (tok * 100 < lim * 85) return { decision: 'allow', pct, msg: '' };
+	if (tok < lim) {
+		return {
+			decision: 'warn',
+			pct,
+			msg: `Context at ${pct}% (${tok}/${lim}): wrap up current step or write handoff.`.slice(0, 160),
+		};
+	}
+	if (isToolAllowedAtKnee(tool_name, tool_input)) return { decision: 'allow', pct, msg: '' };
+	return {
+		decision: 'deny',
+		pct,
+		msg: `Context limit reached (${pct}%: ${tok}/${lim}): mutating tools blocked; wrap up or reset.`.slice(0, 160),
+	};
+}
 
 // The context size of a transcript: the last assistant message's usage. Throws on a file that cannot be read.
 export function contextSize(file) {
