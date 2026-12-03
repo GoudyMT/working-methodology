@@ -100,6 +100,21 @@ test('K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and
 		// The ci job runs on always(), so listing policy in needs alone never fails it: its script must read the result.
 		const ciJob = text.slice(text.search(/^ {2}ci:\s*$/m)).split(/\n {2}(?=[A-Za-z0-9_-]+:\s*$)/)[0];
 		assert.match(ciJob, /\$\{\{\s*needs\.policy\.result\s*\}\}/, `${stack}: the ci job checks needs.policy.result`);
+		// The guard is one line: the policy result must equal success, and the one or on that line exits 1.
+		assert.match(ciJob, /^(?:(?!\|\|)[^\n])*\[ "\$\{\{ needs\.policy\.result \}\}" = success \](?:(?!\|\|)[^\n])*\|\| exit 1\s*$/m, `${stack}: the guard line tests needs.policy.result = success and its one or exits 1`);
+		// The policy job itself cannot be switched off or made advisory.
+		const policyJob = text.slice(text.search(/^ {2}policy:\s*$/m)).split(/\n {2}(?=[A-Za-z0-9_-]+:\s*$)/)[0];
+		assert.doesNotMatch(policyJob, /continue-on-error\s*:/i, `${stack}: the policy job has no continue-on-error`);
+		assert.doesNotMatch(policyJob, /^\s*if:\s*(?:\$\{\{\s*)?['"]?false\b/mi, `${stack}: the policy job is not switched off with if: false`);
+		// The guard script, run in a shell as CI runs it: a failed policy job fails the ci job, and all success passes it.
+		const guard = /- run: \|\n((?:\s{10}.*\n?)+)/.exec(ciJob);
+		assert.ok(guard, `${stack}: the ci job's guard script`);
+		const guardScript = guard[1].replace(/^ {10}/gm, '');
+		const guardRun = (results) => spawnSync(bash(), ['-c', guardScript.replace(/\$\{\{\s*needs\.(\w+)\.result\s*\}\}/g, (_, job) => results[job])], { encoding: 'utf8' });
+		const OK = { plan: 'success', fast: 'success', lanes: 'success', slow: 'skipped', policy: 'success' };
+		assert.equal(guardRun(OK).status, 0, `${stack}: control: every job green passes the guard`);
+		assert.equal(guardRun({ ...OK, policy: 'failure' }).status, 1, `${stack}: a failed policy job fails the guard`);
+		assert.equal(guardRun({ ...OK, policy: 'skipped' }).status, 1, `${stack}: a skipped policy job fails the guard`);
 		assert.match(text, /^\s*- name: .*test-integrity/mi, `${stack}: a test-integrity step`);
 		// A backslash continuation joins the next line, so a split "|| \" then "true" is one swallow.
 		const joined = text.replace(/\\\n\s*/g, ' ');
@@ -123,7 +138,12 @@ test('ci-shape.mjs policyShapeOf checks 40-char non-zero commit SHA pin on kit-p
 		assert.ok(gaps.some((g) => g.startsWith('policy pin:')), `a kit-policy.yml pin of ${ref} is a policy pin gap: ${JSON.stringify(gaps)}`);
 	}
 	assert.deepEqual(mod.policyShapeOf(withStep('node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || exit 1')).gaps, [], 'control: a step that fails on error has no gap');
+	// A workflow with no kit-policy.yml reference has no pin to check; one that names it with no @ pin has a gap.
+	assert.deepEqual(mod.policyShapeOf('name: CI\non:\n  pull_request:\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n').gaps, [], 'a workflow with no kit-policy.yml reference has no policy gap');
+	const unpinned = mod.policyShapeOf('name: CI\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml\n').gaps;
+	assert.ok(unpinned.some((g) => g.startsWith('policy pin:')), `a kit-policy.yml reference with no @ pin is a policy pin gap: ${JSON.stringify(unpinned)}`);
 	for (const [kind, cmd] of [
+		['bare exit 0', 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || exit 0'],
 		['one line', 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || true'],
 		['backslash then true on the next line', 'node .claude/name-check.mjs branch "$GITHUB_REF_NAME" || \\\n            true'],
 	]) {
@@ -161,6 +181,10 @@ test('ci-shape policyShapeOf catches trailing operator newline swallows and exit
 	for (const [kind, cmd] of [
 		['a trailing operator then true', `${NAME} ||\n            true`],
 		['a trailing operator then a colon', `${NAME} ||\n            :`],
+		['a colon on the same line', `${NAME} || :`],
+		['an and-operator continuation before the or-true', `${NAME} &&\n            echo ok || true`],
+		['a pipe continuation before the or-true', `${NAME} |\n            tee name.log || true`],
+		['a pipe continuation before an or-exit 0', `${NAME} |\n            tee name.log || exit 0`],
 		['exit 00', `${NAME} || exit 00`],
 		['exit 256, which the shell reads as 0', `${NAME} || exit 256`],
 		['exit "0"', `${NAME} || exit "0"`],
@@ -170,6 +194,7 @@ test('ci-shape policyShapeOf catches trailing operator newline swallows and exit
 		assert.ok(gaps.some((g) => g.startsWith('policy swallow:')), `${kind}: a policy swallow gap: ${JSON.stringify(gaps)}`);
 	}
 	assert.deepEqual(mod.policyShapeOf(withStep(`${NAME} || exit 1`)).gaps, [], 'control: a step that fails on error has no gap');
+	assert.deepEqual(mod.policyShapeOf(withStep(`${NAME} &&\n            echo ok || exit 1`)).gaps, [], 'control: an and-operator continuation that fails on error has no gap');
 	// The owner arm is waived only by an explicit false: a missing or non-boolean flag must not read as "not required".
 	const BASE = { strict: true, workflowProtected: true, nonAdminBypass: false, ownerArmed: false };
 	for (const [kind, ruleset] of [
