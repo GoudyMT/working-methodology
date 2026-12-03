@@ -325,8 +325,14 @@ function pidAlive(pid) {
 	try { process.kill(pid, 0); return true; } catch (e) { return Boolean(e && e.code === 'EPERM'); }
 }
 
+function isSymlinkPath(p) {
+	try { return fs.lstatSync(p).isSymbolicLink(); }
+	catch (e) { if (e && e.code === 'ENOENT') return false; throw e; }
+}
+
 function releaseLock(lockPath, token) {
 	try {
+		if (isSymlinkPath(lockPath)) return;
 		const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
 		if (cur && cur.pid === process.pid && cur.token === token) fs.rmSync(lockPath, { force: true });
 	} catch { /* already gone */ }
@@ -335,18 +341,20 @@ function releaseLock(lockPath, token) {
 // Exclusive wx lock with PID/token check so concurrent hook calls never interleave kit-events.jsonl rows.
 function withKneeEventsLock(common, fn) {
 	const lockPath = path.join(common, 'kit-events.lock');
+	if (isSymlinkPath(lockPath)) return { symlink: lockPath };
 	const deadline = Date.now() + LOCK_TIMEOUT_MS;
 	while (Date.now() < deadline) {
 		const token = crypto.randomBytes(8).toString('hex');
 		try {
 			const fd = fs.openSync(lockPath, 'wx');
 			try { fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, token, at: Date.now() })}\n`, 'utf8'); } finally { fs.closeSync(fd); }
-			try { return fn(); } finally { releaseLock(lockPath, token); }
+			try { return { ok: true, value: fn() }; } finally { releaseLock(lockPath, token); }
 		} catch (e) {
 			if (!e || e.code !== 'EEXIST') throw e;
 			let broken = false;
 			try {
-				const st = fs.statSync(lockPath);
+				const st = fs.lstatSync(lockPath);
+				if (st.isSymbolicLink()) return { symlink: lockPath };
 				if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
 					let stale = false;
 					try {
@@ -355,15 +363,18 @@ function withKneeEventsLock(common, fn) {
 					} catch { stale = true; }
 					if (stale) { fs.rmSync(lockPath, { force: true }); broken = true; }
 				}
-			} catch { broken = true; }
+			} catch (lstatErr) {
+				if (lstatErr && lstatErr.code === 'ENOENT') broken = true;
+				else throw lstatErr;
+			}
 			if (!broken) Atomics.wait(LOCK_SLEEP_BUF, 0, 0, 25);
 		}
 	}
 	return null;
 }
 
-function logCtxKnee(cwd, role, tokens, limit, fence) {
-	const common = commonDirFs(cwd);
+function logCtxKnee(input, role, tokens, limit, fence) {
+	const common = commonDirFs(String(input.cwd || process.cwd()));
 	if (!common) return;
 	const cleanRole = String(role || 'worker').replace(/[\r\n]+/g, ' ').trim().slice(0, 32) || 'worker';
 	const row = {
@@ -380,39 +391,80 @@ function logCtxKnee(cwd, role, tokens, limit, fence) {
 		row.msg = row.msg.slice(0, Math.max(0, row.msg.length - 8));
 	}
 	const eventsFile = path.join(common, 'kit-events.jsonl');
-	withKneeEventsLock(common, () => {
+	const lockFile = path.join(common, 'kit-events.lock');
+	if (isSymlinkPath(eventsFile) || isSymlinkPath(lockFile)) {
+		logOpen(input, 'refusing symlinked kit-events path');
+		return;
+	}
+	const res = withKneeEventsLock(common, () => {
+		if (isSymlinkPath(eventsFile)) return false;
 		fs.appendFileSync(eventsFile, `${JSON.stringify(row)}\n`, 'utf8');
+		return true;
 	});
+	if (res && (res.symlink || res.value === false)) logOpen(input, 'refusing symlinked kit-events path');
 }
 
-function subagentTranscriptFile(input) {
+function claudeSubagentFile(input) {
 	if (!input.transcript_path) return null;
+	const sub = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
+	return fs.existsSync(sub) ? sub : null;
+}
+
+// Resolve a subagent's own transcript for live context metering: Claude subagents read ONLY subagents/agent-<id>.jsonl
+// and never fall back to the Lead transcript; non-Claude providers (Gemini JSONL, Grok folders/signals/usage) fall back
+// when their non-Claude source is passed in transcript_path. Missing Claude subagent files log once to kit-guard-open.log.
+function resolveKneeSource(input, warm) {
+	if (!input.transcript_path) return { source: null, loggedOpen: false };
+	const sub = claudeSubagentFile(input);
+	if (sub) return { source: sub, loggedOpen: false };
 	const tp = String(input.transcript_path);
-	const sub = path.join(tp.replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
-	if (fs.existsSync(sub)) return sub;
-	if (fs.existsSync(tp)) return tp;
-	return null;
+	if (!fs.existsSync(tp)) {
+		logOpen(input, `missing subagent transcript for ${String(input.agent_id || 'subagent')}`);
+		return { source: null, loggedOpen: true };
+	}
+	let st;
+	try { st = fs.statSync(tp); }
+	catch (e) { logOpen(input, e); return { source: null, loggedOpen: true }; }
+	const baseName = path.basename(tp).toLowerCase();
+	if (st.isDirectory() || baseName === 'signals.json' || baseName === 'usage.json') {
+		return { source: tp, loggedOpen: false };
+	}
+	if (!warm || typeof warm.liveContextMeter !== 'function') {
+		return { source: null, loggedOpen: false };
+	}
+	let probed;
+	try { probed = warm.liveContextMeter(tp); }
+	catch (e) { logOpen(input, e); return { source: null, loggedOpen: true }; }
+	if (probed && probed.provider && probed.provider !== 'claude') {
+		return { source: tp, meterRes: probed, loggedOpen: false };
+	}
+	logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}; Lead fallback refused`);
+	return { source: null, loggedOpen: true };
 }
 
 function kneeFenceCheck(input, type) {
-	if (!input.transcript_path) return null;
+	if (!input.transcript_path) return { knee: null, loggedOpen: false };
 	const warm = loadWarm();
-	if (!warm || typeof warm.liveContextMeter !== 'function' || typeof warm.evaluateKneeFence !== 'function') return null;
-	const source = subagentTranscriptFile(input);
-	if (!source) return null;
-	let meterRes;
-	try { meterRes = warm.liveContextMeter(source); } catch (e) { logOpen(input, e); return null; }
+	const resolved = resolveKneeSource(input, warm);
+	if (!resolved.source || !warm || typeof warm.liveContextMeter !== 'function' || typeof warm.evaluateKneeFence !== 'function') {
+		return { knee: null, loggedOpen: resolved.loggedOpen };
+	}
+	let meterRes = resolved.meterRes;
+	if (!meterRes) {
+		try { meterRes = warm.liveContextMeter(resolved.source); }
+		catch (e) { logOpen(input, e); return { knee: null, loggedOpen: true }; }
+	}
 	const isReviewer = /(^|:)reviewer$/i.test(type);
 	const limits = warm.CONTEXT_LIMITS || {};
 	const limit = Number(isReviewer ? (limits.reviewerCloseout || 315000) : (limits.worker || 110000));
 	const fence = warm.evaluateKneeFence({ tokens: meterRes.tokens, limit, tool_name: input.tool_name, tool_input: input.tool_input });
 	if (fence.decision === 'deny') {
 		const role = type.includes(':') ? type.split(':').pop().toLowerCase() : (type.toLowerCase() || 'worker');
-		try { logCtxKnee(String(input.cwd || process.cwd()), role, meterRes.tokens, limit, fence); } catch (e) { logOpen(input, e); }
-		return { deny: deny(`Context limit reached (${fence.pct}% of ${limit.toLocaleString('en-US')}): ${fence.msg}`) };
+		try { logCtxKnee(input, role, meterRes.tokens, limit, fence); } catch (e) { logOpen(input, e); }
+		return { knee: { deny: deny(`Context limit reached (${fence.pct}% of ${limit.toLocaleString('en-US')}): ${fence.msg}`) }, loggedOpen: resolved.loggedOpen };
 	}
-	if (fence.decision === 'warn' && fence.msg) return { warn: fence.msg };
-	return null;
+	if (fence.decision === 'warn' && fence.msg) return { knee: { warn: fence.msg }, loggedOpen: resolved.loggedOpen };
+	return { knee: null, loggedOpen: resolved.loggedOpen };
 }
 
 function check(input) {
@@ -429,8 +481,8 @@ function check(input) {
 	if (input.tool_name === 'REPL') {
 		return deny('Subagents do not run REPL; use Read, Grep, Glob, or foreground shell commands so each step stays visible.');
 	}
-	// External MCP calls (outside t3-code's own orchestration tools) waiting past 5 minutes idle the subagent cache.
-	if (/^mcp__(?!t3[-_]code(?:__|_|$))/i.test(String(input.tool_name || '')) && Math.max(Number(t.timeout) || 0, Number(t.timeoutMs) || 0) > IDLE_MS) {
+	// External MCP calls (outside t3-code's own orchestration tools, exact case-sensitive prefix) waiting past 5 minutes idle cache.
+	if (/^mcp__(?!t3-code__)/.test(String(input.tool_name || '')) && Math.max(Number(t.timeout) || 0, Number(t.timeoutMs) || 0) > IDLE_MS) {
 		return deny('A subagent runs no external MCP wait past 5 minutes: an idle agent has its whole context written to cache again. Poll in shorter steps or return what you found.');
 	}
 	// N1: a checker reads like a reviewer, so it waits on nothing past 5 minutes; a builder's own test run may be long,
@@ -441,20 +493,20 @@ function check(input) {
 	if (/(^|:)builder$/i.test(type) && (input.tool_name === 'Monitor' || (shell && t.run_in_background))) {
 		return deny('A builder runs its checks in the foreground: a background run or a monitor leaves it idle while its cache expires. Run the targeted tests and wait for them.');
 	}
-	const knee = kneeFenceCheck(input, type);
+	const { knee, loggedOpen } = kneeFenceCheck(input, type);
 	if (knee && knee.deny) return knee.deny;
 	if (!/(^|:)reviewer$/i.test(type)) {
 		let workerHeld = null;
-		try { workerHeld = roleMeter(input, type); } catch (e) { logOpen(input, e); }
+		try { workerHeld = roleMeter(input, type, loggedOpen); } catch (e) { logOpen(input, e); }
 		if (workerHeld) return workerHeld;
-		if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', additionalContext: knee.warn } };
+		if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: knee.warn } };
 		return;
 	}
 	// K151 (build 20): the cap and the ceiling answer before any other hold. Build 19's role 1 ran to 1,072,274 against
 	// 749,524: the fence answered six calls first, each a whole context read, and told it to use Read, so it went on. A
 	// meter that cannot read its transcript lets the call through and writes why in the git folder's log.
 	let held = null;
-	try { held = meter(input); } catch (e) { logOpen(input, e); }
+	try { held = meter(input); } catch (e) { if (!loggedOpen) logOpen(input, e); }
 	if (held) return held;
 	if (input.tool_name === 'Read' && t.offset === undefined && t.limit === undefined) {
 		let size = 0;
@@ -468,7 +520,6 @@ function check(input) {
 	if (fault) {
 		return deny(`A reviewer's shell runs reads, and writes only in its scratch folder (the Scratch line of your brief); this line has ${fault}. Read with the Read or Grep tool instead, or name your scratch folder in full as the only path.`);
 	}
-	if (knee && knee.warn) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', additionalContext: knee.warn } };
 }
 
 function readCalls(file, input) {
@@ -502,12 +553,18 @@ function readCalls(file, input) {
 	return { briefText, calls };
 }
 
-function roleMeter(input, type) {
+function roleMeter(input, type, alreadyLoggedOpen = false) {
 	const roleName = type.includes(':') ? type.split(':').pop().toLowerCase() : type.toLowerCase();
 	const lim = ROLE_LIMITS[roleName];
 	if (!lim || !input.transcript_path) return null;
-	const file = subagentTranscriptFile(input);
-	if (!file || !fs.statSync(file).isFile()) return null;
+	const file = claudeSubagentFile(input);
+	if (!file || !fs.statSync(file).isFile()) {
+		if (!alreadyLoggedOpen && fs.existsSync(String(input.transcript_path)) && !fs.statSync(String(input.transcript_path)).isDirectory()) {
+			// Only log if warm did not already log for this missing Claude subagent transcript.
+			logOpen(input, `missing Claude subagent transcript for ${String(input.agent_id || 'subagent')}`);
+		}
+		return null;
+	}
 	const { calls } = readCalls(file, input);
 	if (calls.size >= lim.calls) {
 		return deny(`Role call ceiling reached for ${roleName} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`);

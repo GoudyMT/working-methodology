@@ -163,6 +163,8 @@ function shellAllowedWhileCompactHeld(command, tool, root) {
 	return true;
 }
 
+const BOUNDARY_MARK = Buffer.from('compact_boundary');
+
 // The files read since the session started or last compacted: by the Read tool (its path), or by a shell reader (each
 // word of its command), read from the project root, plus compact_boundary hold state (memoized per size/mtimeMs).
 function parseTranscript(text, root) {
@@ -170,6 +172,7 @@ function parseTranscript(text, root) {
 	const activePlan = path.resolve(resolvedRoot, '_Active Plan.md');
 	let seen = [];
 	let compactHeld = false;
+	let sawBoundary = false;
 	let failCause = null;
 	const pendingTools = new Map();
 	for (const line of text.split('\n')) {
@@ -184,13 +187,15 @@ function parseTranscript(text, root) {
 		if (e.type === 'system' && e.subtype === 'compact_boundary') {
 			seen = [];
 			compactHeld = true;
+			sawBoundary = true;
 			pendingTools.clear();
 			continue;
 		}
-		const c = (e.message && Array.isArray(e.message.content)) ? e.message.content : (Array.isArray(e.content) ? e.content : []);
-		for (const b of c) {
-			if (!b || typeof b !== 'object') continue;
-			if (b.type === 'tool_use' && b.input) {
+		const m = e.message;
+		if (!m || typeof m !== 'object' || !Array.isArray(m.content)) continue;
+		if (m.role === 'assistant') {
+			for (const b of m.content) {
+				if (!b || typeof b !== 'object' || b.type !== 'tool_use' || !b.input) continue;
 				if (b.id) pendingTools.set(b.id, { name: b.name, input: b.input });
 				if (b.name === 'Read') seen.push(path.resolve(resolvedRoot, String(b.input.file_path || '')));
 				// A shell read counts only by a reader program, never a command that merely names the file (a commit message
@@ -198,7 +203,10 @@ function parseTranscript(text, root) {
 				else if ((b.name === 'Bash' || b.name === 'PowerShell') && READERS.test(String(b.input.command || '').trim())) {
 					for (const segment of tokenize(plainText(String(b.input.command || ''), b.name))) for (const word of segment) seen.push(path.resolve(resolvedRoot, word.value));
 				}
-			} else if (b.type === 'tool_result' && b.tool_use_id) {
+			}
+		} else if (m.role === 'user') {
+			for (const b of m.content) {
+				if (!b || typeof b !== 'object' || b.type !== 'tool_result' || !b.tool_use_id) continue;
 				const call = pendingTools.get(b.tool_use_id);
 				pendingTools.delete(b.tool_use_id);
 				if (call && compactHeld && b.is_error !== true) {
@@ -211,36 +219,80 @@ function parseTranscript(text, root) {
 			}
 		}
 	}
-	return { seen, compactHeld, failCause };
+	return { seen, compactHeld, sawBoundary, failCause };
 }
 
-function readTranscriptState(transcript, root) {
-	if (!transcript) return { seen: [], compactHeld: false, failCause: 'missing transcript_path' };
+function chunksMightHaveBoundary(chunks) {
+	for (let i = 0; i < chunks.length; i++) {
+		if (chunks[i].includes(BOUNDARY_MARK)) return true;
+		if (i + 1 < chunks.length) {
+			const edge = Buffer.concat([
+				chunks[i].subarray(Math.max(0, chunks[i].length - 32)),
+				chunks[i + 1].subarray(0, Math.min(32, chunks[i + 1].length)),
+			]);
+			if (edge.includes(BOUNDARY_MARK)) return true;
+		}
+	}
+	return false;
+}
+
+// Read the last 512 KB chunk first; when a compact hold scan is needed and no boundary appears in that chunk, scan
+// backward in 512 KB chunks until compact_boundary (or corrupt boundary) or byte 0 so long allowed reads cannot erase a hold.
+function readTailState(resolvedTranscript, size, resolvedRoot, scanToBoundary) {
+	const chunks = [];
+	let end = size;
+	let fd;
+	try {
+		fd = fs.openSync(resolvedTranscript, 'r');
+		while (end > 0) {
+			const from = Math.max(0, end - TAIL_BYTES);
+			const buf = Buffer.alloc(end - from);
+			fs.readSync(fd, buf, 0, buf.length, from);
+			chunks.unshift(buf);
+			if (from === 0) {
+				const text = (chunks.length === 1 ? buf : Buffer.concat(chunks)).toString('utf8');
+				return parseTranscript(text, resolvedRoot);
+			}
+			if (!scanToBoundary) {
+				const raw = buf.toString('utf8');
+				const nl = raw.indexOf('\n');
+				return parseTranscript(nl >= 0 ? raw.slice(nl + 1) : '', resolvedRoot);
+			}
+			if (chunksMightHaveBoundary(chunks)) {
+				const combined = chunks.length === 1 ? buf : Buffer.concat(chunks);
+				const nlIdx = combined.indexOf(0x0a);
+				if (nlIdx >= 0) {
+					const st = parseTranscript(combined.subarray(nlIdx + 1).toString('utf8'), resolvedRoot);
+					if (st.sawBoundary || st.failCause) return st;
+				}
+			}
+			end = from;
+		}
+		return parseTranscript('', resolvedRoot);
+	} finally {
+		if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ }
+	}
+}
+
+function readTranscriptState(transcript, root, scanToBoundary = false) {
+	if (!transcript) return { seen: [], compactHeld: false, sawBoundary: false, failCause: 'missing transcript_path' };
 	const resolvedTranscript = path.resolve(String(transcript));
 	const resolvedRoot = path.resolve(root);
 	let st;
 	try { st = fs.statSync(resolvedTranscript); }
-	catch (e) { return { seen: [], compactHeld: false, failCause: (e && (e.code || e.message)) || 'transcript unreadable' }; }
-	if (!st.isFile()) return { seen: [], compactHeld: false, failCause: 'transcript is not a regular file' };
+	catch (e) { return { seen: [], compactHeld: false, sawBoundary: false, failCause: (e && (e.code || e.message)) || 'transcript unreadable' }; }
+	if (!st.isFile()) return { seen: [], compactHeld: false, sawBoundary: false, failCause: 'transcript is not a regular file' };
 	const key = `${resolvedTranscript}\0${resolvedRoot}`;
 	const hit = TRANSCRIPT_MEMO.get(key);
-	if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.state;
-	let text;
+	if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && (!scanToBoundary || hit.compactScanned)) return hit.state;
+	let state;
 	try {
-		const from = Math.max(0, st.size - TAIL_BYTES);
-		const buf = Buffer.alloc(st.size - from);
-		const fd = fs.openSync(resolvedTranscript, 'r');
-		try { fs.readSync(fd, buf, 0, buf.length, from); } finally { fs.closeSync(fd); }
-		text = buf.toString('utf8');
-		if (from > 0) {
-			const nl = text.indexOf('\n');
-			text = nl >= 0 ? text.slice(nl + 1) : '';
-		}
+		state = readTailState(resolvedTranscript, st.size, resolvedRoot, scanToBoundary);
 	} catch (e) {
-		return { seen: [], compactHeld: false, failCause: (e && (e.code || e.message)) || 'transcript read failed' };
+		return { seen: [], compactHeld: false, sawBoundary: false, failCause: (e && (e.code || e.message)) || 'transcript read failed' };
 	}
-	const state = parseTranscript(text, resolvedRoot);
-	TRANSCRIPT_MEMO.set(key, { size: st.size, mtimeMs: st.mtimeMs, state });
+	const compactScanned = Boolean(scanToBoundary || state.sawBoundary || st.size <= TAIL_BYTES);
+	TRANSCRIPT_MEMO.set(key, { size: st.size, mtimeMs: st.mtimeMs, compactScanned, state });
 	return state;
 }
 
@@ -254,7 +306,7 @@ function check(input) {
 	const hasPacket = fs.existsSync(path.join(root, '.kit', 'resume-packet.md'));
 	let state = null;
 	if (hasPacket) {
-		state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root);
+		state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root, true);
 		if (state.compactHeld || state.failCause) {
 			const allowed = OPEN_TOOLS.has(input.tool_name) || (input.tool_name !== 'Monitor' && SHELL_TOOLS.has(input.tool_name) && shellAllowedWhileCompactHeld(t.command, input.tool_name, root));
 			if (!allowed) {
@@ -270,7 +322,7 @@ function check(input) {
 	// A project without the module (the kit not installed here) has nothing to read: the step goes on.
 	want = want.filter(([file]) => fs.existsSync(path.join(root, file)));
 	if (want.length === 0) return null;
-	if (!state) state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root);
+	if (!state) state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root, false);
 	if (state.failCause) return null;
 	const missing = want.filter(([file]) => !state.seen.some((s) => same(s, path.resolve(root, file))));
 	if (missing.length === 0) return null;

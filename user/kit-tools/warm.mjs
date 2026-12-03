@@ -23,7 +23,16 @@ function readContextLimits() {
 		try {
 			const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
 			if (cfg && cfg.contextLimits && typeof cfg.contextLimits === 'object') {
-				return Object.freeze({ ...DEFAULT_CONTEXT_LIMITS, ...cfg.contextLimits });
+				const out = { ...DEFAULT_CONTEXT_LIMITS };
+				for (const [k, defVal] of Object.entries(DEFAULT_CONTEXT_LIMITS)) {
+					const raw = cfg.contextLimits[k];
+					if (typeof defVal === 'number') {
+						if (Number.isInteger(raw) && raw > 0) out[k] = Math.min(raw, defVal);
+					} else if (typeof defVal === 'boolean' && typeof raw === 'boolean') {
+						out[k] = raw;
+					}
+				}
+				return Object.freeze(out);
 			}
 		} catch { /* try next */ }
 	}
