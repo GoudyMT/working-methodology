@@ -3047,3 +3047,76 @@ test('agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and de
 	want('control: a tester spawn for U2 with a valid signed close receipt for U1', run([unit('tester', 'U2')])[0], false);
 	assert.deepEqual(faults, [], `agent-model.cjs:\n${faults.join('\n')}`);
 });
+
+// why: catches F1.1 plan-check --unlock-gate passing every guard when spelled as an ANSI-C quote, a glob or a variable
+test('F1.1 plan-check --unlock-gate is held in its ANSI-C quote, glob and variable spellings, for the lead and a subagent', () => {
+	const ask = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const sub = { agent_id: 'a1b2c3', agent_type: 'builder' };
+	const faults = [];
+	const held = [
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md --unlock-gate',
+		"node user/kit-tools/plan-check.mjs docs/plans/x.md $'--unlock-gate'",
+		"node user/kit-tools/plan-check.mjs docs/plans/x.md $'\\x2d-unlock-gate'",
+		'node user/kit-tools/plan-ch?ck.mjs docs/plans/x.md --unlock-gate',
+		'node user/kit-tools/plan-c*k.mjs docs/plans/x.md --unlock-gate',
+		'node user/kit-tools/plan-c[h]eck.mjs docs/plans/x.md --unlock-gate',
+		'F=--unlock-gate; node user/kit-tools/plan-check.mjs docs/plans/x.md $F',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md ${F}',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md $(echo --unlock-gate)',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md `echo --unlock-gate`',
+	];
+	for (const command of held) {
+		// The lead's unlock waits for the owner's yes; a subagent's is refused outright. Both name the unlock.
+		const lead = ask(command);
+		if (lead.decision !== 'deny' || !/Owner's yes needed: running plan-check --unlock-gate/.test(lead.reason)) faults.push(`lead ${command}: ${lead.decision} (${lead.reason.slice(0, 90)})`);
+		const agent = ask(command, sub);
+		if (agent.decision !== 'deny' || !/Never by a subagent: plan-check --unlock-gate/.test(agent.reason)) faults.push(`subagent ${command}: ${agent.decision} (${agent.reason.slice(0, 90)})`);
+	}
+	// Controls: plan-check without the flag, and a glob or a variable with no plan-check beside it, still pass.
+	for (const command of ['node user/kit-tools/plan-check.mjs docs/plans/x.md --lock-rows', 'node user/kit-tools/plan-check.mjs docs/plans/x.md', 'ls *.mjs', 'echo $HOME']) {
+		for (const extra of [{}, sub]) {
+			const r = ask(command, extra);
+			if (r.decision !== 'allow') faults.push(`control ${extra.agent_id ? 'subagent' : 'lead'} ${command}: ${r.decision} (${r.reason.slice(0, 90)})`);
+		}
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches F1.5 less, more, rg --pre or -z, and git -c passing as plain reads of lock or ship files
+test('F1.5 less, more, rg --pre or -z and git -c, --ext-diff or --textconv are no plain reads of a lock or ship file', () => {
+	const ask = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const sub = { agent_id: 'a1b2c3', agent_type: 'builder' };
+	const faults = [];
+	const want = (label, r, decision, words) => {
+		if (r.decision !== decision) faults.push(`${label}: ${r.decision}, not ${decision} (${r.reason.slice(0, 90)})`);
+		else if (words && !words.test(r.reason)) faults.push(`${label}: refused with the wrong words (${r.reason.slice(0, 90)})`);
+	};
+	// A subagent's lock files: each of these runs a program of its own beside the read, so it is held as a write.
+	for (const command of [
+		'less kit-unit-close.jsonl',
+		'more kit-red-runs.jsonl',
+		'rg -z KEY kit-unit-close.jsonl',
+		'rg -iz KEY kit-handback-reds.jsonl',
+		'rg --search-zip KEY kit-unit-close.jsonl',
+		'rg --pre-glob x KEY kit-unit-close.jsonl',
+		'git log -c kit-unit-close.jsonl',
+	]) want(`subagent ${command}`, ask(command, sub), 'deny', /Held: a subagent cannot write, rename, or delete kit-(unit-close|red-runs|handback-reds)\.jsonl/);
+	// The ship files, for the lead.
+	for (const command of ['less .claude/hooks.json', 'more .claude/approvals.yml', 'git log -c .claude/hooks.json']) {
+		want(`lead ${command}`, ask(command), 'deny', /Never by a tool: writing or modifying \.claude approvals, hooks\.json, or classifiers/);
+	}
+	// Controls: the plain reads stay plain.
+	for (const command of ['cat kit-unit-close.jsonl', 'rg KEY kit-unit-close.jsonl', 'rg -i KEY kit-unit-close.jsonl', 'git log kit-unit-close.jsonl', 'head -n 5 kit-red-runs.jsonl']) want(`control subagent ${command}`, ask(command, sub), 'allow');
+	for (const command of ['cat .claude/hooks.json', 'git diff .claude/hooks.json', 'grep -n x .claude/approvals.yml']) want(`control lead ${command}`, ask(command), 'allow');
+	assert.deepEqual(faults, []);
+});

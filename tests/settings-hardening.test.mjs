@@ -618,3 +618,182 @@ test('recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit,
 	if (billed.ANTHROPIC_API_KEY !== SECRET) faults.push('KIT_ALLOW_API_KEY_BILLING=1 did not keep the key');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches F1.2 a red-run.key read or a receipt append built from joined strings passing the read and write guards
+test('F1.2 guard-read foldInlineStrings folds run-time strings, so a built red-run.key read and built receipt appends are denied', () => {
+	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const faults = [];
+	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	// The guard process as Claude Code runs it, in a throwaway project and Claude folder: its decision and reason.
+	const proj = kitTemp.makeTemp('sh-f12-proj-');
+	fs.mkdirSync(path.join(proj, '.claude'));
+	fs.mkdirSync(path.join(proj, '.githooks'));
+	const cfg = kitTemp.makeTemp('sh-f12-cfg-');
+	const ask = (tool_name, command, extra = {}) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const fold = soft(gr, 'foldInlineStrings', 'guard-read', faults);
+	if (fold) {
+		for (const [text, made] of [
+			["'.e'+'nv'", '.env'],
+			["'kit-'.concat('unit-', 'close.jsonl')", 'kit-unit-close.jsonl'],
+			["['kit','red','runs.jsonl'].join('-')", 'kit-red-runs.jsonl'],
+			['String.fromCharCode(46,101,110,118)', '.env'],
+			["const a='kit-gu'; const b=a+'ard'; f(b)", "f('kit-guard')"],
+			['f=.en; cat ${f}v', 'cat .env'],
+			["$p = '.e'+'nv'; Get-Content $p", 'Get-Content .env'],
+		]) {
+			const out = String(fold(text));
+			if (!out.includes(made)) faults.push(`foldInlineStrings(${text}) gave ${out}, without ${made}`);
+		}
+		if (fold('git status --short') !== 'git status --short') faults.push('foldInlineStrings changed a command with nothing to fold');
+	}
+	// The red-run key, by a path the program joins at run time: refused to the lead and to a subagent.
+	const cwd = kitTemp.makeTemp('sh-f12-cwd-');
+	const keyRead = "node -e \"console.log(require('fs').readFileSync(require('os').homedir()+'/.claude/kit-'+'guard/'+'x/red-'+'run.key'))\"";
+	for (const extra of [{}, { agent_id: 'a1', agent_type: 'builder' }]) {
+		const r = gr.checkEnvRead({ tool_name: 'Bash', tool_input: { command: keyRead }, cwd, ...extra });
+		if (!readDenied(r) || !/red-run\.key/.test(r.hookSpecificOutput.permissionDecisionReason)) faults.push(`${extra.agent_id ? 'subagent' : 'lead'} built red-run.key read: ${JSON.stringify(r)}`);
+	}
+	// A receipt log named by joined strings: the subagent lock rule and the contract's receipt rule both read it.
+	const sub = { agent_id: 'a1', agent_type: 'builder' };
+	for (const [command, file] of [
+		["node -e \"require('fs').appendFileSync('kit-unit-'+'close.jsonl','x')\"", 'kit-unit-close.jsonl'],
+		["node -e \"require('fs').appendFileSync(['kit-red','runs.jsonl'].join('-'),'x')\"", 'kit-red-runs.jsonl'],
+		["node -e \"require('fs').appendFileSync('kit-'.concat('handback-reds.jsonl'),'x')\"", 'kit-handback-reds.jsonl'],
+	]) {
+		const agent = ask('Bash', command, sub);
+		if (agent.decision !== 'deny' || !agent.reason.includes(`a subagent cannot write, rename, or delete ${file}`)) faults.push(`subagent ${command}: ${agent.decision} (${agent.reason.slice(0, 100)})`);
+		const lead = ask('Bash', command);
+		if (lead.decision !== 'deny' || !/kit red-run, handback, or unit-close files is blocked/.test(lead.reason)) faults.push(`lead ${command}: ${lead.decision} (${lead.reason.slice(0, 100)})`);
+	}
+	// Controls: joined strings that name no receipt or secret pass.
+	for (const command of ["node -e \"console.log('kit-'+'notes')\"", "node -e \"require('fs').appendFileSync('notes-'+'a.txt','x')\""]) {
+		const r = ask('Bash', command, sub);
+		if (r.decision !== 'allow') faults.push(`control subagent ${command}: ${r.decision} (${r.reason.slice(0, 100)})`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches F1.3 a folded .env name, an unreadable hard link, or a recursive read of a .env folder passing the read guard
+test('F1.3 guard-read holds folded .env names, hard links to unreadable targets, and recursive or hidden reads only beside a real .env', () => {
+	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const faults = [];
+	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const dirWith = (files) => {
+		const dir = kitTemp.makeTemp('sh-f13-');
+		for (const [rel, text] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), text);
+		}
+		return dir;
+	};
+	const secret = dirWith({ '.env': ['K', '1'].join('='), 'src/a.txt': 'x\n' });
+	const nested = dirWith({ 'config/.env.local': ['K', '1'].join('='), 'docs/a.md': 'x\n' });
+	const clean = dirWith({ '.env.example': 'K=\n', 'src/a.txt': 'x\n' });
+	const run = (command, cwd, tool = 'Bash') => gr.checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
+	const want = (label, r, held) => { if (readDenied(r) !== held) faults.push(`${label}: ${held ? 'passed' : `held (${r.hookSpecificOutput.permissionDecisionReason})`}`); };
+	// A .env name the shell or PowerShell builds from pieces.
+	for (const [command, tool] of [['f=.en; cat ${f}v'], ['f=.en; cat $f"v"'], ["$p = '.e'+'nv'; Get-Content $p", 'PowerShell'], ["node -e \"console.log(require('fs').readFileSync(String.fromCharCode(46,101,110,118),'utf8'))\""]]) want(`folded ${command}`, run(command, clean, tool), true);
+	// A hard link whose target the guard cannot read, in each spelling.
+	for (const [command, tool] of [
+		['ln $F x'],
+		['ln -f "$(echo .en)v" x'],
+		["node -e \"require('fs').linkSync(process.argv[1],'x')\" y"],
+		["node -e \"require('fs').promises.link(require('path').join('.','.e'+'nv'),'x')\""],
+		['New-Item -ItemType HardLink -Path x -Target $p', 'PowerShell'],
+		['cmd /c mklink /H x %F%'],
+	]) want(`hard link ${command}`, run(command, clean, tool), true);
+	for (const [command, tool] of [['ln src/a.txt b.txt'], ['ln -s $F x'], ["node -e \"require('fs').linkSync('src/a.txt','b.txt')\""], ['New-Item -ItemType SymbolicLink -Path x -Target $p', 'PowerShell']]) want(`control link ${command}`, run(command, clean, tool), false);
+	// A recursive or hidden-file reader over a folder that holds a real .env, at the top or a level down.
+	const readers = [['grep -r KEY .'], ['grep -rn KEY'], ['grep -R -e KEY'], ['rg -uu KEY'], ['rg --hidden KEY'], ['rg --no-ignore KEY'], ['Get-ChildItem -Recurse | Get-Content', 'PowerShell'], ['Get-ChildItem -Force | Get-Content', 'PowerShell'], ['tar czf out.tgz .'], ['cp -r . ../copy']];
+	for (const [command, tool] of readers) want(`${command} beside .env`, run(command, secret, tool), true);
+	for (const [command, tool] of [['grep -r KEY .'], ['rg --hidden KEY'], ['grep -r KEY config'], ['Get-ChildItem -Recurse | Get-Content', 'PowerShell']]) want(`${command} above config/.env.local`, run(command, nested, tool), true);
+	// Controls: the same readers where no real .env is (a sample only), and the plain readers beside one.
+	for (const [command, tool] of readers) want(`control ${command} beside .env.example only`, run(command, clean, tool), false);
+	for (const [command, tool] of [['grep -r KEY src'], ['rg KEY'], ['grep KEY src/a.txt'], ['cp -r src ../copy'], ['Get-ChildItem src', 'PowerShell'], ['Get-ChildItem -Recurse src | Get-Content', 'PowerShell']]) want(`control ${command} beside .env`, run(command, secret, tool), false);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches F1.4 agy-adapter reading a chained, piped or program-running command as a plain read of a lock or ship file
+test('F1.4 agy-adapter plain reads are one command whose reader runs no other program', () => {
+	const agy = require(ADAPTER);
+	const faults = [];
+	const home = kitTemp.makeTemp('sh-f14-home-');
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	const repo = repoWith({ 'README.md': 'x\n' });
+	const call = (command, extra = {}) => agy.handle({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-12345678', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: command } }, ...extra }, { projectDir: KIT, claudeHome: home, platform: 'linux', now: NOW });
+	const sub = { agentId: 'sub-7' };
+	// A subagent's lock files: a read that chains a write, or a reader that runs a program, is held as a write.
+	for (const command of [
+		'cat kit-unit-close.jsonl; touch kit-unit-close.jsonl',
+		'cat README.md | tee kit-unit-close.jsonl',
+		'cat README.md & touch kit-red-runs.jsonl',
+		'cat README.md\ntouch kit-handback-reds.jsonl',
+		'less kit-unit-close.jsonl',
+		'more kit-red-runs.jsonl',
+		'rg -z KEY kit-unit-close.jsonl',
+		'rg --search-zip KEY kit-unit-close.jsonl',
+		'git log -c kit-unit-close.jsonl',
+	]) {
+		const r = call(command, sub);
+		if (r.decision !== 'deny' || !/a subagent cannot write, rename, or delete kit-(unit-close|red-runs|handback-reds)\.jsonl/.test(String(r.reason))) faults.push(`subagent ${JSON.stringify(command)}: ${r.decision} (${String(r.reason).slice(0, 100)})`);
+	}
+	// The ship files, for the lead.
+	for (const command of ['cat .claude/hooks.json; touch .claude/hooks.json', 'less .claude/hooks.json', 'cat README.md | tee .claude/approvals.yml']) {
+		const r = call(command);
+		if (r.decision !== 'deny' || !/approvals, hooks\.json, or classifiers is blocked/.test(String(r.reason))) faults.push(`lead ${JSON.stringify(command)}: ${r.decision} (${String(r.reason).slice(0, 100)})`);
+	}
+	// Controls: one plain read is no hold (the adapter leaves a shell call to the host's own ask).
+	for (const [command, extra] of [['cat kit-unit-close.jsonl', sub], ['rg KEY kit-unit-close.jsonl', sub], ['git log kit-unit-close.jsonl', sub], ['cat .claude/hooks.json', {}], ['git diff .claude/hooks.json', {}]]) {
+		const r = call(command, extra);
+		if (r.decision === 'deny') faults.push(`control ${command}: denied (${String(r.reason).slice(0, 100)})`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches F1.6 a lower-case red-run secret name or a whole-environment dump passing guard-read and agy-adapter
+test('F1.6 guard-read and agy-adapter hold KIT_RED_RUN_SECRET in any case and every whole-environment dump', () => {
+	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const agy = require(ADAPTER);
+	const faults = [];
+	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const cwd = kitTemp.makeTemp('sh-f16-cwd-');
+	const run = (command, tool = 'Bash') => gr.checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
+	const held = [
+		['echo $env:kit_red_run_secret', 'PowerShell'],
+		['echo %Kit_Red_Run_Secret%'],
+		['printenv'],
+		['env'],
+		['env | grep KIT'],
+		['env -0'],
+		['Get-ChildItem env:', 'PowerShell'],
+		['gci env:', 'PowerShell'],
+		['dir env:', 'PowerShell'],
+		['Get-ChildItem Env:\\', 'PowerShell'],
+		['ls env:KIT*', 'PowerShell'],
+		['set', 'PowerShell'],
+		['set'],
+		['cmd /c set'],
+	];
+	const passed = [['env X=1 node -v'], ['env -u HOME git status'], ['env -i node x.mjs'], ['printenv HOME'], ['set -e'], ['set -euo pipefail'], ['Get-ChildItem env:PATH', 'PowerShell'], ['git status']];
+	for (const [command, tool] of held) if (!readDenied(run(command, tool))) faults.push(`guard-read passed ${command}`);
+	for (const [command, tool] of passed) if (readDenied(run(command, tool))) faults.push(`guard-read held the control ${command}: ${run(command, tool).hookSpecificOutput.permissionDecisionReason}`);
+	// The Antigravity adapter holds the same, in its own first check and through guard-read.
+	const home = kitTemp.makeTemp('sh-f16-home-');
+	fs.mkdirSync(path.join(home, 'kit-hooks'));
+	const repo = repoWith({ 'README.md': 'x\n' });
+	const call = (command) => agy.handle({ hookEventName: 'PreToolUse', cwd: repo, conversationId: 'conv-12345678', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: command } } }, { projectDir: KIT, claudeHome: home, platform: 'linux', now: NOW });
+	for (const command of ['echo $env:kit_red_run_secret', 'printenv', 'env | sort', 'gci env:', 'cmd /c set']) {
+		const r = call(command);
+		if (r.decision !== 'deny' || !/KIT_RED_RUN_SECRET|red-run secrets/.test(String(r.reason))) faults.push(`agy-adapter ${command}: ${r.decision} (${String(r.reason).slice(0, 100)})`);
+	}
+	for (const command of ['env X=1 node -v', 'printenv HOME', 'git status']) {
+		const r = call(command);
+		if (r.decision === 'deny') faults.push(`agy-adapter held the control ${command}: ${r.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});

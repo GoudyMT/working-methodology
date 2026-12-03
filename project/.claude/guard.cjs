@@ -393,7 +393,8 @@ const SUBAGENT_LOCK_TARGETS = [
 	['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
 	['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
 ];
-const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
+// F1.5: less and more are not plain reads: each runs a program of its own (an input filter, an editor, a ! shell).
+const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
 const DEFAULT_HOOK_TIERS = {
 	'owner-proof.cjs': 'security',
 	'task-gate.cjs': 'security',
@@ -441,11 +442,26 @@ function isPlainShellRead(command, tool) {
 			while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
 			if (!w.length) return true;
 			const prog = path.basename(w[0].replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-			if (prog === 'git') return /^(status|diff|log|show|rev-parse)$/.test(w[1] || '') && !w.some((a) => /^--output/.test(a));
+			// git -c sets any config for the run, and --ext-diff and --textconv run a diff or filter program.
+			if (prog === 'git') return /^(status|diff|log|show|rev-parse)$/.test(w[1] || '') && !w.some((a) => /^--output/.test(a) || /^(?:-c|--ext-diff|--textconv)$/.test(a));
+			// rg runs a program on each file it reads under --pre, --search-zip (-z) and --hostname-bin.
+			if (prog === 'rg' && w.some((a) => /^--(?:pre|pre-glob|search-zip|hostname-bin)(?:=|$)/i.test(a) || /^-[^-]*z/.test(a))) return false;
 			return PLAIN_SHELL_READERS.has(prog);
 		});
 	} catch {
 		return false;
+	}
+}
+
+// F1.2: the command with the strings a program joins at run time ('kit-unit-'+'close.jsonl') folded into the one string
+// they make (guard-read foldInlineStrings). The write checks read it beside the text as written, so a fold only adds a
+// hold. A reader that cannot load leaves the text as written; guard-read's own refusal then holds the call.
+function foldedCommand(cmd) {
+	try {
+		const gr = require(path.join(__dirname, 'guard-read.cjs'));
+		return typeof gr.foldInlineStrings === 'function' ? gr.foldInlineStrings(cmd) : cmd;
+	} catch {
+		return cmd;
 	}
 }
 
@@ -635,7 +651,8 @@ function checkPlatformControls(called, input, out) {
 	if (SHELLS.includes(tool) || rawTool === 'run_command') {
 		const cmd = String(t.command ?? given.CommandLine ?? '');
 		const normCmd = cmd.replace(/\\/g, '/');
-		if (SHIP_PATH_RE.test(normCmd) && !isPlainShellRead(cmd, tool)) {
+		const folded = foldedCommand(cmd);
+		if ((SHIP_PATH_RE.test(normCmd) || SHIP_PATH_RE.test(folded.replace(/\\/g, '/'))) && !isPlainShellRead(cmd, tool)) {
 			out.push(['guard.cjs', refuse('Never by a tool: writing or modifying .claude approvals, hooks.json, or classifiers is blocked (Claude Ship disabled).')]);
 		}
 		if (isAgent) {
@@ -643,7 +660,7 @@ function checkPlatformControls(called, input, out) {
 				out.push(['guard.cjs', refuse('Held: a subagent cannot run unit-lock.mjs to alter its own lock.')]);
 			}
 			for (const [label, re] of SUBAGENT_LOCK_TARGETS) {
-				if (re.test(cmd) && !isPlainShellRead(cmd, tool)) {
+				if ((re.test(cmd) || re.test(folded)) && !isPlainShellRead(cmd, tool)) {
 					out.push(['guard.cjs', refuse(`Held: a subagent cannot write, rename, or delete ${label}.`)]);
 					break;
 				}
@@ -661,7 +678,7 @@ function isSensitiveContractWrite(call) {
 	if (WRITES.includes(t)) return CONTRACT_SENSITIVE_RE.test(String(ci.file_path || ci.notebook_path || ci.TargetFile || ci.Path || ''));
 	if (SHELLS.includes(t)) {
 		const cmd = String(ci.command ?? '');
-		return CONTRACT_SENSITIVE_RE.test(cmd) && !isPlainShellRead(cmd, t);
+		return (CONTRACT_SENSITIVE_RE.test(cmd) || CONTRACT_SENSITIVE_RE.test(foldedCommand(cmd))) && !isPlainShellRead(cmd, t);
 	}
 	return false;
 }

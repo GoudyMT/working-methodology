@@ -276,6 +276,7 @@ function searchBlanked(command, tool) {
 const ENV_SAFE_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
 const ENV_REAL_SAMPLES = ['.env', '.env.local', '.env.production', '.env.development', '.env.staging', '.env.test', '.env.secret'];
 const CRED_SUFFIX_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
+const CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
 const RED_KEY_RE = /(?:^|[\\/])(?:red-run\.key|kit-guard(?:[\\/]|$))/i;
 const LOCK_DIR_RE = /(?:^|[\\/])kit-unit-locks(?:[\\/]|$)/i;
 const READ_TOOLS = new Set(['Read', 'View', 'read_file', 'view_file']);
@@ -697,6 +698,207 @@ function checkCandidatePath(raw, cwd, isAgent, allowGlob = true) {
 }
 
 /**
+ * F1.2: a command with the strings a program joins at run time folded into the one string they make, so the path
+ * checks read the name the program opens. It mirrors test-scope's normalizeInlineJs (user/kit-hooks/test-scope.cjs):
+ * '.e'+'nv' (JS and PowerShell alike), 'a'.concat('b'), ['a','b'].join(''), String.fromCharCode(46,101), a simple
+ * const/let/var string binding, and a shell or PowerShell variable set earlier in the same command (f=.en; cat ${f}v).
+ * The result is a reading for the checks only, read beside the text as written: it can add a hold, never lift one.
+ *
+ * Args:
+ *     cmd: the shell command as written
+ *
+ * Returns:
+ *     the command with each such string folded (the text unchanged when there is none)
+ */
+function foldInlineStrings(cmd) {
+	let s = String(cmd || '');
+	const STR = `'([^'\\\\]*)'|"([^"\\\\]*)"|${BACKTICK}([^${BACKTICK}$\\\\]*)${BACKTICK}`;
+	const STR_NC = `'[^'\\\\]*'|"[^"\\\\]*"|${BACKTICK}[^${BACKTICK}$\\\\]*${BACKTICK}`;
+	const strOf = (m) => m[1] ?? m[2] ?? m[3] ?? '';
+	const parts = (list) => [...list.matchAll(new RegExp(STR, 'g'))].map(strOf);
+	// A folded string keeps the quote of its first piece, so a shell string around the code still closes where it did.
+	const lit = (v, q = "'") => {
+		const quote = [q, "'", '"', BACKTICK].find((c) => !v.includes(c)) || "'";
+		return quote + v + quote;
+	};
+	const quoteOf = (a1, a2) => (a1 !== undefined ? "'" : a2 !== undefined ? '"' : BACKTICK);
+	s = s.replace(/String\.fromCharCode\(\s*(\d+(?:\s*,\s*\d+)*)\s*\)/gi, (_, nums) => lit(String.fromCharCode(...nums.split(',').map((n) => Number(n.trim()) & 0xffff))));
+	const vars = new Map();
+	for (let pass = 0; pass < 6; pass++) {
+		const prev = s;
+		s = s.replace(new RegExp(`(?:${STR})\\s*\\+\\s*(?:${STR})`, 'g'), (_, a1, a2, a3, b1, b2, b3) => lit((a1 ?? a2 ?? a3) + (b1 ?? b2 ?? b3), quoteOf(a1, a2)));
+		s = s.replace(new RegExp(`(?:${STR})\\.concat\\(\\s*((?:${STR_NC})(?:\\s*,\\s*(?:${STR_NC}))*)\\s*\\)`, 'g'), (_, a1, a2, a3, rest) => lit((a1 ?? a2 ?? a3) + parts(rest).join(''), quoteOf(a1, a2)));
+		s = s.replace(new RegExp(`\\[\\s*((?:${STR_NC})(?:\\s*,\\s*(?:${STR_NC}))*)\\s*\\]\\.join\\(\\s*(?:(?:${STR}))?\\s*\\)`, 'g'), (_, list, b1, b2, b3) => lit(parts(list).join(b1 ?? b2 ?? b3 ?? ','), list.trim()[0]));
+		// The bindings: JS const/let/var, PowerShell $name = '...', and a shell name=value (export, local and env prefixes too).
+		vars.clear();
+		for (const m of s.matchAll(new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*(?:${STR})`, 'g'))) vars.set(`js:${m[1]}`, m[2] ?? m[3] ?? m[4] ?? '');
+		for (const m of s.matchAll(new RegExp(`\\$([A-Za-z_]\\w*)\\s*=\\s*(?:${STR})`, 'g'))) vars.set(`sh:${m[1].toLowerCase()}`, m[2] ?? m[3] ?? m[4] ?? '');
+		for (const m of s.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=('[^'\n]*'|"[^"$`\\\n]*"|[^\s;&|'"`$()<>]+)/g)) vars.set(`sh:${m[1].toLowerCase()}`, m[2].replace(/^(['"])([\s\S]*)\1$/, '$2'));
+		if (vars.size) {
+			s = s.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)\b(?!\s*=(?!=))/g, (m, b, p) => {
+				const v = vars.get(`sh:${(b || p).toLowerCase()}`);
+				return v === undefined ? m : v;
+			});
+			s = s.replace(/(\b(?:const|let|var)\s+|[.\w$])?([A-Za-z_$][\w$]*)(?!\s*[:=])/g, (m, pfx, name) => {
+				if (pfx) return m;
+				const v = vars.get(`js:${name}`);
+				return v === undefined ? m : lit(v);
+			});
+		}
+		if (s === prev) break;
+	}
+	return s;
+}
+
+// F1.3: the folders a recursive or hidden-file reader reads past one level are scanned for a real .env, a few levels
+// down, within the glob limits; .git and node_modules are skipped.
+function realEnvUnder(dir, depth) {
+	const queue = [[dir, 0]];
+	let visited = 0;
+	while (queue.length && visited < GLOB_LIMITS.maxVisitedDirs) {
+		const [cur, d] = queue.shift();
+		visited++;
+		let entries;
+		try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+		for (const e of entries) {
+			if (!e.isDirectory() && isUnsafeEnvBasename(e.name)) return path.join(cur, e.name);
+			if (e.isDirectory() && d < depth && e.name !== '.git' && e.name !== 'node_modules') queue.push([path.join(cur, e.name), d + 1]);
+		}
+	}
+	return '';
+}
+
+// Options of grep and rg whose value is the next word, so the value is never read as the pattern or a folder.
+const SEARCH_VALUED = /^(?:-[ABCmefdDgtTjM]|--(?:include|exclude|exclude-dir|regexp|file|max-count|context|after-context|before-context|devices|directories|label|binary-files|glob|iglob|type|type-not|threads|max-columns|max-depth|ignore-file|encoding|replace|sort|sortr|colors?))$/;
+const CONTENT_READERS = new Set(['get-content', 'gc', 'cat', 'type', 'select-string', 'sls']);
+const progOf = (w) => path.basename(String(w || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+// A word the guard cannot read the value of: a variable, a substitution, a cmd %VAR% or a glob.
+const UNREAD_WORD = /[$`%*?[]/;
+
+// The folders a recursive or hidden-file read reaches in one command (its words), or null when it is no such read.
+function recursiveReadDirs(words, cwd) {
+	const prog = progOf(words[0]);
+	const rest = words.slice(1);
+	const dirOf = (a) => {
+		if (UNREAD_WORD.test(a)) return cwd;
+		try { const p = path.resolve(cwd, expandUserPath(a)); return fs.statSync(p).isDirectory() ? p : ''; } catch { return ''; }
+	};
+	if (prog === 'grep' || prog === 'rg') {
+		const reach = prog === 'grep'
+			? rest.some((a) => /^--recursive$|^--dereference-recursive$|^-d$|^--directories=recurse$/.test(a) || /^-[a-zA-Z]*[rR]/.test(a))
+			: rest.some((a) => /^--(?:hidden|no-ignore[\w-]*|unrestricted)$/.test(a) || /^-[a-zA-Z.]*[u.]/.test(a));
+		if (!reach) return null;
+		const free = [];
+		let pattern = false;
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i];
+			if (a === '--') { free.push(...rest.slice(i + 1)); break; }
+			if (a.startsWith('-')) {
+				if (/^(?:-[ef]|--regexp|--file)$/.test(a) || /^(?:-[ef].|--regexp=|--file=)/.test(a)) pattern = true;
+				if (SEARCH_VALUED.test(a)) i++;
+				continue;
+			}
+			free.push(a);
+		}
+		const paths = pattern ? free : free.slice(1);
+		if (!paths.length) return [cwd];
+		return paths.map(dirOf).filter(Boolean);
+	}
+	if (prog === 'tar' || prog === 'cp') {
+		if (prog === 'cp' && !rest.some((a) => /^--(?:recursive|archive)$/.test(a) || /^-[a-zA-Z]*[rRa]/.test(a))) return null;
+		const free = rest.filter((a) => !a.startsWith('-'));
+		return (prog === 'cp' ? free.slice(0, -1) : free).map(dirOf).filter(Boolean);
+	}
+	return null;
+}
+
+// A PowerShell folder list that shows hidden files or walks down (-Force, -Recurse, by any prefix PowerShell takes),
+// as its words, or null when it is not one: the folders it lists.
+function listedDirs(words, cwd) {
+	if (!['get-childitem', 'gci', 'ls', 'dir'].includes(progOf(words[0]))) return null;
+	const rest = words.slice(1);
+	if (!rest.some((a) => /^-(?:r|re|rec|recu|recur|recurs|recurse|fo|for|forc|force|depth)$/i.test(a))) return null;
+	const dirs = [];
+	for (let i = 0; i < rest.length; i++) {
+		const a = rest[i];
+		if (/^-(?:path|literalpath|lp)$/i.test(a)) { dirs.push(rest[++i] || ''); continue; }
+		if (a.startsWith('-')) { if (/^-(?:filter|include|exclude|depth|attributes)$/i.test(a)) i++; continue; }
+		dirs.push(a);
+	}
+	const found = dirs.filter(Boolean).map((a) => {
+		if (UNREAD_WORD.test(a)) return cwd;
+		try { const p = path.resolve(cwd, expandUserPath(a)); return fs.statSync(p).isDirectory() ? p : ''; } catch { return ''; }
+	}).filter(Boolean);
+	return dirs.length ? found : [cwd];
+}
+
+// F1.3: a hard link made to a file the guard cannot name. A link to a named secret is held by the path checks; a link
+// whose target is a variable, a substitution or a glob is not readable, so it is held here. A symbolic link (ln -s) is
+// read through by the path checks and stays as it is.
+function unreadHardLink(words, foldedText) {
+	const prog = progOf(words[0]);
+	const rest = words.slice(1);
+	if (prog === 'ln') {
+		if (rest.some((a) => a === '--symbolic' || /^-[a-zA-Z]*s/.test(a))) return false;
+		return rest.some((a) => !a.startsWith('-') && UNREAD_WORD.test(a));
+	}
+	if (prog === 'new-item' || prog === 'ni') {
+		const kind = rest.findIndex((a) => /^-(?:itemtype|type|it)$/i.test(a));
+		if (!(kind >= 0 && /^hardlink$/i.test(rest[kind + 1] || '')) && !rest.some((a) => /^-(?:itemtype|type|it):hardlink$/i.test(a))) return false;
+		return rest.some((a) => !a.startsWith('-') && UNREAD_WORD.test(a)) || /\$|\(/.test(foldedText);
+	}
+	const at = words.findIndex((w) => progOf(w) === 'mklink');
+	if (at >= 0 && words.slice(at + 1).some((a) => /^\/h$/i.test(a))) return words.slice(at + 1).some((a) => !a.startsWith('/') && UNREAD_WORD.test(a));
+	return false;
+}
+// The node forms: fs.link, fs.linkSync and fs.promises.link with a first argument that is not one plain string.
+const NODE_LINK_RE = /(?:\bfs|\bpromises|require\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)|\blinkSync)\s*(?:\.\s*link(?:Sync)?\s*)?\(\s*([^,)]*)/gi;
+function unreadNodeLink(text) {
+	for (const m of text.matchAll(NODE_LINK_RE)) {
+		if (!/link/i.test(m[0])) continue;
+		const arg = m[1].trim();
+		if (!/^(?:'[^'\\]*'|"[^"\\]*")$/.test(arg)) return true;
+	}
+	return false;
+}
+
+// F1.6: a command that prints the whole environment (or a part a wildcard picks), as its words: printenv with no name,
+// env with no program to run, set with no assignment (cmd prints every variable, or every one a prefix starts), and a
+// PowerShell list of the Env: drive.
+function envDump(words) {
+	const w = words.slice();
+	while (w.length && /^[A-Za-z_]\w*=/.test(w[0])) w.shift();
+	if (/^cmd(\.exe)?$/i.test(progOf(w[0]))) {
+		w.shift();
+		while (w.length && /^\/[a-z](:.*)?$/i.test(w[0])) w.shift();
+	}
+	const prog = progOf(w[0]);
+	const rest = w.slice(1);
+	if (prog === 'printenv') {
+		const names = rest.filter((a) => !a.startsWith('-'));
+		return names.length === 0 || names.some((a) => UNREAD_WORD.test(a));
+	}
+	if (prog === 'env') {
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i];
+			if (/^(?:-S|--split-string)/.test(a)) return false;
+			if (/^(?:-u|--unset|-C|--chdir)$/.test(a)) { i++; continue; }
+			if (a.startsWith('-') || /^[A-Za-z_]\w*=/.test(a)) continue;
+			return false;
+		}
+		return true;
+	}
+	if (prog === 'set') return rest.length === 0 || (rest.length === 1 && !/[=]/.test(rest[0]) && !/^[-+/]/.test(rest[0]));
+	if (['get-childitem', 'gci', 'ls', 'dir', 'get-item', 'gi'].includes(prog)) {
+		return rest.some((a) => {
+			const m = /^(?:-(?:path|literalpath)[:=])?env:[\\/]?(.*)$/i.exec(a);
+			return Boolean(m) && (m[1] === '' || /[*?[]/.test(m[1]));
+		});
+	}
+	return false;
+}
+
+/**
  * Inspect Read, Grep, Glob, or shell calls for secret .env files, host credentials,
  * red-run.key / KIT_RED_RUN_SECRET, or subagent reads inside kit-unit-locks.
  */
@@ -715,6 +917,12 @@ function checkEnvRead(input) {
 		}
 		if (SEARCH_TOOLS.has(tool)) {
 			const searchRoot = t.path || t.SearchPath || t.SearchDirectory || cwd;
+			// A search rooted at a credential folder reads the files in it (~/.aws holds credentials, ~/.config holds gh).
+			for (const p of [t.path, t.SearchPath, t.SearchDirectory]) {
+				if (!p) continue;
+				const norm = expandUserPath(String(p)).replace(/\\/g, '/');
+				if (CRED_DIR_RE.test(norm) || CRED_DIR_RE.test(resolveRealPath(String(p), cwd).replace(/\\/g, '/'))) return denyRead('Held: host credential folders cannot be searched.');
+			}
 			const allPatterns = [t.glob, t.pattern, t.Pattern, ...(Array.isArray(t.Includes) ? t.Includes : [])];
 			for (const g of allPatterns) {
 				if (!g) continue;
@@ -741,9 +949,11 @@ function checkEnvRead(input) {
 	if (SHELL_TOOLS.has(tool)) {
 		const cmd = String(t.command || t.CommandLine || '');
 		if (!cmd.trim()) return null;
-		// Fast exit on commands with no path punctuation, globs, or secret keywords (preserves K379 long-command budget).
-		if (!/[.~\\/*?[{]|kit_red_run_secret|secret-tool|red-run|kit-guard|kit-unit-locks|env/i.test(cmd)) return null;
-		if (/\bKIT_RED_RUN_SECRET\b/.test(cmd) || /\bsecret-tool\b/.test(cmd)) {
+		// Fast exit on commands with no path punctuation, globs, secret keywords, inline string building (F1.2), a
+		// recursive reader or link maker (F1.3) or an environment dump (F1.6); preserves the K379 long-command budget.
+		if (!/[.~\\/*?[{+]|kit_red_run_secret|secret-tool|red-run|kit-guard|kit-unit-locks|env|node\b|pwsh|powershell|fromcharcode|readfilesync|writefilesync|appendfilesync|linksync|get-content|\b(?:set|grep|rg|tar|cp|ln|mklink|new-item|ni|get-childitem|gci|get-item|gi|ls|dir)\b/i.test(cmd)) return null;
+		// Windows reads environment names in any case ($env:kit_red_run_secret, %Kit_Red_Run_Secret%).
+		if (/\bKIT_RED_RUN_SECRET\b/i.test(cmd) || /\bsecret-tool\b/.test(cmd)) {
 			return denyRead('Held: red-run secrets and secret-tool lookups are not readable from a shell command.');
 		}
 		// Strip shell comments first so decoys like "#/.env.example" cannot mask or inject safe names, while checking
@@ -751,6 +961,32 @@ function checkEnvRead(input) {
 		const clean = withoutComments(joinContinuations(normalize(cmd), tool));
 		const plain = /[{}'"]|\\|\$\(/.test(clean) ? plainText(clean, tool) : clean;
 		const surfaces = plain !== clean ? [clean, plain] : [clean];
+		// F1.2 / F1.3: the same text with run-time strings folded ('.e'+'nv', f=.en; cat ${f}v), read beside it.
+		const folded = foldInlineStrings(clean);
+		if (folded !== clean) {
+			surfaces.push(folded);
+			const foldedPlain = plainText(folded, tool);
+			if (foldedPlain !== folded) surfaces.push(foldedPlain);
+		}
+		const isPs = /powershell/i.test(tool);
+		for (const surface of surfaces) {
+			const segs = tokenize(surface);
+			for (let i = 0; i < segs.length; i++) {
+				const words = segs[i].filter((x) => !x.redirect).map((x) => x.value);
+				while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+				if (!words.length) continue;
+				if (envDump(words)) return denyRead('Held: a dump of the whole environment (printenv, env, set, the Env: drive) can print KIT_RED_RUN_SECRET; read the one variable you need by name.');
+				if (unreadHardLink(words, segs[i].map((x) => x.value).join(' '))) return denyRead('Held: a hard link to a file named by a variable, a substitution or a wildcard is refused; name the file it links.');
+				const recursive = recursiveReadDirs(words, cwd);
+				const listed = isPs || /^(get-childitem|gci)$/.test(progOf(words[0])) ? listedDirs(words, cwd) : null;
+				const readsListed = listed && segs.slice(i + 1).some((seg) => CONTENT_READERS.has(progOf((seg.find((x) => !x.redirect) || {}).value)));
+				for (const dir of [...(recursive || []), ...(readsListed ? listed : [])]) {
+					const found = realEnvUnder(dir, GLOB_LIMITS.maxDepth);
+					if (found) return denyRead(`Held: this reads every file under ${dir.replace(/\\/g, '/')}, hidden ones included, and ${path.relative(dir, found).replace(/\\/g, '/')} there is a secret env file; name the files you mean, or leave .env out.`);
+				}
+			}
+			if (unreadNodeLink(surface)) return denyRead('Held: a hard link to a file named by a variable, a substitution or a wildcard is refused; name the file it links.');
+		}
 		const homeSlash = userHomeDir().replace(/\\/g, '/');
 		for (const base of [...surfaces, cmd]) {
 			const stripped = base.replace(/~[\\/]/g, `${homeSlash}/`);
@@ -793,4 +1029,4 @@ function checkEnvRead(input) {
 	return null;
 }
 
-module.exports = { BACKSLASH, BACKTICK, LF, CR, LISTED_ROLE, isSubagentCaller, expandGlobMatches, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical, searchBlanked, checkEnvRead };
+module.exports = { BACKSLASH, BACKTICK, LF, CR, LISTED_ROLE, isSubagentCaller, expandGlobMatches, normalize, plainText, withoutComments, joinContinuations, tokenize, canonical, searchBlanked, foldInlineStrings, checkEnvRead };

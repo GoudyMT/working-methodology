@@ -64,8 +64,9 @@ const SUBAGENT_LOCK_TARGETS = [
   ['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
 ];
 const HOST_CRED_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
+const HOST_CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
 const RED_KEY_RE = /(?:^|[\\/])(?:red-run\.key|kit-guard(?:[\\/]|$))/i;
-const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
+const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
 const agyThreadLaunches = new Map();
 const RANK = { deny: 3, ask: 2, allow: 1 };
 const leads = new Set();
@@ -557,13 +558,48 @@ function agyContractCheck(n, opts) {
   return r && r.held ? deny(r.held.reason) : null;
 }
 
+// F1.4: the kit's shell reader (guard-read tokenize), loaded only from the kit's own source tree. An installed copy
+// never loads a project file it has not vouched for, so it reads by the plain split below; both refuse every
+// separator first, so a plain read is one command either way.
+let kitReader;
+function shellReader() {
+  if (kitReader !== undefined) return kitReader;
+  kitReader = null;
+  const source = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) === 'user';
+  if (source) {
+    try { kitReader = require(path.resolve(__dirname, '..', '..', 'project', '.claude', 'guard-read.cjs')); } catch { kitReader = null; }
+  }
+  return kitReader;
+}
+
+// One command that only reads: no second command (; | & or a line break), no redirect or subshell, a reader that
+// runs no other program (less and more do), and no rg or git option that runs one.
 function isPlainShellRead(cmd) {
   const raw = String(cmd || '').trim();
-  if (!raw || /[>`]|\$\(|\|\||&&|Tee-Object|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(raw)) return false;
-  const first = raw.split(/\s+/)[0].replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-  if (first === 'git') return /^(status|diff|log|show|rev-parse)\b/.test(raw.slice(first.length).trim()) && !/--output/.test(raw);
+  if (!raw || /[;|&\r\n<>()`]|\$\(|Tee-Object|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(raw)) return false;
+  let words = null;
+  const gr = shellReader();
+  if (gr && typeof gr.tokenize === 'function') {
+    try {
+      const segs = gr.tokenize(gr.plainText(gr.joinContinuations(raw)));
+      if (segs.length !== 1 || segs[0].some((x) => x.redirect)) return false;
+      words = segs[0].map((x) => x.value);
+    } catch {
+      words = null;
+    }
+  }
+  if (!words) words = raw.split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
+  while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+  if (!words.length) return false;
+  const first = words[0].replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+  if (first === 'git') return /^(status|diff|log|show|rev-parse)$/.test(words[1] || '') && !words.some((a) => /^--output/.test(a) || /^(?:-c|--ext-diff|--textconv)$/.test(a));
+  if (first === 'rg' && words.some((a) => /^--(?:pre|pre-glob|search-zip|hostname-bin)(?:=|$)/i.test(a) || /^-[^-]*z/.test(a))) return false;
   return PLAIN_SHELL_READERS.has(first);
 }
+
+// F1.6: a command that prints the whole environment: printenv or env with nothing to run, set with no assignment,
+// and a PowerShell list of the Env: drive (all of it, or a wildcard part). The same reading as guard-read's.
+const ENV_DUMP_RE = /(?:^|[;&|\n(]\s*|\bcmd(?:\.exe)?\s+(?:\/[a-z]\s+)*)(?:printenv|env|set)\s*(?=$|[;&|\n)])|\b(?:get-childitem|gci|dir|ls|get-item|gi)\s+(?:-(?:literal)?path[\s:=]+)?['"]?env:[\\/]?(?:[^\s;|&)'"]*[*?[][^\s;|&)'"]*)?['"]?(?=$|[\s;|&)])/i;
 
 function fallbackEnvRead(n) {
   const isAgent = isAgentCaller(n);
@@ -579,6 +615,10 @@ function fallbackEnvRead(n) {
       if (HOST_CRED_RE.test(s) || HOST_CRED_RE.test(realNearest(path.resolve(n.cwd, s)).replace(/\\/g, '/'))) {
         return deny('Held: host credential files cannot be read or searched.');
       }
+      // A search rooted at a credential folder reads the files in it (~/.aws holds credentials, ~/.config holds gh).
+      if (SEARCH_TOOLS.has(tool) && val === t.path && (HOST_CRED_DIR_RE.test(s) || HOST_CRED_DIR_RE.test(realNearest(path.resolve(n.cwd, s)).replace(/\\/g, '/')))) {
+        return deny('Held: host credential folders cannot be searched.');
+      }
       if (isAgent && /\bkit-unit-locks\b/i.test(s)) return deny('Held: kit-unit-locks cannot be read by a subagent.');
     }
     return null;
@@ -586,9 +626,10 @@ function fallbackEnvRead(n) {
   if (SHELLS.has(tool)) {
     const cmd = String(t.command || '');
     const expanded = cmd.replace(/~(?=[\\/])/g, os.homedir().replace(/\\/g, '/')).replace(/\\/g, '/');
-    if (/\bKIT_RED_RUN_SECRET\b/.test(cmd) || /\bsecret-tool\b/i.test(cmd)) {
+    if (/\bKIT_RED_RUN_SECRET\b/i.test(cmd) || /\bsecret-tool\b/i.test(cmd)) {
       return deny('Held: red-run secrets and secret-tool lookups are refused.');
     }
+    if (ENV_DUMP_RE.test(cmd)) return deny('Held: a dump of the whole environment (printenv, env, set, the Env: drive) can print KIT_RED_RUN_SECRET; read the one variable you need by name.');
     if (RED_KEY_RE.test(expanded) || HOST_CRED_RE.test(expanded)) {
       return deny('Held: red-run.key and host credential files are not readable from shell commands.');
     }

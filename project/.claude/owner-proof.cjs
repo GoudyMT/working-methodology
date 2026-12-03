@@ -414,9 +414,50 @@ const mcpCommand = (c, ps = false) => {
 	return (scope.full.length > 0 && mcpText(scope.full.join(' ; '))) || scope.light.some((t) => SKIP_ACT.test(t.replace(/["'`\\^]/g, '')));
 };
 // Intake 10 / 17: plan-check --unlock-gate clears the branch gate and requires the lead with the owner's yes.
+// F1.1: the shell builds some words only at run time, so the text as written is not the word it runs. A $ before a
+// quote ($'--unlock-gate', bash's ANSI-C quote) is dropped like the quote itself; a glob word (plan-ch?ck.mjs,
+// --unlock-gat[e]) counts as every name it can match; and plan-check beside a variable, a substitution, a glob or an
+// ANSI-C quote is held, since any of them can spell the flag the guard cannot read.
+const wordGlobRe = (word) => {
+	let re = '';
+	for (let i = 0; i < word.length; i++) {
+		const ch = word[i];
+		if (ch === '*') re += '.*';
+		else if (ch === '?') re += '.';
+		else if (ch === '[') {
+			const end = word.indexOf(']', i + 2);
+			if (end < 0) { re += '\\['; continue; }
+			const body = word.slice(i + 1, end).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&');
+			re += `[${body}]`;
+			i = end;
+		} else re += ch.replace(/[.+^${}()|\\/-]/g, '\\$&');
+	}
+	try { return new RegExp(`^${re}$`, 'i'); } catch { return null; }
+};
+const GLOB_CHARS = /[*?[]/;
+// A glob that names the checker: its last path part, with at least three letters or digits of its own (so * or *.mjs,
+// which match any script, are not read as plan-check).
+const planGlob = (word) => {
+	const base = word.split('/').pop();
+	if (!GLOB_CHARS.test(base) || (base.replace(/\.m?js$/i, '').match(/[a-z0-9]/gi) || []).length < 3) return false;
+	const re = wordGlobRe(base);
+	return Boolean(re && (re.test('plan-check') || re.test('plan-check.mjs')));
+};
+// A glob that names the flag starts with its dash, so a bare * (any file name) is not read as the flag.
+const unlockGlob = (word) => {
+	if (!word.startsWith('-') || !GLOB_CHARS.test(word)) return false;
+	const re = wordGlobRe(word.replace(/=.*$/, ''));
+	return Boolean(re && re.test('--unlock-gate'));
+};
+const RUN_TIME_WORD = /\$[\w{(:]|\$'|`|%[^%\s]+%/;
 const unlockGateCommand = (c) => {
-	const bare = String(c || '').replace(/["'`\\^]/g, '');
-	return /\bplan-check(?:\.mjs)?\b/i.test(bare) && /(?:^|[\s"'`=])--unlock-gate(?=$|[\s"'`])/i.test(bare);
+	const raw = String(c || '');
+	const bare = raw.replace(/\$(?=['"])/g, '').replace(/["'`\\^]/g, '');
+	const words = [bare, raw.replace(/\$(?=['"])/g, '').replace(/\\/g, '/').replace(/["'`^]/g, '')].flatMap((s) => s.split(/[\s;|&()<>=]+/)).filter(Boolean);
+	const plan = /\bplan-check(?:\.mjs)?\b/i.test(bare) || words.some(planGlob);
+	if (!plan) return false;
+	if (/(?:^|[\s"'`=])--unlock-gate(?=$|[\s"'`])/i.test(bare) || words.some(unlockGlob)) return true;
+	return RUN_TIME_WORD.test(raw) || words.some((w) => GLOB_CHARS.test(w));
 };
 // K297: single read-only statSync/lstatSync inspection of file size or metadata via node -e/-p writes nothing.
 const STAT_ONLY_RE = /^\s*(?:(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*require\(\s*(['"])(?:node:)?fs\2\s*\)\s*;\s*)?(?:console\.log\(\s*)?(?:require\(\s*(['"])(?:node:)?fs\3\s*\)|([A-Za-z_]\w*))\.(?:l?statSync)\(\s*(['"])[^'"\\]+\5\s*\)(?:\.(?:size|mtimeMs|ctimeMs|mode|isFile\(\)|isDirectory\(\)))?\s*\)?\s*;?\s*$/;
