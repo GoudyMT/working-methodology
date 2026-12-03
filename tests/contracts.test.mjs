@@ -319,3 +319,85 @@ test('repeat: contracts.verifyProofRow and agent-model Door 1 check run twice on
 	assert.deepEqual(JSON.parse(goodRuns[0]), [null], 'Door 1 lets a builder spawn through under valid locks');
 	assert.ok(denied(JSON.parse(badRuns[0])[0]), `Door 1 refuses a builder spawn when the preflight lock names another plan, got ${badRuns[0]}`);
 });
+
+// why: catches F3.2 an unknown model given a family by its first word, a tier-3 model claiming a tier-4 seat, an unranked or low deliberator, a made-up baselineHeadSha, or a deleted kit.config.json taking the degraded flag
+test('F3.2 contracts.mjs reads families and ranks from the model catalog, refuses unknown or under-rank seats and deliberators and a baselineHeadSha off HEAD, and plan-check reads kit.config.json from HEAD', async () => {
+	const mod = await load();
+	need(mod, ['modelFamilyOf', 'validateSeatTuple', 'validatePlanLockReceipt', 'validatePreflightReceipt']);
+	const faults = [];
+	const want = (label, got, expected) => { if (got !== expected) faults.push(`${label}: ${got}, wanted ${expected}`); };
+	// Families come from the catalog: an id it does not know is in no family, whatever its first word.
+	want('claude-opus-5-5', mod.modelFamilyOf('claude-opus-5-5'), 'anthropic');
+	want('a hosted claude model', mod.modelFamilyOf('antigravity/claude-opus-5-5'), 'anthropic');
+	want('grok-4.7', mod.modelFamilyOf('grok-4.7'), 'xai');
+	for (const m of ['gpt-opus', 'mystery-model-9', 'gemini-nonsense', 'claude-opus-cheap']) want(m, mod.modelFamilyOf(m), '');
+	// Seats: two catalog tier-4 models of two families; an unknown model, or a tier-3 model that says tier 4, holds no seat.
+	const seat = (model) => ({ tier: 4, model });
+	want('fable and gemini-pro-orchestrator seats', allowed(() => mod.validateSeatTuple([seat('claude-fable-5-2'), seat('gemini-pro-orchestrator')])), true);
+	want('an unknown seat model', allowed(() => mod.validateSeatTuple([seat('claude-fable-5-2'), seat('gpt-nonsense')])), false);
+	want('a tier-3 model claiming tier 4', allowed(() => mod.validateSeatTuple([seat('claude-fable-5-2'), seat('gemini-4-neon')])), false);
+	want('two unknown models of made-up families', allowed(() => mod.validateSeatTuple([seat('alpha-1'), seat('beta-1')])), false);
+	// Deliberator: a catalog model of rank 3 or higher, at the effort it names; with no effort, its catalog seat.
+	const lock = (deliberator, over = {}) => ({ baseSha: 'a'.repeat(40), planSha256: 'b'.repeat(64), seats: [seat('claude-fable-5-2'), seat('gemini-pro-orchestrator')], peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }], deliberator, openEscalations: 0, degradedDeliberation: false, lockedAt: AT, ...over });
+	const plan = (label, doc, expected) => want(label, allowed(() => mod.validatePlanLockReceipt(doc)), expected);
+	plan('grok-4.7 with no effort (its catalog seat)', lock({ tier: 3, model: 'grok-4.7' }), true);
+	plan('grok-4.7 at xhigh', lock({ tier: 3, model: 'grok-4.7', effort: 'xhigh' }), true);
+	plan('grok-4.7 at high (rank 2)', lock({ tier: 3, model: 'grok-4.7', effort: 'high' }), false);
+	plan('gpt-5.4', lock({ tier: 3, model: 'gpt-5.4' }), true);
+	plan('an unknown deliberator', lock({ tier: 3, model: 'gpt-nonsense' }), false);
+	plan('a rank-2 deliberator', lock({ tier: 3, model: 'gpt-5.4-mini' }), false);
+	plan('a rank-1 deliberator', lock({ tier: 3, model: 'codex-mini' }), false);
+	const degraded = (d) => lock(d, { degradedDeliberation: true, singleFamilyNotice: 'only one family is active' });
+	plan('a degraded run with a rank-3 deliberator', degraded({ tier: 3, model: 'claude-opus-5-5' }), true);
+	plan('a degraded run with an unknown deliberator', degraded({ tier: 3, model: 'mystery-model-9' }), false);
+	plan('a degraded run with a rank-1 deliberator', degraded({ tier: 3, model: 'claude-haiku-5-5' }), false);
+	// Preflight receipt: the baseline sha is a commit of HEAD's history, never zeros or a sha git does not know.
+	const fx = amFixture({ locks: false });
+	const receipt = (over = {}) => ({ ok: true, baseSha: fx.base, planSha256: fx.planSha, baselineHeadSha: fx.base, checkedAt: AT, ...over });
+	const pre = (label, doc, expected) => want(label, allowed(() => mod.validatePreflightReceipt(doc, { cwd: fx.repo, planSha256: fx.planSha })), expected);
+	pre('a baselineHeadSha at the base', receipt(), true);
+	pre('a baselineHeadSha at HEAD', receipt({ baselineHeadSha: git(fx.repo, 'rev-parse', 'HEAD') }), true);
+	pre('an all-zero baselineHeadSha', receipt({ baselineHeadSha: ZERO40 }), false);
+	pre('a baselineHeadSha git does not know', receipt({ baselineHeadSha: 'f'.repeat(40) }), false);
+	pre('a baselineHeadSha off HEAD', receipt({ baselineHeadSha: git(fx.repo, 'commit-tree', 'HEAD^{tree}', '-m', 'elsewhere') }), false);
+	assert.deepEqual(faults, [], `F3.2 contracts.mjs:\n${faults.join('\n')}`);
+	// plan-check --preflight reads the baseline cache through the same contract: an all-zero baselineHeadSha is a fault.
+	const CHECK = path.resolve('user/kit-tools/plan-check.mjs');
+	const heads = ['Id', 'Title', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
+	const onePlan = ['# Plan', '', '## Units', '', `| ${heads.join(' | ')} |`, `|${heads.map(() => '---').join('|')}|`, '| U1 | one | `a.txt` | parallel | low | logic | x -> spec-1 | |', '', '- **Rows: R1**', ''].join('\n');
+	fs.writeFileSync(path.join(fx.repo, 'docs', 'plan.md'), onePlan);
+	const cache = (baselineHeadSha) => fs.writeFileSync(path.join(fx.common, 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: git(fx.repo, 'rev-parse', 'HEAD'), baselineHeadSha, checkedAt: AT }));
+	const preflight = () => spawnSync(process.execPath, [CHECK, path.join(fx.repo, 'docs', 'plan.md'), '--preflight'], { cwd: fx.repo, encoding: 'utf8' });
+	cache(git(fx.repo, 'rev-parse', 'HEAD'));
+	const clean = preflight();
+	assert.equal(clean.status, 0, `control: a baseline at HEAD: ${clean.stdout}${clean.stderr}`);
+	cache(ZERO40);
+	const zero = preflight();
+	assert.equal(zero.status, 1, `an all-zero baselineHeadSha passed the preflight: ${zero.stdout}${zero.stderr}`);
+	assert.match(zero.stdout, /baselineHeadSha/);
+	// --degraded-deliberation reads kit.config.json from HEAD when the checkout has deleted it, and refuses one with no list.
+	const measured = (...models) => JSON.stringify({ models: { measured: models } });
+	const degradedRun = (setup) => {
+		const repo = fs.realpathSync.native(kitTemp.makeTemp('u2-degraded-'));
+		git(repo, 'init', '-q', '-b', 'main');
+		setup(repo);
+		fs.writeFileSync(path.join(repo, 'plan.md'), onePlan);
+		return spawnSync(process.execPath, [CHECK, path.join(repo, 'plan.md'), '--lock-rows', '--degraded-deliberation'], { cwd: repo, encoding: 'utf8' });
+	};
+	const committed = (config, keep) => (repo) => {
+		fs.writeFileSync(path.join(repo, 'kit.config.json'), config);
+		git(repo, 'add', 'kit.config.json');
+		git(repo, 'commit', '-qm', 'config');
+		if (!keep) fs.rmSync(path.join(repo, 'kit.config.json'));
+	};
+	const wide = degradedRun(committed(measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7'), false));
+	assert.equal(wide.status, 1, `a deleted kit.config.json naming three families let the flag through: ${wide.stdout}${wide.stderr}`);
+	assert.match(wide.stdout, /--degraded-deliberation is refused/);
+	const narrow = degradedRun(committed(measured('claude-opus-5-5', 'claude-sonnet-5-5'), false));
+	assert.equal(narrow.status, 0, `control: a deleted kit.config.json naming one family: ${narrow.stdout}${narrow.stderr}`);
+	const noList = degradedRun(committed(JSON.stringify({ models: {} }), true));
+	assert.equal(noList.status, 1, `a kit.config.json with no models.measured let the flag through: ${noList.stdout}${noList.stderr}`);
+	assert.match(noList.stdout, /--degraded-deliberation is refused/);
+	const none = degradedRun(() => {});
+	assert.equal(none.status, 0, `control: a repo with no kit.config.json anywhere has no active family: ${none.stdout}${none.stderr}`);
+});

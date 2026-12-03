@@ -90,15 +90,15 @@ const DEFAULT_MODEL = 'claude-sonnet-5-5';
 // Security and the novel lens stay on the top model: a role of those kinds that names no model runs on it, and its
 // Agent call names it (the outcome refuses a reviewer that ran on another model than the contract's).
 const TOP_DEFAULT = 'claude-opus-5-5';
-// A model's comparison key: the four Claude lines by name, any other model by its id (provider prefix and a date suffix
-// dropped). Two models with no readable key are never equal, so a swap between unknown models is seen as a mismatch.
+// A model's comparison key: the four Claude lines by name, any other model by its id (provider prefix, a [context] suffix and a
+// date suffix dropped). Two models with no readable key are never equal, so a swap between unknown models is seen as a mismatch.
+// F3.1: a line counts only when the whole id is a Claude id (the catalog's anchored pattern), never a substring, so gpt-opus
+// is its own model, not opus.
+const CLAUDE_LINE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*)?$/;
 const modelKey = (m) => {
-	const s = String(m ?? DEFAULT_MODEL);
-	if (/opus/i.test(s)) return 'opus';
-	if (/sonnet/i.test(s)) return 'sonnet';
-	if (/haiku/i.test(s)) return 'haiku';
-	if (/fable/i.test(s)) return 'fable';
-	return s.trim().toLowerCase().split('/').pop().replace(/-\d{8}$/, '') || null;
+	const id = String(m ?? DEFAULT_MODEL).trim().toLowerCase().split('/').pop().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	const line = CLAUDE_LINE.exec(id);
+	return line ? line[1] : id || null;
 };
 const CARRY_HOME = 'the handoff\'s "Carry-overs from the last PR" (_Active Plan.md); fixed first in the next build';
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -801,7 +801,7 @@ const sevOf = (f) => String((f && f.severity) ?? '').trim().toLowerCase();
 const named = (v) => typeof v === 'string' && v.trim() !== '';
 
 export function classifyFinding(f) {
-	if (f && (f.preExisting === true || /^pre-existing$/i.test(String(f.class ?? '')))) return 'Pre-existing';
+	if (f && (f.preExisting === true || /^pre-existing$/i.test(String(f.class ?? '').trim()))) return 'Pre-existing';
 	// An unknown severity is read as Important: a finding is never a Nit by a word nobody can read.
 	return ['low', 'nit'].includes(sevOf(f)) ? 'Nit' : 'Important';
 }
@@ -819,20 +819,27 @@ export function validateSweepTaxonomy({ round, findings } = {}) {
 	const faults = [];
 	const list = Array.isArray(findings) ? findings : null;
 	if (!list) return { exit: FIX_EXIT, faults: ['the findings are not a list'] };
+	// F3.5: the round is a whole number from 1; 'round 2' or none is no round, so the round-2 rule is never skipped by its spelling.
+	if (!Number.isInteger(round) || round < 1) return { exit: FIX_EXIT, faults: [`the round ${JSON.stringify(round)} is not a whole number of 1 or more`] };
 	let nits = 0;
+	// Each label is read trimmed and in any case, so " Nit " or "LOW" files a finding as a Nit the same as "nit".
+	const word = (v) => String(v ?? '').trim().toLowerCase();
 	list.forEach((f, i) => {
 		const id = (f && f.id) || `finding ${i + 1}`;
 		const cls = classifyFinding(f);
 		const sev = sevOf(f);
-		const filedAsNit = /^nit$/i.test(String((f && f.class) ?? '')) || /^nit$/i.test(String((f && f.downgradedTo) ?? ''));
+		const filedAsNit = ['nit', 'low'].includes(word(f && f.class)) || ['nit', 'low'].includes(word(f && f.downgradedTo));
 		if (cls === 'Nit') nits++;
 		if (cls === 'Important' && IMPORTANT.includes(sev) && filedAsNit) faults.push(`${id}: a ${sev} finding is filed as a Nit; a critical, high or medium finding stays Important`);
 		if (cls === 'Pre-existing') {
 			const missing = checkableMethodFault(f);
 			if (missing) faults.push(`${id}: a Pre-existing finding must be checkable: ${missing}`);
 		}
-		const open = (f && f.open === true) || /^open$/i.test(String((f && f.status) ?? ''));
-		if (Number(round) >= 2 && cls === 'Important' && open) faults.push(`${id}: an Important finding is still open at the end of round ${round}`);
+		// From round 2 an Important finding is closed only when it says so: open false, or a closed status. No status, open,
+		// deferred or any other word is still open.
+		const status = word(f && f.status);
+		const closed = f && f.open !== true && status !== 'open' && status !== 'deferred' && (f.open === false || /^(?:fixed|closed|resolved|accepted)$/.test(status));
+		if (round >= 2 && cls === 'Important' && !closed) faults.push(`${id}: an Important finding is still open at the end of round ${round}`);
 	});
 	if (nits > NIT_CAP) faults.push(`${nits} Nits, over the cap of ${NIT_CAP}`);
 	return { exit: faults.length ? FIX_EXIT : 0, faults };
@@ -863,7 +870,16 @@ export function preSweepGateFaults(root) {
 		});
 	}
 	let adapter = null;
-	try { adapter = fs.readFileSync(path.join(root, 'standards', 'project-adapter.md'), 'utf8'); } catch { /* no adapter here */ }
+	// F3.7: the adapter is read as the lot is: only a missing standards folder or adapter is no adapter; a link, a folder in
+	// its place or a read error is a fault, so a placeholder is never hidden behind a file nobody can read.
+	const stdProblem = plain(path.join(root, 'standards'), 'dir');
+	const adapterFile = path.join(root, 'standards', 'project-adapter.md');
+	const adapterProblem = stdProblem === 'missing' ? 'missing' : stdProblem ? null : plain(adapterFile, 'file');
+	if (stdProblem && stdProblem !== 'missing') faults.push(`the project adapter cannot be read: standards ${stdProblem}`);
+	else if (adapterProblem && adapterProblem !== 'missing') faults.push(`the project adapter cannot be read: standards/project-adapter.md ${adapterProblem}`);
+	else if (adapterProblem === null) {
+		try { adapter = fs.readFileSync(adapterFile, 'utf8'); } catch (e) { faults.push(`the project adapter cannot be read: standards/project-adapter.md (${e.code || e.message})`); }
+	}
 	if (adapter !== null) {
 		const slots = adapterValueSlots(adapter);
 		if (slots.length) faults.push(`standards/project-adapter.md still holds ${[...new Set(slots)].join(' and ')} in a Value cell: fill it in before the sweep`);
@@ -872,19 +888,33 @@ export function preSweepGateFaults(root) {
 }
 
 // E40 with "degradedDeliberation": true: allowed only while the repo's kit.config.json (models.measured) names fewer than
-// FAMILIES_FULL active families. No file means no active models; a link, a non-file or text that does not read as JSON
-// fails closed, so the flag is never taken on a config nobody can read.
+// FAMILIES_FULL active families. A link, a non-file, text that does not read as JSON or a config with no models.measured list
+// fails closed, so the flag is never taken on a config nobody can read. F3.1: a checkout with the file deleted is read from
+// the commits (HEAD, then the base), so deleting it is no way round the family count; only a repo whose working tree and
+// commits all lack it has no active models.
 const FAMILIES_FULL = 3;
-function degradedFaults(root) {
+function degradedFaults(root, refs = ['HEAD']) {
 	if (!root) return [];
 	const file = path.join(root, 'kit.config.json');
-	const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${file} ${why}, so the active model families are unknown`];
-	let st;
-	try { st = fs.lstatSync(file); } catch (e) { return e.code === 'ENOENT' ? [] : closed(`cannot be read (${e.code || e.message})`); }
-	if (st.isSymbolicLink() || !st.isFile()) return closed('is a link or not a plain file');
+	let from = file;
+	const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+	let st = null;
+	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return closed(`cannot be read (${e.code || e.message})`); }
+	let text = null;
+	if (st) {
+		if (st.isSymbolicLink() || !st.isFile()) return closed('is a link or not a plain file');
+		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return closed(`cannot be read (${e.code || e.message})`); }
+	} else {
+		for (const ref of refs) {
+			const shown = git('show', `${ref}:kit.config.json`);
+			if (shown.status === 0) { text = shown.stdout; from = `${ref}:kit.config.json`; break; }
+		}
+		if (text === null) return [];
+	}
 	let measured;
-	try { measured = JSON.parse(fs.readFileSync(file, 'utf8'))?.models?.measured; } catch { return closed('is not valid JSON'); }
-	const models = Array.isArray(measured) ? measured.filter((m) => typeof m === 'string') : [];
+	try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
+	if (!Array.isArray(measured)) return closed('has no models.measured list');
+	const models = measured.filter((m) => typeof m === 'string');
 	const pool = resolvePool({ providers: [{ models }] });
 	return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
 }
@@ -911,9 +941,14 @@ function decide() {
 	// --lock-rows applies), and a deliberator in no known family is a fault with or without it.
 	if (c.deliberator) {
 		const family = modelFamilyOf(c.deliberator.model);
-		const used = new Set((Array.isArray(c.roles) ? c.roles : []).map((r) => modelFamilyOf(roleModel(r))).filter(Boolean));
+		// F3.1: a reviewer whose model is in no known family could share the deliberator's, so the family check fails closed
+		// on it rather than dropping it; and the deliberator itself sits at the top rank, at the effort it names.
+		const reviewers = (Array.isArray(c.roles) ? c.roles : []).map((r, i) => ({ i, model: roleModel(r), family: modelFamilyOf(roleModel(r)) }));
+		for (const r of reviewers.filter((x) => !x.family)) fix.push(`E40: role ${r.i + 1}'s reviewer model "${r.model}" is in no family the catalog knows, so the deliberator cannot be shown to be of another family`);
+		const used = new Set(reviewers.map((r) => r.family).filter(Boolean));
 		if (!family) fix.push(`E40: the deliberator's model "${c.deliberator.model}" is in no family the catalog knows`);
-		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel()));
+		else if (catalogRank(c.deliberator.model, c.deliberator.effort) < TOP_RANK) fix.push(`E40: the deliberator's model "${c.deliberator.model}"${c.deliberator.effort ? ` at effort ${c.deliberator.effort}` : ''} is rank ${catalogRank(c.deliberator.model, c.deliberator.effort)}, under the top rank ${TOP_RANK}`);
+		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel(), ['HEAD', facts && facts.base].filter(Boolean)));
 		else if (family && used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
 	}
 	// The pre-sweep gate: nothing parked is left open, and the project adapter holds no placeholder in a Value cell.
@@ -1780,6 +1815,16 @@ function outcome() {
 		const rows = ledgers.flatMap((l, i) => l.map((x) => ({ role: i + 1, ...x })));
 		const where = writeLedger(rows);
 		if (rows.length !== nums.findings) { console.log(`--findings ${nums.findings} does not match the ${rows.length} finding(s) the reviewers' reports hold (ledger: ${where}). Pass --findings ${rows.length}. Nothing logged.`); return 1; }
+		// F3.5: the reports' findings pass the taxonomy before the outcome is logged (--round <n>, 1 when not given), so a high
+		// finding filed as a Nit or one left open after round 2 is never logged as a measured sweep.
+		const roundArg = opt('--round');
+		const round = roundArg === undefined ? 1 : /^\d+$/.test(String(roundArg).trim()) ? Number(roundArg) : NaN;
+		const taxonomy = validateSweepTaxonomy({ round, findings: rows });
+		if (taxonomy.faults.length) {
+			console.log(`Refused: the reports' findings break the finding taxonomy (ledger: ${where}). Nothing logged.`);
+			for (const f of taxonomy.faults) console.log(`    ${f}`);
+			return 1;
+		}
 		nums.sameLine = rows.filter((x) => x.where && rows.some((y) => y !== x && y.role !== x.role && y.where === x.where)).length;
 		nums.findingsChecked = true;
 		// A role past its finding cap is named, never cut: its findings were delivered (the build 11 sweep).

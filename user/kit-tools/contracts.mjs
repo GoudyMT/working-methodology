@@ -1,11 +1,13 @@
 // Build 4 (U2): the wire contracts of the kit's lock, lease, event and proof files, in one module with no dependency but
-// node:fs, node:path, node:os, node:crypto and node:child_process. Every validator answers { ok, errors }: ok true is a pass, and
-// a refusal names why in errors, so a caller can log the cause without a second read of the file.
+// node:fs, node:path, node:os, node:crypto, node:child_process and the kit's own model table (model-table.mjs, beside it).
+// Every validator answers { ok, errors }: ok true is a pass, and a refusal names why in errors, so a caller can log the
+// cause without a second read of the file.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { MODEL_CATALOG, modelFamilyOf as catalogFamilyOf, rank as catalogRank } from './model-table.mjs';
 
 export const EVENT_MAX_BYTES = 512;
 export const MSG_MAX = 160;
@@ -20,16 +22,25 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const result = (errors) => ({ ok: errors.length === 0, errors });
 const isoOk = (v) => typeof v === 'string' && v !== '' && !Number.isNaN(Date.parse(v));
 
-// A model's provider family. A hosted copy (antigravity/claude-opus-5-5) is the family of the model it serves, so a seat pair
-// of a claude model and a hosted claude model is one family, never two.
+// A model's provider family, read from the model catalog (model-table.mjs). A hosted copy (antigravity/claude-opus-5-5) is the
+// family of the model it serves, so a seat pair of a claude model and a hosted claude model is one family, never two. F3.2:
+// an id the catalog does not know is in no family (''), never the family its first word suggests, so 'gpt-opus' or
+// 'mystery-model-9' can never fill a seat or a deliberator.
 export function modelFamilyOf(model) {
-	const name = String(model || '').toLowerCase().split('/').pop();
-	if (/^(claude|opus|sonnet|haiku|fable)/.test(name)) return 'anthropic';
-	if (/^(gemini|gemma)/.test(name)) return 'google';
-	if (/^grok/.test(name)) return 'xai';
-	if (/^(gpt|o\d|codex)/.test(name)) return 'openai';
-	return name.split(/[-.\s]/)[0] || '';
+	return catalogFamilyOf(model) || '';
 }
+
+// A model's catalog id as the table reads it: provider prefix, [context] and a -YYYYMMDD date dropped.
+const catalogIdOf = (model) => String(model ?? '').trim().toLowerCase().split('/').pop().replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+// The rank a deliberator's model holds. An effort it names is read with it (grok-4.7 is senior only at xhigh); a deliberator
+// that names no effort holds its catalog seat, since a plan lock records the seat, not the effort it ran at.
+function deliberatorRank(d) {
+	if (d.effort !== undefined) return catalogRank(d.model, d.effort);
+	const id = catalogIdOf(d.model);
+	return Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id].rank : catalogRank(d.model);
+}
+const DELIBERATOR_RANK = 3;
+const SEAT_RANK = 4;
 
 function hasLineBreak(value) {
 	if (typeof value === 'string') return /[\r\n]/.test(value);
@@ -142,7 +153,10 @@ export function validateSeatTuple(seats) {
 	if (!Array.isArray(seats) || seats.length !== 2) return result(['the seat tuple is not two seats']);
 	const errors = [];
 	for (const s of seats) {
-		if (!isObject(s) || s.tier !== 4 || typeof s.model !== 'string' || s.model.trim() === '' || modelFamilyOf(s.model) === '') errors.push('a seat is not a tier-4 seat with a model');
+		if (!isObject(s) || s.tier !== 4 || typeof s.model !== 'string' || s.model.trim() === '') errors.push('a seat is not a tier-4 seat with a model');
+		// F3.2: the seat's tier is checked against the catalog, so a tier-3 model that claims tier 4 holds no seat.
+		else if (modelFamilyOf(s.model) === '') errors.push(`seat model ${JSON.stringify(s.model)} is not in the model catalog`);
+		else if (catalogRank(s.model) !== SEAT_RANK) errors.push(`seat model ${s.model} is rank ${catalogRank(s.model)} in the catalog, not a tier-4 seat`);
 	}
 	if (!errors.length && modelFamilyOf(seats[0].model) === modelFamilyOf(seats[1].model)) errors.push('the two seats are of one model family');
 	return result(errors);
@@ -161,11 +175,22 @@ export function validatePlanLockReceipt(doc) {
 	errors.push(...seats.errors);
 	if (!Array.isArray(doc.peerCrossCheck) || doc.peerCrossCheck.length < 2 || !doc.peerCrossCheck.every((r) => isObject(r) && Object.keys(r).length > 0)) errors.push('peerCrossCheck needs at least two non-empty records');
 	const d = doc.deliberator;
+	// F3.2: a deliberator's model must be one the catalog knows, at rank 3 or higher, with or without the degraded flag.
+	const catalogFault = (x) => {
+		if (modelFamilyOf(x.model) === '') return `the deliberator's model ${JSON.stringify(x.model)} is not in the model catalog`;
+		const r = deliberatorRank(x);
+		return r < DELIBERATOR_RANK ? `the deliberator's model ${x.model} is rank ${r} in the catalog, under rank ${DELIBERATOR_RANK}` : null;
+	};
 	if (doc.degradedDeliberation === true) {
 		if (typeof doc.singleFamilyNotice !== 'string' || doc.singleFamilyNotice.trim() === '') errors.push('a degraded deliberation has no singleFamilyNotice');
-		if (d !== undefined && !(isObject(d) && d.tier === 3)) errors.push('the deliberator is not tier 3');
-	} else if (!isObject(d) || d.tier !== 3 || typeof d.model !== 'string' || d.model.trim() === '' || modelFamilyOf(d.model) === '') {
+		if (d !== undefined) {
+			if (!(isObject(d) && d.tier === 3 && typeof d.model === 'string' && d.model.trim() !== '')) errors.push('the deliberator is not tier 3');
+			else if (catalogFault(d)) errors.push(catalogFault(d));
+		}
+	} else if (!isObject(d) || d.tier !== 3 || typeof d.model !== 'string' || d.model.trim() === '') {
 		errors.push('there is no tier-3 deliberator');
+	} else if (catalogFault(d)) {
+		errors.push(catalogFault(d));
 	} else if (seats.ok && doc.seats.some((s) => modelFamilyOf(s.model) === modelFamilyOf(d.model))) {
 		errors.push('the deliberator is of a seat family, not a third family');
 	}
@@ -229,8 +254,11 @@ export function validatePreflightReceipt(doc, { cwd = process.cwd(), planSha256 
 	if (typeof doc.planSha256 !== 'string' || !SHA64.test(doc.planSha256)) errors.push('planSha256 is not 64 hex');
 	else if (planSha256 !== undefined && doc.planSha256 !== planSha256) errors.push('planSha256 is not the live plan');
 	if (typeof doc.baselineHeadSha !== 'string' || !SHA40.test(doc.baselineHeadSha)) errors.push('baselineHeadSha is not 40 hex');
+	else if (/^0{40}$/.test(doc.baselineHeadSha)) errors.push('baselineHeadSha is the all-zero sha, no commit');
 	if (!isoOk(doc.checkedAt)) errors.push('checkedAt is not an ISO time');
 	if (!errors.length && !shaIsAncestor(cwd, doc.baseSha)) errors.push('baseSha is no ancestor of HEAD');
+	// F3.2: the baseline the tests ran at is a commit of HEAD's history too, never a made-up sha.
+	if (!errors.length && !shaIsAncestor(cwd, doc.baselineHeadSha)) errors.push('baselineHeadSha is no ancestor of HEAD');
 	return result(errors);
 }
 

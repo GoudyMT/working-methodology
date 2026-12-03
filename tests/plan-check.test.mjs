@@ -1260,3 +1260,158 @@ test('plan-check evaluateHorizon, CLI, and --preflight accept a 7-column Units t
 	const preRes = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
 	assert.equal(preRes.status, 0, out(preRes));
 });
+
+// why: catches F3.3 two rows under one unit id read as one unit, so the plan lock, the security cap, the preflight and the dispatch mode each see a row less
+test('F3.3 plan-check faults duplicate unit ids in any case, counts every row for the plan lock and the security cap, checks every row at preflight, and dispatches serial', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const git = (dir, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	// 1. The default check names the repeated id, whatever its case.
+	const twice = run(planText([par('U1', 'src/a.mjs'), par('u1', 'src/b.mjs')]));
+	assert.equal(twice.status, 1, `a repeated unit id passed: ${out(twice)}`);
+	assert.match(twice.stdout, /^fault: unit id U1 is on 2 rows/m);
+	assert.match(twice.stdout, /^DISPATCH_MODE: DIRECT_SERIAL$/m);
+	assert.equal(mod.dispatchSummary(planText([par('U1', 'src/a.mjs'), par('U1', 'src/b.mjs'), par('U2', 'src/c.mjs')])).mode, 'DIRECT_SERIAL', 'a repeated id dispatches serial');
+	// 2. Three security rows under two ids are three security units, over the cap of two.
+	const sec = (id, n) => par(id, `src/sec-${n}.mjs`, { Title: 'guard hardening (tier: security)' });
+	const bars = '\n## Security Threat-Bars\n\n- **U1 Threat-Bar (Security):** Scope: the guard.\n- **U2 Threat-Bar (Security):** Scope: the guard.\n';
+	const capped = run(`${planText([sec('U1', 1), sec('U1', 2), sec('U2', 3)])}${bars}`);
+	assert.equal(capped.status, 1, out(capped));
+	assert.match(capped.stdout, /the plan has 3 security units/);
+	// 3. Two rows under one id are two units: --lock-rows needs the plan lock.
+	const repo = kitTemp.makeTemp('plan-check-dup-lock-');
+	git(repo, 'init', '-q', '-b', 'main');
+	git(repo, 'commit', '--allow-empty', '-q', '-m', 'x');
+	fs.writeFileSync(path.join(repo, 'plan.md'), `${planText([par('U1', 'src/a.mjs'), par('U1', 'src/b.mjs')])}\n- **Rows: R1**\n`);
+	const locked = spawnSync(process.execPath, [CHECK, path.join(repo, 'plan.md'), '--lock-rows'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(locked.status, 1, out(locked));
+	assert.match(locked.stdout, /the plan has 2 units and needs a valid kit-plan-lock\.json/);
+	assert.equal(fs.existsSync(path.join(repo, 'plan.md.locks.json')), false, 'a refused run wrote the rows lock');
+	// 4. The preflight checks the files of every row: the second row's missing file is named.
+	const dir = kitTemp.makeTemp('plan-check-dup-pre-');
+	git(dir, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(dir, 'src'));
+	fs.writeFileSync(path.join(dir, 'src', 'keep.mjs'), 'export const keep = 1;\n');
+	git(dir, 'add', '-A');
+	git(dir, 'commit', '-q', '-m', 'x');
+	const sha = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	fs.writeFileSync(path.join(dir, 'plan.md'), planText([par('U1', 'src/ghost.mjs'), par('U1', 'src/keep.mjs')]));
+	const pre = spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
+	assert.equal(pre.status, 1, out(pre));
+	assert.match(pre.stdout, /unit U1 edits src\/ghost\.mjs, which is not at/);
+	assert.match(pre.stdout, /unit id U1 is on 2 rows/);
+	// Control: distinct ids check clean and dispatch as a swarm.
+	assert.equal(run(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])).status, 0);
+});
+
+// why: catches F3.4 a path written outside backticks beside backticked ones being skipped, so a shared file, a missing file or a new module goes unseen
+test('F3.4 plan-check fileMarks reads every comma part of a Files cell, faults paths outside backticks beside backticked ones, and checks overlap and the horizon over every path', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	// Every part is read, in or outside backticks, with its (new) or [CREATE] mark.
+	assert.deepEqual(mod.fileMarks('`src/a.mjs` (new), src/b.mjs, ./src/c.mjs [CREATE], `src/d.mjs` [CREATE]'), [
+		{ file: 'src/a.mjs', isNew: true },
+		{ file: 'src/b.mjs', isNew: false },
+		{ file: 'src/c.mjs', isNew: true },
+		{ file: 'src/d.mjs', isNew: true },
+	]);
+	assert.deepEqual(mod.fileMarks('`src/a.mjs` (new), `src/b.mjs` (the helper, shared), see the notes'), [{ file: 'src/a.mjs', isNew: true }, { file: 'src/b.mjs', isNew: false }], 'a note is no path');
+	// A cell that mixes a bare path beside backticked ones is a fault, and the bare path still counts for overlap.
+	const mixed = planText([unit('U1', { Files: '`src/a.mjs`, src/shared.mjs', Runs: 'parallel' }), unit('U2', { Files: '`src/shared.mjs`', Runs: 'parallel' })]);
+	const res = run(mixed);
+	assert.equal(res.status, 1, out(res));
+	assert.match(res.stdout, /unit U1 names src\/shared\.mjs outside backticks beside backticked paths/);
+	assert.match(res.stdout, /U1 and U2 may run at once and both touch src\/shared\.mjs/);
+	assert.equal(mod.dispatchSummary(mixed).mode, 'DIRECT_SERIAL');
+	// The horizon reads the bare path too: a new source module outside backticks still asks for the Dual-Horizon block.
+	const hz = mod.evaluateHorizon(planText([unit('U1', { Files: '`docs/a.md`, user/kit-tools/new-thing.mjs (new)', Runs: 'parallel' })]));
+	assert.ok(hz.triggers.includes('new-source-module'), JSON.stringify(hz));
+	// Controls: marks after backticked paths are no bare paths.
+	for (const cell of ['`src/a.mjs` (new), `src/b.mjs`', '`src/a.mjs` [CREATE]']) {
+		const clean = run(`${planText([unit('U1', { Files: cell, Runs: 'parallel' })])}\n## Dual-Horizon\n\n- Impact now: one module.\n`);
+		assert.equal(clean.status, 0, `${cell}: ${out(clean)}`);
+		assert.doesNotMatch(clean.stdout, /outside backticks/);
+	}
+});
+
+// why: catches F3.8 a skipped, todo or block-commented test, a longer id with the same start, or an annotated or second-line Must-cover id passing coverage
+test('F3.8 plan-check --check-coverage reads every Must-cover line, faults annotated entries, and ignores skipped, todo and block-commented tests and longer ids', () => {
+	const dir = kitTemp.makeTemp('plan-check-f38-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	fs.mkdirSync(path.join(dir, 'tests'));
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), [
+		"test('K1 real title', () => {});",
+		"test.skip('K2 skipped by modifier', () => {});",
+		"it.todo('K3 a todo');",
+		"test('K4 skipped by option', { skip: true }, () => {});",
+		"test('K5 todo by option', { todo: 'later' }, () => {});",
+		'/*',
+		"test('K6 inside a block comment', () => {});",
+		'*/',
+		"test('MC-3-99 a longer id', () => {});",
+		"const url = 'http://example.test/*'; // a quoted /* opens no comment",
+		"test('K7 after a string with slashes', () => {});",
+		"test('K8 real title with a pattern', () => { assert.match('a', /\\/*/); });",
+		"test('K9 real title after the pattern', () => {});",
+	].join('\n'));
+	fs.writeFileSync(path.join(dir, 'plan.md'), `${planText([unit('U1', { Files: '`src/a.mjs`', Runs: 'parallel' })])}\n- **Must-cover:** K1, K2; K3, K4\n- **Must-cover:** K5, K6, MC-3, K7, K8, K9, K10 (the cache)\n`);
+	const res = spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--check-coverage'], { cwd: dir, encoding: 'utf8' });
+	const faults = res.stdout.split('\n').filter((l) => l.startsWith('fault:')).sort();
+	assert.equal(res.status, 1, out(res));
+	assert.deepEqual(faults, [
+		'fault: Must-cover K2 is in no test title under tests/*.test.mjs',
+		'fault: Must-cover K3 is in no test title under tests/*.test.mjs',
+		'fault: Must-cover K4 is in no test title under tests/*.test.mjs',
+		'fault: Must-cover K5 is in no test title under tests/*.test.mjs',
+		'fault: Must-cover K6 is in no test title under tests/*.test.mjs',
+		'fault: Must-cover MC-3 is in no test title under tests/*.test.mjs',
+		'fault: the Must-cover entry "K10 (the cache)" is not a plain id (letters, digits, ".", "_" or "-"): write the id alone',
+	]);
+	assert.match(res.stdout, /coverage check: 10 must-cover id\(s\), 7 fault\(s\)/);
+});
+
+// why: catches F3.9 a Runs cell that is no way to run read as parallel, a unit after an alone unit put in the first wave, or a security tier, Threat-Bar or Dual-Horizon hidden by markdown, a code block, a comment or an empty heading
+test('F3.9 plan-check faults non-canonical Runs cells, waves units after alone units, and reads tier security, Threat-Bar and Dual-Horizon only from written prose', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	// 1. Runs: "serial" is no way to run; "**alone**" is alone; "after U1 (uses its types)" orders.
+	const serialRuns = planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs', { Runs: 'serial' })]);
+	const bad = run(serialRuns);
+	assert.equal(bad.status, 1, out(bad));
+	assert.match(bad.stdout, /unit U2 has the Runs cell "serial", which is not parallel, alone or after <ids>/);
+	assert.equal(mod.dispatchSummary(serialRuns).mode, 'DIRECT_SERIAL');
+	const bold = planText([par('U1', 'src/a.mjs'), par('U2', 'src/a.mjs', { Runs: '**alone**' }), par('U3', 'src/b.mjs'), par('U4', 'src/c.mjs', { Runs: 'after U1 (uses its types)' })]);
+	const boldRun = run(`${bold}\n## Dual-Horizon\n\n- Impact now: three files.\n`);
+	assert.equal(boldRun.status, 0, out(boldRun));
+	assert.deepEqual(mod.dispatchSummary(bold), { mode: 'PARALLEL_SWARM', workers: 2, hardCap: 8, isolation: 'worktree', maxWaveWidth: 2, readyWaveWidth: 2, line: 'DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)' });
+	// 2. Waves run over the whole graph: U3 after the alone U2 waits a wave, so the ready wave is U1 and U4.
+	const barrier = planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs', { Runs: 'alone' }), par('U3', 'src/c.mjs', { Runs: 'after U2' }), par('U4', 'src/d.mjs')]);
+	const waves = mod.dispatchSummary(barrier);
+	assert.equal(waves.readyWaveWidth, 2, JSON.stringify(waves));
+	assert.equal(waves.maxWaveWidth, 2, JSON.stringify(waves));
+	// 3. tier: security written in markdown still counts toward the cap.
+	const sec = (id) => par(id, `src/${id.toLowerCase()}.mjs`, { Title: 'guard (**tier:** `security`)' });
+	const bar = (id) => `- **${id} Threat-Bar (Security):** Scope: the guard.`;
+	const three = run(`${planText([sec('U1'), sec('U2'), sec('U3')])}\n## Bars\n\n${['U1', 'U2', 'U3'].map(bar).join('\n')}\n`);
+	assert.equal(three.status, 1, out(three));
+	assert.match(three.stdout, /the plan has 3 security units/);
+	// 4. A Threat-Bar inside a code block, inside a comment, or a bare heading with nothing under it is no bar.
+	const twoSec = planText([sec('U1'), sec('U2')]);
+	for (const hidden of ['```\n- U2 Threat-Bar: Scope: the guard.\n```', '<!-- U2 Threat-Bar: Scope: the guard. -->', '### U2 Threat-Bar\n\n## Next']) {
+		const r = run(`${twoSec}\n## Bars\n\n${bar('U1')}\n${hidden}\n`);
+		assert.equal(r.status, 1, `${hidden}: ${out(r)}`);
+		assert.match(r.stdout, /security unit U2 has no "U2 Threat-Bar" line/);
+	}
+	assert.equal(run(`${twoSec}\n## Bars\n\n${bar('U1')}\n### U2 Threat-Bar\n\nScope: the parser only.\n`).status, 0, 'control: a bar heading with its scope under it');
+	// 5. A Dual-Horizon heading in a code block, in a comment, or with nothing under it is no section.
+	const fresh = planText([par('U1', 'user/kit-tools/new-thing.mjs', { Files: '`user/kit-tools/new-thing.mjs` (new)' })]);
+	for (const hidden of ['```\n## Dual-Horizon\n\n- Impact now: one tool.\n```', '<!--\n## Dual-Horizon\n\n- Impact now: one tool.\n-->', '## Dual-Horizon\n\n<!-- to write -->\n\n## Next\n']) {
+		const r = run(`${fresh}\n${hidden}\n`);
+		assert.equal(r.status, 1, `${hidden}: ${out(r)}`);
+		assert.match(r.stdout, /no "## Dual-Horizon" section/);
+	}
+	assert.equal(run(`${fresh}\n## Dual-Horizon\n\n- Impact now: one tool.\n`).status, 0, 'control: a Dual-Horizon section with its impact');
+});

@@ -9,6 +9,7 @@
 //   node .claude/tracking-check.mjs progress <plan.md>   every done line in ## Progress carries evidence
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 // The whole-file rows of rule:tracking-file-size-caps.
 const CAPS = [
@@ -72,6 +73,19 @@ function lotFaults(root) {
 	return faults;
 }
 
+// F3.7: the parking lot belongs to the plan's repo, not the folder the check runs from: git's top folder for the plan, else the
+// nearest folder above the plan that holds .kit, else the current folder (a plan outside any repo, as the tests write one).
+function repoRootOf(planFile) {
+	const dir = path.dirname(planFile);
+	const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+	if (r.status === 0 && r.stdout.trim()) return path.resolve(r.stdout.trim());
+	for (let at = dir; ; at = path.dirname(at)) {
+		if (fs.existsSync(path.join(at, '.kit'))) return at;
+		if (path.dirname(at) === at) break;
+	}
+	return process.cwd();
+}
+
 function main([mode, file]) {
 	const root = process.cwd();
 	if (mode === 'caps') {
@@ -91,9 +105,10 @@ function main([mode, file]) {
 	if ((mode === 'parking' || mode === 'progress') && file) {
 		const text = fs.readFileSync(path.resolve(root, file), 'utf8');
 		if (mode === 'parking') {
-			// Any written line is an idea; only the template's "<...>" placeholder and comments are not.
-			const ideas = section(text, 'Parking Lot').filter((l) => l.trim() && !/^\s*(<[^>]*>|<!--.*-->)\s*$/.test(l));
-			const lot = lotFaults(root);
+			// Any written line is an idea; only the template's "<...>" placeholder and comments are not. F3.7: each comment is
+			// taken out on its own (shortest match) first, so prose between two comments on one line is still an idea.
+			const ideas = section(text.replace(/<!--[\s\S]*?-->/g, ''), 'Parking Lot').filter((l) => l.trim() && !/^\s*<[^>]*>\s*$/.test(l));
+			const lot = lotFaults(repoRootOf(path.resolve(root, file)));
 			if (ideas.length) {
 				console.log(`${ideas.length} idea(s) in the Parking Lot: triage each now, next or drop before the sweep (rule:parking-lot).`);
 				process.exitCode = 1;

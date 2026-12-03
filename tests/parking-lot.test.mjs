@@ -212,3 +212,59 @@ test('parking lot triaged rows need disp and why in both gates, and a folder at 
 		fs.rmSync(path.join(linked, '.kit'), { recursive: true, force: true });
 	}
 });
+
+// why: catches F3.7 a parking check run from a subfolder reading no lot, prose between two HTML comments passing as no idea, or an unreadable project adapter read as none
+test('F3.7 tracking-check parking reads the plan repo lot from any folder and prose between HTML comments, and preSweepGateFaults fails closed on an unreadable project adapter', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { preSweepGateFaults } = await import(pathToFileURL(path.join(KIT, 'user', 'skills', 'pre-pr-sweep', 'approve.mjs')).href);
+	const AT = '2026-12-03T00:00:00.000Z';
+	const OPEN = { id: 'P-1', text: 'cache the plan graph', status: 'open', at: AT };
+	const TRIAGED = { ...OPEN, status: 'triaged', disp: 'next', why: 'after the sweep', triagedAt: AT };
+	// 1. A git repo whose lot sits at its top, with the plan in docs/: the check run from docs/ reads the top's lot.
+	const repo = kitTemp.makeTemp('parking-root-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+	fs.mkdirSync(path.join(repo, '.kit'));
+	fs.mkdirSync(path.join(repo, 'docs'));
+	fs.writeFileSync(path.join(repo, 'docs', 'plan.md'), '# Plan\n\n## Parking Lot\n\n## Progress\n');
+	fs.writeFileSync(path.join(repo, LOT), `${JSON.stringify(OPEN)}\n`);
+	const fromDocs = tracking(path.join(repo, 'docs'), 'parking', 'plan.md');
+	assert.equal(fromDocs.status, 1, `an open idea in the repo's lot passed from docs/: ${out(fromDocs)}`);
+	assert.match(out(fromDocs), /P-1 is still open/);
+	fs.writeFileSync(path.join(repo, LOT), `${JSON.stringify(TRIAGED)}\n`);
+	assert.equal(tracking(path.join(repo, 'docs'), 'parking', 'plan.md').status, 0, 'control: a triaged lot passes from docs/');
+	// 2. Outside git, the nearest folder above the plan that holds .kit is the root.
+	const loose = project();
+	fs.mkdirSync(path.join(loose, 'docs'));
+	fs.writeFileSync(path.join(loose, 'docs', 'plan.md'), '# Plan\n\n## Parking Lot\n\n## Progress\n');
+	fs.writeFileSync(path.join(loose, LOT), `${JSON.stringify(OPEN)}\n`);
+	const looseRun = tracking(path.join(loose, 'docs'), 'parking', 'plan.md');
+	assert.equal(looseRun.status, 1, `an open idea above a plan outside git passed: ${out(looseRun)}`);
+	assert.match(out(looseRun), /still open/);
+	// 3. Prose between two comments on one line is a parked idea; comments alone, one line or many, are not.
+	const between = project();
+	fs.writeFileSync(path.join(between, 'plan.md'), '# Plan\n\n## Parking Lot\n\n<!-- a --> real parked idea <!-- b -->\n\n## Progress\n');
+	const hidden = tracking(between, 'parking', 'plan.md');
+	assert.equal(hidden.status, 1, `prose between two comments passed as no idea: ${out(hidden)}`);
+	assert.match(out(hidden), /1 idea\(s\) in the Parking Lot/);
+	fs.writeFileSync(path.join(between, 'plan.md'), '# Plan\n\n## Parking Lot\n\n<!-- a --><!-- b -->\n<!-- one\ncomment over lines -->\n<placeholder>\n\n## Progress\n');
+	assert.equal(tracking(between, 'parking', 'plan.md').status, 0, 'control: comments and the template placeholder hold no idea');
+	// 4. The project adapter: a standards file, an adapter folder or a linked standards folder is a fault; none is no adapter.
+	const gate = (setup) => {
+		const dir = project();
+		setup(dir);
+		return preSweepGateFaults(dir);
+	};
+	assert.deepEqual(gate(() => {}), [], 'control: no standards folder is no adapter');
+	assert.deepEqual(gate((dir) => { fs.mkdirSync(path.join(dir, 'standards')); fs.writeFileSync(path.join(dir, 'standards', 'project-adapter.md'), '| Field | Value |\n| --- | --- |\n| Scanner | gitleaks |\n'); }), [], 'control: a filled adapter passes');
+	assert.match(gate((dir) => fs.writeFileSync(path.join(dir, 'standards'), 'a file')).join(' | '), /project adapter cannot be read: standards/);
+	assert.match(gate((dir) => fs.mkdirSync(path.join(dir, 'standards', 'project-adapter.md'), { recursive: true })).join(' | '), /project adapter cannot be read: standards\/project-adapter\.md/);
+	const elsewhere = kitTemp.makeTemp('parking-standards-');
+	fs.writeFileSync(path.join(elsewhere, 'project-adapter.md'), '| Field | Value |\n| --- | --- |\n| Scanner | gitleaks |\n');
+	const linked = project();
+	fs.symlinkSync(elsewhere, path.join(linked, 'standards'), 'junction');
+	try {
+		assert.match(preSweepGateFaults(linked).join(' | '), /project adapter cannot be read: standards is a link/);
+	} finally {
+		fs.rmSync(path.join(linked, 'standards'), { recursive: true, force: true });
+	}
+});
