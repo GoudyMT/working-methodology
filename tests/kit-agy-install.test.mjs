@@ -212,7 +212,7 @@ test('antigravity install merges keys inside their own grok tables without a dup
 	assert.deepEqual(faults, []);
 });
 
-// why: catches an install that refuses a node path behind a junction or link (fnm, nvm-windows, Volta) while a linked claudeHome stays refused (K517)
+// why: guards the owner's junction nodePath fix so fnm and Volta links install their real path while linked claudeHome stays refused
 test('antigravity install accepts a nodePath behind a junction and records the real node path in the hook command (K517)', async () => {
 	const installAgy = await load();
 	const realNode = fs.realpathSync(process.execPath);

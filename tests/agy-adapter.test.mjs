@@ -397,7 +397,9 @@ test('a credential read is denied in any case, stream, dot or linked spelling (F
 	assert.deepEqual(faults, []);
 });
 
-// why: catches a grant that lifts two holds, or a hold naming a missing pop-up
+// why: guard proof: a grant never lifts two holds and an unlifted hold names grant.mjs (F3)
+// planted: {"file": "user/kit-tools/agy-adapter.cjs", "was": "['owner-proof.cjs', WRITES.has(tool) || SHELLS.has(tool)],", "to": "['owner-proof.cjs', false],"}
+// planted: {"file": "user/kit-tools/agy-adapter.cjs", "was": "const popUp = reason.search(/AskUserQuestion|pop-up/);", "to": "const popUp = -1;"}
 test('a second hold blocks a grant lift, and an unlifted hold names grant.mjs (F3)', () => {
 	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
 	const { handle } = require(ADAPTER);
