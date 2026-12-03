@@ -318,12 +318,17 @@ test('NEW-8 warm.mjs liveContextMeter reads Claude JSONL, Gemini PLANNER_RESPONS
 	assert.equal(warm.liveContextMeter(grok).tokens, 42000, 'a session folder is read through its signals.json');
 	assert.equal(warm.liveContextMeter(grok).provider, 'grok');
 	assert.equal(warm.liveContextMeter(path.join(grok, 'signals.json')).tokens, 42000, 'so is the file itself');
-	const turn = { inputTokens: 1000, cachedReadTokens: 30000, cacheCreationTokens: 2000, outputTokens: 500, reasoningTokens: 0, totalTokens: 33500 };
+	// The last turn's totalTokens (41200) differs from its parts (33500) and from the session total, so the reading is
+	// pinned to the formula: the last turn's totalTokens when it is positive.
+	const turn = { inputTokens: 1000, cachedReadTokens: 30000, cacheCreationTokens: 2000, outputTokens: 500, reasoningTokens: 7700, totalTokens: 41200 };
 	fs.writeFileSync(path.join(grok, 'usage.json'), JSON.stringify({ session: { totalTokens: 90000 }, turns: [{ ...turn, turnNumber: 1, totalTokens: 9000 }, { ...turn, turnNumber: 2 }] }));
 	fs.writeFileSync(path.join(grok, 'signals.json'), JSON.stringify({ turnCount: 2, contextTokensUsed: 0 }));
-	assert.equal(warm.liveContextMeter(grok).tokens, 33500, 'signals with no size falls back to the last turn of usage.json');
+	assert.equal(warm.liveContextMeter(grok).tokens, 41200, 'signals with no size falls back to the last turn of usage.json');
 	fs.rmSync(path.join(grok, 'signals.json'));
-	assert.equal(warm.liveContextMeter(grok).tokens, 33500, 'a folder with only usage.json is read from it');
+	assert.equal(warm.liveContextMeter(grok).tokens, 41200, 'a folder with only usage.json is read from it');
+	// With no positive totalTokens the size is input + cache read + cache creation + output; reasoning is not counted.
+	fs.writeFileSync(path.join(grok, 'usage.json'), JSON.stringify({ turns: [{ ...turn, turnNumber: 1 }, { ...turn, turnNumber: 2, totalTokens: 0 }] }));
+	assert.equal(warm.liveContextMeter(grok).tokens, 33500, 'the parts of the last turn when its total is zero');
 	assert.throws(() => warm.liveContextMeter(path.join(kitTemp.makeTemp('warm-none-'), 'nothing.jsonl')), 'an unreadable source throws, as contextSize does');
 });
 
@@ -355,6 +360,29 @@ test('warm.mjs readContextIncremental tracks byte cursor and summarizeTurnGrowth
 	assert.equal(three.tokens, 2500);
 	assert.equal(three.cursor, fs.statSync(file).size);
 	assert.deepEqual(warm.readContextIncremental(file, three), three, 'a read with nothing new returns the same state');
+	// F9.3: the bytes read are only the ones appended since the cursor, never the whole file again.
+	const meterReads = (fn) => {
+		const real = fs.readSync;
+		let bytes = 0;
+		fs.readSync = function patched(...args) { const n = real.apply(this, args); bytes += n; return n; };
+		try { return [fn(), bytes]; } finally { fs.readSync = real; }
+	};
+	const [same, noBytes] = meterReads(() => warm.readContextIncremental(file, three));
+	assert.deepEqual(same, three);
+	assert.equal(noBytes, 0, 'nothing new: no byte is read');
+	const appended = `${assistant('m3', usage(4000))}\n`;
+	fs.appendFileSync(file, appended);
+	const [four, newBytes] = meterReads(() => warm.readContextIncremental(file, three));
+	assert.equal(four.tokens, 4000);
+	assert.equal(newBytes, Buffer.byteLength(appended), `only the appended line is read, got ${newBytes} of a ${fs.statSync(file).size}-byte file`);
+	// F9.3: a file cut below the cursor (rewritten, rotated) is read from its start and its size starts over at zero.
+	fs.writeFileSync(file, lines(user('Role: tester\nnew brief')));
+	const reset = warm.readContextIncremental(file, four);
+	assert.equal(reset.tokens, 0, 'a truncated file drops the old size');
+	assert.equal(reset.cursor, fs.statSync(file).size);
+	fs.writeFileSync(file, lines(assistant('m9', usage(700))));
+	assert.ok(fs.statSync(file).size < four.cursor, 'the rewrite is shorter than the old cursor');
+	assert.deepEqual(warm.readContextIncremental(file, four), { cursor: fs.statSync(file).size, tokens: 700 }, 'a truncated file with a call is read from its start');
 	// Growth: two turns (user prompts; a tool answer is no turn), six calls, 10000 -> 60000 tokens, 350 shell characters.
 	const call = (id, size, uses = []) => JSON.stringify({ message: { role: 'assistant', id, usage: usage(size), content: [{ type: 'text', text: 'x' }, ...uses.map(([uid, name]) => ({ type: 'tool_use', id: uid, name, input: {} }))] } });
 	const answer = (id, content) => JSON.stringify({ message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } });
@@ -392,9 +420,11 @@ test('warm.mjs evaluateKneeFence warns at 85% and denies mutating tools at 100% 
 	assert.equal(fence(12000, 'Write', write).pct, 120);
 	const mutating = [['Edit', { file_path: 'a', old_string: 'x', new_string: 'y' }], ['MultiEdit', { file_path: 'a', edits: [] }], ['NotebookEdit', { notebook_path: 'n.ipynb', new_source: 'x' }], ['Agent', { subagent_type: 'builder', prompt: 'x' }], ['Task', { subagent_type: 'builder', prompt: 'x' }],
 		['Bash', { command: 'rm -rf build' }], ['Bash', { command: 'git commit -m x' }], ['Bash', { command: 'echo x > out.txt' }], ['PowerShell', { command: 'git push origin feat' }],
-		['Bash', { command: 'node other/evil.mjs phase-write' }]];
+		['Bash', { command: 'node other/evil.mjs phase-write' }],
+		// git status runs the repo's clean filter, and a git diff or log without its no-textconv guards runs a repo-set program.
+		['Bash', { command: 'git status' }], ['Bash', { command: 'git diff --stat' }], ['Bash', { command: 'git diff --no-textconv --stat' }], ['Bash', { command: 'git log --oneline -3' }]];
 	for (const [tool, input] of mutating) assert.equal(fence(10000, tool, input).decision, 'deny', `${tool} ${JSON.stringify(input)} is denied at 100%`);
-	const reads = [['Read', { file_path: '_Active Plan.md' }], ['Grep', { pattern: 'x' }], ['Glob', { pattern: '*.md' }], ['Bash', { command: 'git status' }], ['Bash', { command: 'git diff --stat' }], ['Bash', { command: 'git log --oneline -3' }],
+	const reads = [['Read', { file_path: '_Active Plan.md' }], ['Grep', { pattern: 'x' }], ['Glob', { pattern: '*.md' }], ['Bash', { command: 'git diff --no-ext-diff --no-textconv --stat' }], ['Bash', { command: 'git log --no-textconv --oneline -3' }],
 		['Bash', { command: 'node user/kit-tools/handoff.mjs phase-write --unit U4' }]];
 	for (const [tool, input] of reads) assert.notEqual(fence(10000, tool, input).decision, 'deny', `${tool} ${JSON.stringify(input)} is allowed at 100%`);
 });
@@ -425,7 +455,8 @@ test('call-cap.cjs applies 3-provider kneeFenceCheck, logs ctx-knee rows under w
 	assert.ok(stops(stopped), `a builder over its context limit cannot write, got ${JSON.stringify(stopped)}`);
 	assert.match(stopped.permissionDecisionReason, /context/i);
 	assert.equal(capRun(dir, s, call('b1', 'Read', { file_path: 'src/a.txt' })), null, 'a read still goes through at 100%');
-	assert.equal(capRun(dir, s, call('b1', 'Bash', { command: 'git status' })), null, 'a git status still goes through');
+	assert.equal(capRun(dir, s, call('b1', 'Bash', { command: 'git diff --no-ext-diff --no-textconv --stat' })), null, 'a guarded git diff still goes through');
+	assert.ok(stops(capRun(dir, s, call('b1', 'Bash', { command: 'git status' }))), 'a git status runs the clean filter, so it does not');
 	assert.ok(stops(capRun(dir, s, call('b1', 'Bash', { command: 'git status --output=out.txt' }))), 'a git status told to write a file does not');
 	assert.equal(capRun(dir, s, call('s1', 'Write', { file_path: 'src/a.txt', content: 'x' })), null, 'a builder far under its limit writes');
 	// A Gemini subagent: its transcript.jsonl holds PLANNER_RESPONSE rows, and no subagents/agent-<id>.jsonl sits beside it.
@@ -467,20 +498,64 @@ test('call-cap.cjs applies 3-provider kneeFenceCheck, logs ctx-knee rows under w
 		assert.equal(validateEvent(r).ok, true, `contracts.validateEvent takes the row, got ${JSON.stringify(validateEvent(r))}`);
 	}
 	assert.equal(fs.existsSync(path.join(common, 'kit-events.lock')), false, 'the lock is released');
+	// F9.5: a reviewer's knee is its own 315000: at 200000 it writes where a builder at the same 200000 is stopped
+	// (110000), and at 320000 it is past its own. A repo of its own keeps these rows out of the builder rows above.
+	const rdir = repo();
+	const rs = session();
+	const reviewerAt = (id, tokens) => fs.writeFileSync(path.join(rs.subagents, `agent-${id}.jsonl`), lines(user('Call cap: 40\nDollar ceiling: $5.00\nReview it.'), modelCall(`m-${id}-0`, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: tokens })));
+	reviewerAt('r200', 200000);
+	reviewerAt('r320', 320000);
+	const rcall = (id, type) => ({ agent_id: id, agent_type: type, tool_name: 'Write', tool_input: { file_path: 'src/a.txt', content: 'x' } });
+	assert.equal(capRun(rdir, rs, rcall('r200', 'reviewer')), null, 'a reviewer at 200000 tokens is under its 315000 limit');
+	assert.ok(stops(capRun(rdir, rs, rcall('r200', 'builder'))), 'a builder at the same 200000 is past its 110000');
+	const reviewerStop = capRun(rdir, rs, rcall('r320', 'reviewer'));
+	assert.ok(stops(reviewerStop), `a reviewer at 320000 tokens is past its 315000, got ${JSON.stringify(reviewerStop)}`);
+	assert.match(reviewerStop.permissionDecisionReason, /315,000/);
 	// The append waits for kit-events.lock: with a live holder, no row lands until it lets go.
+	const eventsOf = (commonDir) => path.join(commonDir, 'kit-events.jsonl');
+	const hasRow = (file) => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('"ctx-knee"');
+	const hookInput = (cwd) => JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }) });
+	// How long one unblocked run takes on this machine: the wait below is a multiple of it, not a fixed guess.
+	const timed = repo();
+	const t0 = Date.now();
+	assert.ok(stops(capRun(timed, s, call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }))), 'the timing run is stopped too');
+	const oneRun = Date.now() - t0;
 	const other = repo();
 	const otherCommon = git(other, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
 	const lock = path.join(otherCommon, 'kit-events.lock');
 	fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: '2026-12-03T00:00:00.000Z' }));
 	const child = spawn(process.execPath, [CALL_CAP], { env: isolatedEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-	child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: other, transcript_path: s.transcript, ...call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }) }));
-	const exited = new Promise((resolve) => child.on('close', resolve));
-	await new Promise((resolve) => setTimeout(resolve, 700));
-	const eventsFile = path.join(otherCommon, 'kit-events.jsonl');
-	assert.equal(fs.existsSync(eventsFile) && fs.readFileSync(eventsFile, 'utf8').includes('ctx-knee'), false, 'no row is written while another process holds the lock');
-	fs.rmSync(lock);
+	child.stdin.end(hookInput(other));
+	let closed = false;
+	const exited = new Promise((resolve) => child.on('close', (code) => { closed = true; resolve(code); }));
+	const eventsFile = eventsOf(otherCommon);
+	// Bounded polling: three unblocked runs' time (at least 700 ms, at most 3500, under the hook's 5000 ms lock wait).
+	// Through all of it the child stays alive and writes no row; a child that exits early never waited on the lock.
+	const watchUntil = Date.now() + Math.min(3500, Math.max(700, 3 * oneRun));
+	while (Date.now() < watchUntil) {
+		assert.equal(hasRow(eventsFile), false, 'no row is written while another process holds the lock');
+		assert.equal(closed, false, 'the hook waits on the held lock instead of finishing');
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	// The holder lets go by renaming its lock away: on Windows a delete leaves the name pending for a moment, and an
+	// exclusive create racing it gets EPERM, not EEXIST (about 1 in 9 tight races measured), which the hook does not retry.
+	fs.renameSync(lock, `${lock}.released`);
 	assert.equal(await exited, 0);
 	assert.ok(fs.readFileSync(eventsFile, 'utf8').includes('"ctx-knee"'), 'the row lands once the lock is free');
+	// A stale lock (older than 30 s, its holder's process gone) is reclaimed: the row lands and the lock is released.
+	const stale = repo();
+	const staleCommon = git(stale, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+	const deadPid = Number(gone.stdout);
+	assert.ok(Number.isInteger(deadPid) && deadPid > 0, 'a finished process gives a pid no one holds');
+	const staleLock = path.join(staleCommon, 'kit-events.lock');
+	fs.writeFileSync(staleLock, JSON.stringify({ pid: deadPid, token: 'old', at: Date.now() - 120000 }));
+	const old = new Date(Date.now() - 120000);
+	fs.utimesSync(staleLock, old, old);
+	assert.ok(stops(capRun(stale, s, call('b1', 'Write', { file_path: 'src/a.txt', content: 'x' }))), 'the stop still stands');
+	// A lock it could not take would leave no row and the old lock file in place.
+	assert.ok(hasRow(eventsOf(staleCommon)), 'the row lands through the reclaimed lock');
+	assert.equal(fs.existsSync(staleLock), false, 'and the reclaimed lock is released');
 });
 
 // why: catches a non-reviewer agent that runs past its role's call or dollar ceiling, a 1-hour cache write billed as a 5-minute one, or an external MCP wait that idles past 5 minutes
@@ -515,6 +590,15 @@ test('call-cap.cjs enforces role-scaled non-reviewer call and dollar ceilings us
 	assert.equal(capRun(dir, s, grep('e20', 'Explore')), null, 'Explore at 20 calls is under 40');
 	assert.ok(stops(capRun(dir, s, grep('e45', 'Explore'))), 'Explore past 40 calls is stopped');
 	assert.ok(stops(capRun(dir, s, grep('e45', 'researcher'))), 'so is a researcher');
+	// F9.5: the bounds pinned one call either side of each real ceiling, and on it (the count at the ceiling is stopped).
+	for (const n of [119, 120, 121, 59, 60, 61, 39, 40, 41]) manyCalls(s, `n${n}`, n, tiny);
+	for (const [type, ceiling] of [['builder', 120], ['tester', 120], ['checker', 60], ['scanner', 60], ['Explore', 40], ['researcher', 40]]) {
+		assert.equal(capRun(dir, s, grep(`n${ceiling - 1}`, type)), null, `a ${type} at ${ceiling - 1} calls is under ${ceiling}`);
+		assert.ok(stops(capRun(dir, s, grep(`n${ceiling}`, type))), `a ${type} at ${ceiling} calls is at its ceiling and stopped`);
+		const over = capRun(dir, s, grep(`n${ceiling + 1}`, type));
+		assert.ok(stops(over), `a ${type} at ${ceiling + 1} calls is past ${ceiling}`);
+		assert.match(over.permissionDecisionReason, new RegExp(`${ceiling + 1} of ${ceiling} calls`));
+	}
 	// Dollars at list price: 34 calls of a 10,000-token cache write. As a 1-hour write each is $0.08 (2.72 in all, over a
 	// builder's $2.50); as a 5-minute write each is $0.05 (1.70 in all: under it, over a checker's $1.00 and Explore's $0.25).
 	const oneHour = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 10000, cache_creation: { ephemeral_1h_input_tokens: 10000, ephemeral_5m_input_tokens: 0 } };
@@ -529,6 +613,15 @@ test('call-cap.cjs enforces role-scaled non-reviewer call and dollar ceilings us
 	assert.equal(capRun(dir, s, grep('f34', 'builder')), null, 'the same writes as 5-minute ones cost $1.70 and pass');
 	assert.ok(stops(capRun(dir, s, grep('f34', 'checker'))), 'a checker is over its $1.00 at $1.70');
 	assert.ok(stops(capRun(dir, s, grep('f34', 'researcher'))), 'a researcher is over its $0.25 at $1.70');
+	// F9.5: dollars pinned one $0.08 write either side of each ceiling: $2.48 / $2.56 against $2.50, $0.96 / $1.04 against
+	// $1.00, $0.24 / $0.32 against $0.25.
+	for (const n of [31, 32, 12, 13, 3, 4]) manyCalls(s, `h${n}`, n, oneHour);
+	for (const [type, under, over, ceiling] of [['builder', 31, 32, '2.50'], ['checker', 12, 13, '1.00'], ['Explore', 3, 4, '0.25']]) {
+		assert.equal(capRun(dir, s, grep(`h${under}`, type)), null, `a ${type} at $${(under * 0.08).toFixed(2)} is under $${ceiling}`);
+		const past = capRun(dir, s, grep(`h${over}`, type));
+		assert.ok(stops(past), `a ${type} at $${(over * 0.08).toFixed(2)} is past $${ceiling}`);
+		assert.match(past.permissionDecisionReason, new RegExp(`\\$${(over * 0.08).toFixed(2)} of \\$${ceiling.replace('.', '\\.')}`));
+	}
 	// An external MCP wait past 5 minutes idles the agent while its cache expires; t3-code's own tools and the lead are not held.
 	const wait = (name, timeout, extra = { agent_id: 'b60', agent_type: 'builder' }) => ({ ...extra, tool_name: name, tool_input: { timeout } });
 	assert.ok(stops(capRun(dir, s, wait('mcp__acme__task_wait', 600000))), 'a 10-minute external wait is refused');
