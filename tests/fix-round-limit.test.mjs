@@ -192,6 +192,24 @@ test('ci-fix.cjs and ci-fix.mjs enforce the unified 2-round ciFix cap across com
 	assert.ok(logged.some((r) => /\b2 rounds\b/.test(String(r.cause || ''))), `the hold is logged: ${JSON.stringify(logged)}`);
 	const okRepo = ciRepo({ run: 300, rounds: [100], diagnosed: true });
 	assert.ok(!hookEdit(okRepo).deny, 'the second round edits its diagnosed file');
+
+	// A linked worktree shares the one ledger: a round taken in either checkout is a round of both, so two checkouts of one repo
+	// cannot take two rounds each.
+	const shared = ciRepo({ run: 100 });
+	const linked = path.join(kitTemp.makeTemp('fix-round-wt-'), 'wt');
+	git(shared.root, ['worktree', 'add', '-q', '-b', 'wt-branch', linked]);
+	assert.equal(path.resolve(git(linked, ['rev-parse', '--path-format=absolute', '--git-common-dir'])), path.resolve(shared.common), 'the worktree shares the common git folder');
+	assert.equal(diagnose(shared.root, 1).status, 0, 'run 100 is diagnosed in the main checkout');
+	setRun(shared.root, 200);
+	assert.equal(diagnose(linked, 1).status, 0, 'run 200 is diagnosed in the linked worktree');
+	assert.deepEqual(ciRows(shared).map((r) => [r.runId, r.attempt]), [['100', 1], ['200', 2]], 'one ledger holds the rows of both checkouts');
+	setRun(shared.root, 300);
+	for (const [where, root] of [['main checkout', shared.root], ['linked worktree', linked]]) {
+		const third = diagnose(root, 1);
+		assert.equal(third.status, 1, `a third round from the ${where} is refused: ${third.stdout}`);
+		assert.match(third.stderr, /\b2 rounds\b/, `the ${where} refusal names the cap`);
+	}
+	assert.equal(ciRows(shared).length, 2, 'a refused third round adds no row');
 });
 
 // why: catches a ci-green count that resets the ciFix cap while CI is red or unread, and a folder read as an empty ledger, so a loop runs past its cap.
@@ -234,6 +252,30 @@ test('loop.mjs count ci-green writes its reset row only beside a verified green 
 	const third = diagnose(red.root, 1);
 	assert.equal(third.status, 1, `a third round is still refused: ${third.stdout}`);
 	assert.match(third.stderr, /\b2 rounds\b/, 'the refusal names the cap');
+	// 3b. A state that is no settled green of this HEAD never ends the streak, whatever the thread counts: each is refused, no reset
+	// row is written, and a third round is still refused.
+	const notGreen = ciRepo({ run: 300, rounds: [100, 200] });
+	const notGreenLoop = withLoop(notGreen);
+	const statePath = path.join(notGreen.common, 'kit-ci-state.json');
+	const variants = {
+		'a green of another commit': () => fs.writeFileSync(statePath, JSON.stringify({ sha: 'a'.repeat(40), run: 400, verdict: 'green', settled: true, failed: [], at: GREEN_AT })),
+		'a green that has not settled': () => fs.writeFileSync(statePath, JSON.stringify({ sha: notGreen.head, run: 400, verdict: 'green', settled: false, failed: [], at: GREEN_AT })),
+		'a provisional green': () => fs.writeFileSync(statePath, JSON.stringify({ sha: notGreen.head, run: 400, verdict: 'green', settled: true, provisional: true, failed: [], at: GREEN_AT })),
+		'a state that is not JSON': () => fs.writeFileSync(statePath, '{"sha": '),
+		'a folder where the state sits': () => fs.mkdirSync(statePath),
+	};
+	for (const [what, plant] of Object.entries(variants)) {
+		fs.rmSync(statePath, { recursive: true, force: true });
+		plant();
+		const tried = loop(notGreenLoop, ['count', 'ci-green']);
+		assert.equal(tried.status, 1, `ci-green beside ${what}: ${tried.stdout}${tried.stderr}`);
+		assert.deepEqual(rowsIn(notGreen).map((r) => r.kind), ['ciFix', 'ciFix'], `${what} wrote a reset row: ${JSON.stringify(rowsIn(notGreen))}`);
+	}
+	fs.rmSync(statePath, { recursive: true, force: true });
+	setRun(notGreen.root, 300);
+	const stillThird = diagnose(notGreen.root, 1);
+	assert.equal(stillThird.status, 1, `a third round after the refused ci-green counts: ${stillThird.stdout}`);
+	assert.match(stillThird.stderr, /\b2 rounds\b/, 'the refusal names the cap');
 	// 4. A folder where the ledger sits is an unreadable ledger, not an empty one: the count is refused and nothing is written.
 	const folder = loopRepo();
 	fs.mkdirSync(path.join(folder.dir, '.git', 'kit-fix-rounds.jsonl'));
@@ -243,6 +285,43 @@ test('loop.mjs count ci-green writes its reset row only beside a verified green 
 	assert.match(stuck.stdout, /kit-fix-rounds/, 'the refusal names the ledger');
 	const counts = readRows(path.join(folder.dir, '.git', 'kit-loop.jsonl')).filter((e) => e.kind === 'count');
 	assert.equal(counts.length, 0, `a refused count wrote a log row: ${JSON.stringify(counts)}`);
+	// 5. Every ledger line the readers refuse holds ci-fix.mjs: no diagnosis, no cifix line, and the refusal names the ledger. A
+	// folder where the ledger sits is held the same way.
+	const GOOD = { at: GREEN_AT, runId: '100', logicalId: ITEM_A.key, kind: 'ciFix', attempt: 1, limit: 2, source: 'ci-fix' };
+	const without = (k) => { const o = { ...GOOD }; delete o[k]; return o; };
+	const invalid = {
+		'an attempt under 1': JSON.stringify({ ...GOOD, attempt: 0 }),
+		'a fractional attempt': JSON.stringify({ ...GOOD, attempt: 1.5 }),
+		'a text attempt': JSON.stringify({ ...GOOD, attempt: '1' }),
+		'a missing key': JSON.stringify(without('logicalId')),
+		'an extra key': JSON.stringify({ ...GOOD, extra: 1 }),
+		'an empty at': JSON.stringify({ ...GOOD, at: '' }),
+		'an empty runId': JSON.stringify({ ...GOOD, runId: '' }),
+		'a blank source': JSON.stringify({ ...GOOD, source: '  ' }),
+		'a line that is not an object': '[1, 2]',
+		'a line that is not JSON': 'not json',
+	};
+	for (const [what, text] of Object.entries(invalid)) {
+		const bad = ciRepo({ run: 300 });
+		fs.writeFileSync(path.join(bad.common, 'kit-fix-rounds.jsonl'), `${text}\n`);
+		const tried = diagnose(bad.root, 1);
+		assert.equal(tried.status, 1, `diagnose beside ${what}: ${tried.stdout}${tried.stderr}`);
+		assert.match(tried.stderr, /kit-fix-rounds/, `the refusal for ${what} names the ledger`);
+		assert.ok(!fs.existsSync(cifixFile(bad)), `${what} still wrote a cifix line`);
+	}
+	const folderLedger = ciRepo({ run: 300 });
+	fs.mkdirSync(path.join(folderLedger.common, 'kit-fix-rounds.jsonl'));
+	assert.equal(diagnose(folderLedger.root, 1).status, 1, 'diagnose beside a folder ledger is refused');
+	// The hook holds an edit of a diagnosed red repo beside the same ledgers, and logs the hold.
+	for (const [what, text] of [['an attempt under 1', invalid['an attempt under 1']], ['a line that is not an object', invalid['a line that is not an object']]]) {
+		const heldBad = ciRepo({ run: 300, diagnosed: true });
+		fs.writeFileSync(path.join(heldBad.common, 'kit-fix-rounds.jsonl'), `${text}\n`);
+		const hold = hookEdit(heldBad);
+		assert.ok(hold.deny, `an edit beside ${what} is held`);
+		assert.match(hold.why, /kit-fix-rounds/, `the hold for ${what} names the ledger: ${hold.why}`);
+		const logged = readRows(path.join(heldBad.common, 'kit-guard-open.log')).filter((r) => r.hook === 'ci-fix');
+		assert.ok(logged.some((r) => /kit-fix-rounds/.test(String(r.cause || ''))), `the hold for ${what} is logged: ${JSON.stringify(logged)}`);
+	}
 });
 
 // why: catches a ci-green count taken with no settled green state, a ci-fix count that ignores the shared ledger, and a folder at the ledger read as empty, so a red streak is reset by a word and the cap is bypassed (F4.1)

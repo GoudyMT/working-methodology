@@ -120,6 +120,74 @@ test('NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on b
 	const wiredBad = spawnSync(process.execPath, [LOOP, 'horizon', '--base', `--output=${evil}`], { cwd: path.resolve('.'), encoding: 'utf8', env: GIT_ENV });
 	assert.notEqual(wiredBad.status, 0, 'loop.mjs horizon took a dash base');
 	assert.ok(!fs.existsSync(evil), 'loop.mjs horizon ran a dash base as a git option');
+
+	// The wired tool, run from the throwaway repo with a bugfix label beside a met trigger, prints the very line the tool prints
+	// itself, reports the label as ignored, and exits 0.
+	git(repo.dir, 'checkout', '-q', 't-label');
+	const direct = horizon(repo, '--label', 'bugfix');
+	const viaLoop = spawnSync(process.execPath, [LOOP, 'horizon', '--base', repo.base, '--label', 'bugfix'], { cwd: repo.dir, encoding: 'utf8', env: GIT_ENV });
+	assert.equal(viaLoop.status, 0, `loop.mjs horizon on a met trigger: ${viaLoop.stderr}`);
+	assert.equal(viaLoop.stdout, direct.stdout, 'loop.mjs horizon prints the tool\'s own line');
+	assert.deepEqual(safeJson(viaLoop.stdout), { triggers: ['new-source-module'], labelIgnored: true }, 'the trigger stands and the label is reported ignored');
+
+	// Every spelling a trigger's pattern accepts: a new file of each kind meets the triggers its name says, and no other.
+	const kinds = [
+		['project/.claude/contracts.mjs', ['new-source-module', 'contract-or-state']],
+		['project/.claude/event-log.mjs', ['new-source-module', 'contract-or-state']],
+		['project/.claude/list-data.mjs', ['new-source-module', 'contract-or-state']],
+		['project/.claude/state.cjs', ['new-source-module', 'contract-or-state']],
+		['.githooks/pre-push', ['tier0-guard-or-hook']],
+		['project/.githooks/commit-msg', ['tier0-guard-or-hook']],
+		['scripts/guard-extra.mjs', ['new-source-module', 'tier0-guard-or-hook']],
+		['site/index.html', ['ui-or-visual']],
+		['site/icon.svg', ['ui-or-visual']],
+		['site/view.tsx', ['new-source-module', 'ui-or-visual']],
+	];
+	kinds.forEach(([rel, want], i) => {
+		branch(repo, `t-kind-${i}`, { [rel]: '// new\nconst k = 1;\n' });
+		assert.deepEqual(safeJson(horizon(repo).stdout)?.triggers, want, `${rel} meets ${want.join(' and ')}`);
+	});
+	// A source file deleted is no trigger; a guard file deleted is one.
+	git(repo.dir, 'checkout', '-q', '-b', 't-del-source', repo.base);
+	git(repo.dir, 'rm', '-q', 'scripts/old.mjs');
+	git(repo.dir, 'commit', '-q', '-m', 'delete a source file');
+	assert.deepEqual(safeJson(horizon(repo).stdout)?.triggers, [], 'a deleted ordinary source file meets nothing');
+	git(repo.dir, 'checkout', '-q', '-b', 't-del-guard-2', repo.base);
+	git(repo.dir, 'rm', '-q', 'user/kit-hooks/guard-thing.cjs');
+	git(repo.dir, 'commit', '-q', '-m', 'delete a guard');
+	assert.deepEqual(safeJson(horizon(repo).stdout)?.triggers, ['tier0-guard-or-hook'], 'a deleted guard file still meets the guard trigger');
+	// A base git cannot resolve is a read failure: exit 1, nothing on stdout.
+	const unknown = horizon({ ...repo, base: 'no-such-ref' });
+	assert.equal(unknown.status, 1, `an unknown --base ref: ${unknown.stdout}${unknown.stderr}`);
+	assert.equal(unknown.stdout, '', 'no trigger line is printed for an unreadable diff');
+	assert.match(unknown.stderr, /horizon-trigger:/, 'the failure is the tool\'s own');
+
+	// Notes, docs and tests are not source, whatever they export or however many there are.
+	branch(repo, 't-notes', {
+		'tests/a.test.mjs': 'export const a = 1;\n',
+		'tests/b.test.mjs': 'export const b = 1;\n',
+		'tests/c.test.mjs': 'export const c = 1;\n',
+		'docs/tool.mjs': 'export const d = 1;\n',
+	});
+	assert.deepEqual(safeJson(horizon(repo).stdout)?.triggers, [], 'three new tests and a docs module meet no trigger');
+
+	// The other public-export spellings, and a command-line entry point, in a source file that exported nothing before.
+	const exportCases = [
+		['t-module-exports', '// old\nmodule.exports = { a: 1 };\n'],
+		['t-exports-x', '// old\nexports.x = 1;\n'],
+		['t-shebang', '#!/usr/bin/env node\n// old\n'],
+	];
+	for (const [name, text] of exportCases) {
+		branch(repo, name, { 'scripts/old.mjs': text });
+		assert.deepEqual(safeJson(horizon(repo).stdout)?.triggers, ['public-export-or-cli'], `${name} is a public export or a command`);
+	}
+	// A base that is a git option is refused for every spelling, and no option runs: no file appears, the tree stays clean.
+	for (const bad of ['--output=injected-two.txt', `--output=${path.join(repo.dir, 'injected-three.txt')}`, '-x']) {
+		const refused = spawnSync(process.execPath, [path.resolve(TOOL_REL), '--base', bad], { cwd: repo.dir, encoding: 'utf8', env: GIT_ENV });
+		assert.equal(refused.status, 2, `--base ${bad} is a usage error`);
+		assert.deepEqual(fs.readdirSync(repo.dir).filter((n) => /^(?:injected|--)/.test(n)), [], `--base ${bad} created a file`);
+		assert.equal(git(repo.dir, 'status', '--porcelain'), '', `--base ${bad} left the tree changed`);
+	}
 });
 
 // why: catches a horizon tool that misses a hidden export, a deleted guard or state file, a quoted or tab-ended path, a diff line posing as a file header, or a base that moved on (F4.2)
