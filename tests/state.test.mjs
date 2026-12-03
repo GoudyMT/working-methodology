@@ -592,3 +592,35 @@ test('K395 list-moves.jsonl row for a row with an 80 character source keeps sour
 		assert.ok(Buffer.byteLength(l) <= 512, `a log row is over 512 B: ${Buffer.byteLength(l)}`);
 	}
 });
+
+// why: catches addModelRows() model-row files in .kit/ breaking sessionStartReport before Build 5 passes origin: 'self', while keeping non-model adds refused without origin (K395).
+test('K395 state.mjs bridges origin on .kit/model-row-*.json owner model rows only and still refuses other originless adds', () => {
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.kit'));
+	const validRow = { id: 'model-checker-12345678', title: 'checker runs on claude-c-1, which is marked retiring', short: 'checker on claude-c-1: retiring', tag: 'owner' };
+	const modelFile = path.join('.kit', 'model-row-a1b2c3d4e5f6.json');
+	const addFrom = (rel, row) => {
+		fs.writeFileSync(path.join(dir, rel), JSON.stringify(row));
+		return st(dir, 'item', 'add', '--from', rel);
+	};
+	// Positive bridge: .kit/model-row-<12hex>.json with tag:'owner', model-<slug>-<8hex> id, and omitted origin succeeds with origin:'self'.
+	const ok = addFrom(modelFile, validRow);
+	assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+	const written = fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(written.length, 1);
+	assert.equal(written[0].origin, 'self');
+	// Bypass controls: wrong file path, wrong/array id, wrong tag, and explicit null/empty origin must still be refused.
+	for (const [label, rel, row, pat] of [
+		['outside .kit/model-row', 'item.json', { ...validRow, id: 'model-checker-12345679' }, /origin/],
+		['non-model id inside .kit/model-row', modelFile, { ...validRow, id: 'K9' }, /origin/],
+		['array id inside .kit/model-row', modelFile, { ...validRow, id: ['model-checker-12345679'] }, /id/],
+		['non-owner tag inside .kit/model-row', modelFile, { ...validRow, id: 'model-checker-1234567a', tag: 'later' }, /origin/],
+		['explicit null origin', modelFile, { ...validRow, id: 'model-checker-1234567b', origin: null }, /origin/],
+		['explicit empty origin', modelFile, { ...validRow, id: 'model-checker-1234567c', origin: '' }, /origin/],
+	]) {
+		const bad = addFrom(rel, row);
+		assert.equal(bad.status, 1, `${label} should fail: ${bad.stdout}`);
+		assert.match(bad.stdout, pat, `${label} stdout: ${bad.stdout}`);
+	}
+	assert.equal(fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).length, 1, 'no refused row was appended');
+});

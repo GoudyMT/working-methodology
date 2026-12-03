@@ -1203,3 +1203,60 @@ test('plan-check.mjs Round 1 preflight scopes test-pin faults to dedicated stems
 	const both = checkCover("// test('K99 does the thing', () => {});\ntest('unrelated', () => { const K99 = 1; });\ntest('K99 does the real thing', () => {});\n");
 	assert.equal(both.status, 0, `the real title beside the decoys: ${out(both)}`);
 });
+
+// why: catches evaluateHorizon and preflight crashing on valid 7-column plans without a Title column
+test('plan-check evaluateHorizon, CLI, and --preflight accept a 7-column Units table with no Title column', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.evaluateHorizon, 'function', 'evaluateHorizon is exported');
+	const plain7 = [
+		'# plan',
+		'',
+		'## Units',
+		'',
+		'| Id | Files | Runs | Risk | Category | Tests | Tester |',
+		'|---|---|---|---|---|---|---|',
+		'| U1 | `a.txt` | parallel | low | logic | check 1 -> S1 | |',
+		'| U2 | `b.txt` | parallel | low | logic | check 1 -> S1 | |',
+	].join('\n');
+	const horizon7 = [
+		'# plan',
+		'',
+		'## Units',
+		'',
+		'| Id | Files | Runs | Risk | Category | Tests | Tester |',
+		'|---|---|---|---|---|---|---|',
+		'| U1 | `a.txt` | parallel | low | logic | check 1 -> S1 | |',
+		'| U2 | `src/new-mod.mjs` (new) | parallel | low | logic | check 1 -> S1 | |',
+	].join('\n');
+	assert.deepEqual(mod.evaluateHorizon(plain7), { triggers: [], faults: [] });
+	const hz = mod.evaluateHorizon(horizon7);
+	assert.ok(hz.triggers.includes('new-source-module'), `expected new-source-module trigger: ${JSON.stringify(hz)}`);
+	assert.equal(hz.faults.length, 1, `expected missing Dual-Horizon fault: ${JSON.stringify(hz)}`);
+	const dir = kitTemp.makeTemp('plan-check-7col-');
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
+	assert.equal(git('init', '-q', '-b', 'main').status, 0);
+	const planFile = path.join(dir, 'plan.md');
+	fs.writeFileSync(planFile, plain7);
+	const cliRes = spawnSync(process.execPath, [CHECK, planFile], { cwd: dir, encoding: 'utf8' });
+	assert.equal(cliRes.status, 0, out(cliRes));
+	assert.match(cliRes.stdout, /^DISPATCH_MODE: PARALLEL_SWARM/m);
+	fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n');
+	assert.equal(git('add', 'a.txt').status, 0);
+	assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+	const sha = git('rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(dir, '.git', 'kit-baseline-head.json'), JSON.stringify({ ok: true, baseSha: sha, baselineHeadSha: sha, checkedAt: '2026-12-03T00:00:00.000Z' }));
+	const pre7 = [
+		'# plan',
+		'',
+		'## Units',
+		'',
+		'| Id | Files | Runs | Risk | Category | Tests | Tester |',
+		'|---|---|---|---|---|---|---|',
+		'| U1 | `a.txt` | parallel | low | logic | check 1 -> S1 | |',
+		'| U2 | `b.txt` (new) | parallel | low | logic | check 1 -> S1 | |',
+	].join('\n');
+	fs.writeFileSync(planFile, pre7);
+	const preRes = spawnSync(process.execPath, [CHECK, planFile, '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
+	assert.equal(preRes.status, 0, out(preRes));
+});
