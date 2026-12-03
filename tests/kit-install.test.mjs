@@ -1660,3 +1660,84 @@ test('K338 K298: install user lands agy-adapter and merge-on-green filters platf
   assert.ok(!posixText.includes('PowerShell('), posixText);
   assert.ok(mergeOnGreen({ home, projectDir: proj, cloudPush: true }).steps.map((s) => s.id).includes('cloud-push'));
 });
+
+// why: catches first-push-check.mjs adds scrubbed-contract checking SCRUBBED_DENY before SCRUBBED_ALLOW across staged diffs with realpathSync CLI guard (U3 B4-5)
+test('first-push-check.mjs adds scrubbed-contract checking SCRUBBED_DENY before SCRUBBED_ALLOW across staged diffs with realpathSync CLI guard', () => {
+  const script = path.resolve('project/.claude/first-push-check.mjs');
+  // The script has no CLI guard before this unit: importing it runs its repository check and can end the process, so
+  // the source shows the exports before anything imports or runs it.
+  const source = fs.readFileSync(script, 'utf8');
+  for (const name of ['SCRUBBED_ALLOW', 'SCRUBBED_DENY', 'isScrubbedAllowed']) {
+    assert.match(source, new RegExp(`export\\s+(?:const|function)\\s+${name}\\b`), `first-push-check.mjs does not export ${name}`);
+  }
+  // Importing it from another folder runs nothing: the CLI guard keeps the repository check and main() for a real run.
+  const ALLOWED = ['AGENTS.md', 'REVIEW.md', 'standards/project-adapter.md', 'scripts/verify.mjs', '.githooks/pre-commit', '.github/workflows/ci.yml'];
+  const DENIED = ['.claude/guard.cjs', '.agents/hooks.json', '.gemini/GEMINI.md', '.kit/tracking.json', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '_Active Plan.md', 'docs/plans/p.md', 'reports/r.md'];
+  const env = { ...process.env };
+  delete env.KIT_HOOK_PROJECT;
+  const code = `const m = await import(${JSON.stringify(pathToFileURL(script).href)}); console.log(JSON.stringify(${JSON.stringify([...ALLOWED, ...DENIED])}.map((p) => m.isScrubbedAllowed(p))));`;
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e', code, process.execPath], { cwd: makeTemp('not-a-repo-'), encoding: 'utf8', env });
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.doesNotMatch(imported.stdout + imported.stderr, /another repository/);
+  assert.deepEqual(JSON.parse(imported.stdout), [...ALLOWED.map(() => true), ...DENIED.map(() => false)]);
+  // A real --staged run in a repository whose tracking names the scrubbed-contract surface: allowed files pass, and a
+  // denied one is held even though track lists it outright.
+  const staged = (files) => {
+    const dir = makeTemp('scrubbed-contract-');
+    g(dir, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, '.kit'));
+    fs.writeFileSync(path.join(dir, '.kit', 'tracking.json'), JSON.stringify({ surface: 'scrubbed-contract', track: ['CLAUDE.md', '.claude/guard.cjs'], never: [] }));
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), 'x\n');
+    }
+    g(dir, 'add', '--', ...files);
+    return spawnSync(process.execPath, [script, '--staged'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_HOOK_PROJECT: dir } });
+  };
+  const ok = staged(['AGENTS.md', 'src/app.js']);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  const held = staged(['CLAUDE.md']);
+  assert.equal(held.status, 1, held.stdout + held.stderr);
+  assert.match(held.stdout + held.stderr, /CLAUDE\.md/);
+});
+
+// why: catches bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejected as same-family and scrubbed-contract deny beats track allow (U3 B4-5)
+test('bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejected as same-family and scrubbed-contract deny beats track allow', async () => {
+  const script = path.resolve('project/.claude/first-push-check.mjs');
+  assert.match(fs.readFileSync(script, 'utf8'), /export\s+(?:const|function)\s+isScrubbedAllowed\b/, 'first-push-check.mjs does not export isScrubbedAllowed');
+  const mt = await import('../user/kit-tools/model-table.mjs');
+  assert.equal(typeof mt.isCrossFamily, 'function', 'model-table.mjs does not export isCrossFamily');
+  // A hosted copy of a model is the same family as the model: pairing the two never gives a second opinion, either way round.
+  assert.equal(mt.modelFamilyOf('antigravity/claude-opus-5-5'), 'anthropic');
+  assert.equal(mt.isCrossFamily('antigravity/claude-opus-5-5', 'claude-opus-5-5'), false);
+  assert.equal(mt.isCrossFamily('claude-opus-5-5', 'antigravity/claude-opus-5-5'), false);
+  // Control: the hosted copy beside a model of another family is a real cross-family pair.
+  assert.equal(mt.isCrossFamily('antigravity/claude-opus-5-5', 'gemini-4-neon'), true);
+  // A denied file is held whatever else is staged beside it and however track is written, even as a match-everything pattern.
+  const staged = (files, track) => {
+    const dir = makeTemp('scrubbed-bypass-');
+    g(dir, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(dir, '.kit'));
+    fs.writeFileSync(path.join(dir, '.kit', 'tracking.json'), JSON.stringify({ surface: 'scrubbed-contract', track, never: [] }));
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), 'x\n');
+    }
+    g(dir, 'add', '--', ...files);
+    return spawnSync(process.execPath, [script, '--staged'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_HOOK_PROJECT: dir } });
+  };
+  const LISTED = ['CLAUDE.md', '.claude/guard.cjs'];
+  for (const [files, track, held] of [
+    [['.claude/guard.cjs'], LISTED, '.claude/guard.cjs'],
+    [['AGENTS.md', 'CLAUDE.md'], LISTED, 'CLAUDE.md'],
+    [['src/app.js', '.claude/guard.cjs'], ['**'], '.claude/guard.cjs'],
+    [['CLAUDE.md'], ['**'], 'CLAUDE.md'],
+  ]) {
+    const r = staged(files, track);
+    assert.equal(r.status, 1, `${files.join(' + ')} with track ${JSON.stringify(track)}: ${r.stdout}${r.stderr}`);
+    assert.ok((r.stdout + r.stderr).includes(held), `${held} is not named in ${r.stdout}${r.stderr}`);
+  }
+  // Control: the same repository with only allowed files and a track that lists the denied ones passes.
+  const ok = staged(['AGENTS.md', 'scripts/verify.mjs'], LISTED);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
