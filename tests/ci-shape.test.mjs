@@ -91,7 +91,7 @@ test('a workflow whose only cancel-in-progress is a comment still reports the st
 	assert.match(JSON.stringify(JSON.parse(r.stdout).workflows[0].gaps), /stale runs/);
 });
 
-// why: catches K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check (U6 B4-5)
+// why: guard proof: K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check (U6 B4-5)
 test('K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check', () => {
 	for (const stack of ['node', 'python']) {
 		const text = fs.readFileSync(path.resolve(`project/_Templates/ci-${stack}.yml`), 'utf8').replace(/\r\n?/g, '\n');

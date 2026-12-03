@@ -406,7 +406,7 @@ test('a [ref]: line whose bare destination starts with < or has unbalanced paren
 	}
 });
 
-// why: catches K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list (U6 B4-5)
+// why: guard proof: K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list (U6 B4-5)
 test('K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list', () => {
 	const bash = process.platform === 'win32' ? (() => {
 		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
@@ -454,7 +454,7 @@ test('K440 project/.githooks/pre-push relaxes feature-branch test-change hold pe
 	assert.ok(!asked().some((l) => l.startsWith('--push-spend')), 'a refused push spends no grant');
 });
 
-// why: catches .githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture (U6 B4-5)
+// why: guard proof: .githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture (U6 B4-5)
 test('.githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture', () => {
 	const HOOKS = ['.githooks/pre-push', 'project/.githooks/pre-push'];
 	for (const rel of HOOKS) {
@@ -500,7 +500,7 @@ test('.githooks/pre-push and project/.githooks/pre-push refuse malformed ref lin
 	}
 });
 
-// why: catches .githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently (U6 B4-5)
+// why: guard proof: .githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently (U6 B4-5)
 test('.githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently', () => {
 	const bash = process.platform === 'win32' ? (() => {
 		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
