@@ -209,7 +209,7 @@ function nextNumber(label, dirs) {
 }
 
 /**
- * Confine --bare to the explicit --no-kit control arm (rule:bare-for-no-kit-only):
+ * Confine --bare to the explicit --no-kit control arm (bare-for-no-kit-only):
  * kit arms need their user-layer hooks, skills and settings.json loaded.
  */
 export function bareAllowedForArm(arm) {

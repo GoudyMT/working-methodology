@@ -1901,8 +1901,9 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 	const INSTALLS = new Set(['install', 'i', 'ci', 'add', 'update', 'rebuild', 'prepare']);
 	const PKG_RUNS = new Set([
 		'run', 'run-script', 'rum', 'urn', 'exec', 'x', 'dlx', 'test', 't', 'tst', 'start', 'stop', 'restart',
-		'explore', 'create', 'init', 'publish', 'pack', 'version', 'link', 'unlink',
+		'explore', 'create', 'publish', 'pack', 'version', 'link', 'unlink',
 		'install-test', 'it', 'install-ci-test', 'cit',
+		'init'
 	]);
 	const SAFE_PKG_SUBS = new Set([
 		'help', 'info', 'view', 'list', 'ls', 'why', 'outdated', 'audit',
