@@ -27,10 +27,10 @@ const CHECK = /^test check: (.+)$/;
 // Lines that are reported, never failures (Gate 1e, Priority 3): test-check.mjs says where it is (A1 and A2 progress), and
 // ci-budget.mjs reports a slow job (K401: OVER, TREND and the ::warning:: beside them). They are split off as notices.
 const CHECK_PROGRESS = /^test check: A[12]: \d+ (?:untagged )?test\(s\) /;
-const K401_NOTICE = /^(?:OVER|TREND) \S|^::warning::/;
-// A finding row cut off from its "Test check: ... finding(s)" line, as a truncated log leaves it: read only when it says the
-// time budget ran out (test-check.mjs names such a test and never fails on it).
-const TRUNC_FINDING = /^ {4}([A-Z]+-?\d+) (.+the time budget ran out)$/;
+const K401_NOTICE = /^(?:OVER|TREND) \S|^::warning::.+ over the \d+ s (?:limit|budget)\b/;
+// A time-budget row cut off from its "Test check: ... finding(s)" line never fails strict mode (K24): split it off as a
+// notice so it never replaces real findings in the unparsed tail.
+const TRUNC_TIMEOUT_NOTICE = /^ {4}A[125] .+(?:not checked|not measured).*the time budget ran out$/;
 const STALE = /^(\S+) is stale: run (.+)$/;
 const SCORE = /score gate: (.+)$/;
 
@@ -153,7 +153,7 @@ function findingItems(lines) {
 			under = true;
 			continue;
 		}
-		const m = (under ? /^ {4}([A-Z]+-?\d+) (.+)$/.exec(l) : null) || TRUNC_FINDING.exec(l);
+		const m = under ? /^ {4}([A-Z]+-?\d+) (.+)$/.exec(l) : null;
 		if (!m) {
 			under = false;
 			continue;
@@ -233,7 +233,7 @@ export function parseLog(text) {
 	const steps = stepsOf(lines);
 	const found = [...readers(steps.flatMap((s) => s.output)), ...steps.flatMap(recallItems)];
 	// The notices ride on the array, not in it: a notice is never an item, so no count of items changes.
-	const notices = steps.flatMap((s) => s.output).filter((l) => CHECK_PROGRESS.test(l) || K401_NOTICE.test(l));
+	const notices = steps.flatMap((s) => s.output).filter((l) => CHECK_PROGRESS.test(l) || K401_NOTICE.test(l) || TRUNC_TIMEOUT_NOTICE.test(l));
 	const withNotices = (items) => Object.defineProperty(items, 'notices', { value: notices, enumerable: false });
 	if (!found.length) {
 		// A log of notices alone still ends as one unparsed item, so a failed job is never counted as none.
