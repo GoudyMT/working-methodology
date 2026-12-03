@@ -54,18 +54,27 @@ const read = (p) => { const text = fs.readFileSync(p, 'utf8'); return text.lengt
  *
  * Args:
  *     dir: a folder in the repo
+ *     projectDir: optional; the project's own folder. The walk up stops there, so a project with no .git of its own never
+ *         reads the .git of a repo that holds it (K513); a dir outside projectDir has no common folder. With none given,
+ *         the walk goes up to the nearest .git as it always did.
  *
  * Returns:
  *     the common folder's path, or null for anything that does not check out; never throws
  */
-export function commonDirFs(dir) {
+export function commonDirFs(dir, projectDir) {
 	try {
 		let at = path.resolve(String(dir));
+		const bound = projectDir === undefined ? null : path.resolve(String(projectDir));
+		if (bound !== null) {
+			const inside = path.relative(fold(bound), fold(at));
+			if (inside.startsWith('..') || path.isAbsolute(inside)) return null;
+		}
 		for (;;) {
 			const dotGit = path.join(at, '.git');
 			let found = false;
 			try { fs.lstatSync(dotGit); found = true; } catch { found = false; }
 			if (found) return fromDotGit(dotGit);
+			if (bound !== null && fold(at) === fold(bound)) return null;
 			const up = path.dirname(at);
 			if (up === at) return null;
 			at = up;

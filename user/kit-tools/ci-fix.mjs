@@ -24,6 +24,50 @@ const FIXERS = {
 	'rule-map': { script: 'scripts/rule-map.mjs', args: ['write'], out: ['docs/rule-map.json'], fix: 'regenerate the stale rule map with node scripts/rule-map.mjs write' },
 };
 
+// NEW-4: the retry ledger every fix loop shares, <git common dir>/kit-fix-rounds.jsonl. One row is one round: a CI run is one
+// round of ciFix however many items it holds, so a diagnosis adds a row only for a run the ledger has not seen. The cap is 2
+// distinct runs per red streak; a reset row (written when CI goes green) starts the count again. Only this tool's own rows
+// count here: loop.mjs writes its own ciFix rows for the pushes it counts, and a round seen from both sides is still one.
+const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
+const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
+const LEDGER_MAX_BYTES = 512;
+const CI_FIX_CAP = 2;
+
+// The ledger's rows, or { fault } naming the first line a reader cannot trust: every non-blank line is one JSON object of
+// exactly the seven keys, in 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1 and names.
+function readLedger(common) {
+	const text = readText(path.join(common, 'kit-fix-rounds.jsonl'));
+	if (text === null) return { rows: [] };
+	const rows = [];
+	const lines = text.split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].trim() === '') continue;
+		let r;
+		try { r = JSON.parse(lines[i]); } catch { return { fault: `kit-fix-rounds.jsonl line ${i + 1} is not JSON` }; }
+		const bad = (why) => ({ fault: `kit-fix-rounds.jsonl line ${i + 1} ${why}` });
+		if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('is not an object');
+		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return bad(`is over ${LEDGER_MAX_BYTES} bytes`);
+		const keys = Object.keys(r);
+		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return bad(`does not hold exactly ${LEDGER_KEYS.join(', ')}`);
+		if (!LEDGER_KINDS.includes(r.kind)) return bad('has an unknown kind');
+		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return bad('has a limit its kind does not carry');
+		if (!Number.isInteger(r.attempt) || r.attempt < 1) return bad('has no whole attempt from 1');
+		for (const k of ['at', 'runId', 'logicalId', 'source']) if (typeof r[k] !== 'string' || r[k].trim() === '') return bad(`has an empty ${k}`);
+		rows.push(r);
+	}
+	return { rows };
+}
+
+// The runs this tool recorded as ciFix rounds since the last reset.
+function ciRounds(rows) {
+	let runs = new Set();
+	for (const r of rows) {
+		if (r.kind === 'reset' && r.logicalId === 'ciFix') runs = new Set();
+		else if (r.kind === 'ciFix' && r.source === 'ci-fix') runs.add(r.runId);
+	}
+	return runs;
+}
+
 const normFile = (f) => path.posix.normalize(String(f).trim().replace(/\\/g, '/')).replace(/^(\.\/)+/, '');
 const isTest = (f) => TEST_FILE.test(f.toLowerCase());
 const isCi = (f) => CI_FILE.test(f.toLowerCase());
@@ -232,6 +276,11 @@ function cmdDiagnose(d, root, argv) {
 		return refuse(root, 'diagnose', e.message);
 	}
 	if (cf.version === null) return refuse(root, 'diagnose', 'no VERSION file: there is no build record to write the diagnosis in');
+	const ledger = readLedger(d.common);
+	if (ledger.fault) return refuse(root, `kit-fix-rounds: ${ledger.fault}`, `${ledger.fault}: the retry count cannot be trusted, so nothing is diagnosed`);
+	const rounds = ciRounds(ledger.rows);
+	const thisRun = String(s.run);
+	if (!rounds.has(thisRun) && rounds.size >= CI_FIX_CAP) return refuse(root, 'diagnose', `the CI-fix cap is ${CI_FIX_CAP} rounds and ${rounds.size} are used: a third red run is the owner's call`);
 	const earlier = cf.lines.filter((l) => l && l.key === item.key && l.run !== s.run);
 	if (earlier.length >= 2) return refuse(root, 'diagnose', `${item.key} was diagnosed twice before: a third attempt is the owner's call`);
 	const attempt = earlier.length + 1;
@@ -244,6 +293,14 @@ function cmdDiagnose(d, root, argv) {
 		if (!ok || ok.id !== grant) return refuse(root, 'diagnose', `grant ${grant} is not an accepted pop-up from the owner quoting ${item.key}: ask first`);
 	}
 	const line = { run: s.run, key: item.key, cause, fix, files, attempt, ...(grant ? { grant } : {}), ...(ok ? { proof: proofOf(ok) } : {}) };
+	if (!rounds.has(thisRun)) {
+		const row = { at: new Date().toISOString(), runId: thisRun, logicalId: String(item.key).slice(0, 200), kind: 'ciFix', attempt: rounds.size + 1, limit: CI_FIX_CAP, source: 'ci-fix' };
+		try {
+			fs.appendFileSync(path.join(d.common, 'kit-fix-rounds.jsonl'), `${JSON.stringify(row)}\n`);
+		} catch (e) {
+			return refuse(root, 'kit-fix-rounds: write', `kit-fix-rounds.jsonl could not be written: ${e.code || e.message}`);
+		}
+	}
 	fs.mkdirSync(path.dirname(cf.file), { recursive: true });
 	fs.appendFileSync(cf.file, `${JSON.stringify(line)}\n`);
 	process.stdout.write(`${item.name}: ${cause}, ${fix}\n`);

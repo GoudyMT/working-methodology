@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// Names which of six triggers a branch's diff meets, so the plan check can require a Dual-Horizon section when one is
+// met. The six: a new source module, a public export or CLI, a contract or state file, a UI or visual file, a tier-0
+// guard or hook file, and three or more source files.
+//   node horizon-trigger.mjs --base <ref> [--label <label>]...
+// Prints one JSON line { triggers, labelIgnored } and exits 0. A bugfix label never switches a trigger off: labelIgnored
+// only reports that one was given beside a met trigger. Exit 2 on a usage error (no --base, or a --base that starts with
+// a dash, which git would read as an option), 1 when git cannot read the diff.
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import safeSpawn from './safe-spawn.cjs';
+
+const TRIGGERS = ['new-source-module', 'public-export-or-cli', 'contract-or-state', 'ui-or-visual', 'tier0-guard-or-hook', 'multi-file-or-component'];
+const MULTI_FILE = 3;
+const SOURCE_EXT = /\.(?:mjs|cjs|js|jsx|ts|tsx|py)$/i;
+const UI_EXT = /\.(?:css|scss|html|svg|vue|svelte|jsx|tsx)$/i;
+const CONTRACT_FILE = /(?:^|\/)(?:state|contracts|event-log|list-data)\.(?:mjs|cjs)$/;
+const GUARD_FILE = /^(?:user\/kit-hooks\/|\.githooks\/|project\/\.githooks\/)|(?:^|\/)guard[^/]*\.(?:mjs|cjs)$/;
+const EXPORT_LINE = /^\+\s*(?:export\s|module\.exports\b|exports\.[A-Za-z_$])|^\+#!\/usr\/bin\/env\b/;
+const LABEL = /bugfix|fix:/i;
+
+// A file counts as source when it is code and not a test or a note.
+const isSource = (f) => SOURCE_EXT.test(f) && !/^(?:tests?|docs)\//.test(f) && !/\.test\.[a-z]+$/i.test(f);
+
+/** The files base..HEAD changed, each with its status letter and the lines it added; or { fault }. */
+function changes(root, base) {
+	const names = safeSpawn.gitRead(root, ['diff', '--name-status', '--no-renames', '-z', `${base}..HEAD`, '--'], { encoding: 'utf8', maxBuffer: 1 << 26 });
+	if (names.status !== 0) return { fault: String(names.stderr || 'git could not read the diff').trim() };
+	const parts = names.stdout.split('\0').filter((x) => x !== '');
+	const files = [];
+	for (let i = 0; i + 1 < parts.length; i += 2) files.push({ status: parts[i][0], file: parts[i + 1].replace(/\\/g, '/'), added: [] });
+	const body = safeSpawn.gitRead(root, ['diff', '-U0', '--no-color', '--no-renames', `${base}..HEAD`, '--'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+	if (body.status !== 0) return { fault: String(body.stderr || 'git could not read the diff').trim() };
+	let current = null;
+	for (const line of body.stdout.split('\n')) {
+		const m = /^\+\+\+ b\/(.+)$/.exec(line);
+		if (m) { current = files.find((f) => f.file === m[1].replace(/\\/g, '/')) || null; continue; }
+		if (current && line.startsWith('+') && !line.startsWith('+++')) current.added.push(line);
+	}
+	return { files };
+}
+
+/** The triggers a set of changed files meets, in TRIGGERS order. */
+export function triggersOf(files) {
+	const met = new Set();
+	const source = files.filter((f) => f.status !== 'D' && isSource(f.file));
+	if (source.some((f) => f.status === 'A')) met.add('new-source-module');
+	if (source.some((f) => f.added.some((l) => EXPORT_LINE.test(l)))) met.add('public-export-or-cli');
+	if (files.some((f) => f.status !== 'D' && CONTRACT_FILE.test(f.file))) met.add('contract-or-state');
+	if (files.some((f) => f.status !== 'D' && UI_EXT.test(f.file))) met.add('ui-or-visual');
+	if (files.some((f) => f.status !== 'D' && GUARD_FILE.test(f.file))) met.add('tier0-guard-or-hook');
+	if (source.length >= MULTI_FILE) met.add('multi-file-or-component');
+	return TRIGGERS.filter((t) => met.has(t));
+}
+
+function main(argv) {
+	let base;
+	const labels = [];
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === '--base') base = argv[++i];
+		else if (argv[i] === '--label') labels.push(String(argv[++i] ?? ''));
+	}
+	if (typeof base !== 'string' || base === '' || base.startsWith('-')) {
+		process.stderr.write('horizon-trigger: --base needs a git ref, and a ref cannot start with a dash\n');
+		return 2;
+	}
+	const got = changes(process.cwd(), base);
+	if (got.fault) {
+		process.stderr.write(`horizon-trigger: ${got.fault}\n`);
+		return 1;
+	}
+	const triggers = triggersOf(got.files);
+	process.stdout.write(`${JSON.stringify({ triggers, labelIgnored: triggers.length > 0 && labels.some((l) => LABEL.test(l)) })}\n`);
+	return 0;
+}
+
+// Runs only as a command, never when loop.mjs or a test imports it.
+const entry = process.argv[1];
+if (entry && (() => { try { return realpathSync(path.resolve(entry)) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })()) process.exitCode = main(process.argv.slice(2));

@@ -41,6 +41,27 @@ const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
 // Evidence a reader can check: a PR or issue number, a commit, a code span (command, test, file:line), or a measurement.
 const EVIDENCE = /#\d+|\b[0-9a-f]{7,40}\b|`[^`]+`|\d/;
 
+// NEW-9: the parking lot as data, .kit/parking-lot.jsonl (state.mjs park writes it). Each line is one idea; a line that cannot
+// be read stops the check where it used to be passed over, and an idea still open fails it as an idea in the plan does.
+// No file is no parked idea.
+const LOT = '.kit/parking-lot.jsonl';
+function lotFaults(root) {
+	let text;
+	try { text = fs.readFileSync(path.join(root, LOT), 'utf8'); } catch { return []; }
+	const faults = [];
+	const seen = new Set();
+	text.split(/\r?\n/).forEach((line, i) => {
+		if (!line.trim()) return;
+		let r = null;
+		try { r = JSON.parse(line); } catch { /* reported below */ }
+		const bad = !r || typeof r !== 'object' || Array.isArray(r) || !/^P-[1-9]\d{0,8}$/.test(String(r.id)) || seen.has(r.id) || typeof r.text !== 'string' || !r.text.trim() || !['open', 'triaged'].includes(r.status);
+		if (bad) { faults.push(`${LOT} line ${i + 1} cannot be read (one idea: P-<n>, text, status open or triaged): fix or remove it`); return; }
+		seen.add(r.id);
+		if (r.status === 'open') faults.push(`${LOT}: ${r.id} is still open: triage it now, next or drop before the sweep (node .claude/state.mjs park triage ${r.id} now|next|drop --why <reason>)`);
+	});
+	return faults;
+}
+
 function main([mode, file]) {
 	const root = process.cwd();
 	if (mode === 'caps') {
@@ -62,10 +83,13 @@ function main([mode, file]) {
 		if (mode === 'parking') {
 			// Any written line is an idea; only the template's "<...>" placeholder and comments are not.
 			const ideas = section(text, 'Parking Lot').filter((l) => l.trim() && !/^\s*(<[^>]*>|<!--.*-->)\s*$/.test(l));
+			const lot = lotFaults(root);
 			if (ideas.length) {
 				console.log(`${ideas.length} idea(s) in the Parking Lot: triage each now, next or drop before the sweep (rule:parking-lot).`);
 				process.exitCode = 1;
-			} else console.log('PASS parking lot empty');
+			}
+			for (const f of lot) { console.log(f); process.exitCode = 1; }
+			if (!ideas.length && !lot.length) console.log('PASS parking lot empty');
 			return;
 		}
 		const done = section(text, 'Progress').filter((l) => ITEM.test(l) && /^(\[x\]|DONE\b)/i.test(l.replace(ITEM, '')));

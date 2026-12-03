@@ -51,7 +51,9 @@ import { createRequire } from 'node:module';
 let checkRecord = null, findingAbove = null, namedBy = null;
 try { ({ check: checkRecord, findingAbove, namedBy } = await import('../../kit-tools/handoff.mjs')); } catch { /* no checker: a RECORD report is not tallied */ }
 // K315: the template slots a rules block must not still hold (one list, shared with install).
-import { slotsIn } from './slots.mjs';
+import { slotsIn, adapterValueSlots } from './slots.mjs';
+// E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
+import { rank as catalogRank, modelFamilyOf } from '../../kit-tools/model-table.mjs';
 // K182: the one price table, beside the call-cap hook that meters with it (kit-hooks sits two folders up, in the kit
 // source and in the Claude folder alike).
 const { price, dollars, reportDollars } = createRequire(import.meta.url)('../../kit-hooks/prices.cjs');
@@ -108,7 +110,6 @@ const MODIFIER_NEEDS = {
 };
 const MAX_CONTEXT = 30;
 const TOP_ONLY = ['security', 'novel-lens'];
-const TOP_MODEL = /opus/i;
 const roleModel = (r) => r.model ?? (TOP_ONLY.includes(r.kind) ? TOP_DEFAULT : DEFAULT_MODEL);
 const OVERRUN = 1.25;
 // M22 option C (the owner, 2026-11-05; workbench results/m22-budget): no pre-run guess lands within 25%, so each role is
@@ -189,7 +190,10 @@ const SKILL_FILE = /(^|\/)skills\/[^/]+\/SKILL\.md$/i;
 // and a migration file pushed a fix or triage sweep up a tier. Any other added .json still counts.
 const KIT_JSON = /^(docs\/migrations\/[^/]+\.json|\.kit\/sweep-approval\.json)$/i;
 const TIER_RANK = { triage: 0, fix: 1, feature: 2, 'first push': 3, 'launch gate': 4 };
-const FIX_EXIT = 3;
+export const FIX_EXIT = 3;
+// A reviewer must rank at least this in the model catalog; the security and novel-lens roles, at least the top rank.
+const REVIEWER_MIN_RANK = 2;
+const TOP_RANK = 3;
 // The line each reviewer's brief carries: the cleared contract's hash and the role's place in it (the sweep guard reads it).
 const SWEEP_TAG = /Sweep: ([0-9a-f]{16}) role (\d+)/;
 const sweepLine = (hash) => `Each brief carries "Sweep: ${hash} role <n>" (n is the role's place in the contract), its role's "Call cap: <n>" and its ceiling line ("Dollar ceiling: $<x>", or "Token ceiling: <n>" on a log with no dollar baseline).`;
@@ -559,7 +563,8 @@ function secondPass(log, base) {
 	const read = branchPatches(base);
 	const mine = new Set(read || []);
 	// Patches unread here, or unread at an earlier sweep, cannot rule that sweep out: it counts.
-	const samePatches = (e) => read === null || e.patches === null || (Array.isArray(e.patches) && e.patches.some((p) => mine.has(p)));
+	// A row with no readable patch list (none written, or null) cannot rule its sweep out either (K478, as the agent-model lock reads it).
+	const samePatches = (e) => read === null || !Array.isArray(e.patches) || e.patches.some((p) => mine.has(p));
 	const ran = (k) => log.some((e, j) => j > k && e.kind === 'outcome' && !e.noneRan && e.contract === log[k].contract);
 	const i = log.findIndex((e, k) => e.kind === 'decision' && e.head && isCleared(log, k) && ran(k) && ((branch && e.branch === branch) || onBranch(e.head) || samePatches(e)));
 	return i >= 0 ? log[i].contract : null;
@@ -676,9 +681,13 @@ function check(c, facts, log = []) {
 		else if (r.context.length > MAX_CONTEXT) why.push(`${name}: ${r.context.length} context entries, over ${MAX_CONTEXT}: a role's context is what its lens needs`);
 		if (!filled(r.finding, 8)) fix.push(`${name}: no finding shape`);
 		// The reviewer model rule (rule:test-and-review-cadence): security and the novel lens stay on the top model.
-		if (TOP_ONLY.includes(r.kind) && r.model !== undefined && !TOP_MODEL.test(String(r.model))) fix.push(`${name}: a ${r.kind} role stays on the top model, not "${r.model}"`);
-		// The reviewer model rule names these two; the budget formula was fit on them.
-		if (r.model !== undefined && !modelKey(r.model)) why.push(`${name}: model "${r.model}" is outside the reviewer model rule (opus, sonnet)`);
+		// Read from the model catalog's rank (rule E36), so a reviewer from any provider the catalog names counts by its rank.
+		if (r.model !== undefined) {
+			const got = catalogRank(r.model, r.effort);
+			if (TOP_ONLY.includes(r.kind) && got < TOP_RANK) fix.push(`${name}: a ${r.kind} role stays on the top model (rank ${TOP_RANK} or higher), not "${r.model}" (rank ${got})`);
+			else if (got === 0) why.push(`${name}: model "${r.model}" is outside the reviewer model rule (it is not in the model catalog)`);
+			else if (got < REVIEWER_MIN_RANK) why.push(`${name}: model "${r.model}" is outside the reviewer model rule (rank ${got}, under rank ${REVIEWER_MIN_RANK})`);
+		}
 	});
 	const { budgets, total } = callBudgets(roles, cap, why, fix);
 	if (total > cap.maxTotalBudget) why.push(`total budget ${total} over the project's ${tier} cap of ${cap.maxTotalBudget}`);
@@ -774,6 +783,76 @@ function splitRoles(roles, facts) {
 	return { roles: out, roleOf: out.length > roles.length ? roleOf : null, unnameable: [...unnameable] };
 }
 
+// NEW-9: the finding taxonomy. A finding is Important (critical, high, medium), a Nit (low, nit) or Pre-existing (flagged
+// so, or class Pre-existing). The check below sends back a sweep that files a real finding as a Nit, leaves an Important
+// open at the end of round 2, files a Pre-existing finding nobody can check, or runs past five Nits.
+const NIT_CAP = 5;
+const IMPORTANT = ['critical', 'high', 'medium'];
+const sevOf = (f) => String((f && f.severity) ?? '').trim().toLowerCase();
+const named = (v) => typeof v === 'string' && v.trim() !== '';
+
+export function classifyFinding(f) {
+	if (f && (f.preExisting === true || /^pre-existing$/i.test(String(f.class ?? '')))) return 'Pre-existing';
+	// An unknown severity is read as Important: a finding is never a Nit by a word nobody can read.
+	return ['low', 'nit'].includes(sevOf(f)) ? 'Nit' : 'Important';
+}
+
+// null when a finding can be checked (it names its file and a command that reproduces it), else what it lacks.
+export function checkableMethodFault(f) {
+	const missing = [];
+	if (!f || !named(f.file)) missing.push('file');
+	if (!f || !named(f.reproCmd)) missing.push('reproCmd');
+	return missing.length ? `a checkable finding names its ${missing.join(' and ')}` : null;
+}
+
+// One round's findings, in either shape the reports use: class, status and preExisting, or downgradedTo, open and preExisting.
+export function validateSweepTaxonomy({ round, findings } = {}) {
+	const faults = [];
+	const list = Array.isArray(findings) ? findings : null;
+	if (!list) return { exit: FIX_EXIT, faults: ['the findings are not a list'] };
+	let nits = 0;
+	list.forEach((f, i) => {
+		const id = (f && f.id) || `finding ${i + 1}`;
+		const cls = classifyFinding(f);
+		const sev = sevOf(f);
+		const filedAsNit = /^nit$/i.test(String((f && f.class) ?? '')) || /^nit$/i.test(String((f && f.downgradedTo) ?? ''));
+		if (cls === 'Nit') nits++;
+		if (cls === 'Important' && IMPORTANT.includes(sev) && filedAsNit) faults.push(`${id}: a ${sev} finding is filed as a Nit; a critical, high or medium finding stays Important`);
+		if (cls === 'Pre-existing') {
+			const missing = checkableMethodFault(f);
+			if (missing) faults.push(`${id}: a Pre-existing finding must be checkable: ${missing}`);
+		}
+		const open = (f && f.open === true) || /^open$/i.test(String((f && f.status) ?? ''));
+		if (Number(round) >= 2 && cls === 'Important' && open) faults.push(`${id}: an Important finding is still open at the end of round ${round}`);
+	});
+	if (nits > NIT_CAP) faults.push(`${nits} Nits, over the cap of ${NIT_CAP}`);
+	return { exit: faults.length ? FIX_EXIT : 0, faults };
+}
+
+// The faults that stop a sweep before it starts: an open item in the parking lot (.kit/parking-lot.jsonl, a line that does
+// not read counts as open), or a Value cell of standards/project-adapter.md that is still a placeholder.
+export function preSweepGateFaults(root) {
+	const faults = [];
+	let lot = null;
+	try { lot = fs.readFileSync(path.join(root, '.kit', 'parking-lot.jsonl'), 'utf8'); } catch { /* no lot: nothing is parked */ }
+	if (lot !== null) {
+		lot.split(/\r?\n/).forEach((line, i) => {
+			if (line.trim() === '') return;
+			let r = null;
+			try { r = JSON.parse(line); } catch { /* reported below */ }
+			if (!r || typeof r !== 'object' || !/^P-\d+$/.test(String(r.id)) || !named(r.text) || !['open', 'triaged'].includes(r.status)) faults.push(`the parking lot (.kit/parking-lot.jsonl) has an unreadable line ${i + 1}: fix or remove it`);
+			else if (r.status === 'open') faults.push(`the parking lot still holds ${r.id} open ("${String(r.text).slice(0, 60)}"): triage it now, next or drop before the sweep`);
+		});
+	}
+	let adapter = null;
+	try { adapter = fs.readFileSync(path.join(root, 'standards', 'project-adapter.md'), 'utf8'); } catch { /* no adapter here */ }
+	if (adapter !== null) {
+		const slots = adapterValueSlots(adapter);
+		if (slots.length) faults.push(`standards/project-adapter.md still holds ${[...new Set(slots)].join(' and ')} in a Value cell: fill it in before the sweep`);
+	}
+	return faults;
+}
+
 function decide() {
 	const raw = fs.readFileSync(contractFile, 'utf8');
 	const c = JSON.parse(raw);
@@ -790,6 +869,16 @@ function decide() {
 	if (block && block.phrase && words(block.phrase).trim()) (c.roles || []).forEach((r, i) => { if (words(JSON.stringify(r)).includes(words(block.phrase))) fix.push(`role ${i + 1}'s text carries the confirmation phrase: take it out, the reviewer finds it by reading`); });
 	// K315: a rules block that still holds a template slot writes no brief; the slot is named, and the sweep stops as a fix.
 	if (block && block.slots && block.slots.length) fix.push(`the rules block in ${block.file} still holds ${block.slots.join(' and ')}: fill it in, then run approve.mjs again`);
+	// E40: a deliberator that reads the reviewers' findings comes from a family none of them run on, or the run says it is
+	// a single-family run (degradedDeliberation: true), so the owner knows the cross-check is missing.
+	if (c.deliberator && c.degradedDeliberation !== true) {
+		const family = modelFamilyOf(c.deliberator.model);
+		const used = new Set((Array.isArray(c.roles) ? c.roles : []).map((r) => modelFamilyOf(roleModel(r))).filter(Boolean));
+		if (!family) fix.push(`E40: the deliberator's model "${c.deliberator.model}" is in no family the catalog knows`);
+		else if (used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
+	}
+	// The pre-sweep gate: nothing parked is left open, and the project adapter holds no placeholder in a Value cell.
+	if (toplevel()) fix.push(...preSweepGateFaults(toplevel()));
 	const head = git('rev-parse', 'HEAD').stdout.trim() || null;
 	// A stop is cured by adding what it named, not by asking for less: a lighter contract at the HEAD of a stop is the
 	// owner's, whatever its file is called, however often it is rerun and whatever outcome came between. A new commit
@@ -1437,7 +1526,15 @@ function spend(ids, since, hash, team, crashed = new Set(), guardStarts = null, 
 		// that reads the whole cache and writes a large batch of new results is no re-write (build 11: every role of the
 		// 1.36.1 sweep had one, and the sweep paused on 7 re-writes that were none).
 		const split = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-		for (const m of calls) { split.input += u(m, 'input_tokens'); split.cacheRead += u(m, 'cache_read_input_tokens'); split.cacheWrite += u(m, 'cache_creation_input_tokens'); split.output += u(m, 'output_tokens'); }
+		let cacheWrite1h = 0;
+		for (const m of calls) {
+			split.input += u(m, 'input_tokens'); split.cacheRead += u(m, 'cache_read_input_tokens'); split.cacheWrite += u(m, 'cache_creation_input_tokens'); split.output += u(m, 'output_tokens');
+			// The one-hour share of a call's cache write (billed at a higher rate), never more than the call wrote in all.
+			const oneHour = Number(m.usage.cache_creation && m.usage.cache_creation.ephemeral_1h_input_tokens) || 0;
+			cacheWrite1h += Math.min(Math.max(oneHour, 0), u(m, 'cache_creation_input_tokens'));
+		}
+		// Kept out of the split when there is none, so a sweep with no one-hour write logs the four keys it always did.
+		if (cacheWrite1h > 0) split.cacheWrite1h = cacheWrite1h;
 		const shape = {
 			split,
 			firstCall: calls.length ? per(calls[0]) - u(calls[0], 'output_tokens') : 0,
@@ -1755,15 +1852,29 @@ function outcome() {
 
 // K377 S1-S3: the run of clean sweeps at the end of the log. A sweep is clean when no pause came before the next sweep and
 // no reviewer stopped under 80% of its ceiling, read in the role's own ceiling unit (its row's, else the decision line's).
-// A pause resets the run whatever its chain link says, and so does a model-mismatch warning; other warnings, decisions and resumes do not; an outcome with no roles
+// A pause resets the run whatever its chain link says, and so does any warning and any fence expansion; decisions and resumes do not; an outcome with no roles
 // (none ran) or closed by the owner is skipped; a line nobody can read ends the run and gets one row in the guard log.
 const PROVEN_RUN = 5;
+// O3: the times of the fence expansions in the event log (<git common>/kit-events.jsonl), oldest first. Each is a drift in
+// how the build was run, so the run of clean sweeps starts again after it. A line that does not read is not an expansion.
+function fenceExpansions() {
+	if (!LOG) return [];
+	let text = '';
+	try { text = fs.readFileSync(path.join(path.dirname(LOG), 'kit-events.jsonl'), 'utf8'); } catch { return []; }
+	return text.split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } })
+		.filter((e) => e && typeof e === 'object' && e.kind === 'fence-expand').map((e) => Date.parse(e.at)).filter(Number.isFinite).sort((a, b) => a - b);
+}
 function cleanRun() {
 	let run = 0, unit = 'tokens';
 	const lines = rawLines();
+	const expansions = fenceExpansions();
+	let next = 0;
 	lines.forEach((l, i) => {
 		let e;
 		try { e = JSON.parse(l); } catch { e = null; }
+		// The events and the log are two records of one timeline: each expansion that came before this line ends the run first.
+		const at = e && typeof e === 'object' ? Date.parse(e.time) : NaN;
+		while (next < expansions.length && Number.isFinite(at) && expansions[next] < at) { run = 0; next++; }
 		if (!e || typeof e !== 'object' || Array.isArray(e)) {
 			run = 0;
 			const cause = `log line ${i + 1} is unreadable: the clean-sweep count ends there`;
@@ -1779,9 +1890,9 @@ function cleanRun() {
 		if (e.prev !== (i ? sha(lines[i - 1]) : '')) { run = 0; if (e.kind === 'decision') unit = 'unknown'; return; }
 		if (e.kind === 'decision') unit = e.ceilingUnit === 'dollars' ? 'dollars' : 'tokens';
 		else if (e.kind === 'pause') run = 0;
-		// A reviewer on another model than the contract named: its sweep is no clean sweep (S5F1).
-		else if (e.kind === 'warning' && e.mismatch) run = 0;
-		// A reviewer on another model than the contract named: its sweep is no clean sweep (S5F1).
+		// Any warning ends the run (O3): a drift warning or a reviewer on another model than the contract named (S5F1) means
+		// the sweeps before it were not run the way the next one will be.
+		else if (e.kind === 'warning') run = 0;
 		else if (e.kind === 'outcome' && Array.isArray(e.roles) && e.roles.length && !e.noneRan && !e.closedByOwner) {
 			const low = e.roles.some((r) => {
 				if (!r || !r.stopped) return false;
@@ -1794,6 +1905,8 @@ function cleanRun() {
 			run = low ? 0 : run + 1;
 		}
 	});
+	// Expansions after the last line end the run too.
+	if (next < expansions.length) run = 0;
 	return run;
 }
 
@@ -1968,4 +2081,12 @@ function main() {
 	return decide();
 }
 
-process.exitCode = main();
+// Run as a command, never when a test or another script imports the checks above: an import must not run main() or set the exit code.
+const runDirectly = () => {
+	try {
+		return fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF);
+	} catch {
+		return false;
+	}
+};
+if (runDirectly()) process.exitCode = main();

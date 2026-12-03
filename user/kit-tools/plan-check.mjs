@@ -13,9 +13,18 @@
 // --list <tracking list> reads the list's JSON-lines rows (id, title): a row the plan's Rows line names whose title equals a
 // closed idea in docs/evals/rejected-ideas.jsonl, under another id, is a fault that names the row and the ledger id.
 // The plan must also carry the "Score gate:" line its units earn (gate-plan.mjs reads the repo's graded pattern).
-//   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows]
+// U5 (build 4): a plan has at most 2 "tier: security" units, each with a "<id> Threat-Bar" line (K419b); a plan that adds a new
+// source module, or meets another horizon trigger, carries a "## Dual-Horizon" section (evaluateHorizon). --lock-rows on a plan of
+// two or more units needs a valid <git common>/kit-plan-lock.json for this plan, and --degraded-deliberation is taken only
+// where fewer than three model families are active. --preflight [--base <sha>] checks the units are disjoint, each new file is
+// absent and each edited file present at the base, no test of one unit imports a file another concurrent unit edits, and the
+// baseline cache names the base; it writes <git common>/kit-preflight-lock.json when it is clean. The default check prints one
+// DISPATCH_MODE line after "plan check:", built from the Units table alone. --check-coverage needs each Must-cover id in a test title.
+//   node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]]
 //   node plan-check.mjs <plan.md> --whys
 //   node plan-check.mjs <plan.md> --brief <unit> --role tester|builder
+//   node plan-check.mjs <plan.md> --preflight --base <sha>
+//   node plan-check.mjs <plan.md> --check-coverage
 // Exit 0 clean, 1 faults on stdout (or an unknown unit or role, or a unit with no lane, on stderr), 2 unreadable input or bad
 // usage (stderr).
 import crypto from 'node:crypto';
@@ -30,6 +39,9 @@ import { guardRowFaults } from './guard-rows.mjs';
 import { hasRetestLine } from './checklist.mjs';
 import { KINDS } from './test-contract.mjs';
 import { gatePlanFaults, gradedFrom, checkRejectedIdeas, extractUnitRows, isGradedFile } from './gate-plan.mjs';
+import { resolvePool } from './model-table.mjs';
+import { validatePlanLockReceipt, validatePreflightReceipt, shaIsAncestor } from './contracts.mjs';
+import { triggersOf } from './horizon-trigger.mjs';
 
 const COLUMNS = ['Id', 'Files', 'Runs', 'Risk', 'Category', 'Tests', 'Tester'];
 const TEST_FOLDER = /^tests\//;
@@ -277,6 +289,41 @@ for (const l of lines) if (!l.includes('->')) found.push(`unit ${id} has a test 
 	return found;
 }
 
+// A Files cell's paths, each with whether the cell marks it new: "(new)" or "[CREATE]" right after its backticked path.
+const NEW_MARK = /^\s*(?:\(new\)|\[CREATE\])/i;
+export function fileMarks(cell) {
+	return [...String(cell || '').matchAll(/`([^`]+)`([^`]*)/g)].map((m) => ({ file: m[1].trim().replace(/\\/g, '/').replace(/^(\.\/)+/, ''), isNew: NEW_MARK.test(m[2]) }));
+}
+
+// K419b: a security unit is a row that says "tier: security". The plan holds at most SECURITY_MAX of them, and each one
+// has its own "<id> Threat-Bar" line, so the scope of a hardening unit is written before it is built.
+const SECURITY_UNIT = /\btier:\s*security\b/i;
+const SECURITY_MAX = 2;
+function securityFaults(text, raw) {
+	const found = [];
+	const secure = [...raw].filter(([, row]) => SECURITY_UNIT.test(row)).map(([id]) => id);
+	if (secure.length > SECURITY_MAX) found.push(`the plan has ${secure.length} security units (${secure.join(', ')}); at most ${SECURITY_MAX} may be "tier: security": split the work across plans`);
+	for (const id of secure) {
+		const bar = new RegExp(`(?:^|[^A-Za-z0-9_])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+Threat-Bar\\b`, 'm');
+		if (!bar.test(text)) found.push(`security unit ${id} has no "${id} Threat-Bar" line`);
+	}
+	return found;
+}
+
+// The Dual-Horizon block a plan carries when its files meet a horizon trigger (horizon-trigger.mjs reads the same six on a
+// diff). The plan only knows paths and "(new)" marks, so a new file counts as added and the rest as changed; the trigger that
+// reads added lines (a public export) cannot fire from a plan.
+const DUAL_HORIZON = /^#{2,3} Dual-Horizon\b/m;
+export function evaluateHorizon(text) {
+	const list = unitsTable(text) === null ? [] : planUnits(text);
+	const seen = new Map();
+	for (const u of list) for (const f of fileMarks(u.files)) seen.set(f.file, seen.get(f.file) || f.isNew);
+	const files = [...seen].map(([file, isNew]) => ({ status: isNew ? 'A' : 'M', file, added: [] }));
+	const triggers = triggersOf(files);
+	const missing = triggers.length > 0 && !DUAL_HORIZON.test(text.replace(/\r\n/g, '\n'));
+	return { triggers, faults: missing ? [`the plan meets the horizon trigger ${triggers.join(', ')} and has no "## Dual-Horizon" section`] : [] };
+}
+
 // The plan's faults, its unit ids and each row's text by id. A missing column, or an empty Files, Runs, Category or
 // Tests cell, is named by unit and column; the budget checks name the unit too.
 function checkPlan(text, map, repoRoot = process.cwd()) {
@@ -316,7 +363,7 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 		found.push(...budgetFaults(id, row, at, map, specRules(text, id), repoRoot));
 	});
 	if (ids.size === 0) found.push('the Units table has no units');
-	else found.push(...faults(units(text) || []));
+	else found.push(...faults(units(text) || []), ...securityFaults(text, raw), ...evaluateHorizon(text).faults);
 	// The plan must say whether the score gate fires, read from the repo's own graded pattern (null: the repo has none).
 	// A graded pattern that cannot be read is a fault, not a pass, so the gate is never skipped in silence.
 	try {
@@ -605,6 +652,204 @@ function scoredNotice(plan, text) {
 	return `notice: last scored commit ${shas[shas.length - 1]}; ${outside.length} planned file(s) in user/skills, user/kit-hooks, user/kit-tools or project/.claude lie outside the graded set${outside.length ? `: ${outside.join(', ')}` : ''}`;
 }
 
+// L1: how the lead dispatches the plan's units, read from the Units table alone (never from the plan's prose). A unit that
+// runs alone or names no file is no worker. The rest sit in waves by their "after" chains; the swarm is as wide as the widest
+// wave, capped at SWARM_WORKERS, and a plan with a graph fault or no unit pair that can run at once is serial.
+const SWARM_WORKERS = 4;
+const HARD_CAP = 8;
+export function dispatchSummary(text) {
+	const serial = (maxWaveWidth = 0, readyWaveWidth = 0) => ({ mode: 'DIRECT_SERIAL', workers: 1, hardCap: HARD_CAP, isolation: 'none', maxWaveWidth, readyWaveWidth, line: 'DISPATCH_MODE: DIRECT_SERIAL' });
+	const all = units(text);
+	if (!all || all.length === 0 || faults(all).length > 0) return serial();
+	const kept = all.filter((u) => u.runs !== 'alone' && u.files.size > 0);
+	// A wave is the depth of a unit's "after" chain over the kept units; a cycle is a graph fault, so the walk ends.
+	const memo = new Map();
+	const depth = (u) => {
+		const key = u.id.toUpperCase();
+		if (memo.has(key)) return memo.get(key);
+		const before = u.after.map((a) => kept.find((k) => k.id.toUpperCase() === a)).filter(Boolean);
+		const d = before.length ? 1 + Math.max(...before.map(depth)) : 0;
+		memo.set(key, d);
+		return d;
+	};
+	const widths = [];
+	for (const u of kept) widths[depth(u)] = (widths[depth(u)] || 0) + 1;
+	const maxWaveWidth = widths.length ? Math.max(...widths.map((w) => w || 0)) : 0;
+	const readyWaveWidth = widths[0] || 0;
+	if (maxWaveWidth < 2) return serial(maxWaveWidth, readyWaveWidth);
+	const workers = Math.min(SWARM_WORKERS, maxWaveWidth);
+	return { mode: 'PARALLEL_SWARM', workers, hardCap: HARD_CAP, isolation: 'worktree', maxWaveWidth, readyWaveWidth, line: `DISPATCH_MODE: PARALLEL_SWARM (workers=${workers}, hardCap=${HARD_CAP}, isolation=worktree)` };
+}
+
+// The models the repo's kit.config.json says are active: models.measured, a list of model ids. No file or no list means none.
+// A file that cannot be read returns null, so the caller can refuse the flag that depends on it.
+function activeModels(root) {
+	const file = path.join(root, 'kit.config.json');
+	if (!fs.existsSync(file)) return [];
+	try {
+		const measured = JSON.parse(fs.readFileSync(file, 'utf8'))?.models?.measured;
+		return Array.isArray(measured) ? measured.filter((m) => typeof m === 'string') : [];
+	} catch {
+		return null;
+	}
+}
+
+const PLAN_LOCK = 'kit-plan-lock.json';
+const PREFLIGHT_LOCK = 'kit-preflight-lock.json';
+const BASELINE_CACHE = 'kit-baseline-head.json';
+const FAMILIES_FULL = 3;
+// The plan text's sha256 with line endings folded to LF, so a plan checked out with CRLF hashes as it did when it was locked.
+const planSha = (text) => sha(text.replace(/\r\n/g, '\n'));
+
+// A JSON file as an object, or the reason it cannot be read ("missing" for no file).
+function readJsonObject(file) {
+	let text;
+	try {
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		return { why: e.code === 'ENOENT' ? 'missing' : `unreadable (${e.code || e.message})` };
+	}
+	try {
+		const o = JSON.parse(text);
+		return o !== null && typeof o === 'object' && !Array.isArray(o) ? { doc: o } : { why: 'not a JSON object' };
+	} catch {
+		return { why: 'not valid JSON' };
+	}
+}
+
+// --lock-rows beside a plan of two or more units needs the plan lock of this very plan (two families, a deliberator of a
+// third, no open escalation), whose base is still in HEAD's history. A one-unit plan is a Quick or Small fixture and needs
+// none. --degraded-deliberation is allowed only while fewer than three model families are active, and a degraded plan lock
+// is taken only with it. Returns the faults and the notice to print once the rows are locked.
+function planLockFaults(plan, text, unitCount, degradedFlag) {
+	const found = [];
+	let notice = null;
+	const root = repoRootOf(plan);
+	const models = activeModels(root);
+	const pool = models === null ? null : resolvePool({ providers: [{ models }] });
+	if (degradedFlag) {
+		if (pool === null) found.push(`--degraded-deliberation is refused: ${path.join(root, 'kit.config.json')} cannot be read, so the active model families are unknown`);
+		else if (pool.activeFamilies.length >= FAMILIES_FULL) found.push(`--degraded-deliberation is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`);
+		else notice = pool.singleFamilyNotice;
+	}
+	if (unitCount < 2) return { found, notice };
+	const { common } = gateLockFiles(plan);
+	if (common === null) return { found: [...found, `the plan has ${unitCount} units and needs ${PLAN_LOCK}, but it is not in a git repo`], notice };
+	const file = path.join(common, PLAN_LOCK);
+	const got = readJsonObject(file);
+	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${file} is ${got.why})`], notice };
+	const verdict = validatePlanLockReceipt(got.doc);
+	for (const e of verdict.errors) found.push(`${PLAN_LOCK}: ${e}`);
+	if (verdict.ok) {
+		if (got.doc.planSha256 !== planSha(text)) found.push(`${PLAN_LOCK} is the lock of another plan: its planSha256 is not this plan's`);
+		if (!shaIsAncestor(root, got.doc.baseSha)) found.push(`${PLAN_LOCK}: baseSha is no ancestor of HEAD`);
+		if (got.doc.degradedDeliberation === true && !degradedFlag) found.push(`${PLAN_LOCK} is a degraded deliberation: run --lock-rows with --degraded-deliberation, which is allowed only below ${FAMILIES_FULL} active model families`);
+		if (got.doc.degradedDeliberation === true && degradedFlag && notice === null) notice = got.doc.singleFamilyNotice;
+	}
+	return { found, notice };
+}
+
+// A path read at a commit, or null when the commit has no such file.
+function showAt(root, base, file) {
+	const r = safeSpawn.gitRead(root, ['show', `${base}:${file}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
+	return r.status === 0 ? r.stdout : null;
+}
+
+// The files a test source names in import, dynamic import and require, resolved against the test's folder, lower case.
+function importedFiles(testFile, source) {
+	const dir = path.posix.dirname(testFile);
+	const specs = [...source.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])(\.{1,2}\/[^'"]+)\1/g)].map((m) => m[2]);
+	return specs.map((s) => path.posix.normalize(path.posix.join(dir, s)).toLowerCase());
+}
+
+// The pairs of units that may run at once: neither runs alone and neither comes after the other, directly or through others.
+function concurrentPairs(list) {
+	const byId = new Map(list.map((u) => [u.id.toUpperCase(), u]));
+	const reach = (id, seen = new Set()) => {
+		for (const a of (byId.get(id) || { after: [] }).after) if (!seen.has(a)) { seen.add(a); reach(a, seen); }
+		return seen;
+	};
+	const pairs = [];
+	for (let i = 0; i < list.length; i++) {
+		for (let j = i + 1; j < list.length; j++) {
+			const [a, b] = [list[i], list[j]];
+			if (a.runs === 'alone' || b.runs === 'alone') continue;
+			if (reach(a.id.toUpperCase()).has(b.id.toUpperCase()) || reach(b.id.toUpperCase()).has(a.id.toUpperCase())) continue;
+			pairs.push([a, b]);
+		}
+	}
+	return pairs;
+}
+
+// --preflight: the checks a batch makes before any unit starts, against the commit it will build on. Returns the faults and
+// the baseline cache it read (for the lock).
+function preflightFaults(plan, text, base) {
+	const root = repoRootOf(plan);
+	const found = [];
+	const graph = units(text);
+	if (graph === null || graph.length === 0) return { found: ['the plan has no units to check'], baseline: null };
+	found.push(...faults(graph));
+	const marks = new Map(planUnits(text).map((u) => [u.id, fileMarks(u.files)]));
+	for (const [id, files] of marks) {
+		for (const f of files) {
+			if (f.file.endsWith('/')) continue;
+			const there = safeSpawn.gitRead(root, ['cat-file', '-e', `${base}:${f.file}`], { encoding: 'utf8' }).status === 0;
+			if (f.isNew && there) found.push(`unit ${id} creates ${f.file}, which already exists at ${base.slice(0, 12)}`);
+			if (!f.isNew && !there) found.push(`unit ${id} edits ${f.file}, which is not at ${base.slice(0, 12)}: mark it (new) or fix the path`);
+		}
+	}
+	// A test one unit edits that imports a file another unit edits, when the two may run at once, meets that unit's work.
+	const norm = (p) => p.toLowerCase();
+	for (const [a, b] of concurrentPairs(graph)) {
+		for (const [tester, other] of [[a, b], [b, a]]) {
+			for (const t of marks.get(tester.id) || []) {
+				if (t.isNew || !TEST_FOLDER.test(t.file)) continue;
+				const source = showAt(root, base, t.file);
+				if (source === null) continue;
+				const edited = (marks.get(other.id) || []).map((f) => f.file);
+				const hit = importedFiles(t.file, source).map((i) => edited.find((e) => norm(e) === i || (e.endsWith('/') && i.startsWith(norm(e))))).find(Boolean);
+				if (hit) found.push(`${tester.id} edits ${t.file}, which imports ${hit} that ${other.id} edits, and the two may run at once: order them (after) or run one alone`);
+			}
+		}
+	}
+	const { common } = gateLockFiles(plan);
+	let baseline = null;
+	if (common === null) found.push('the baseline cache cannot be found: the plan is not in a git repo');
+	else {
+		const got = readJsonObject(path.join(common, BASELINE_CACHE));
+		if (got.why) found.push(`the baseline cache ${BASELINE_CACHE} is ${got.why}: run the baseline at ${base.slice(0, 12)} first`);
+		else {
+			// The cache has no plan: it is read through the receipt contract with a stand-in plan sha, which is never compared.
+			const verdict = validatePreflightReceipt({ planSha256: '0'.repeat(64), ...got.doc }, { cwd: root });
+			for (const e of verdict.errors) found.push(`the baseline cache ${BASELINE_CACHE}: ${e}`);
+			if (verdict.ok && got.doc.baseSha !== base) found.push(`the baseline cache ${BASELINE_CACHE} is for ${String(got.doc.baseSha).slice(0, 12)}, not ${base.slice(0, 12)}`);
+			if (verdict.ok && got.doc.baseSha === base) baseline = got.doc;
+		}
+	}
+	return { found, baseline, common };
+}
+
+// --check-coverage: each id the plan's "- **Must-cover:**" line lists must sit in a test title (test( or it( ) of a file in the
+// repo's tests folder. An id named only in a comment, or in a test body, covers nothing.
+const TITLE_LINE = /\b(?:test|it)(?:\.[A-Za-z]+)?\s*\(\s*(['"`])(.*)$/;
+function coverageFaults(plan, text) {
+	const line = text.split(/\r?\n/).find((l) => /^\s*-\s*\*\*Must-cover(?::\*\*|\*\*:)/.test(l));
+	if (!line) return { ids: [], found: ['the plan has no "- **Must-cover:**" line to check'] };
+	const ids = line.replace(/^\s*-\s*\*\*Must-cover(?::\*\*|\*\*:)/, '').replace(/[*_`]/g, '').split(',').map((s) => s.trim()).filter((s) => /^[A-Za-z][A-Za-z0-9._-]*$/.test(s));
+	const folder = path.join(repoRootOf(plan), 'tests');
+	let titles = [];
+	try {
+		for (const name of fs.readdirSync(folder).filter((n) => n.endsWith('.test.mjs'))) {
+			titles = titles.concat(fs.readFileSync(path.join(folder, name), 'utf8').split(/\r?\n/).map((l) => TITLE_LINE.exec(l)).filter(Boolean).map((m) => m[2]));
+		}
+	} catch (e) {
+		if (e.code !== 'ENOENT') throw new Unreadable(`cannot read ${folder}: ${e.code || e.message}`);
+	}
+	const found = ids.filter((id) => !titles.some((t) => new RegExp(`(?<![A-Za-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`).test(t))).map((id) => `Must-cover ${id} is in no test title under tests/*.test.mjs`);
+	if (ids.length === 0) found.push('the Must-cover line lists no id');
+	return { ids, found };
+}
+
 function parseArgs(argv) {
 	const pos = [];
 	const opt = {};
@@ -612,8 +857,11 @@ function parseArgs(argv) {
 	let lockRows = false;
 	let unlockGate = false;
 	let predictRetests = false;
+	let preflight = false;
+	let checkCoverage = false;
+	let degraded = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role', '--list'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list', '--base'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
@@ -624,6 +872,12 @@ function parseArgs(argv) {
 			unlockGate = true;
 		} else if (argv[i] === '--predict-retests') {
 			predictRetests = true;
+		} else if (argv[i] === '--preflight') {
+			preflight = true;
+		} else if (argv[i] === '--check-coverage') {
+			checkCoverage = true;
+		} else if (argv[i] === '--degraded-deliberation') {
+			degraded = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -642,13 +896,19 @@ function parseArgs(argv) {
 	// --unlock-gate and --predict-retests each print and stop, and take no other flag.
 	const alone = [whys, brief !== null, unlockGate, predictRetests].filter(Boolean).length;
 	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests };
+	// --preflight (with its --base) and --check-coverage print and stop, alone. The degraded flag belongs to --lock-rows.
+	const base = opt.base ?? null;
+	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
+	if (preflight && (base === null || base.startsWith('-'))) return null;
+	if (base !== null && !preflight) return null;
+	if (degraded && !lockRows) return null;
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight --base <sha> | <plan.md> --check-coverage\n');
 		return 2;
 	}
 	try {
@@ -687,6 +947,26 @@ function main(argv) {
 			}
 			process.stdout.write(briefText(unit, args.role, args.plan, lane));
 			return 0;
+		}
+		if (args.checkCoverage) {
+			const cover = coverageFaults(args.plan, text);
+			for (const f of cover.found) process.stdout.write(`fault: ${f}\n`);
+			process.stdout.write(`coverage check: ${cover.ids.length} must-cover id(s), ${cover.found.length} fault(s)\n`);
+			return cover.found.length ? 1 : 0;
+		}
+		if (args.preflight) {
+			const resolved = safeSpawn.gitRead(repoRootOf(args.plan), ['rev-parse', '--verify', '--quiet', `${args.base}^{commit}`], { encoding: 'utf8' });
+			if (resolved.status !== 0 || !/^[0-9a-f]{40}$/i.test(resolved.stdout.trim())) throw new Unreadable(`--base ${args.base} is not a commit of the plan's repo`);
+			const baseSha = resolved.stdout.trim().toLowerCase();
+			const pre = preflightFaults(args.plan, text, baseSha);
+			for (const f of pre.found) process.stdout.write(`fault: ${f}\n`);
+			if (pre.found.length === 0) {
+				const lock = { ok: true, baseSha, planSha256: planSha(text), baselineHeadSha: pre.baseline.baselineHeadSha, checkedAt: new Date().toISOString() };
+				fs.writeFileSync(path.join(pre.common, PREFLIGHT_LOCK), `${JSON.stringify(lock, null, 2)}\n`);
+				process.stdout.write(`locked: preflight in ${path.join(pre.common, PREFLIGHT_LOCK)}\n`);
+			}
+			process.stdout.write(`preflight: ${pre.found.length} fault(s)\n`);
+			return pre.found.length ? 1 : 0;
 		}
 		if (args.predictRetests) {
 			for (const u of planUnits(text)) {
@@ -733,10 +1013,17 @@ function main(argv) {
 		const listed = args.list === null ? [] : listFaults(args.plan, args.list, rowsLine);
 		const lines = [...plan.faults, ...lockFaults(locks, plan.raw, rowsLine, lockedRowsOf(args.plan, locks)), ...rec.found, ...gateLockFaults(args.plan), ...listed];
 		if (args.lockRows && rowsLine === null) lines.push('the plan has no Rows line to lock');
+		let lockNotice = null;
+		if (args.lockRows) {
+			const gate = planLockFaults(args.plan, text, plan.ids.size, args.degraded);
+			lines.push(...gate.found);
+			lockNotice = gate.notice;
+		}
 		if (args.lockRows && lines.length === 0) {
 			fs.writeFileSync(lockFile, `${JSON.stringify({ ...locks, [ROWS_KEY]: sha(rowsLine) }, null, 2)}\n`);
 			fs.writeFileSync(`${args.plan}.rows.txt`, rowsLine);
 			process.stdout.write(`locked: ${ROWS_KEY} in ${lockFile}\n`);
+			if (lockNotice) process.stdout.write(`${lockNotice}\n`);
 			// A plan that says "Score gate: none" holds graded writes from this lock on, until --unlock-gate removes it.
 			if (/^\s*(?:-\s+)?Score gate: none\b/m.test(text)) process.stdout.write(writeGateLock(args.plan));
 		} else if (args.lockRows) {
@@ -756,6 +1043,7 @@ function main(argv) {
 		const notice = scoredNotice(args.plan, text);
 		if (notice !== null) process.stdout.write(`${notice}\n`);
 		process.stdout.write(`plan check: ${plan.ids.size} units, ${rec.read} records, ${lines.length} fault(s)\n`);
+		process.stdout.write(`${dispatchSummary(text).line}\n`);
 		return lines.length ? 1 : 0;
 	} catch (e) {
 		if (!(e instanceof Unreadable)) throw e;
