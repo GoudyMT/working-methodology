@@ -557,3 +557,42 @@ test('call-cap.cjs denies subagent REPL calls while leaving top-level Lead REPL 
 	}
 	assert.equal(capRun(dir, s, { tool_name: 'REPL', tool_input: { code: '1 + 1' } }), null, 'the lead\'s REPL call passes this hook');
 });
+
+// why: catches an MCP server name that only starts like t3-code passing as t3-code, a subagent judged by the lead's transcript, or a context warning that carries an allow decision
+test('call-cap.cjs blocks MCP prefix spoofs, stops Claude fallback onto Lead transcript, and omits allow on 85% warn', () => {
+	const modelCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
+	const stops = (o) => Boolean(o) && o.permissionDecision === 'deny';
+	const capRun = (cwd, s, input) => {
+		const r = spawnSync(process.execPath, [path.join(HOOK_DIR, 'call-cap.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, transcript_path: s.transcript, ...input }), encoding: 'utf8', env: isolatedEnv() });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const dir = repo();
+	const s = session();
+	const small = { input_tokens: 1, output_tokens: 1 };
+	const write = { file_path: 'src/a.txt', content: 'x' };
+	// A: only the server named exactly t3-code is exempt from the 5-minute wait rule; a name that starts like it is not.
+	fs.writeFileSync(path.join(s.subagents, 'agent-b60.jsonl'), `${[user('Do the unit.'), modelCall('m-b60-0', small)].join('\n')}\n`);
+	const wait = (name) => ({ agent_id: 'b60', agent_type: 'builder', tool_name: name, tool_input: { timeoutMs: 600000 } });
+	for (const name of ['mcp__t3-code_evil__wait', 'mcp__t3_code__wait', 'mcp__T3-CODE__wait']) assert.ok(stops(capRun(dir, s, wait(name))), `${name} is an external server and its 10-minute wait is refused`);
+	assert.equal(capRun(dir, s, wait('mcp__t3-code__t3_thread_wait')), null, 'the real t3-code wait is not held here');
+	// B: a subagent with no transcript of its own is never read from the lead's file, whatever the lead holds.
+	const lead = Array.from({ length: 134 }, (_, i) => modelCall(`lead-${i}`, small));
+	lead.push(modelCall('lead-134', { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 400000 }));
+	fs.writeFileSync(s.transcript, `${[user('Lead brief.'), ...lead].join('\n')}\n`);
+	const orphan = (type, tool_name, tool_input) => ({ agent_id: 'zz', agent_type: type, tool_name, tool_input });
+	assert.equal(capRun(dir, s, orphan('builder', 'Write', write)), null, 'the lead\'s 400000 tokens are not the builder\'s');
+	assert.equal(capRun(dir, s, orphan('Explore', 'Grep', { pattern: 'x' })), null, 'the lead\'s 135 calls are not the Explore agent\'s');
+	const logFile = path.join(git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'kit-guard-open.log');
+	assert.ok(readRows(logFile).some((r) => r.hook === 'call-cap' && r.agent === 'zz'), `the missing subagent transcript is logged, got ${JSON.stringify(readRows(logFile))}`);
+	// A non-Claude subagent is still read from the transcript it is given.
+	const gemini = path.join(kitTemp.makeTemp('cap-spoof-gemini-'), 'transcript.jsonl');
+	fs.writeFileSync(gemini, `${JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon', input_tokens: 100000, cache_read_tokens: 300000, output_tokens: 0 })}\n`);
+	assert.ok(stops(capRun(dir, { transcript: gemini }, { agent_id: 'g9', agent_type: 'builder', tool_name: 'Write', tool_input: write })), 'a Gemini subagent at 400000 tokens is still stopped');
+	// C: at 85 percent the agent is told, and nothing is decided for it: no permissionDecision, so no allow.
+	fs.writeFileSync(path.join(s.subagents, 'agent-w85.jsonl'), `${[user('Do the unit.'), modelCall('m-w85-0', { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 96000 })].join('\n')}\n`);
+	const warned = capRun(dir, s, { agent_id: 'w85', agent_type: 'builder', tool_name: 'Write', tool_input: write });
+	assert.ok(warned, 'a builder at 87% of its limit is warned');
+	assert.ok(typeof warned.additionalContext === 'string' && warned.additionalContext.length > 0, `the warning is context for the agent, got ${JSON.stringify(warned)}`);
+	assert.equal(warned.permissionDecision, undefined, 'a warning is never an allow');
+});
