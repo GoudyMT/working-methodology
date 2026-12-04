@@ -732,7 +732,7 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	};
 	const PIN = '0123456789abcdef0123456789abcdef01234567';
 	const ci = (uses) => `name: CI\non:\n  pull_request:\njobs:\n  policy:\n${uses}\n`;
-	const POLICY = 'org/kit/.github/workflows/kit-policy.yml';
+	const POLICY = 'GoudyMT/working-methodology/.github/workflows/kit-policy.yml';
 	// (b) A consumer repo with no test-integrity script and no policy workflow on its default branch is held.
 	held(consumer(), 'a plain consumer repo');
 	// (c) Nothing on the pusher's side can stand in for the default branch's own commit.
@@ -743,7 +743,7 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	held(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: ${POLICY}@${'0'.repeat(40)}`) } }), 'an all-zero kit-policy pin');
 	// (d) The default branch's own commit carries the check, so CI judges the feature branch and the hook steps aside.
 	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'a test-integrity script on the default branch');
-	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: example-org/kit/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
+	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
 });
 
 // why: catches F5.1 pre-push hooks allowing a non-refs or dash-led ref line or missing an upper-case armed head
@@ -794,7 +794,7 @@ test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-ca
 	// The project hook relaxes a feature-branch test edit only when every workflow on the default branch pins kit-policy.yml:
 	// a quoted pin counts, and a pinned workflow never covers an unpinned one beside it.
 	const PIN = '0123456789abcdef0123456789abcdef01234567';
-	const POLICY = 'org/kit/.github/workflows/kit-policy.yml';
+	const POLICY = 'GoudyMT/working-methodology/.github/workflows/kit-policy.yml';
 	const wf = (uses) => `name: CI\non:\n  pull_request:\njobs:\n  policy:\n    uses: ${uses}\n`;
 	const gitIn = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 	const consumerHeld = (workflows) => {
