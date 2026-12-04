@@ -163,6 +163,8 @@ function main(argv) {
 			// owner-proof: a program it does not know, given a folder/* word, is read as maybe writing a guard file. Found
 			// by this check (2026-11-12) in 1.26.0 as released; on the improvement list, not changed in this build.
 			[/^twine check dist\/\*$/, /^.*Never by a tool: the kit's guards/, 'owner-proof holds an unknown program given a folder/* word (on the improvement list)'],
+			// guard-read: a whole-environment dump can print KIT_RED_RUN_SECRET (F1.6/K342, by design).
+			[/^Get-ChildItem Env:$/, /Held: a dump of the whole environment .*KIT_RED_RUN_SECRET/, 'guard-read holds a whole-environment dump that can print KIT_RED_RUN_SECRET (by design)'],
 		];
 		const stopped = [];
 		for (const command of PASS) {
