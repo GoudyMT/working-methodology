@@ -249,7 +249,7 @@
   ],
   "verification": [
     "Unit lanes failed first on base or planted faults.",
-    "`scripts/test-integrity.mjs` passes; 19 retest commits sit in the fold.",
+    "`scripts/test-integrity.mjs` passes; 20 retest commits sit in the fold.",
     "Local 6.1a parity, table, rule-map, and build pass; CI runs all."
   ],
   "decisions": [
