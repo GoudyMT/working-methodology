@@ -1,0 +1,82 @@
+{
+  "version": "1.54.2",
+  "date": "2026-12-03",
+  "level": "patch",
+  "area": "Kit tooling",
+  "title": "fix: recognize post-dec model ids in model-table",
+  "headline": "Model table rank recognizes the 16 post-December measured model ids so base-copy table checks accept updated configs.",
+  "alignment": "v1.54.2 is a small patch adding post-December model id recognition to the base model table ahead of v1.55.0.",
+  "items": [
+    {
+      "id": "POST-DEC-MODEL-IDS",
+      "kind": "fixed",
+      "reach": "projects",
+      "text": "Model table rank recognizes all 16 post-December measured model ids by exact match while continuing to reject unknown ids.",
+      "evidence": "user/kit-tools/model-table.mjs",
+      "where": "Model table measured list check",
+      "before": "Post-December model ids returned rank 0 and failed table checks",
+      "after": "All 16 post-December model ids resolve exact non-zero ranks",
+      "test": "tests/model-table.test.mjs::rank and models.measured recognize post-December model ids and still reject unknown ones"
+    }
+  ],
+  "verification": [
+    "Added a failing test on base for all 16 post-December ids before adding exact lookup.",
+    "Local parity, test integrity, strict test check, and kit build pass; CI runs all."
+  ],
+  "decisions": [
+    {
+      "decision": "Release as patch v1.54.2",
+      "why": "Changing user/kit-tools/model-table.mjs changes installed kit files, so a version bump and build record are owed."
+    },
+    {
+      "decision": "Exact lookup for the 16 post-December ids only",
+      "why": "Keeps unknown model ids at rank 0 and leaves the full multi-provider catalog for v1.55.0."
+    }
+  ],
+  "upgrading": "Run install user to update user/kit-tools/model-table.mjs.",
+  "limits": "Full multi-provider catalog metadata and effort overrides ship in v1.55.0.",
+  "tests": {
+    "before": 2696,
+    "after": 2697,
+    "flips": "declared tests at main and on this branch; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Fix",
+    "commit": "51b58b8acc9abae8334c27b7e7f8b8ea3b49e031",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Not touched: static model id strings and a pure lookup with no I/O, network, or personal data"
+      },
+      {
+        "name": "Supply chain",
+        "result": "Not touched: no new dependency, import, or lockfile change"
+      },
+      {
+        "name": "Legal",
+        "result": "Not touched: only model identifiers added, with no third-party code or license text"
+      },
+      {
+        "name": "Code security",
+        "result": "Object.hasOwn blocks prototype-key hits, input is normalized as text, and unknown ids stay at rank 0"
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "New test fails on base and covers all 16 post-December ids, case folding, unknown ids, and measured list faults"
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": []
+  }
+}

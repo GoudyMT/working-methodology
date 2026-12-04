@@ -808,6 +808,35 @@ test('a role whose rules skill file is missing is a fault naming the role and th
 	assert.deepEqual(skillFaults(config, dir), []);
 });
 
+// why: catches post-December measured model ids failing rank and models.measured table checks
+test('rank and models.measured recognize post-December model ids and still reject unknown ones', () => {
+	const postDec = [
+		['claude-fable-5-2', 4],
+		['gemini-pro-orchestrator', 4],
+		['gemini-4-carbon', 4],
+		['gemini-4-neon', 3],
+		['gemini-pro-orchestrator-neon', 3],
+		['gemini-4-argon', 3],
+		['gemini-pro-orchestrator-argon', 3],
+		['gpt-5.4', 3],
+		['grok-4.6', 2],
+		['gpt-5.4-mini', 2],
+		['gemini-4-hydrogen', 1],
+		['grok-4.7', 1],
+		['gemini-3.8-flash', 1],
+		['grok-4.5', 1],
+		['grok-4.7-build-fast', 1],
+		['codex-mini', 1],
+	];
+	for (const [id, want] of postDec) assert.equal(rank(id), want, id);
+	assert.equal(rank('CLAUDE-FABLE-5-2'), 4);
+	assert.equal(rank('unknown-model-9'), 0);
+	const measured = { ...soundConfig(), models: { measured: [OPUS, SONNET, HAIKU, ...postDec.map(([id]) => id)], retiring: [] } };
+	assert.deepEqual(faultsOf(measured), []);
+	const bad = { ...soundConfig(), models: { measured: [OPUS, SONNET, HAIKU, 'unknown-model-9'], retiring: [] } };
+	assertFault(faultsOf(bad), 'unknown-model-9', 'no known model family');
+});
+
 // why: guards rule:agent-role-table (control: the real kit's models and rules skill folders pass both checks)
 test('the real kit passes the model-list and rules-skill checks', () => {
 	const config = JSON.parse(fs.readFileSync(path.join(REAL_DIR, 'kit.config.json'), 'utf8'));

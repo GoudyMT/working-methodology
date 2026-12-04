@@ -7,9 +7,30 @@ import { fileURLToPath } from 'node:url';
 
 const STEP_KEYS = new Set(['model', 'effort', 'enforcer', 'floor', 'stepUp', 'neverDrop']);
 
-// The rank of a model family: opus 3, sonnet 2, haiku 1; anything else (none, unknown, missing) 0.
+// Exact post-December model ids recognized for models.measured checks; matches no-effort rank.
+const POST_DEC_RANK = {
+	'claude-fable-5-2': 4,
+	'gemini-pro-orchestrator': 4,
+	'gemini-4-carbon': 4,
+	'gemini-4-neon': 3,
+	'gemini-pro-orchestrator-neon': 3,
+	'gemini-4-argon': 3,
+	'gemini-pro-orchestrator-argon': 3,
+	'gpt-5.4': 3,
+	'grok-4.6': 2,
+	'gpt-5.4-mini': 2,
+	'gemini-4-hydrogen': 1,
+	'grok-4.7': 1,
+	'gemini-3.8-flash': 1,
+	'grok-4.5': 1,
+	'grok-4.7-build-fast': 1,
+	'codex-mini': 1,
+};
+
+// The rank of a model family: opus 3, sonnet 2, haiku 1, plus known post-December ids; anything else 0.
 export function rank(model) {
-	const m = String(model ?? '').toLowerCase();
+	const m = String(model ?? '').trim().toLowerCase();
+	if (Object.hasOwn(POST_DEC_RANK, m)) return POST_DEC_RANK[m];
 	if (m.includes('opus')) return 3;
 	if (m.includes('sonnet')) return 2;
 	if (m.includes('haiku')) return 1;
