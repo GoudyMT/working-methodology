@@ -432,7 +432,10 @@ test('warm.mjs evaluateKneeFence warns at 85% and denies mutating tools at 100% 
 // why: catches a knee fence in call-cap.cjs that never stops a subagent past its limit, writes an oversize or unlocked ctx-knee row, or holds the lead's Read
 test('call-cap.cjs applies 3-provider kneeFenceCheck, logs ctx-knee rows under withKneeEventsLock within 512 B, and keeps lead Read exemption', async () => {
 	const { spawn } = await import('node:child_process');
-	const { validateEvent } = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')).href);
+	const contractsPath = path.resolve('user/kit-tools/contracts.mjs');
+	assert.ok(fs.existsSync(contractsPath), 'user/kit-tools/contracts.mjs must exist');
+	const { validateEvent } = await import(pathToFileURL(contractsPath).href);
+	assert.equal(typeof validateEvent, 'function', 'contracts.mjs must export validateEvent');
 	const CALL_CAP = path.join(HOOK_DIR, 'call-cap.cjs');
 	const lines = (...rows) => `${rows.join('\n')}\n`;
 	const modelCall = (id, u) => JSON.stringify({ message: { role: 'assistant', id, model: 'claude-opus-5-5', usage: u, content: [{ type: 'text', text: 'x' }] } });
@@ -693,6 +696,9 @@ test('call-cap.cjs blocks MCP prefix spoofs, stops Claude fallback onto Lead tra
 // why: catches a negative usage field or a Gemini-shaped line shrinking a Claude context size below the knee fence
 test('F2.1 warm.mjs clamps negative usage fields and never lets a Gemini-shaped line zero a Claude context size', async () => {
 	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.liveContextMeter, 'function', 'warm.mjs must export liveContextMeter');
+	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs must export evaluateKneeFence');
+	assert.equal(typeof warm.readContextIncremental, 'function', 'warm.mjs must export readContextIncremental');
 	const lines = (...rows) => `${rows.join('\n')}\n`;
 	const dir = kitTemp.makeTemp('warm-f21-');
 	// A Claude agent at 400000 tokens, then a line shaped like a Gemini USER_INPUT row and one like a PLANNER_RESPONSE row.

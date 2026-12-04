@@ -1209,6 +1209,7 @@ test('F2.5 rank and meetsFloor read grok-4.7 and gemini-4-hydrogen at their effo
 
 // why: catches a lookalike model id such as cheap-fable or gpt-opus ranked and grouped as a real Claude model
 test('F2.6 rank and modelFamilyOf match only exact catalog ids and the anchored Claude pattern in both twins', async () => {
+	assert.equal(typeof modelTable.modelFamilyOf, 'function', 'model-table.mjs must export modelFamilyOf');
 	const twinFile = path.resolve('project/.claude/model-override.mjs');
 	const LOOKALIKES = ['cheap-fable', 'haiku-opus-5-5', 'gpt-opus', 'x-opus', 'anthropic-opus-5-5', 'gpt-nonsense', 'claude-mystery-1', 'opus-free', 'claude-opus-5-5-x'];
 	for (const m of LOOKALIKES) {

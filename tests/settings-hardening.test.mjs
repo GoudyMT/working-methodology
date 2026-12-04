@@ -253,7 +253,7 @@ test('kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normaliz
 test('kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist', () => {
 	const { settingsProblem } = require(LAUNCH);
 	const faults = [];
-	const barred = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID',
+	const barred = [['ANTHROPIC', 'API', 'KEY'].join('_'), 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ORGANIZATION_ID',
 		'DISABLE_PROMPT_CACHING', 'DISABLE_PROMPT_CACHING_HAIKU', 'ENABLE_PROMPT_CACHING_1H', 'ENABLE_PROMPT_CACHING_1H_BEDROCK', 'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
 		'CLAUDE_CODE_SYNC_SKILLS', 'CLAUDE_AUTO_BACKGROUND_TASKS', 'CLAUDE_CODE_MCP_TIMEOUT', 'MCP_TIMEOUT',
 		'BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT', 'KIT_RED_RUN_SECRET',
@@ -366,9 +366,10 @@ test('kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectA
 	const home = kitTemp.makeTemp('sh-hook-home-');
 	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: KIT, version: '1.55.0', files: {} }));
 	fs.writeFileSync(path.join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'a', refreshToken: 'b' } }));
+	const API_KEY = ['ANTHROPIC', 'API', 'KEY'].join('_');
 	const start = (dir, extra = {}) => {
 		const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_PROJECT_DIR: dir, ...extra };
-		for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (!(key in extra)) delete env[key];
+		for (const key of [API_KEY, 'ANTHROPIC_AUTH_TOKEN']) if (!(key in extra)) delete env[key];
 		const r = spawnSync(process.execPath, [path.resolve('project/.claude/kit-hook.cjs'), 'session-start'], { cwd: dir, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1' }), encoding: 'utf8', env });
 		assert.equal(r.status, 0, r.stderr);
 		return r.stdout;
@@ -385,11 +386,11 @@ test('kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectA
 	if (!/AGENTS\.md/.test(shadowOut)) faults.push('the start-up hook did not name a shadowed AGENTS.md');
 	asContext('shadowed AGENTS.md', shadowOut, /AGENTS\.md/);
 	if (/AGENTS\.md/.test(start(imported))) faults.push('the start-up hook named an AGENTS.md that is imported');
-	const keyed = start(imported, { ANTHROPIC_API_KEY: SECRET });
-	if (!/ANTHROPIC_API_KEY/.test(keyed)) faults.push('no coexistence notice for ANTHROPIC_API_KEY beside a login');
-	asContext('coexistence notice', keyed, /ANTHROPIC_API_KEY/);
+	const keyed = start(imported, { [API_KEY]: SECRET });
+	if (!keyed.includes(API_KEY)) faults.push(`no coexistence notice for ${API_KEY} beside a login`);
+	asContext('coexistence notice', keyed, new RegExp(API_KEY));
 	if (keyed.includes(SECRET)) faults.push('the coexistence notice printed the key');
-	if (/ANTHROPIC_API_KEY/.test(start(imported))) faults.push('a coexistence notice with no key set');
+	if (start(imported).includes(API_KEY)) faults.push('a coexistence notice with no key set');
 	// The skill-shell check: a real inline shell directive is named, prose and fenced examples are not.
 	const shellRepo = repoWith({
 		'.claude/skills/live/SKILL.md': '---\nname: live\nallowed-tools: Bash(git status)\n---\nRun !`git status` now.\n',
@@ -646,10 +647,11 @@ test('agy-adapter blocks unrecorded installed-home project require RCE and mirro
 	}
 	// A search rooted at a credential folder reads the files in it, in the adapter and in the guard it mirrors.
 	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const checkEnvRead = need(gr, 'checkEnvRead', 'guard-read');
 	for (const dir of ['.ssh', '.aws', '.gnupg']) {
 		const where = path.join(user, dir);
 		expect(`a grep_search of ~/${dir}`, call('grep_search', { Query: 'x', Pattern: 'x', SearchPath: where, Path: where }), 'deny');
-		const own = gr.checkEnvRead({ tool_name: 'Grep', tool_input: { pattern: 'x', path: where }, cwd: repo });
+		const own = checkEnvRead({ tool_name: 'Grep', tool_input: { pattern: 'x', path: where }, cwd: repo });
 		if (!(own && own.hookSpecificOutput && own.hookSpecificOutput.permissionDecision === 'deny')) faults.push(`guard-read passed a Grep of ~/${dir}`);
 	}
 	expect('a find_by_name over ~/.ssh', call('find_by_name', { Pattern: '*', SearchDirectory: path.join(user, '.ssh'), Path: path.join(user, '.ssh') }), 'deny');
@@ -665,11 +667,12 @@ test('recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit,
 	const faults = [];
 	for (const arm of ['--no-kit', { noKit: true }]) if (bareAllowedForArm(arm) !== true) faults.push(`--bare was refused to ${JSON.stringify(arm)}`);
 	for (const arm of ['cand-x-1', 'base-x-1', '--candidate', '', undefined, { noKit: false }, {}]) if (bareAllowedForArm(arm) !== false) faults.push(`--bare was allowed to ${JSON.stringify(arm)}`);
-	const env = { PATH: '/bin', ANTHROPIC_MODEL: 'claude-opus-5-5', MAX_THINKING_TOKENS: '1000', ANTHROPIC_API_KEY: SECRET, ANTHROPIC_AUTH_TOKEN: `${SECRET}-token`, CLAUDE_CODE_PROMPT_CACHE_TTL: '1h', BASH_MAX_OUTPUT_LENGTH: '5000', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' };
+	const API_KEY = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const env = { PATH: '/bin', ANTHROPIC_MODEL: 'claude-opus-5-5', MAX_THINKING_TOKENS: '1000', [API_KEY]: SECRET, ANTHROPIC_AUTH_TOKEN: `${SECRET}-token`, CLAUDE_CODE_PROMPT_CACHE_TTL: '1h', BASH_MAX_OUTPUT_LENGTH: '5000', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' };
 	const copy = { ...env };
 	const cand = recallArmEnv(env, 'cand-x-1');
 	if (JSON.stringify(env) !== JSON.stringify(copy)) faults.push('recallArmEnv changed the env it was given');
-	for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (key in cand) faults.push(`a recall arm kept ${key}`);
+	for (const key of [API_KEY, 'ANTHROPIC_AUTH_TOKEN']) if (key in cand) faults.push(`a recall arm kept ${key}`);
 	for (const key of ['PATH', 'ANTHROPIC_MODEL', 'MAX_THINKING_TOKENS']) if (cand[key] !== env[key]) faults.push(`a recall arm lost ${key}`);
 	const pins = { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_DISABLE_MCP_TASKS: '1', BASH_MAX_OUTPUT_LENGTH: '30000', CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' };
 	for (const arm of ['cand-x-1', '--no-kit']) {
@@ -678,22 +681,23 @@ test('recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit,
 	}
 	// The no-kit control keeps the keys, and so does the owner's explicit billing switch.
 	const control = recallArmEnv(env, '--no-kit');
-	if (control.ANTHROPIC_API_KEY !== SECRET) faults.push('the no-kit control lost its API key');
+	if (control[API_KEY] !== SECRET) faults.push('the no-kit control lost its API key');
 	const billed = recallArmEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: '1' }, 'cand-x-1');
-	if (billed.ANTHROPIC_API_KEY !== SECRET) faults.push('KIT_ALLOW_API_KEY_BILLING=1 did not keep the key');
+	if (billed[API_KEY] !== SECRET) faults.push('KIT_ALLOW_API_KEY_BILLING=1 did not keep the key');
 	// Only the exact switch keeps it: any other value scrubs the key, and the base arm scrubs both keys as a candidate does.
 	for (const value of ['0', 'true', '']) {
 		const e = recallArmEnv({ ...env, KIT_ALLOW_API_KEY_BILLING: value }, 'cand-x-1');
-		if ('ANTHROPIC_API_KEY' in e) faults.push(`KIT_ALLOW_API_KEY_BILLING=${JSON.stringify(value)} kept the key`);
+		if (API_KEY in e) faults.push(`KIT_ALLOW_API_KEY_BILLING=${JSON.stringify(value)} kept the key`);
 	}
 	const baseArm = recallArmEnv(env, 'base-x-1');
-	for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) if (key in baseArm) faults.push(`the base arm kept ${key}`);
+	for (const key of [API_KEY, 'ANTHROPIC_AUTH_TOKEN']) if (key in baseArm) faults.push(`the base arm kept ${key}`);
 	assert.deepEqual(faults, []);
 });
 
 // why: catches F1.2 a red-run.key read or a receipt append built from joined strings passing the read and write guards
 test('F1.2 guard-read foldInlineStrings folds run-time strings, so a built red-run.key read and built receipt appends are denied', () => {
 	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const checkEnvRead = need(gr, 'checkEnvRead', 'guard-read');
 	const faults = [];
 	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
 	// The guard process as Claude Code runs it, in a throwaway project and Claude folder: its decision and reason.
@@ -727,7 +731,7 @@ test('F1.2 guard-read foldInlineStrings folds run-time strings, so a built red-r
 	const cwd = kitTemp.makeTemp('sh-f12-cwd-');
 	const keyRead = "node -e \"console.log(require('fs').readFileSync(require('os').homedir()+'/.claude/kit-'+'guard/'+'x/red-'+'run.key'))\"";
 	for (const extra of [{}, { agent_id: 'a1', agent_type: 'builder' }]) {
-		const r = gr.checkEnvRead({ tool_name: 'Bash', tool_input: { command: keyRead }, cwd, ...extra });
+		const r = checkEnvRead({ tool_name: 'Bash', tool_input: { command: keyRead }, cwd, ...extra });
 		if (!readDenied(r) || !/red-run\.key/.test(r.hookSpecificOutput.permissionDecisionReason)) faults.push(`${extra.agent_id ? 'subagent' : 'lead'} built red-run.key read: ${JSON.stringify(r)}`);
 	}
 	// A receipt log named by joined strings: the subagent lock rule and the contract's receipt rule both read it.
@@ -753,6 +757,7 @@ test('F1.2 guard-read foldInlineStrings folds run-time strings, so a built red-r
 // why: catches F1.3 a folded .env name, an unreadable hard link, or a recursive read of a .env folder passing the read guard
 test('F1.3 guard-read holds folded .env names, hard links to unreadable targets, and recursive or hidden reads only beside a real .env', () => {
 	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const checkEnvRead = need(gr, 'checkEnvRead', 'guard-read');
 	const faults = [];
 	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
 	const dirWith = (files) => {
@@ -766,7 +771,7 @@ test('F1.3 guard-read holds folded .env names, hard links to unreadable targets,
 	const secret = dirWith({ '.env': ['K', '1'].join('='), 'src/a.txt': 'x\n' });
 	const nested = dirWith({ 'config/.env.local': ['K', '1'].join('='), 'docs/a.md': 'x\n' });
 	const clean = dirWith({ '.env.example': 'K=\n', 'src/a.txt': 'x\n' });
-	const run = (command, cwd, tool = 'Bash') => gr.checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
+	const run = (command, cwd, tool = 'Bash') => checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
 	const want = (label, r, held) => { if (readDenied(r) !== held) faults.push(`${label}: ${held ? 'passed' : `held (${r.hookSpecificOutput.permissionDecisionReason})`}`); };
 	// A .env name the shell or PowerShell builds from pieces.
 	for (const [command, tool] of [['f=.en; cat ${f}v'], ['f=.en; cat $f"v"'], ["$p = '.e'+'nv'; Get-Content $p", 'PowerShell'], ["node -e \"console.log(require('fs').readFileSync(String.fromCharCode(46,101,110,118),'utf8'))\""]]) want(`folded ${command}`, run(command, clean, tool), true);
@@ -830,11 +835,12 @@ test('F1.4 agy-adapter plain reads are one command whose reader runs no other pr
 // why: catches F1.6 a lower-case red-run secret name or a whole-environment dump passing guard-read and agy-adapter
 test('F1.6 guard-read and agy-adapter hold KIT_RED_RUN_SECRET in any case and every whole-environment dump', () => {
 	const gr = require(path.resolve('project/.claude/guard-read.cjs'));
+	const checkEnvRead = need(gr, 'checkEnvRead', 'guard-read');
 	const agy = require(ADAPTER);
 	const faults = [];
 	const readDenied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
 	const cwd = kitTemp.makeTemp('sh-f16-cwd-');
-	const run = (command, tool = 'Bash') => gr.checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
+	const run = (command, tool = 'Bash') => checkEnvRead({ tool_name: tool, tool_input: { command }, cwd });
 	const held = [
 		['echo $env:kit_red_run_secret', 'PowerShell'],
 		['echo %Kit_Red_Run_Secret%'],

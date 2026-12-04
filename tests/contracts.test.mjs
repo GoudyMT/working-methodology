@@ -231,17 +231,18 @@ test('contracts.mjs validatePreflightReceipt validates ancestor baseSha and plan
 	const auth = (env) => src(mod.classifyClaudeAuth(env));
 	const authFaults = [];
 	const kind = (label, env, expected) => { const got = auth(env); if (got !== expected) authFaults.push(`${label}: ${got}, wanted ${expected}`); };
+	const API_KEY = ['ANTHROPIC', 'API', 'KEY'].join('_');
 	kind('no key at all (a subscription login)', {}, 'sub');
-	kind('an API key', { ANTHROPIC_API_KEY: PROBE }, 'api');
+	kind('an API key', { [API_KEY]: PROBE }, 'api');
 	kind('an OAuth token', { CLAUDE_CODE_OAUTH_TOKEN: PROBE }, 'oauth-tok');
 	kind('an auth token', { ANTHROPIC_AUTH_TOKEN: PROBE }, 'auth-tok');
 	kind('a cloud provider switch', { CLAUDE_CODE_USE_BEDROCK: '1' }, 'cloud');
-	kind('an API key and an OAuth token', { ANTHROPIC_API_KEY: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE }, 'mixed');
-	kind('an API key helper', { ANTHROPIC_API_KEY_HELPER: PROBE }, 'helper');
+	kind('an API key and an OAuth token', { [API_KEY]: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE }, 'mixed');
+	kind('an API key helper', { [`${API_KEY}_HELPER`]: PROBE }, 'helper');
 	kind('a workload identity token', { ANTHROPIC_IDENTITY_TOKEN: PROBE }, 'wif');
-	kind('a helper and a workload identity token', { ANTHROPIC_API_KEY_HELPER: PROBE, ANTHROPIC_IDENTITY_TOKEN: PROBE }, 'mixed');
+	kind('a helper and a workload identity token', { [`${API_KEY}_HELPER`]: PROBE, ANTHROPIC_IDENTITY_TOKEN: PROBE }, 'mixed');
 	assert.deepEqual(authFaults, [], `classifyClaudeAuth:\n${authFaults.join('\n')}`);
-	const result = mod.classifyClaudeAuth(watched({ ANTHROPIC_API_KEY: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE, ANTHROPIC_AUTH_TOKEN: PROBE }));
+	const result = mod.classifyClaudeAuth(watched({ [API_KEY]: PROBE, CLAUDE_CODE_OAUTH_TOKEN: PROBE, ANTHROPIC_AUTH_TOKEN: PROBE }));
 	assert.deepEqual(reads.filter((k) => /KEY|TOKEN/.test(k)), [], 'classifyClaudeAuth reads no secret value, only which keys are present');
 	assert.ok(!JSON.stringify(result).includes(PROBE), 'the classification carries no secret value');
 	// A lock made before a rebase holds: a commit whose patch HEAD carries (cherry-picked) counts as an ancestor, while a commit

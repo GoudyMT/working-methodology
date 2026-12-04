@@ -211,6 +211,7 @@ test('ci-shape policyShapeOf catches trailing operator newline swallows and exit
 // why: catches F5.2 CI shape report dropping policy gaps or missing continue-on-error, set +e, or-group, non-literal exit, and split uses swallows
 test('F5.2 ci-shape report merges policy gaps and catches continue-on-error, set +e, or-groups, non-literal exits and a split uses line', async () => {
 	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
+	assert.equal(typeof mod.policyShapeOf, 'function', 'ci-shape.mjs must export policyShapeOf');
 	const SHA = '0123456789abcdef0123456789abcdef01234567';
 	const pinned = `name: CI\non:\n  pull_request:\njobs:\n  policy:\n    uses: example-org/kit/.github/workflows/kit-policy.yml@${SHA}\n`;
 	const withStep = (cmd) => `${pinned}  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          ${cmd}\n`;

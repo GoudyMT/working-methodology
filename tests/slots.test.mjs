@@ -247,6 +247,7 @@ test('slots.mjs adapterValueSlots checks only Value table columns for placeholde
 // why: catches F3.6 an adapter Value cell still holding a named slot, another angle-bracket placeholder, a cell cut at an escaped pipe, a short divider table, or a fenced example table being read wrong
 test('F3.6 slots.mjs adapterValueSlots reports every SLOTS entry and angle-bracket placeholder in Value cells, splits only unescaped pipes, takes 2-dash rules, and skips fenced tables', async () => {
 	const mod = await import('../user/skills/pre-pr-sweep/slots.mjs');
+	assert.equal(typeof mod.adapterValueSlots, 'function', 'slots.mjs must export adapterValueSlots');
 	const table = (rows, rule = '| --- | --- | --- |') => ['| Field | Value | Notes |', rule, ...rows].join('\n');
 	// Every named slot is reported in its canonical spelling, case and spacing folded.
 	assert.deepEqual(mod.adapterValueSlots(table(['| Boundary | <Data  Boundary> | |', '| Secrets | <SECRET FILES> | |', '| Logger | <safe logger> | |', '| Scanner | <scanner> | |', '| Name | <project name> | |'])), ['<data boundary>', '<secret files>', '<safe logger>', '<scanner>', '<PROJECT NAME>']);

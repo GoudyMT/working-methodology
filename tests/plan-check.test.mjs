@@ -899,7 +899,10 @@ test('plan-check.mjs --preflight checks disjoint units, CREATE absent and EDIT p
 test('plan-check.mjs --preflight writes kit-preflight-lock.json anchored at baseSha and planSha256', async () => {
 	const { pathToFileURL } = await import('node:url');
 	const { createHash } = await import('node:crypto');
-	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const contractsPath = fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url));
+	assert.ok(fs.existsSync(contractsPath), 'user/kit-tools/contracts.mjs must exist');
+	const contracts = await import(pathToFileURL(contractsPath).href);
+	assert.equal(typeof contracts.validatePreflightReceipt, 'function', 'contracts.mjs must export validatePreflightReceipt');
 	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
 	const git = (dir, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' });
 	const dir = kitTemp.makeTemp('plan-check-pre-');
@@ -936,7 +939,10 @@ test('plan-check.mjs --preflight writes kit-preflight-lock.json anchored at base
 test('plan-check.mjs --lock-rows requires valid kit-plan-lock.json on Project/batch plans, exempts 1-unit Quick/Small fixtures, and gates --degraded-deliberation', async () => {
 	const { pathToFileURL } = await import('node:url');
 	const { createHash } = await import('node:crypto');
-	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const contractsPath = fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url));
+	assert.ok(fs.existsSync(contractsPath), 'user/kit-tools/contracts.mjs must exist');
+	const contracts = await import(pathToFileURL(contractsPath).href);
+	assert.equal(typeof contracts.validatePlanLockReceipt, 'function', 'contracts.mjs must export validatePlanLockReceipt');
 	const par = (id, file) => unit(id, { Files: `\`${file}\``, Runs: 'parallel' });
 	const dir = kitTemp.makeTemp('plan-check-lock-');
 	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
@@ -1310,6 +1316,7 @@ test('F3.3 plan-check faults duplicate unit ids in any case, counts every row fo
 test('F3.4 plan-check fileMarks reads every comma part of a Files cell, faults paths outside backticks beside backticked ones, and checks overlap and the horizon over every path', async () => {
 	const { pathToFileURL } = await import('node:url');
 	const mod = await import(pathToFileURL(CHECK).href);
+	assert.equal(typeof mod.fileMarks, 'function', 'plan-check.mjs must export fileMarks');
 	// Every part is read, in or outside backticks, with its (new) or [CREATE] mark.
 	assert.deepEqual(mod.fileMarks('`src/a.mjs` (new), src/b.mjs, ./src/c.mjs [CREATE], `src/d.mjs` [CREATE]'), [
 		{ file: 'src/a.mjs', isNew: true },

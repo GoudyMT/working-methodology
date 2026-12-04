@@ -373,7 +373,11 @@ test('F4.3 ci-fix.mjs keeps every ledger row inside 512 bytes, appends under kit
 		state.failed[0] = { ...state.failed[0], key };
 		fs.writeFileSync(path.join(repo.common, 'kit-ci-state.json'), JSON.stringify(state));
 	};
-	const lines = (repo) => fs.readFileSync(path.join(repo.common, 'kit-fix-rounds.jsonl'), 'utf8').split('\n').filter(Boolean);
+	const lines = (repo) => {
+		const file = path.join(repo.common, 'kit-fix-rounds.jsonl');
+		assert.ok(fs.existsSync(file), 'diagnose writes kit-fix-rounds.jsonl');
+		return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+	};
 	// 1. A key of 200 CJK letters (3 bytes each) and a key of 200 quotes (escaped to 2 bytes each) both give a row that fits.
 	for (const key of ['\u8bd5'.repeat(200), '"'.repeat(200)]) {
 		const repo = ciRepo({ run: 200 });
