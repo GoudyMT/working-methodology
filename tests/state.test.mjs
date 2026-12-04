@@ -624,3 +624,98 @@ test('K395 state.mjs bridges origin on .kit/model-row-*.json owner model rows on
 	}
 	assert.equal(fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).length, 1, 'no refused row was appended');
 });
+
+// why: catches K523 state doneProof rejects full false row while accepting full true and legacy rows lacking full key (K523 U3-S3)
+test('K523 state doneProof rejects full false row while accepting full true and legacy rows lacking full key', () => {
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.git'));
+	fs.mkdirSync(path.join(dir, 'results'));
+	fs.writeFileSync(path.join(dir, 'results', 'rc.md'), ['1.35.0', '1.36.0', '1.37.0'].map((v) => `RELEASE COMPLETE: every step of v${v} is done.`).join('\n') + '\n');
+	const rowsLogged = [{ tag: 'v1.35.0', version: '1.35.0', full: false }, { tag: 'v1.36.0', version: '1.36.0', full: true }, { tag: 'v1.37.0', version: '1.37.0' }];
+	fs.writeFileSync(path.join(dir, '.git', 'kit-release-checks.jsonl'), rowsLogged.map((r) => JSON.stringify(r)).join('\n') + '\n');
+	const add = (id, at) => {
+		fs.writeFileSync(path.join(dir, 'item.json'), JSON.stringify({ id, title: `Done ${id}`, short: `Done ${id}`, tag: 'done', at, severity: 'low', origin: 'owner', caught_by: 'owner', verify: 'results/rc.md' }));
+		return st(dir, 'item', 'add', '--from', 'item.json');
+	};
+	const refused = add('A1', '1.35.0');
+	assert.equal(refused.status, 1, `a release check that did not run every step is no proof: ${refused.stdout}${refused.stderr}`);
+	assert.match(refused.stdout + refused.stderr, /A1:[^\n]*1\.35\.0/);
+	assert.equal(fs.existsSync(path.join(dir, '_List.jsonl')), false, 'the refused row was not written');
+	const full = add('A2', '1.36.0');
+	assert.equal(full.status, 0, `a full true row is proof: ${full.stdout}${full.stderr}`);
+	const legacy = add('A3', '1.37.0');
+	assert.equal(legacy.status, 0, `a legacy row with no full key is still proof: ${legacy.stdout}${legacy.stderr}`);
+});
+
+// why: catches bypass: K523 state doneProof rejects full false beside another version row full true and release-check folds kit slug case (K523 U3-S3)
+test('bypass: K523 state doneProof rejects full false beside another version row full true and release-check folds kit slug case', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { releaseCheck } = await import(pathToFileURL(path.resolve('project/.claude/release-check.mjs')).href);
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.git'));
+	fs.mkdirSync(path.join(dir, 'results'));
+	fs.writeFileSync(path.join(dir, 'results', 'rc.md'), ['1.35.0', '1.36.0'].map((v) => `RELEASE COMPLETE: every step of v${v} is done.`).join('\n') + '\n');
+	const oid = 'a'.repeat(40);
+	const lines = [];
+	const gh = (args) => {
+		if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify({ state: 'MERGED', mergeCommit: { oid }, baseRefName: 'main' }) };
+		if (args[0] === 'run') return { status: 0, stdout: JSON.stringify([{ name: 'CI', status: 'completed', conclusion: 'success', headBranch: 'main', event: 'push' }]) };
+		if (args[0] === 'release') return { status: 0, stdout: JSON.stringify({ tagName: 'v1', isDraft: false, body: 'notes' }) };
+		if (args[0] === 'api') return { status: 0, stdout: JSON.stringify({ sha: oid, commit: { tree: { sha: 'b'.repeat(40) } } }) };
+		return { status: 1, stdout: '' };
+	};
+	const deps = { gh, git: () => ({ status: 1, stdout: '', stderr: '' }), state: () => ({ status: 0, stdout: 'PASS' }), audit: () => [], log: (l) => lines.push(l) };
+	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
+	const rows = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	// release-check: the kit slug in any case, with only its five required steps, is not full.
+	for (const slug of ['GoudyMT/Working-Methodology', 'goudymt/working-methodology']) {
+		const r = releaseCheck({ tag: 'v1.35.0', pr: 5, project: dir, repo: slug }, deps);
+		assert.equal(r.ok, true, lines.join('\n'));
+	}
+	const kitRows = rows();
+	assert.equal(kitRows.length, 2, 'each complete run logged a row');
+	assert.deepEqual(kitRows.map((r) => r.full), [false, false], `a mixed or lower case kit slug cannot get full true with an optional step omitted: ${JSON.stringify(kitRows)}`);
+	// Another version's check of a repo that is not the kit's is full true, and sits beside the full false rows.
+	assert.equal(releaseCheck({ tag: 'v1.36.0', pr: 6, project: dir, repo: 'o/r' }, deps).ok, true, lines.join('\n'));
+	assert.equal(rows().at(-1).full, true, 'a non-kit repo check is full');
+	const add = (id, at) => {
+		fs.writeFileSync(path.join(dir, 'item.json'), JSON.stringify({ id, title: `Done ${id}`, short: `Done ${id}`, tag: 'done', at, severity: 'low', origin: 'owner', caught_by: 'owner', verify: 'results/rc.md' }));
+		return st(dir, 'item', 'add', '--from', 'item.json');
+	};
+	// state: the full true row of 1.36.0 is no proof for 1.35.0, whose own rows are full false.
+	const refused = add('A1', '1.35.0');
+	assert.equal(refused.status, 1, `full false for 1.35.0 stays refused beside a full true row for 1.36.0: ${refused.stdout}${refused.stderr}`);
+	assert.match(refused.stdout + refused.stderr, /A1:[^\n]*1\.35\.0/);
+	const accepted = add('A2', '1.36.0');
+	assert.equal(accepted.status, 0, `the full true release is proof for its own version: ${accepted.stdout}${accepted.stderr}`);
+});
+
+// why: catches fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt JSON line beside a valid row skipping blanks and refusal is logged (K523 U3-S3)
+test('fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt JSON line beside a valid row skipping blanks and refusal is logged', () => {
+	const dir = project();
+	fs.mkdirSync(path.join(dir, '.git'));
+	fs.mkdirSync(path.join(dir, 'results'));
+	fs.writeFileSync(path.join(dir, 'results', 'rc.md'), 'RELEASE COMPLETE: every step of v1.35.0 is done.\n');
+	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
+	const valid = JSON.stringify({ at: 'x', tag: 'v1.35.0', version: '1.35.0', full: true });
+	const add = (id) => {
+		fs.writeFileSync(path.join(dir, 'item.json'), JSON.stringify({ id, title: `Done ${id}`, short: `Done ${id}`, tag: 'done', at: '1.35.0', severity: 'low', origin: 'owner', caught_by: 'owner', verify: 'results/rc.md' }));
+		return st(dir, 'item', 'add', '--from', 'item.json');
+	};
+	// Control: blank lines around a valid row are skipped, and the release is proof.
+	fs.writeFileSync(logFile, `\n${valid}\n\n\n`);
+	const blanks = add('A1');
+	assert.equal(blanks.status, 0, `blank lines are skipped: ${blanks.stdout}${blanks.stderr}`);
+	// A corrupt line that is not blank, before or after the valid row with blanks between, refuses the done and says so.
+	const layouts = [[valid, '', '{"version": "1.35.0", "full": tru'], ['not json at all', '', valid, '']];
+	let n = 2;
+	for (const layout of layouts) {
+		fs.writeFileSync(logFile, `${layout.join('\n')}\n`);
+		const id = `A${n++}`;
+		const refused = add(id);
+		const said = refused.stdout + refused.stderr;
+		assert.equal(refused.status, 1, `a corrupt line in the release log fails closed (${JSON.stringify(layout)}): ${said}`);
+		assert.match(said, new RegExp(`${id}:[^\\n]*(1\\.35\\.0|kit-release-checks|release check)`), `the refusal is named: ${said}`);
+	}
+	assert.equal(fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).length, 1, 'only the control row was written');
+});
