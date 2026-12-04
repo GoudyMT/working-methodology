@@ -17,6 +17,13 @@ Pure-FS contracts, 3-provider context meters, Tier 1-4 pricing, unified retry li
 - Pure-FS `contracts.mjs` and `event-log.mjs` enforce 512-byte event schemas, lease caps, $35 spend ceilings, Door 1 plan/preflight locks, HMAC gate proofs, and sharded unit-check and baseline break gates.
 - CI workflow templates add staged `policy` and `test-integrity` checks, `ci-shape.mjs` catches multiline exit swallows and ruleset gaps, POSIX `pre-push` hooks validate refs safely, and `closeout.mjs` exports `checkResult`.
 
+## 1.54.2 - 2026-12-03
+
+Model table rank recognizes the 16 post-December measured model ids so base-copy table checks accept updated configs.
+
+### Fixed
+- Model table rank recognizes all 16 post-December measured model ids by exact match while continuing to reject unknown ids.
+
 ## 1.54.1 - 2026-12-02
 
 CI digest separates progress, cut timeout and budget notices from failures, the Antigravity installer resolves linked node paths, and tests use static JSON stubs.
