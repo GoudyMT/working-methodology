@@ -19,7 +19,7 @@ const VERSION = '1.2.0';
 const DEFER = 'node user/kit-tools/closeout.mjs defer';
 
 const git = (root, ...args) => {
-	const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
+	const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], { cwd: root, encoding: 'utf8' });
 	assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
 	return r.stdout.trim();
 };
@@ -88,6 +88,17 @@ let rowNo = 0;
 const row = (finding, tests = [], severity = 'high', files) => ({ id: `R${++rowNo}`, kind: 'fixed', text: `A fix for ${finding}.`, evidence: 'commit', finding, severity, ...(tests.length ? { tests } : {}), ...(files ? { files } : {}) });
 const closeoutOf = (findings, tickets) => (head) => ({ version: VERSION, head, findings, tickets });
 
+function copyTree(src, dst) {
+	fs.mkdirSync(dst, { recursive: true });
+	for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+		const from = path.join(src, e.name);
+		const to = path.join(dst, e.name);
+		if (e.isDirectory()) copyTree(from, to);
+		else if (e.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
+		else fs.copyFileSync(from, to);
+	}
+}
+
 let _mkBaseTpl = null;
 function mkBaseTpl() {
 	if (_mkBaseTpl) return _mkBaseTpl;
@@ -105,7 +116,7 @@ function mkCloseTpl() {
 	if (_mkCloseTpl) return _mkCloseTpl;
 	const base = mkBaseTpl();
 	const dir = kitTemp.makeTemp('closeout-tpl-close-');
-	fs.cpSync(base.dir, dir, { recursive: true });
+	copyTree(base.dir, dir);
 	write(dir, `docs/builds/${VERSION}.closeout.json`, `${JSON.stringify(defaultCloseout(base.sha), null, 2)}\n`);
 	commit(dir, 'closeout');
 	_mkCloseTpl = { dir, sha: base.sha };
@@ -118,11 +129,11 @@ function mk({ before, between, extra, after, rows = [], closeout, mutate } = {})
 	let sha;
 	if (!before && !between && !extra && closeout === undefined) {
 		const tpl = mkCloseTpl();
-		fs.cpSync(tpl.dir, root, { recursive: true });
+		copyTree(tpl.dir, root);
 		sha = tpl.sha;
 	} else {
 		const tpl = mkBaseTpl();
-		fs.cpSync(tpl.dir, root, { recursive: true });
+		copyTree(tpl.dir, root);
 		if (before) before(root);
 		sha = before ? git(root, 'rev-parse', 'HEAD') : tpl.sha;
 		if (between) between(root);
@@ -1034,13 +1045,13 @@ function squashed({ layout = 2, moved = false, seed, work, upstream, tamper, ind
 	const root = kitTemp.makeTemp('closeout-squash-');
 	const ids = {};
 	if (_prebranched) {
-		fs.cpSync(_prebranched.dir, root, { recursive: true });
+		copyTree(_prebranched.dir, root);
 		ids.base = _prebranched.base;
 		ids.head = _prebranched.head;
 		ids.close = _prebranched.close;
 	} else if (!seed && !work) {
 		const tpl = squashedBaseTpl();
-		fs.cpSync(tpl.dir, root, { recursive: true });
+		copyTree(tpl.dir, root);
 		ids.base = tpl.base;
 		ids.head = tpl.head;
 	} else {
@@ -1150,7 +1161,7 @@ function realFlowBranchTpl() {
 	if (_realFlowBranchTpl) return _realFlowBranchTpl;
 	const tpl = squashedBaseTpl();
 	const dir = kitTemp.makeTemp('closeout-tpl-rfbranch-');
-	fs.cpSync(tpl.dir, dir, { recursive: true });
+	copyTree(tpl.dir, dir);
 	write(dir, CLOSEOUT_REL, `${JSON.stringify(defaultCloseout(tpl.head), null, 2)}\n`);
 	commit(dir, 'closeout');
 	const close = git(dir, 'rev-parse', 'HEAD');
@@ -1163,7 +1174,7 @@ function realFlowFullTpl() {
 	if (_realFlowFullTpl) return _realFlowFullTpl;
 	const rf = realFlowBranchTpl();
 	const dir = kitTemp.makeTemp('closeout-tpl-rffull-');
-	fs.cpSync(rf.dir, dir, { recursive: true });
+	copyTree(rf.dir, dir);
 	noise(dir, '');
 	const rec = record(rf.head);
 	rec.items.push({ id: 'R0', kind: 'fixed', text: 'A fix for F1.', evidence: 'commit', finding: 'F1', severity: 'high', tests: [BRANCH_TEST] });
@@ -1184,7 +1195,7 @@ function realFlow({ then, rows = [], cifix, ...opts } = {}) {
 	if (!then && rows.length === 0 && cifix === undefined && Object.keys(opts).length === 0) {
 		const tpl = realFlowFullTpl();
 		const root = kitTemp.makeTemp('closeout-squash-');
-		fs.cpSync(tpl.dir, root, { recursive: true });
+		copyTree(tpl.dir, root);
 		return { root, base: tpl.base, head: tpl.head, close: tpl.close, tip: tpl.tip, squash: tpl.squash };
 	}
 	const canBranchTpl = (opts.layout === undefined || opts.layout === 2) && !opts.seed && !opts.work && !opts.between && !opts.extra && !opts.co;

@@ -34,10 +34,24 @@ export function scanVendorProse(text, opts = {}) {
 	return hits;
 }
 
+const TEST_KEY = /^tests\/[^\n]+\.test\.mjs::/;
+// Build records pin existing test titles as tests/<file>.test.mjs::<name> keys under test/tests fields;
+// strip only those key strings so every prose field in a build record stays guarded.
+function shippedProseText(rel, text) {
+	if (!rel.endsWith('.json')) return text;
+	const stripKeys = (v, key) => {
+		if (typeof v === 'string') return key === 'test' && TEST_KEY.test(v) ? '' : v;
+		if (Array.isArray(v)) return v.map((item) => (key === 'tests' && typeof item === 'string' && TEST_KEY.test(item) ? '' : stripKeys(item, '')));
+		if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, stripKeys(val, k)]));
+		return v;
+	};
+	return JSON.stringify(stripKeys(JSON.parse(text), ''), null, 2);
+}
+
 // The shipped files whose prose this guards, by path; one that is not in the tree yet is not scanned.
 const SHIPPED_PROSE_FILES = ['user/kit-tools/horizon-trigger.mjs', 'docs/builds/1.55.0.json'];
 
-// why: catches vendor-prose.test.mjs enforces zero vendor or strike prose words in non-exempt shipped files while preserving path exemptions (U3 B4-5)
+// why: guards rule:kit-standards (vendor-prose enforces zero vendor or strike prose words in non-exempt shipped files while preserving path exemptions, U3 B4-5)
 test('vendor-prose.test.mjs enforces zero vendor or strike prose words in non-exempt shipped files while preserving path exemptions', () => {
 	// The model list the prose words must not outgrow: a post-December model is measured, and the context limits are set.
 	const config = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
@@ -59,10 +73,14 @@ test('vendor-prose.test.mjs enforces zero vendor or strike prose words in non-ex
 	assert.deepEqual(scanVendorProse(`${vendor.toLowerCase()}-opus-5-5 and ${vendor.toUpperCase()}.md`), []);
 	assert.deepEqual(scanVendorProse(`.claude/x ${vendor}`), [{ line: 1, term: vendor }]);
 
+	// Control: a build record still flags vendor prose in prose fields while exempting test/tests pointer keys.
+	const recordHits = scanVendorProse(shippedProseText('docs/builds/x.json', JSON.stringify({ headline: `a ${vendor} note`, items: [{ tests: [`tests/a.test.mjs::${vendor} key`] }], sweep: { fixes: [{ text: 'clean', test: `tests/a.test.mjs::${vendor} fix` }] } })));
+	assert.deepEqual(recordHits.map((h) => h.term), [vendor]);
+
 	// The shipped files that exist hold no listed word or phrase outside a path token.
 	for (const rel of SHIPPED_PROSE_FILES) {
 		const file = path.resolve(rel);
 		if (!fs.existsSync(file)) continue;
-		assert.deepEqual(scanVendorProse(fs.readFileSync(file, 'utf8')), [], `${rel} holds vendor or strike prose`);
+		assert.deepEqual(scanVendorProse(shippedProseText(rel, fs.readFileSync(file, 'utf8'))), [], `${rel} holds vendor or strike prose`);
 	}
 });

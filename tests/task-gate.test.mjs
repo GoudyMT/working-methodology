@@ -363,7 +363,7 @@ test('fail-closed: unreadable transcript or corrupt compact boundary under activ
 			fs.mkdirSync(path.join(dir, '.kit'));
 			fs.writeFileSync(path.join(dir, '.kit', 'resume-packet.md'), '# Resume packet\n');
 		}
-		const r = spawnSync('git', ['init', '-q', dir], { encoding: 'utf8' });
+		const r = spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' });
 		assert.equal(r.status, 0, r.stderr);
 		return dir;
 	};
