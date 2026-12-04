@@ -238,7 +238,7 @@
       "kind": "changed",
       "reach": "kit",
       "text": "Existing tests across 8 suites retest unified loop bounds, writer spawn prompts, drift-triggered cleanCount resets, $40/M unknown-model reserve ceilings, feature-branch pre-push rules, flow locks, hold modes, and list origins.",
-      "evidence": "tests/loop.test.mjs, tests/spawn-list.test.mjs, tests/sweep-proven.test.mjs, tests/call-cap-reserve.test.mjs, tests/test-integrity.test.mjs, tests/flow-lock.test.mjs, tests/hold-modes.test.mjs, tests/list.test.mjs",
+      "evidence": "tests/loop.test.mjs, tests/spawn-list.test.mjs, tests/sweep-proven.test.mjs, tests/call-cap-reserve.test.mjs, tests/test-integrity.test.mjs, tests/flow-lock.test.mjs, tests/hold-modes.test.mjs, tests/list.test.mjs, scripts/ci-install-check.mjs",
       "where": "8 retested suites",
       "before": "Old bounds and modes",
       "after": "All 8 suites pass rules",
@@ -265,8 +265,8 @@
   "upgrading": "Run `install user` first, then `install project` in each project to update hooks, templates, and tools.",
   "limits": "Residual same-OS-user red-run.key OS-keystore boundary (`R1-F2`) and adapter `task-gate.cjs` routing (`2A`) wait for Build 6 or V2.1; `plan-check --check-coverage` passes all 34 Must-cover IDs while K340 and K342 are omitted from `mustCoverIds` due to base `test-check.mjs` regex scanning.",
   "tests": {
-    "before": 2696,
-    "after": 2844,
+    "before": 2697,
+    "after": 2845,
     "flips": "declared tests via why-rule on origin/main and HEAD; CI runs the full suite"
   },
   "sweep": {
