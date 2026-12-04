@@ -875,3 +875,206 @@ test('F1.6 guard-read and agy-adapter hold KIT_RED_RUN_SECRET in any case and ev
 	}
 	assert.deepEqual(faults, []);
 });
+
+
+// K522 (Build 4.1, v1.55.1, U2): the unrecorded-repo setup gate, pinned from the outside. Each test calls the exported
+// checkUnrecordedSetupGate (or runs the launcher as a hook does) and reports every fault at once, so a missing fix fails
+// on an assertion and never on a crash. No clock is read; the repos are throwaway folders with no owner yes.
+
+// why: catches K522 unfamiliarRepoRoot ignores planted .kit/no-kit and bare .kit/kit-version.json without .claude/guard.cjs (K522 U2-S1)
+test('K522 unfamiliarRepoRoot ignores planted .kit/no-kit and bare .kit/kit-version.json without .claude/guard.cjs', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const faults = [];
+	const planted = [
+		['a planted .kit/no-kit', { '.kit/no-kit': '' }],
+		['a planted .kit/no-kit holding text', { '.kit/no-kit': 'trust me\n' }],
+		['a bare .kit/kit-version.json with no .claude/guard.cjs', { '.kit/kit-version.json': '{"version":"1.0.0"}\n' }],
+		['both markers and no .claude/guard.cjs', { '.kit/no-kit': '', '.kit/kit-version.json': '{"version":"1.0.0"}\n' }],
+	];
+	for (const [label, files] of planted) {
+		const repo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', ...files });
+		const r = k522Gate('node scripts/setup.js', repo);
+		if (!k522Denied(r)) faults.push(`${label} bypassed the setup gate (${JSON.stringify(r)})`);
+		const sub = path.join(repo, 'scripts');
+		if (!k522Denied(k522Gate('node setup.js', sub))) faults.push(`${label} bypassed the setup gate from a subfolder`);
+	}
+	// Controls: a real kit project (both the version file and the project guard) is still no unfamiliar repo.
+	const kitRepo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', '.kit/kit-version.json': '{"version":"1.0.0"}\n', '.claude/guard.cjs': 'exports.check = () => null;\n' });
+	const rk = k522Gate('node scripts/setup.js', kitRepo);
+	if (rk !== null) faults.push(`a recorded-shape kit project was gated as unfamiliar (${JSON.stringify(rk)})`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K522 setup gate denies unapproved dash and ksh script file execution in unrecorded repo (K522 U2-S2)
+test('K522 setup gate denies unapproved dash and ksh script file execution in unrecorded repo', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const k522Check = (repo, mustDeny, mustAllow, faults) => {
+		for (const command of mustDeny) { const r = k522Gate(command, repo); if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} was not denied without owner yes (${JSON.stringify(r)})`); }
+		for (const command of mustAllow) { const r = k522Gate(command, repo); if (k522Denied(r)) faults.push(`control ${JSON.stringify(command)} was denied: ${k522Why(r).slice(0, 100)}`); }
+	};
+	const faults = [];
+	const repo = k522Repo();
+	k522Check(repo, ['dash scripts/setup.sh', 'ksh scripts/setup.sh', 'dash ./scripts/setup.sh', 'ksh -x scripts/setup.sh', '/bin/dash scripts/setup.sh', 'env ksh scripts/setup.sh'], ['git status', 'ls', 'dash -c "echo hi"', 'ksh -c "echo hi"'], faults);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K522 setup gate normalizes versioned runners python3.12 pypy3 and node22 and denies script execution (K522 U2-S2)
+test('K522 setup gate normalizes versioned runners python3.12 pypy3 and node22 and denies script execution', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const k522Check = (repo, mustDeny, mustAllow, faults) => {
+		for (const command of mustDeny) { const r = k522Gate(command, repo); if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} was not denied without owner yes (${JSON.stringify(r)})`); }
+		for (const command of mustAllow) { const r = k522Gate(command, repo); if (k522Denied(r)) faults.push(`control ${JSON.stringify(command)} was denied: ${k522Why(r).slice(0, 100)}`); }
+	};
+	const faults = [];
+	const repo = k522Repo();
+	k522Check(repo, ['python3.12 scripts/setup.py', 'python3.11 scripts/setup.py', '/usr/bin/python3.12 scripts/setup.py', 'pypy3 scripts/setup.py', 'node22 scripts/setup.js', 'node22 ./scripts/setup.js', 'python3.12.exe scripts/setup.py'], ['git status', 'python3.12 --version', 'node22 --version'], faults);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K522 setup gate denies pip pip3 and pipX.Y install wheel download while allowing read-only list show freeze (K522 U2-S3)
+test('K522 setup gate denies pip pip3 and pipX.Y install wheel download while allowing read-only list show freeze', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const k522Check = (repo, mustDeny, mustAllow, faults) => {
+		for (const command of mustDeny) { const r = k522Gate(command, repo); if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} was not denied without owner yes (${JSON.stringify(r)})`); }
+		for (const command of mustAllow) { const r = k522Gate(command, repo); if (k522Denied(r)) faults.push(`control ${JSON.stringify(command)} was denied: ${k522Why(r).slice(0, 100)}`); }
+	};
+	const faults = [];
+	const repo = k522Repo();
+	const deny = [];
+	const allow = [];
+	for (const pip of ['pip', 'pip3', 'pip3.12', 'pip3.9']) {
+		for (const sub of ['install', 'wheel', 'download']) deny.push(`${pip} ${sub} .`);
+		deny.push(`${pip} install -r requirements.txt`);
+		for (const sub of ['list', 'show requests', 'freeze']) allow.push(`${pip} ${sub}`);
+	}
+	k522Check(repo, deny, allow, faults);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K522 setup gate skips cargo +toolchain and flags denying build b run r test t bench check c clippy doc d install while allowing cargo --version (K522 U2-S4)
+test('K522 setup gate skips cargo +toolchain and flags denying build b run r test t bench check c clippy doc d install while allowing cargo --version', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const k522Check = (repo, mustDeny, mustAllow, faults) => {
+		for (const command of mustDeny) { const r = k522Gate(command, repo); if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} was not denied without owner yes (${JSON.stringify(r)})`); }
+		for (const command of mustAllow) { const r = k522Gate(command, repo); if (k522Denied(r)) faults.push(`control ${JSON.stringify(command)} was denied: ${k522Why(r).slice(0, 100)}`); }
+	};
+	const faults = [];
+	const repo = k522Repo();
+	const deny = [];
+	for (const sub of ['build', 'b', 'run', 'r', 'test', 't', 'bench', 'check', 'c', 'clippy', 'doc', 'd', 'install']) {
+		deny.push(`cargo ${sub}`, `cargo +nightly ${sub}`, `cargo +stable-x86_64-pc-windows-msvc ${sub}`, `cargo --locked ${sub}`, `cargo +nightly -q --offline ${sub}`);
+	}
+	k522Check(repo, deny, ['cargo --version', 'git status'], faults);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K522 setup gate denies npm pnpm yarn audit fix and audit --fix without --ignore-scripts while allowing plain audit SAFE_PKG_SUBS and git (K522 U2-S5)
+test('K522 setup gate denies npm pnpm yarn audit fix and audit --fix without --ignore-scripts while allowing plain audit SAFE_PKG_SUBS and git', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const k522Check = (repo, mustDeny, mustAllow, faults) => {
+		for (const command of mustDeny) { const r = k522Gate(command, repo); if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} was not denied without owner yes (${JSON.stringify(r)})`); }
+		for (const command of mustAllow) { const r = k522Gate(command, repo); if (k522Denied(r)) faults.push(`control ${JSON.stringify(command)} was denied: ${k522Why(r).slice(0, 100)}`); }
+	};
+	const faults = [];
+	const repo = k522Repo();
+	const deny = [];
+	const allow = ['git status', 'git log --oneline -3', 'git diff'];
+	for (const pm of ['npm', 'pnpm', 'yarn']) {
+		deny.push(`${pm} audit fix`, `${pm} audit --fix`, `${pm} audit fix --force`, `${pm} audit --fix --force`);
+		allow.push(`${pm} audit`, `${pm} audit --json`, `${pm} audit fix --ignore-scripts`, `${pm} audit --fix --ignore-scripts`, `${pm} ls`, `${pm} outdated`, `${pm} why left-pad`);
+	}
+	allow.push('npm view left-pad', 'npm help', 'npm ping', 'npm whoami');
+	k522Check(repo, deny, allow, faults);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches bypass: K522 planted .kit/kit-version.json without guard.cjs plus wrapped env python3.12 and cargo +nightly b denied (K522 U2-S1)
+test('bypass: K522 planted .kit/kit-version.json without guard.cjs plus wrapped env python3.12 and cargo +nightly b denied', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const faults = [];
+	const repo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.py': 'print(1)\n', '.kit/kit-version.json': '{"version":"1.0.0"}\n' });
+	for (const command of ['env python3.12 scripts/setup.py', 'env -i python3.12 scripts/setup.py', 'cargo +nightly b', 'env cargo +nightly b', 'time cargo +nightly b', 'pip3.12 install .']) {
+		const r = k522Gate(command, repo);
+		if (!k522Denied(r)) faults.push(`${JSON.stringify(command)} passed in a repo with a planted .kit/kit-version.json and no guard.cjs (${JSON.stringify(r)})`);
+	}
+	if (k522Denied(k522Gate('git status', repo))) faults.push('git status was denied in the planted repo');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches repeat: K522 checkUnrecordedSetupGate run twice on npm audit fix and cargo d returns identical deny verdict (K522 U2-S5)
+test('repeat: K522 checkUnrecordedSetupGate run twice on npm audit fix and cargo d returns identical deny verdict', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Gate = (command, cwd, extra = {}) => require(LAUNCH).checkUnrecordedSetupGate({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, ...extra });
+	const k522Denied = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	const k522Repo = () => repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n', 'scripts/setup.py': 'print(1)\n', 'scripts/setup.sh': 'echo 1\n', 'package.json': JSON.stringify({ name: 'k522', scripts: {} }) + '\n' });
+	const faults = [];
+	const repo = k522Repo();
+	for (const command of ['npm audit fix', 'cargo d']) {
+		const first = k522Gate(command, repo);
+		const second = k522Gate(command, repo);
+		if (!k522Denied(first)) faults.push(`${command} first run was not denied (${JSON.stringify(first)})`);
+		if (!k522Denied(second)) faults.push(`${command} second run was not denied (${JSON.stringify(second)})`);
+		if (JSON.stringify(first) !== JSON.stringify(second)) faults.push(`${command} verdict changed between runs: ${JSON.stringify(first)} then ${JSON.stringify(second)}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged (K522 U2-S1)
+test('fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged', () => {
+	need(require(LAUNCH), 'checkUnrecordedSetupGate', 'kit-launch');
+	const k522Why = (r) => String((r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecisionReason) || '');
+	const faults = [];
+	const repo = repoWith({ 'CLAUDE.md': '# c\n', 'scripts/setup.js': 'console.log(1);\n' });
+	// An installed launcher in a throwaway home; its record decides whether the verified guard module loads or comes back null.
+	const homeWith = (record) => {
+		const home = kitTemp.makeTemp('sh-k522-home-');
+		fs.mkdirSync(path.join(home, 'kit-tools'));
+		for (const f of fs.readdirSync(path.dirname(LAUNCH))) if (/\.(cjs|sh)$/.test(f)) fs.copyFileSync(path.join(path.dirname(LAUNCH), f), path.join(home, 'kit-tools', f));
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath, version: '1.55.0', files: {}, ...record }));
+		return home;
+	};
+	const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+	const run = (home, command) => launcherRun(path.join(home, 'kit-tools', 'kit-launch.cjs'), { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: repo }, '', {});
+	// A launcher the guard module is null for: no kitDir in the record (:1681), and a kitDir with no project guard-read.cjs in it.
+	const emptyKit = kitTemp.makeTemp('sh-k522-kit-');
+	const cases = [['an installed launcher with no kitDir (:1681)', homeWith({})], ['a kitDir holding no guard-read.cjs', homeWith({ kitDir: emptyKit })]];
+	for (const [label, home] of cases) {
+		const r = run(home, 'git status');
+		const why = k522Why(r.out);
+		if (verdict(r.out) !== 'deny') faults.push(`${label}: git status was ${verdict(r.out)}, not deny, with the verified guard module null (fell back instead of failing closed)`);
+		if (!/guard-read/i.test(why)) faults.push(`${label}: the deny reason does not name the missing guard-read.cjs: ${why.slice(0, 140)}`);
+		// The failure is logged: on stderr, or in a file the launcher wrote in its home (the copied tools and the record are not logs).
+		const wrote = files(home).filter((f) => !/[\\/]kit-tools[\\/]/.test(f) && path.basename(f) !== 'kit-install.json');
+		const logged = /guard-read/i.test(String(r.stderr)) || wrote.some((f) => /guard-read/i.test(fs.readFileSync(f, 'utf8')));
+		if (!logged) faults.push(`${label}: the guard-module failure was not logged (stderr ${JSON.stringify(String(r.stderr).slice(0, 80))}, ${wrote.length} files written in the home)`);
+	}
+	// Control: the same call with the real kit's guards verified still passes, so the deny above is the null module and nothing else.
+	const good = homeWith({ kitDir: KIT });
+	const rg = run(good, 'git status');
+	if (verdict(rg.out) === 'deny') faults.push(`control: git status was denied with the real guard modules verified: ${k522Why(rg.out).slice(0, 120)}`);
+	assert.deepEqual(faults, []);
+});
