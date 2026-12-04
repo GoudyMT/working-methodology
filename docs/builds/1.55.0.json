@@ -117,7 +117,7 @@
       "evidence": "kit.config.json, user/kit-tools/model-table.mjs, project/.claude/model-override.mjs, user/kit-hooks/prices.cjs, project/.claude/first-push-check.mjs",
       "where": "Catalog and pricing",
       "before": "Tiers missed 1h rates",
-      "after": "Exact IDs and 2.0x rates",
+      "after": "Exact IDs and double 1h rates",
       "tests": [
         "tests/kit-install.test.mjs::first-push-check.mjs adds scrubbed-contract checking SCRUBBED_DENY before SCRUBBED_ALLOW across staged diffs with realpathSync CLI guard",
         "tests/kit-install.test.mjs::bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejected as same-family and scrubbed-contract deny beats track allow",
@@ -249,7 +249,7 @@
   ],
   "verification": [
     "Unit lanes failed first on base or planted faults.",
-    "`scripts/test-integrity.mjs` passes; 17 retest commits sit in the fold.",
+    "`scripts/test-integrity.mjs` passes; 18 retest commits sit in the fold.",
     "Local 6.1a parity, table, rule-map, and build pass; CI runs all."
   ],
   "decisions": [
