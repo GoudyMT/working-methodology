@@ -1,0 +1,943 @@
+{
+  "version": "1.55.0",
+  "date": "2026-12-03",
+  "level": "minor",
+  "area": "Kit tooling",
+  "title": "feat: multi-provider engine, contracts and policy gates",
+  "headline": "Pure-FS contracts, 3-provider context meters, Tier 1-4 pricing, unified retry limits, and hardened guard and CI policy gates ship.",
+  "alignment": "v1.55.0 is Build 4 of Kit 2.0 (U1 to U8), with zero graded or frozen-gate edits.",
+  "mustCoverIds": [
+    "NEW-2",
+    "NEW-3",
+    "NEW-4",
+    "NEW-6",
+    "NEW-8",
+    "NEW-9",
+    "NEW-13",
+    "K31",
+    "K263",
+    "K288",
+    "K289",
+    "K297",
+    "K390a",
+    "K395",
+    "K419a",
+    "K419b",
+    "K439",
+    "K440",
+    "K478",
+    "K494",
+    "K510",
+    "K513",
+    "K515",
+    "O3",
+    "O4a",
+    "O5a",
+    "I1b",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "security",
+      "reach": "projects",
+      "text": "Settings, env and credential fencing, and the 3-tier test-scope gate harden guard-read, guard, owner-proof, kit-launch, plugin-launch, and the Antigravity adapter with canonical HMAC unit close proofs.",
+      "evidence": "project/.claude/settings.json, project/.claude/owner-proof.cjs, project/.claude/guard-read.cjs, project/.claude/guard.cjs, user/kit-tools/agy-adapter.cjs, user/kit-tools/kit-launch.cjs, user/kit-tools/plugin-launch.cjs, project/.claude/kit-hook.cjs, user/kit-hooks/grounding.cjs, scripts/recall-arms.mjs, user/kit-hooks/kit-gate.cjs, user/kit-hooks/test-scope.cjs",
+      "where": "Guards and scope",
+      "before": "Concat bypassed fences",
+      "after": "3-tier scope fails closed",
+      "tests": [
+        "tests/escape-valve.test.mjs::K494 guard.cjs normalizes pause strike key so tweaking an extra tool_input field never resets strike counts",
+        "tests/guard-prompts.test.mjs::K297 K515 owner-proof closes statSync and parts 2-4, lazily creates 0600 red-run.key, and adds unlockGateCommand for plan-check --unlock-gate",
+        "tests/kit-hooks.test.mjs::kit-gate orders has before phaseCard, exempts non-git ~/.t3/scratch, adds L3a readyWaveDirective with lanes.jsonl, and skips poll_event",
+        "tests/kit-hooks.test.mjs::kit-hook prompt fast-path returns empty on poll_event and blocks /ship, /steward, /mcp__, and server:skill prompts",
+        "tests/kit-hooks.test.mjs::guard-read checkEnvRead resolves symlinks, checks ENV_EMBEDDED before ENV_SAFE, fences kit-unit-locks, red-run.key, and host credentials",
+        "tests/kit-hooks.test.mjs::guard.cjs enforces mid-session user-hook SHA deny, Workflow/Skill/swarm/create_threads/t3_thread_launch limits, and Intake 7 swarm rules",
+        "tests/kit-hooks.test.mjs::guard.cjs holds MCP skills and resources, denies ship/approvals writes, routes WRITES and REPL to task-gate, denies subagent REPL, and blocks subagent kit-unit-close writes",
+        "tests/kit-hooks.test.mjs::K263 grounding riskAcceptProblems denies risk-accepting option 1, Recommended on risk options, and bare backticks lacking EVIDENCE_RE",
+        "tests/kit-hooks.test.mjs::repeat: guard.cjs and agy-adapter run twice on the same subagent REPL or swarm call return identical decisions",
+        "tests/kit-hooks.test.mjs::fail-closed: missing or tampered security user hook mid-session or unreadable kit-gate-lock refuses the call and is logged",
+        "tests/settings-hardening.test.mjs::NEW-2 settings.json hardening sets git, attribution, env, workflow, ultracode, cache TTL, ship, and host-credential rules",
+        "tests/settings-hardening.test.mjs::K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env",
+        "tests/settings-hardening.test.mjs::kit-launch and plugin-launch emit kitAck on KIT_START_PROTOCOL=1, normalize PreSkillShellCommand skill-shell, and launcherWired accepts env-clearing kit-start.cjs keeping !h.args",
+        "tests/settings-hardening.test.mjs::kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist",
+        "tests/settings-hardening.test.mjs::kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectAgentsMdShadow, auth coexistence notice, and CommonMark skill-shell checks",
+        "tests/settings-hardening.test.mjs::kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE",
+        "tests/settings-hardening.test.mjs::agy-adapter maps Grep and Glob, forwards agent_id/session_id/transcript_path, fails closed on missing why-rule under gate lock with gate-lock contract text, and keeps empty PostToolUse/Stop",
+        "tests/settings-hardening.test.mjs::agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials",
+        "tests/settings-hardening.test.mjs::recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit, scrub API keys, and pin 5m TTL, MCP, 30000 output, and CodeMode off",
+        "tests/test-scope.test.mjs::H3 test-scope implements 3-tier gate, self-hosting kit-launch fallback, common-only kit-gate-lock, # comment skip, canonical sorted-key HMAC kit-unit-close, and CRLF planSha256 lock check",
+        "tests/test-scope.test.mjs::test-scope closes all 13/36 shell var-taint and INLINE_RUNNER string-concatenation bypasses while keeping --measure allowed",
+        "tests/test-scope.test.mjs::bypass: env decoy comment, symlinked .ssh credential, shell var-taint +=, and sibling side..HEAD range are still refused"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "Pure-FS `contracts.mjs` and `event-log.mjs` enforce 512-byte event schemas, lease caps, $35 spend ceilings, Door 1 plan/preflight locks, HMAC gate proofs, and sharded unit-check and baseline break gates.",
+      "evidence": "user/kit-tools/contracts.mjs, user/kit-tools/event-log.mjs, user/kit-hooks/agent-model.cjs, scripts/build-record.mjs, user/kit-tools/unit-lock.mjs, user/agents/writer.md, README.md, user/kit-tools/flow-check.mjs, user/kit-tools/count-gate.mjs, user/kit-tools/unit-check.mjs",
+      "where": "Contracts and logs",
+      "before": "Locks lacked HMAC checks",
+      "after": "Pure-FS schemas gate runs",
+      "tests": [
+        "tests/contracts.test.mjs::NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lease expiry and 3/2/1 caps, catalog, fix-round, and seat tuples",
+        "tests/contracts.test.mjs::K419a contracts.mjs validatePlanLockReceipt enforces 2 distinct-family tier-4 seats, 2 peerCrossChecks, 3rd-family tier-3 deliberator, and 0 escalations",
+        "tests/contracts.test.mjs::contracts.mjs validatePreflightReceipt validates ancestor baseSha and planSha256 and AUTH_SOURCES classifyClaudeAuth checks key presence only",
+        "tests/contracts.test.mjs::contracts.mjs signProofRow and verifyProofRow use canonical sorted-key HMAC-SHA256 with timingSafeEqual and round-trip against U1 test-scope.cjs",
+        "tests/contracts.test.mjs::repeat: contracts.verifyProofRow and agent-model Door 1 check run twice on one receipt return identical verdicts",
+        "tests/event-log.test.mjs::event-log.mjs serializes kit-events.lock with pid+token ownership, writes atomic leases, and enforces 20/HEAD, 64/run, and $35/run caps",
+        "tests/event-log.test.mjs::event-log.mjs adds _kitSwarmCount to spend state, skips status/models/title/kill, splits apiUsdRun/subEqUsdRun, and tails by byte offset",
+        "tests/guards-hold.test.mjs::NEW-3 agent-model.cjs expands AGENT_TOOL_NAMES, blocks checkerWhy bypass, blocks recursion depth >= 2, and routes swarm model switches",
+        "tests/guards-hold.test.mjs::K478 K510 agent-model.cjs allows tier-4 for plan-verifier only, enforces Door 1 plan-lock and preflight-lock ancestor baseSha, and updates headAncestor samePatches parity",
+        "tests/guards-hold.test.mjs::agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails",
+        "tests/overwatch.test.mjs::flow-check.mjs red, close --reexec, next --order --build-base, checklist requireClose, and legacy KIT_MANUAL enforce exact 8-key HMAC proofs",
+        "tests/overwatch.test.mjs::H4 flow-check.mjs break runs clean baseline pre-flight exiting 2 on BASELINE_FAILED and strips NODE_TEST_CONTEXT from child TAP runs",
+        "tests/overwatch.test.mjs::flow-check.mjs break validates --concurrency, isolates TAP CRASHED from CAUGHT with exit 1, and reports rmSafe tempLeaks",
+        "tests/round-cap.test.mjs::bypass: forged unsigned kit-unit-close row, repo-local stub test-integrity, and 3x8 swarm spend undercount are still refused",
+        "tests/sweep-lock.test.mjs::build-record.mjs adds contracts, event-log, and horizon-trigger allowlist and --parity runs binary-safe git archive base check, A7/E-4, pr-body-audit, and body",
+        "tests/test-lock.test.mjs::O5a agent-model.cjs branches spawn-list to --writer and --tester, unit-lock.mjs hardens --writer path checks, writer.md names --writer --files, and README documents --owner-yes",
+        "tests/test-lock.test.mjs::unit-lock.mjs Lead-only --expand and --tester --expand enforce lease, worktree, and protected-file limits and fail closed on log errors",
+        "tests/test-lock.test.mjs::unit-lock.mjs --stage writes atomic staged-<role>-<unit>.txt in kit-unit-locks while preserving default cwd kit-unit-files.txt",
+        "tests/test-lock.test.mjs::fail-closed: unreadable red-run.key, unwritable fence-expand event log, or corrupt kit-plan-lock blocks the action and is logged",
+        "tests/unit-check.test.mjs::H1 count-gate.mjs closes initial count at first feat, allows at most 2 paired test-fix rounds and retest commits, and blocks backfill or trailing orphan test commits",
+        "tests/unit-check.test.mjs::H2 unit-check.mjs supports bounded --workers, default hybrid-sharded mode, and HMAC-gated --mode kit-only via kit-precheck-pass.jsonl",
+        "tests/unit-check.test.mjs::unit-check.mjs adds plantsOfTest and verifyPlantedForTest matching test-check.mjs // planted: mutation proofs"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "added",
+      "reach": "projects",
+      "text": "The Tier 1-4 multi-provider model catalog, 1h 2.0x cache-write pricing across both price tables, cross-family pairing checks, `scrubbed-contract` diff checks, and `vendor-prose.test.mjs` ship together.",
+      "evidence": "kit.config.json, user/kit-tools/model-table.mjs, project/.claude/model-override.mjs, user/kit-hooks/prices.cjs, project/.claude/first-push-check.mjs",
+      "where": "Catalog and pricing",
+      "before": "Tiers missed 1h rates",
+      "after": "Exact IDs and 2.0x rates",
+      "tests": [
+        "tests/kit-install.test.mjs::first-push-check.mjs adds scrubbed-contract checking SCRUBBED_DENY before SCRUBBED_ALLOW across staged diffs with realpathSync CLI guard",
+        "tests/kit-install.test.mjs::bypass: antigravity/claude-opus-5-5 paired with claude-opus-5-5 is rejected as same-family and scrubbed-contract deny beats track allow",
+        "tests/model-table.test.mjs::kit.config.json extends models.measured with post-Dec models and sets contextLimits 110K/150K/250K/315K with calibrated false",
+        "tests/model-table.test.mjs::model-table and model-override export MODEL_CATALOG with Tier 1-4 matrix, advisoryOnly tier-4, and effort-qualified rank",
+        "tests/model-table.test.mjs::resolvePool excludes tier-4 from auto-dispatch, avoids Carbon in Tiers 1-3 and grok-4.7-build-fast in Tier 1, and emits family notices",
+        "tests/model-table.test.mjs::modelFamilyOf maps antigravity/claude-* to anthropic, isCrossFamily checks distinct families, and normalizeEffort rejects or clamps ultracode",
+        "tests/model-table.test.mjs::modelLineOf and meetsFloor work identically across both model-table.mjs and model-override.mjs twins",
+        "tests/model-table.test.mjs::O4a model-table codeOnly preserves backtick markers in const-list arrays and flags sub-floor GATE_MODELS entries",
+        "tests/model-table.test.mjs::prices.cjs adds explicit post-Dec model rows including grok-4.7-build-fast and 5th cacheWrite1h 2.0x column across PRICE and MAX_PRICE",
+        "tests/model-table.test.mjs::prices.cjs dollars bills clamped ephemeral_1h_input_tokens at 2.0x and remaining cache_creation_input_tokens at 1.25x within $0.0000",
+        "tests/model-table.test.mjs::repeat: resolvePool and prices.dollars run twice on identical catalog and usage inputs return identical outputs",
+        "tests/model-table.test.mjs::fail-closed: unknown sub-floor model in GATE_MODELS or malformed kit.config.json fails model-table check and is logged",
+        "tests/vendor-prose.test.mjs::vendor-prose.test.mjs enforces zero vendor or strike prose words in non-exempt shipped files while preserving path exemptions"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "added",
+      "reach": "projects",
+      "text": "The 3-provider context meter tracks token growth across transcripts, applies an 85% warn and 100% mutating knee fence, scales role dollar ceilings, and holds mutating calls after compact until a verified resume check.",
+      "evidence": "user/kit-tools/warm.mjs, user/kit-hooks/call-cap.cjs, project/.claude/resume-packet.mjs, project/.claude/task-gate.cjs",
+      "where": "Context meters",
+      "before": "Missed compact holds",
+      "after": "3-provider fence active",
+      "tests": [
+        "tests/resume-packet.test.mjs::resume-packet.mjs check emits 5-bullet capsuleOf, writes capsule and head to resume-check.json, and exits 0",
+        "tests/task-gate.test.mjs::I1b task-gate.cjs tail-caps and memoizes transcript reads and holds writes, agents, mutating shells, and REPL after compact_boundary",
+        "tests/task-gate.test.mjs::task-gate.cjs clears compact hold only on verified Read _Active Plan.md or non-error tool_result from pinned resume-packet.mjs check",
+        "tests/task-gate.test.mjs::bypass: git status --output or --ext-diff at 100% knee fence or during compact hold is still refused",
+        "tests/task-gate.test.mjs::repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the same transcript return identical verdicts",
+        "tests/task-gate.test.mjs::fail-closed: unreadable transcript or corrupt compact boundary under active resume-packet holds mutating calls and is logged",
+        "tests/task-gate.test.mjs::compact hold survives a 600 KB allowed read past the tail cap and ignores a spoofed user-role tool_use",
+        "tests/warm-agents.test.mjs::NEW-8 warm.mjs liveContextMeter reads Claude JSONL, Gemini PLANNER_RESPONSE preserving prior positive counts, and Grok signals or usage files",
+        "tests/warm-agents.test.mjs::warm.mjs readContextIncremental tracks byte cursor and summarizeTurnGrowth returns turns, tokTurn, callTurn, and shChars",
+        "tests/warm-agents.test.mjs::warm.mjs evaluateKneeFence warns at 85% and denies mutating tools at 100% while allowing reads, safe git queries, and handoff phase-write",
+        "tests/warm-agents.test.mjs::call-cap.cjs applies 3-provider kneeFenceCheck, logs ctx-knee rows under withKneeEventsLock within 512 B, and keeps lead Read exemption",
+        "tests/warm-agents.test.mjs::call-cap.cjs enforces role-scaled non-reviewer call and dollar ceilings using 1h-aware prices.dollars and blocks external MCP task waits >5m",
+        "tests/warm-agents.test.mjs::call-cap.cjs denies subagent REPL calls while leaving top-level Lead REPL calls exempt",
+        "tests/warm-agents.test.mjs::call-cap.cjs blocks MCP prefix spoofs, stops Claude fallback onto Lead transcript, and omits allow on 85% warn"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "added",
+      "reach": "projects",
+      "text": "`horizon-trigger.mjs`, unified 2-round `kit-fix-rounds.jsonl` ledgers, strict sweep taxonomy, atomic `.kit/parking-lot.jsonl`, invisible-Unicode state guards, and `plan-check.mjs` preflight, lock-rows, wave, and coverage gates arrive.",
+      "evidence": "user/kit-tools/horizon-trigger.mjs, project/.claude/cli.mjs, project/.claude/bounds.json, project/.claude/loop.mjs, user/kit-hooks/ci-fix.cjs, user/kit-tools/ci-fix.mjs, user/skills/pre-pr-sweep/slots.mjs, user/skills/pre-pr-sweep/approve.mjs, project/.claude/tracking-check.mjs, project/.claude/list-data.mjs, project/.claude/state.mjs, user/kit-tools/plan-check.mjs",
+      "where": "Ledgers and plan gates",
+      "before": "Caps lacked shared locks",
+      "after": "2-round ledgers enforced",
+      "tests": [
+        "tests/fix-round-limit.test.mjs::NEW-4 bounds.json sets unified limits fixRound 2, ciFix 2, debugTries 2, bakeoff 1 and loop.mjs preserves planted invariants",
+        "tests/fix-round-limit.test.mjs::loop.mjs, ci-fix.cjs, and ci-fix.mjs persist unified counts to kit-fix-rounds.jsonl and deduplicate multi-finding CI runs",
+        "tests/fix-round-limit.test.mjs::ci-fix.cjs and ci-fix.mjs enforce the unified 2-round ciFix cap across commits using kit-fix-rounds.jsonl while keeping later-run escalate alerts",
+        "tests/fix-round-limit.test.mjs::loop.mjs count ci-green writes its reset row only beside a verified green kit-ci-state.json, and a folder at kit-fix-rounds.jsonl refuses a count",
+        "tests/horizon-trigger.test.mjs::NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on bugfix overlap, rejects leading-dash --base, and wires loop.mjs horizon",
+        "tests/kit-sweep.test.mjs::NEW-9 approve.mjs exports checkableMethodFault, classifyFinding, and validateSweepTaxonomy with FIX_EXIT 3 on downgrades or open Round 2 Important",
+        "tests/kit-sweep.test.mjs::approve.mjs decide enforces catalogRank >= 2, TOP_ONLY >= 3, cross-family E40, preSweepGateFaults, and K478 samePatches parity",
+        "tests/kit-sweep.test.mjs::O3 approve.mjs resets cleanCount to 0 on drift warning or fence-expand event and omits zero cacheWrite1h from split",
+        "tests/kit-sweep.test.mjs::approve.mjs Round 1 --outcome warns when a non-Anthropic role ran on another model, and E40 gates degradedDeliberation on the active families",
+        "tests/parking-lot.test.mjs::state.mjs park add, triage, list, and check write atomic .kit/parking-lot.jsonl and tracking-check.mjs fails closed on corrupt lines",
+        "tests/parking-lot.test.mjs::fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Project --lock-rows, or invalid kit-fix-rounds row fails and is logged",
+        "tests/parking-lot.test.mjs::parking lot triaged rows need disp and why in both gates, and a folder at the lot or a junction for .kit fails every reader closed",
+        "tests/plan-check.test.mjs::K419b plan-check.mjs enforces max 2 security units with mandatory Threat-Bar and evaluateHorizon requiring ## Dual-Horizon",
+        "tests/plan-check.test.mjs::plan-check.mjs --preflight checks disjoint units, CREATE absent and EDIT present at --base, test-pin graph conflicts, and baseline cache",
+        "tests/plan-check.test.mjs::plan-check.mjs --preflight writes kit-preflight-lock.json anchored at baseSha and planSha256",
+        "tests/plan-check.test.mjs::plan-check.mjs --lock-rows requires valid kit-plan-lock.json on Project/batch plans, exempts 1-unit Quick/Small fixtures, and gates --degraded-deliberation",
+        "tests/plan-check.test.mjs::plan-check.mjs L1 dispatchSummary computes maxWaveWidth and readyWaveWidth via plan-graph, dropping alone and empty-file rows",
+        "tests/plan-check.test.mjs::plan-check.mjs L1 prints PARALLEL_SWARM or DIRECT_SERIAL after plan check line and ignores injected body text",
+        "tests/plan-check.test.mjs::plan-check.mjs --check-coverage resolves Must-cover IDs pre-U8 and catches missing test titles before Pre-PR Sweep locks A7",
+        "tests/plan-check.test.mjs::repeat: plan-check dispatchSummary and approve.validateSweepTaxonomy run twice on identical input return identical results",
+        "tests/plan-check.test.mjs::plan-check.mjs Round 1 preflight scopes test-pin faults to dedicated stems and defaults --base, L1 and coverage ignore faulted or commented ids, and lock folders refuse",
+        "tests/plan-check.test.mjs::plan-check evaluateHorizon, CLI, and --preflight accept a 7-column Units table with no Title column",
+        "tests/slots.test.mjs::slots.mjs adapterValueSlots checks only Value table columns for placeholders while ignoring Example and Notes columns",
+        "tests/state.test.mjs::K513 cli.mjs and state.mjs bind commonDirFs to project .git with optional projectDir while keeping 1-arg calls compatible",
+        "tests/state.test.mjs::K395 state.mjs enforces origin on item add and logs mutations with source within 512 B to .kit/list-moves.jsonl",
+        "tests/state.test.mjs::list-data.mjs Intake 11 extends CONTROL and CONTROLS with u flag blocking H1-H10 invisible Unicode while accepting NBSP and accents",
+        "tests/state.test.mjs::bypass: injected DISPATCH_MODE prose, leading-dash horizon --base, and invisible tag characters in item add are still rejected",
+        "tests/state.test.mjs::K395 list-moves.jsonl row for a row with an 80 character source keeps source at 64 characters or fewer",
+        "tests/state.test.mjs::K395 state.mjs bridges origin on .kit/model-row-*.json owner model rows only and still refuses other originless adds"
+      ]
+    },
+    {
+      "id": "U6",
+      "kind": "security",
+      "reach": "projects",
+      "text": "CI workflow templates add staged `policy` and `test-integrity` checks, `ci-shape.mjs` catches multiline exit swallows and ruleset gaps, POSIX `pre-push` hooks validate refs safely, and `closeout.mjs` exports `checkResult`.",
+      "evidence": "project/_Templates/ci-node.yml, project/_Templates/ci-python.yml, project/.claude/ci-shape.mjs, .githooks/pre-push, project/.githooks/pre-push, user/kit-tools/closeout.mjs",
+      "where": "CI policy and hooks",
+      "before": "Missed multiline swallows",
+      "after": "Staged policy and hooks",
+      "tests": [
+        "tests/ci-shape.test.mjs::K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check",
+        "tests/ci-shape.test.mjs::ci-shape.mjs policyShapeOf checks 40-char non-zero commit SHA pin on kit-policy.yml and detects multiline backslash shell or-true",
+        "tests/ci-shape.test.mjs::K31 K289 ci-shape.mjs verifyRulesets enforces strict checks, workflowProtected, nonAdminBypass false, and ownerArmRequired with ownerArmed",
+        "tests/ci-shape.test.mjs::ci-shape policyShapeOf catches trailing operator newline swallows and exit zero aliases while verifyRulesets requires explicit false to waive owner arm",
+        "tests/closeout.test.mjs::a branch merging main after closeout charges only its own tests, scripts, and cifix commits",
+        "tests/closeout.test.mjs::a branch merging main still holds restored deleted files, later main tests, and PR_BASE past sweep",
+        "tests/closeout.test.mjs::a real-flow squash checks branch refs, modes, and post-closeout faults against the branch tip",
+        "tests/closeout.test.mjs::a squashed closeout accepts a made-up tip only when its record files match the squash",
+        "tests/closeout.test.mjs::a squashed closeout judges remote matching tips before local heads and reports duplicate refs once",
+        "tests/closeout.test.mjs::a squashed closeout checks commits on main after the squash and extra files in the closeout commit",
+        "tests/closeout.test.mjs::a squash after merging main ignores main additions, names the PR fetch hint, and respects PR_BASE",
+        "tests/closeout.test.mjs::H5 closeout.mjs exports in-process checkResult rethrowing non-Unreadable errors while preserving CLI 0, 1, and 2 exit codes",
+        "tests/closeout.test.mjs::closeout.mjs checkResult returns exact problems list in-process on corrupt or missing closeout via namespace import assertion",
+        "tests/closeout.test.mjs::repeat: ci-shape policyShapeOf and closeout checkResult run twice on one tree return identical results",
+        "tests/git-hooks.test.mjs::K440 project/.githooks/pre-push relaxes feature-branch test-change hold per K439 and binds retest push yes strictly to held list",
+        "tests/git-hooks.test.mjs::.githooks/pre-push and project/.githooks/pre-push refuse malformed ref lines and use POSIX dash-safe set -f and explicit check_rc capture",
+        "tests/git-hooks.test.mjs::.githooks/pre-push guards awk on kit-merge-gate.log so missing or failing awk never exits 0 silently",
+        "tests/git-hooks.test.mjs::bypass: multiline backslash shell or-true in workflow policy step and malformed pre-push ref line are still refused",
+        "tests/git-hooks.test.mjs::fail-closed: failing owner-yes push-check exit > 1 or unreadable closeout file refuses and is logged",
+        "tests/git-hooks.test.mjs::project pre-push relaxes feature branches only when remote default commit has test integrity and templates fail closed when missing"
+      ]
+    },
+    {
+      "id": "U7",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "Existing tests across 8 suites retest unified loop bounds, writer spawn prompts, drift-triggered cleanCount resets, $40/M unknown-model reserve ceilings, feature-branch pre-push rules, flow locks, hold modes, and list origins.",
+      "evidence": "tests/loop.test.mjs, tests/spawn-list.test.mjs, tests/sweep-proven.test.mjs, tests/call-cap-reserve.test.mjs, tests/test-integrity.test.mjs, tests/flow-lock.test.mjs, tests/hold-modes.test.mjs, tests/list.test.mjs",
+      "where": "8 retested suites",
+      "before": "Old bounds and modes",
+      "after": "All 8 suites pass rules",
+      "tests": [
+        "tests/sweep-proven.test.mjs::a drift warning resets the run to 0 (O3)"
+      ]
+    }
+  ],
+  "verification": [
+    "Unit lanes failed first on base or planted faults.",
+    "`scripts/test-integrity.mjs` passes; 17 retest commits sit in the fold.",
+    "Local 6.1a parity, table, rule-map, and build pass; CI runs all."
+  ],
+  "decisions": [
+    {
+      "decision": "Pure-FS contracts and JSONL logs",
+      "why": "No SQLite deps; enforces 512B HMAC proofs and caps."
+    },
+    {
+      "decision": "Fail-closed CI templates and deferrals",
+      "why": "Keeping `exit 1` avoids touching locked Build 5/6 files."
+    }
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to update hooks, templates, and tools.",
+  "limits": "Residual same-OS-user red-run.key OS-keystore boundary (`R1-F2`) and adapter `task-gate.cjs` routing (`2A`) wait for Build 6 or V2.1; `plan-check --check-coverage` passes all 34 Must-cover IDs while K340 and K342 are omitted from `mustCoverIds` due to base `test-check.mjs` regex scanning.",
+  "tests": {
+    "before": 2696,
+    "after": 2844,
+    "flips": "declared tests via why-rule on origin/main and HEAD; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "90c0f955de40fc49ced7c9289441d4705f61d205",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Guards close concat, symlink, and env-dump leaks."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new deps; pins sha40 uses and catches swallows."
+      },
+      {
+        "name": "Legal",
+        "result": "Prose scan clean; README and usage text fixed."
+      },
+      {
+        "name": "Code security",
+        "result": "28 fixes close gate, meter, catalog, and ref escapes."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "30 retest findings add 28 F-tests and bounds."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 27,
+      "medium": 28,
+      "low": 5
+    },
+    "accepted": [],
+    "deferred": [
+      "Build 5: `GRADED` rules, `scripts/kit.mjs` floors, `R3-F8` `state.mjs:1057` bridge and `scripts/kit.mjs:1651`.",
+      "Build 6: `holds.json`, workflows, `merge-gate.mjs`, `K390b`, `K31`/`K289` rulesets, `R5-F1` `K288`.",
+      "Build 6 / V2.1: `2A` `agy-adapter.cjs` `task-gate.cjs` routing, `_kitSwarm*` strip, state fences, `R10-F5`, `R10-F7`.",
+      "Build 6 / V2.1: U1 bare `node --test` and shell pipes; `flow-check.mjs:382` text; `unit-lock.mjs` symlinks.",
+      "Build 6 / V2.1: U3 date `meetsFloor`; U4 PID reuse, diff filters, phase-write, timeout, Linux symlink, 85% warn.",
+      "Build 6 / V2.1: U5 `C5` malformed `kit-events` and UTF-8 `logicalId`; U6 `C6b` non-P0 notes.",
+      "V2.1: `R1-F2` OS-keystore boundary and Wave A residuals (in-process strip, `export -p`, EPERM retry)."
+    ],
+    "fixes": [
+      {
+        "id": "fix-F1.1",
+        "finding": "F1.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "unlock-gate blocked through quotes and globs",
+        "commit": "cd79e198",
+        "test": "tests/guards-hold.test.mjs::F1.1 plan-check --unlock-gate is held in its ANSI-C quote, glob and variable spellings, for the lead and a subagent"
+      },
+      {
+        "id": "fix-F1.2",
+        "finding": "F1.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "guard-read folds inline string concat",
+        "commit": "cd79e198",
+        "test": "tests/settings-hardening.test.mjs::F1.2 guard-read foldInlineStrings folds run-time strings, so a built red-run.key read and built receipt appends are denied"
+      },
+      {
+        "id": "fix-F1.3",
+        "finding": "F1.3",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "guard-read blocks recursive reads near env",
+        "commit": "cd79e198",
+        "test": "tests/settings-hardening.test.mjs::F1.3 guard-read holds folded .env names, hard links to unreadable targets, and recursive or hidden reads only beside a real .env"
+      },
+      {
+        "id": "fix-F1.4",
+        "finding": "F1.4",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "adapter shell read rejects chained tools",
+        "commit": "cd79e198",
+        "test": "tests/settings-hardening.test.mjs::F1.4 agy-adapter plain reads are one command whose reader runs no other program"
+      },
+      {
+        "id": "fix-F1.5",
+        "finding": "F1.5",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "guard blocks rg preprocessors and pagers",
+        "commit": "cd79e198",
+        "test": "tests/guards-hold.test.mjs::F1.5 less, more, rg --pre or -z and git -c, --ext-diff or --textconv are no plain reads of a lock or ship file"
+      },
+      {
+        "id": "fix-F1.6",
+        "finding": "F1.6",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "secret holds match any case and env dumps",
+        "commit": "cd79e198",
+        "test": "tests/settings-hardening.test.mjs::F1.6 guard-read and agy-adapter hold KIT_RED_RUN_SECRET in any case and every whole-environment dump"
+      },
+      {
+        "id": "fix-F2.1",
+        "finding": "F2.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "meter clamps negatives and skips user lines",
+        "commit": "9248ecfb",
+        "test": "tests/warm-agents.test.mjs::F2.1 warm.mjs clamps negative usage fields and never lets a Gemini-shaped line zero a Claude context size"
+      },
+      {
+        "id": "fix-F2.2",
+        "finding": "F2.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "pricing clamps negative token counts",
+        "commit": "9248ecfb",
+        "test": "tests/model-table.test.mjs::F2.2 prices.cjs dollars never counts a negative input, output or cache-read token field as negative spend"
+      },
+      {
+        "id": "fix-F2.3",
+        "finding": "F2.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "knee and compact holds block unguarded git",
+        "commit": "9248ecfb",
+        "test": "tests/task-gate.test.mjs::F2.3 knee fence and compact hold refuse git status, git diff or log without no-textconv guards, and rg preprocessors"
+      },
+      {
+        "id": "fix-F2.4",
+        "finding": "F2.4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "compact hold requires verified resume pass",
+        "commit": "9248ecfb",
+        "test": "tests/task-gate.test.mjs::F2.4 compact hold lifts on the pinned check only when its answer has a VERDICT read line and is_error is false or absent"
+      },
+      {
+        "id": "fix-F2.5",
+        "finding": "F2.5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "catalog rank enforces effort on new models",
+        "commit": "9248ecfb",
+        "test": "tests/model-table.test.mjs::F2.5 rank and meetsFloor read grok-4.7 and gemini-4-hydrogen at their effort in both twins and in the table check"
+      },
+      {
+        "id": "fix-F2.6",
+        "finding": "F2.6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "catalog rank and family match exact ids",
+        "commit": "9248ecfb",
+        "test": "tests/model-table.test.mjs::F2.6 rank and modelFamilyOf match only exact catalog ids and the anchored Claude pattern in both twins"
+      },
+      {
+        "id": "fix-F2.7",
+        "finding": "F2.7",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "price matches exact ids, unknowns take max",
+        "commit": "9248ecfb",
+        "test": "tests/model-table.test.mjs::F2.7 prices.cjs price matches a normalized exact id or alias and prices any other id at the dearest row"
+      },
+      {
+        "id": "fix-F2.8",
+        "finding": "F2.8",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "call-cap counts rows without message id",
+        "commit": "9248ecfb",
+        "test": "tests/warm-agents.test.mjs::F2.8 call-cap.cjs counts assistant usage lines with no message id toward role call and dollar ceilings"
+      },
+      {
+        "id": "fix-F3.1",
+        "finding": "F3.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "approve checks whole ids and missing config",
+        "commit": "29eacf90",
+        "test": "tests/kit-sweep.test.mjs::F3.1 approve.mjs matches Claude lines only on whole ids, holds E40 to a known top-rank deliberator and known reviewer families, and reads a deleted or listless kit.config.json closed"
+      },
+      {
+        "id": "fix-F3.2",
+        "finding": "F3.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "contracts and plan-check check HEAD baseline",
+        "commit": "29eacf90",
+        "test": "tests/contracts.test.mjs::F3.2 contracts.mjs reads families and ranks from the model catalog, refuses unknown or under-rank seats and deliberators and a baselineHeadSha off HEAD, and plan-check reads kit.config.json from HEAD"
+      },
+      {
+        "id": "fix-F3.3",
+        "finding": "F3.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "plan-check rejects duplicate ids across cases",
+        "commit": "29eacf90",
+        "test": "tests/plan-check.test.mjs::F3.3 plan-check faults duplicate unit ids in any case, counts every row for the plan lock and the security cap, checks every row at preflight, and dispatches serial"
+      },
+      {
+        "id": "fix-F3.4",
+        "finding": "F3.4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "plan-check reads unbackticked file paths",
+        "commit": "29eacf90",
+        "test": "tests/plan-check.test.mjs::F3.4 plan-check fileMarks reads every comma part of a Files cell, faults paths outside backticks beside backticked ones, and checks overlap and the horizon over every path"
+      },
+      {
+        "id": "fix-F3.5",
+        "finding": "F3.5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "sweep taxonomy rejects downgrades and open highs",
+        "commit": "29eacf90",
+        "test": "tests/kit-sweep.test.mjs::F3.5 approve.mjs validateSweepTaxonomy trims labels, refuses low and nit downgrades, needs a whole round and a closed Important from round 2, and --outcome refuses a broken taxonomy"
+      },
+      {
+        "id": "fix-F3.6",
+        "finding": "F3.6",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "slots checks SLOTS and bracket placeholders",
+        "commit": "29eacf90",
+        "test": "tests/slots.test.mjs::F3.6 slots.mjs adapterValueSlots reports every SLOTS entry and angle-bracket placeholder in Value cells, splits only unescaped pipes, takes 2-dash rules, and skips fenced tables"
+      },
+      {
+        "id": "fix-F3.7",
+        "finding": "F3.7",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "tracking-check finds repo lot from any cwd",
+        "commit": "29eacf90",
+        "test": "tests/parking-lot.test.mjs::F3.7 tracking-check parking reads the plan repo lot from any folder and prose between HTML comments, and preSweepGateFaults fails closed on an unreadable project adapter"
+      },
+      {
+        "id": "fix-F3.8",
+        "finding": "F3.8",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "coverage skips comments and checks every id",
+        "commit": "29eacf90",
+        "test": "tests/plan-check.test.mjs::F3.8 plan-check --check-coverage reads every Must-cover line, faults annotated entries, and ignores skipped, todo and block-commented tests and longer ids"
+      },
+      {
+        "id": "fix-F3.9",
+        "finding": "F3.9",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "plan-check waves alone units and Runs cells",
+        "commit": "29eacf90",
+        "test": "tests/plan-check.test.mjs::F3.9 plan-check faults non-canonical Runs cells, waves units after alone units, and reads tier security, Threat-Bar and Dual-Horizon only from written prose"
+      },
+      {
+        "id": "fix-F4.1",
+        "finding": "F4.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "loop and ci-fix require green CI and lock",
+        "commit": "93711af8",
+        "test": "tests/fix-round-limit.test.mjs::F4.1 loop.mjs refuses ci-green with no green state and counts ci-fix against the shared ledger, and a folder at kit-fix-rounds.jsonl holds ci-fix.mjs and the hook"
+      },
+      {
+        "id": "fix-F4.2",
+        "finding": "F4.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "horizon-trigger handles headers and deleted guards",
+        "commit": "93711af8",
+        "test": "tests/horizon-trigger.test.mjs::F4.2 horizon-trigger.mjs reads three-dot diffs, unquoted names and real file headers only, sees export{ and export*, and a deleted guard or state file still triggers"
+      },
+      {
+        "id": "fix-F4.3",
+        "finding": "F4.3",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "ci-fix enforces 512B rows and bounds cap",
+        "commit": "93711af8",
+        "test": "tests/fix-round-limit.test.mjs::F4.3 ci-fix.mjs keeps every ledger row inside 512 bytes, appends under kit-fix-rounds.lock, and reads the ciFix cap from bounds.json in ci-fix.mjs and the hook"
+      },
+      {
+        "id": "fix-F5.1",
+        "finding": "F5.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "pre-push hooks block option refs and upper hex",
+        "commit": "5bfe9f10",
+        "test": "tests/git-hooks.test.mjs::F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-case armed head"
+      },
+      {
+        "id": "fix-F5.2",
+        "finding": "F5.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "ci-shape catches swallows and unpinned uses",
+        "commit": "5bfe9f10",
+        "test": "tests/ci-shape.test.mjs::F5.2 ci-shape report merges policy gaps and catches continue-on-error, set +e, or-groups, non-literal exits and a split uses line"
+      },
+      {
+        "id": "fix-F5.3",
+        "finding": "F5.3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "README fold-back step documents `--owner-yes` accurately",
+        "commit": "5bfe9f10",
+        "test": "tests/test-lock.test.mjs::O5a agent-model.cjs branches spawn-list to --writer and --tester, unit-lock.mjs hardens --writer path checks, writer.md names --writer --files, and README documents --owner-yes",
+        "reason": "README wording fix covered by existing branch README test"
+      },
+      {
+        "id": "fix-F5.4",
+        "finding": "F5.4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "build-record usage comment documents VERSION move condition",
+        "commit": "5bfe9f10",
+        "test": "tests/sweep-lock.test.mjs::build-record.mjs adds contracts, event-log, and horizon-trigger allowlist and --parity runs binary-safe git archive base check, A7/E-4, pr-body-audit, and body",
+        "reason": "usage comment wording fix covered by existing branch parity test"
+      },
+      {
+        "id": "fix-F6.1",
+        "finding": "F6.1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "tamper test checks HMAC mismatch over diff",
+        "commit": "f728a2f6",
+        "test": "tests/contracts.test.mjs::contracts.mjs signProofRow and verifyProofRow use canonical sorted-key HMAC-SHA256 with timingSafeEqual and round-trip against U1 test-scope.cjs"
+      },
+      {
+        "id": "fix-F6.2",
+        "finding": "F6.2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "template test checks exact policy job failure",
+        "commit": "04965aa8",
+        "test": "tests/ci-shape.test.mjs::K288 K439 ci-node.yml and ci-python.yml add staged policy job in needs and test-integrity step without shell or-true swallowing name-check"
+      },
+      {
+        "id": "fix-F6.3",
+        "finding": "F6.3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "event-log lock tests cover contention and lock release",
+        "commit": "f728a2f6",
+        "test": "tests/event-log.test.mjs::event-log.mjs serializes kit-events.lock with pid+token ownership, writes atomic leases, and enforces 20/HEAD, 64/run, and $35/run caps",
+        "reason": "hardens existing branch event-log lock test suite"
+      },
+      {
+        "id": "fix-F6.4",
+        "finding": "F6.4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "writeLeases test verifies atomic rename failure recovery",
+        "commit": "f728a2f6",
+        "test": "tests/event-log.test.mjs::event-log.mjs serializes kit-events.lock with pid+token ownership, writes atomic leases, and enforces 20/HEAD, 64/run, and $35/run caps",
+        "reason": "hardens existing branch event-log lease test"
+      },
+      {
+        "id": "fix-F6.5",
+        "finding": "F6.5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "spend cap tests cover exact $35 boundary and run reset",
+        "commit": "f728a2f6",
+        "test": "tests/event-log.test.mjs::event-log.mjs adds _kitSwarmCount to spend state, skips status/models/title/kill, splits apiUsdRun/subEqUsdRun, and tails by byte offset",
+        "reason": "hardens existing branch event-log spend cap test"
+      },
+      {
+        "id": "fix-F6.6",
+        "finding": "F6.6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "contracts lease cap tests cover mixed roles and caps",
+        "commit": "f728a2f6",
+        "test": "tests/contracts.test.mjs::NEW-13 K390a contracts.mjs validates 19-kind EVENT_KINDS at 512 B max, lease expiry and 3/2/1 caps, catalog, fix-round, and seat tuples",
+        "reason": "hardens existing branch contracts lease cap test"
+      },
+      {
+        "id": "fix-F6.7",
+        "finding": "F6.7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "contracts tests cover tier-7 refusal and rebased ancestry",
+        "commit": "f728a2f6",
+        "test": "tests/contracts.test.mjs::contracts.mjs validatePreflightReceipt validates ancestor baseSha and planSha256 and AUTH_SOURCES classifyClaudeAuth checks key presence only",
+        "reason": "hardens existing branch contracts preflight test"
+      },
+      {
+        "id": "fix-F6.8",
+        "finding": "F6.8",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "contracts repeat and event-log torn tail tests tightened",
+        "commit": "f728a2f6",
+        "test": "tests/contracts.test.mjs::repeat: contracts.verifyProofRow and agent-model Door 1 check run twice on one receipt return identical verdicts",
+        "reason": "hardens existing branch contracts and event-log tests"
+      },
+      {
+        "id": "fix-F7.1",
+        "finding": "F7.1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "parking-lot test checks open rows fail gates",
+        "commit": "f728a2f6",
+        "test": "tests/parking-lot.test.mjs::state.mjs park add, triage, list, and check write atomic .kit/parking-lot.jsonl and tracking-check.mjs fails closed on corrupt lines"
+      },
+      {
+        "id": "fix-F7.2",
+        "finding": "F7.2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "fix-round test shares ledger across worktrees",
+        "commit": "63353a3c",
+        "test": "tests/fix-round-limit.test.mjs::ci-fix.cjs and ci-fix.mjs enforce the unified 2-round ciFix cap across commits using kit-fix-rounds.jsonl while keeping later-run escalate alerts"
+      },
+      {
+        "id": "fix-F7.3",
+        "finding": "F7.3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "ci-green test checks sha, corrupt JSON, and dir",
+        "commit": "63353a3c",
+        "test": "tests/fix-round-limit.test.mjs::loop.mjs count ci-green writes its reset row only beside a verified green kit-ci-state.json, and a folder at kit-fix-rounds.jsonl refuses a count"
+      },
+      {
+        "id": "fix-F7.4",
+        "finding": "F7.4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "loop horizon wiring test evaluates real non-empty diffs",
+        "commit": "63353a3c",
+        "test": "tests/horizon-trigger.test.mjs::NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on bugfix overlap, rejects leading-dash --base, and wires loop.mjs horizon",
+        "reason": "hardens existing branch horizon-trigger wiring test"
+      },
+      {
+        "id": "fix-F7.5",
+        "finding": "F7.5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "horizon-trigger tests cover deleted files and diverged bases",
+        "commit": "63353a3c",
+        "test": "tests/horizon-trigger.test.mjs::NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on bugfix overlap, rejects leading-dash --base, and wires loop.mjs horizon",
+        "reason": "hardens existing branch horizon-trigger edge cases"
+      },
+      {
+        "id": "fix-F7.6",
+        "finding": "F7.6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "horizon-trigger control covers newly added test and doc scripts",
+        "commit": "63353a3c",
+        "test": "tests/horizon-trigger.test.mjs::NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on bugfix overlap, rejects leading-dash --base, and wires loop.mjs horizon",
+        "reason": "hardens existing branch horizon-trigger control case"
+      },
+      {
+        "id": "fix-F7.7",
+        "finding": "F7.7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "ledger and parking-lot tests check invalid fields and holds",
+        "commit": "f728a2f6",
+        "test": "tests/parking-lot.test.mjs::fail-closed: corrupt parking-lot.jsonl, missing kit-plan-lock.json on Project --lock-rows, or invalid kit-fix-rounds row fails and is logged",
+        "reason": "hardens existing branch parking-lot and ledger tests"
+      },
+      {
+        "id": "fix-F7.8",
+        "finding": "F7.8",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "horizon-trigger dash-base test removes dead path and adds cases",
+        "commit": "63353a3c",
+        "test": "tests/horizon-trigger.test.mjs::NEW-6 horizon-trigger.mjs evaluates all 6 triggers, sets labelIgnored on bugfix overlap, rejects leading-dash --base, and wires loop.mjs horizon",
+        "reason": "hardens existing branch horizon-trigger export cases"
+      },
+      {
+        "id": "fix-F8.1",
+        "finding": "F8.1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "credential test covers grep_search and find_by_name",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::agy-adapter blocks unrecorded installed-home project require RCE and mirrors guard.cjs for swarm, MCP skills, ship, red-run.key, kit-unit-close, and host credentials"
+      },
+      {
+        "id": "fix-F8.2",
+        "finding": "F8.2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "secret strip test covers launch and pre-tool",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env"
+      },
+      {
+        "id": "fix-F8.3",
+        "finding": "F8.3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "settingsProblem comment-fallback test covers non-env faults",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::kit-launch settingsProblem expands ENV_KEYS, rejects bad bashOutputMaxChars or ship overrides, and widens Module._extensions SHA allowlist",
+        "reason": "hardens existing branch settings-hardening test"
+      },
+      {
+        "id": "fix-F8.4",
+        "finding": "F8.4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "settings.json deny assertions pin exact rule strings",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::NEW-2 settings.json hardening sets git, attribution, env, workflow, ultracode, cache TTL, ship, and host-credential rules",
+        "reason": "hardens existing branch settings deny-rule checks"
+      },
+      {
+        "id": "fix-F8.5",
+        "finding": "F8.5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "recallArmEnv tests cover non-1 billing and base-x-1 arm",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::recall-arms bareAllowedForArm and recallArmEnv confine --bare to --no-kit, scrub API keys, and pin 5m TTL, MCP, 30000 output, and CodeMode off",
+        "reason": "hardens existing branch recallArmEnv checks"
+      },
+      {
+        "id": "fix-F8.6",
+        "finding": "F8.6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "UserPromptSubmit async test isolates async ban from onFailure",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::K340 K342 kit-launch and plugin-launch validateHookOnFailure reject blocking session onFailure and async on blocking hooks, and strip KIT_RED_RUN_SECRET from worker env",
+        "reason": "hardens existing branch hook validation test"
+      },
+      {
+        "id": "fix-F8.7",
+        "finding": "F8.7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "settings-hardening adds benign fan-out and log controls",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::kit-launch unrecorded repo falls back to hash-verified core guards with checkUnrecordedSetupGate and once-per-session UNFAMILIAR_NOTICE",
+        "reason": "hardens existing branch settings-hardening controls"
+      },
+      {
+        "id": "fix-F8.8",
+        "finding": "F8.8",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "session-start test verifies JSON additionalContext output",
+        "commit": "7a26836d",
+        "test": "tests/settings-hardening.test.mjs::kit-launch and kit-hook export userLayerLag, extractClaudeImports, detectAgentsMdShadow, auth coexistence notice, and CommonMark skill-shell checks",
+        "reason": "hardens existing branch session-start assertions"
+      },
+      {
+        "id": "fix-F9.1",
+        "finding": "F9.1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "compact hold checks rg preprocessor and -z",
+        "commit": "719657ea",
+        "test": "tests/task-gate.test.mjs::bypass: git status --output or --ext-diff at 100% knee fence or during compact hold is still refused"
+      },
+      {
+        "id": "fix-F9.2",
+        "finding": "F9.2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "compact hold covers Monitor, View, handback",
+        "commit": "719657ea",
+        "test": "tests/task-gate.test.mjs::I1b task-gate.cjs tail-caps and memoizes transcript reads and holds writes, agents, mutating shells, and REPL after compact_boundary"
+      },
+      {
+        "id": "fix-F9.3",
+        "finding": "F9.3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "readContextIncremental test verifies offsets and truncation",
+        "commit": "719657ea",
+        "test": "tests/warm-agents.test.mjs::warm.mjs readContextIncremental tracks byte cursor and summarizeTurnGrowth returns turns, tokTurn, callTurn, and shChars",
+        "reason": "hardens existing branch warm incremental test"
+      },
+      {
+        "id": "fix-F9.4",
+        "finding": "F9.4",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "backward chunk scan exercises multi-chunk and 512 KB bounds",
+        "commit": "719657ea",
+        "test": "tests/task-gate.test.mjs::compact hold survives a 600 KB allowed read past the tail cap and ignores a spoofed user-role tool_use",
+        "reason": "hardens existing branch task-gate tail scan test"
+      },
+      {
+        "id": "fix-F9.5",
+        "finding": "F9.5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "role ceiling tests check tight under and over bounds",
+        "commit": "719657ea",
+        "test": "tests/warm-agents.test.mjs::call-cap.cjs enforces role-scaled non-reviewer call and dollar ceilings using 1h-aware prices.dollars and blocks external MCP task waits >5m",
+        "reason": "hardens existing branch warm ceiling checks"
+      },
+      {
+        "id": "fix-F9.6",
+        "finding": "F9.6",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "task-gate and warm tests cover staleness, sum, and errors",
+        "commit": "719657ea",
+        "test": "tests/task-gate.test.mjs::fail-closed: unreadable transcript or corrupt compact boundary under active resume-packet holds mutating calls and is logged",
+        "reason": "hardens existing branch task-gate and warm checks"
+      }
+    ]
+  }
+}
