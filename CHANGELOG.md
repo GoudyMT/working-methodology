@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.54.2 - 2026-12-03
+
+Model table rank recognizes the 16 post-December measured model ids so base-copy table checks accept updated configs.
+
+### Fixed
+- Model table rank recognizes all 16 post-December measured model ids by exact match while continuing to reject unknown ids.
+
 ## 1.54.1 - 2026-12-02
 
 CI digest separates progress, cut timeout and budget notices from failures, the Antigravity installer resolves linked node paths, and tests use static JSON stubs.
