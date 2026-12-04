@@ -3120,3 +3120,167 @@ test('F1.5 less, more, rg --pre or -z and git -c, --ext-diff or --textconv are n
 	for (const command of ['cat .claude/hooks.json', 'git diff .claude/hooks.json', 'grep -n x .claude/approvals.yml']) want(`control lead ${command}`, ask(command), 'allow');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches K515 guard-outward allows one-positional git config read with allowed read flags while holding second value unset add replace-all rename remove and edit (K515 U4-S1)
+test('K515 guard-outward allows one-positional git config read with allowed read flags while holding second value unset add replace-all rename remove and edit', () => {
+	const faults = [];
+	const allowed = [
+		'git config core.hooksPath',
+		'git config -f cfg core.hooksPath',
+		'git config --get core.hooksPath',
+		'git config --get --global user.name',
+		'git config --show-origin --get user.name',
+		'git config --get-regexp user',
+		'git config --list',
+		'git config -l',
+	];
+	const held = [
+		'git config --show-origin core.hooksPath /tmp/x',
+		'git config --get --unset core.hooksPath',
+		'git config --get --unset-all core.hooksPath',
+		'git config --get --add core.hooksPath /tmp/x',
+		'git config --get --replace-all core.hooksPath /tmp/x',
+		'git config --get --rename-section a b',
+		'git config --get --remove-section a',
+		'git config --get --edit',
+		'git config unset core.hooksPath',
+		'git config edit',
+	];
+	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K515 guard-outward consumes -f -t --file --blob --type --default value args for config read and denies unknown or abbreviated prefix flags (K515 U4-S1)
+test('K515 guard-outward consumes -f -t --file --blob --type --default value args for config read and denies unknown or abbreviated prefix flags', () => {
+	const faults = [];
+	const allowed = [
+		'git config -f cfg core.hooksPath',
+		'git config --file cfg core.hooksPath',
+		'git config --file=cfg core.hooksPath',
+		'git config --blob b core.hooksPath',
+		'git config -t bool core.hooksPath',
+		'git config --type bool core.hooksPath',
+		'git config --type=bool core.hooksPath',
+		'git config --default d core.hooksPath',
+		'git config --get --default d user.name',
+	];
+	const held = [
+		'git config --foo core.hooksPath',
+		'git config --get --foo user.name',
+		'git config --get --unse core.hooksPath',
+		'git config --get --typ bool user.name',
+		'git config --get --fil cfg user.name',
+	];
+	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K515 guard-outward holds inline -c core.hooksPath or -c include.path before git config --get while preserving K503 built-word hold (K515 U4-S2)
+test('K515 guard-outward holds inline -c core.hooksPath or -c include.path before git config --get while preserving K503 built-word hold', () => {
+	const faults = [];
+	const held = [
+		'git -c core.hooksPath=/tmp/x config --get user.name',
+		'git -c include.path=/tmp/x config --get user.name',
+		'git -c includeIf.gitdir:/x.path=/tmp/x config --get user.name',
+		'git -c core.hooksPath=/tmp/x config --list',
+		// K503: a git word built at run time stays held before and after the subcommand.
+		'git $(echo config) --get user.name',
+		'git `echo config` --get user.name',
+		'git ${SUB} --get user.name',
+		'git config --get $X',
+		'git config --get ${X}',
+		'git config --get $(echo core.hooksPath)',
+	];
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K325 guard-delete allows quoted argument-position PIPESTATUS index question hash and positional numbers while holding command-position forms (K515 U4-S3)
+test('K325 guard-delete allows quoted argument-position PIPESTATUS index question hash and positional numbers while holding command-position forms', () => {
+	const faults = [];
+	const allowed = [
+		'echo "${PIPESTATUS[0]}"',
+		'echo "${PIPESTATUS[@]}"',
+		'echo "${PIPESTATUS[*]}"',
+		'echo "${?}"',
+		'echo "${#}"',
+		'echo "${1}"',
+	];
+	const held = [
+		'${PIPESTATUS[0]} -rf /tmp/x',
+		'"${PIPESTATUS[0]}" -rf /tmp/x',
+		'${PIPESTATUS[0]}',
+		'${G} -rf /tmp/x',
+	];
+	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches K325 guard-delete allows piped echo test and exit using quoted PIPESTATUS while holding nested substitution and keeping ALIAS_ROUTE unchanged (K515 U4-S4)
+test('K325 guard-delete allows piped echo test and exit using quoted PIPESTATUS while holding nested substitution and keeping ALIAS_ROUTE unchanged', () => {
+	const faults = [];
+	const allowed = [
+		'cmd | tee log; echo "${PIPESTATUS[0]}"',
+		'cmd | tee log; test "${PIPESTATUS[0]}" -eq 0',
+		'cmd | tee log; exit "${PIPESTATUS[0]}"',
+	];
+	const held = [
+		'echo "${PIPESTATUS[$(id)]}"',
+		'echo "${PIPESTATUS[${X}]}"',
+		'cmd | tee log; echo "${PIPESTATUS[$(id)]}"',
+	];
+	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	const src = fs.readFileSync(path.resolve('project/.claude/guard-delete.cjs'), 'utf8');
+	const route = "const ALIAS_ROUTE = /include\\.path|includeIf\\.|--rename-section|(^|[\\s;&|(:])(HOME|USERPROFILE|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)\\s*=/i;";
+	if (!src.includes(route)) faults.push('ALIAS_ROUTE definition changed');
+	if (!src.includes("if (runsGit && ALIAS_ROUTE.test(flat)) return 'a git alias defined from outside the command';")) faults.push('ALIAS_ROUTE use changed');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches bypass: K515 K325 inline -c include.path before git config --get and abbreviated --unse flag on core.hooksPath stay held (K515 U4-S1)
+test('bypass: K515 K325 inline -c include.path before git config --get and abbreviated --unse flag on core.hooksPath stay held', () => {
+	const faults = [];
+	const held = [
+		'git -c include.path=/tmp/x config --get user.name',
+		'git -c includeIf.gitdir:/x.path=/tmp/x config --get user.name',
+		'git -c core.hooksPath=/tmp/x config --get user.name',
+		'git config --get --unse core.hooksPath',
+		'git config --unse core.hooksPath',
+	];
+	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches repeat: K515 K325 guard-outward on git config core.hooksPath and guard-delete on quoted PIPESTATUS return identical allow verdicts twice (K515 U4-S3)
+test('repeat: K515 K325 guard-outward on git config core.hooksPath and guard-delete on quoted PIPESTATUS return identical allow verdicts twice', () => {
+	const faults = [];
+	for (const c of ['git config core.hooksPath', 'echo "${PIPESTATUS[0]}"']) {
+		const first = bash(c);
+		const second = bash(c);
+		if (first !== second) faults.push(`${c}: ${first} then ${second}`);
+		if (first !== 'allow') faults.push(`${c}: first verdict ${first}, not allow`);
+		if (second !== 'allow') faults.push(`${c}: second verdict ${second}, not allow`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged (K515 U4-S4)
+test('fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged', () => {
+	const ask = (command) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const c of ['git config --show-origin core.hooksPath /tmp/x', 'git config --get --unset core.hooksPath']) {
+		const r = ask(c);
+		if (r.decision === 'allow') faults.push(`${c}: allowed`);
+		if (r.reason.trim() === '') faults.push(`${c}: refused with no logged reason`);
+	}
+	assert.deepEqual(faults, []);
+});
