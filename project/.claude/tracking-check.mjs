@@ -9,7 +9,7 @@
 //   node .claude/tracking-check.mjs progress <plan.md>   every done line in ## Progress carries evidence
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import safeSpawn from './safe-spawn.cjs';
 
 // The whole-file rows of rule:tracking-file-size-caps.
 const CAPS = [
@@ -77,7 +77,7 @@ function lotFaults(root) {
 // nearest folder above the plan that holds .kit, else the current folder (a plan outside any repo, as the tests write one).
 function repoRootOf(planFile) {
 	const dir = path.dirname(planFile);
-	const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+	const r = safeSpawn.gitRead(dir, ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 20000 });
 	if (r.status === 0 && r.stdout.trim()) return path.resolve(r.stdout.trim());
 	for (let at = dir; ; at = path.dirname(at)) {
 		if (fs.existsSync(path.join(at, '.kit'))) return at;
