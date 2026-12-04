@@ -827,3 +827,296 @@ test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-ca
 	assert.equal(consumerHeld({ 'ci.yml': wf(`'${POLICY}@${PIN}'`) }), 'passed', 'a quoted pin counts');
 	assert.equal(consumerHeld({ 'ci.yml': wf(`${POLICY}@${PIN}`), 'other.yml': wf(`${POLICY}@main`) }), 'held', 'a pinned workflow does not cover an unpinned one beside it');
 });
+
+// why: catches K521 K439 ci-node and ci-python templates keep Check test-integrity step and four-step lookup order (K521 U1-S2)
+test('K521 K439 ci-node and ci-python templates keep Check test-integrity step and four-step lookup order', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	// The run block of the Check test-integrity step in one template, as bash gets it.
+	const scriptOf = (stack) => {
+		const lines = fs.readFileSync(path.resolve('project/_Templates/ci-' + stack + '.yml'), 'utf8').split('\r').join('').split('\n');
+		const at = lines.findIndex((l) => l.trim() === '- name: Check test-integrity');
+		assert.ok(at >= 0, stack + ': the template keeps its Check test-integrity step');
+		const indent = lines[at].search(/\S/);
+		let end = at + 1;
+		while (end < lines.length && (lines[end].trim() === '' || lines[end].search(/\S/) > indent)) end++;
+		const step = lines.slice(at, end);
+		assert.ok(step.some((l) => l.trim() === "GIT_NO_REPLACE_OBJECTS: '1'"), stack + ': the step keeps replace objects off');
+		const runAt = step.findIndex((l) => l.trim() === 'run: |');
+		assert.ok(runAt >= 0, stack + ': the step has a run block');
+		const runIndent = step[runAt].search(/\S/);
+		return step.slice(runAt + 1).map((l) => l.slice(runIndent + 2)).join('\n');
+	};
+	// The step run against a base commit and a head commit holding the named files, each script saying which copy ran.
+	const ran = (script, baseFiles, headFiles) => {
+		const dir = kitTemp.makeTemp('u1-step-');
+		const repo = path.join(dir, 'repo');
+		fs.mkdirSync(repo);
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		const lay = (files) => {
+			for (const [rel, text] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+				fs.writeFileSync(path.join(repo, rel), text);
+			}
+		};
+		lay({ 'a.txt': 'one\n', ...baseFiles });
+		commitAll(repo, 'feat: base');
+		const base = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		lay({ 'a.txt': 'two\n', ...headFiles });
+		commitAll(repo, 'feat: head');
+		const r = spawnSync(bash, ['-c', script], { cwd: repo, encoding: 'utf8', env: { ...process.env, BASE_SHA: base, RUNNER_TEMP: dir.split(path.sep).join('/'), GIT_NO_REPLACE_OBJECTS: '1' } });
+		return { status: r.status, ranOnly: (r.stdout.match(/RAN [a-z-]+/g) || []).join(','), out: r.stdout + r.stderr };
+	};
+	const say = (label) => 'console.log("RAN ' + label + '");\n';
+	const TI = '.claude/test-integrity.mjs';
+	const CI = '.claude/ci-test-integrity.mjs';
+	for (const stack of ['node', 'python']) {
+		const script = scriptOf(stack);
+		const cases = [
+			['base test-integrity beats base ci-test-integrity and the head copies', { [TI]: say('base-ti'), [CI]: say('base-ci') }, { [TI]: say('head-ti'), [CI]: say('head-ci') }, 'RAN base-ti'],
+			['base ci-test-integrity beats both head copies', { [CI]: say('base-ci') }, { [TI]: say('head-ti'), [CI]: say('head-ci') }, 'RAN base-ci'],
+			['base test-integrity beats a head ci-test-integrity', { [TI]: say('base-ti') }, { [CI]: say('head-ci') }, 'RAN base-ti'],
+			['head test-integrity beats head ci-test-integrity when base has neither', {}, { [TI]: say('head-ti'), [CI]: say('head-ci') }, 'RAN head-ti'],
+			['head ci-test-integrity runs when it is the only copy anywhere', {}, { [CI]: say('head-ci') }, 'RAN head-ci'],
+		];
+		for (const [what, baseFiles, headFiles, want] of cases) {
+			const r = ran(script, baseFiles, headFiles);
+			assert.equal(r.status, 0, stack + ': ' + what + ': the step passes: ' + r.out);
+			assert.equal(r.ranOnly, want, stack + ': ' + what + ': one copy runs: ' + r.out);
+		}
+	}
+});
+
+// why: catches K521 K439 ci-node and ci-python missing message names both test-integrity.mjs and ci-test-integrity.mjs (K521 U1-S2)
+test('K521 K439 ci-node and ci-python missing message names both test-integrity.mjs and ci-test-integrity.mjs', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	for (const stack of ['node', 'python']) {
+		const lines = fs.readFileSync(path.resolve('project/_Templates/ci-' + stack + '.yml'), 'utf8').split('\r').join('').split('\n');
+		const at = lines.findIndex((l) => l.trim() === '- name: Check test-integrity');
+		assert.ok(at >= 0, stack + ': the template keeps its Check test-integrity step');
+		const indent = lines[at].search(/\S/);
+		let end = at + 1;
+		while (end < lines.length && (lines[end].trim() === '' || lines[end].search(/\S/) > indent)) end++;
+		const step = lines.slice(at, end);
+		const runAt = step.findIndex((l) => l.trim() === 'run: |');
+		assert.ok(runAt >= 0, stack + ': the step has a run block');
+		const runIndent = step[runAt].search(/\S/);
+		const script = step.slice(runAt + 1).map((l) => l.slice(runIndent + 2)).join('\n');
+		const dir = kitTemp.makeTemp('u1-missing-');
+		const repo = path.join(dir, 'repo');
+		fs.mkdirSync(repo);
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+		commitAll(repo, 'feat: base');
+		const base = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+		commitAll(repo, 'feat: head');
+		const r = spawnSync(bash, ['-c', script], { cwd: repo, encoding: 'utf8', env: { ...process.env, BASE_SHA: base, RUNNER_TEMP: dir.split(path.sep).join('/'), GIT_NO_REPLACE_OBJECTS: '1' } });
+		assert.notEqual(r.status, 0, stack + ': no script on base or head fails the step: ' + r.stdout + r.stderr);
+		assert.match(r.stderr, /\.claude\/test-integrity\.mjs/, stack + ': the failure names .claude/test-integrity.mjs: ' + r.stderr);
+		assert.match(r.stderr, /\.claude\/ci-test-integrity\.mjs/, stack + ': the failure names .claude/ci-test-integrity.mjs: ' + r.stderr);
+	}
+});
+
+// why: catches K525 pre-push pin_re accepts exact GoudyMT/working-methodology 40-hex pin and rejects non-kit slugs org/kit example-org/kit owner/repo (K521 U1-S4)
+test('K525 pre-push pin_re accepts exact GoudyMT/working-methodology 40-hex pin and rejects non-kit slugs org/kit example-org/kit owner/repo', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	// A plain pusher shell: only the variables a process needs to start, so no session variable of this run reaches the hook.
+	const PLAIN = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMDATA', 'COMSPEC', 'PATHEXT', 'USERNAME', 'LANG', 'TERM']);
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PLAIN.has(k.toUpperCase()))), KIT_LOAD_GUARD_OFF: '1' };
+	const AT = String.fromCharCode(64);
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const wf = (usesLine) => 'name: CI\non:\n  pull_request:\njobs:\n  policy:\n' + usesLine + '\n';
+	// A consumer repo whose default branch carries one workflow; a feature-branch push that edits a test is then held or let go.
+	const verdict = (workflow) => {
+		const cdir = kitTemp.makeTemp('u1-pin-');
+		const repo = path.join(cdir, 'repo');
+		const remote = path.join(cdir, 'origin.git');
+		g(cdir, 'init', '-q', '-b', 'main', '--bare', remote);
+		fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflow);
+		commitAll(repo, 'feat: start');
+		g(repo, 'push', '-q', remote, 'main');
+		g(repo, 'checkout', '-q', '-b', 'feat/x');
+		g(repo, 'push', '-q', remote, 'feat/x');
+		const before = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
+		commitAll(repo, 'test: edit an existing test');
+		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
+		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+	};
+	const use = (slug) => wf('    uses: ' + slug + '/.github/workflows/kit-policy.yml' + AT + PIN);
+	assert.equal(verdict(use('GoudyMT/working-methodology')), 'passed', 'control: the kit slug with a 40-hex pin relaxes the hold');
+	for (const slug of ['org/kit', 'example-org/kit', 'owner/repo']) assert.equal(verdict(use(slug)), 'held', slug + ' is no kit pin, so the hold stays');
+});
+
+// why: catches K525 pre-push pin_re rejects mismatched owner case goudymt/working-methodology branch refs and 40-zero sha (K521 U1-S4)
+test('K525 pre-push pin_re rejects mismatched owner case goudymt/working-methodology branch refs and 40-zero sha', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const PLAIN = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMDATA', 'COMSPEC', 'PATHEXT', 'USERNAME', 'LANG', 'TERM']);
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PLAIN.has(k.toUpperCase()))), KIT_LOAD_GUARD_OFF: '1' };
+	const AT = String.fromCharCode(64);
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const wf = (usesLine) => 'name: CI\non:\n  pull_request:\njobs:\n  policy:\n' + usesLine + '\n';
+	const verdict = (workflow) => {
+		const cdir = kitTemp.makeTemp('u1-pin-');
+		const repo = path.join(cdir, 'repo');
+		const remote = path.join(cdir, 'origin.git');
+		g(cdir, 'init', '-q', '-b', 'main', '--bare', remote);
+		fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflow);
+		commitAll(repo, 'feat: start');
+		g(repo, 'push', '-q', remote, 'main');
+		g(repo, 'checkout', '-q', '-b', 'feat/x');
+		g(repo, 'push', '-q', remote, 'feat/x');
+		const before = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
+		commitAll(repo, 'test: edit an existing test');
+		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
+		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+	};
+	const use = (slug, ref) => wf('    uses: ' + slug + '/.github/workflows/kit-policy.yml' + AT + ref);
+	assert.equal(verdict(use('GoudyMT/working-methodology', PIN)), 'passed', 'control: the exact slug and a 40-hex pin relax the hold');
+	assert.equal(verdict(use('goudymt/working-methodology', PIN)), 'held', 'a lower-case owner is another account, so the hold stays');
+	assert.equal(verdict(use('GoudyMT/working-methodology', 'main')), 'held', 'a branch ref moves under the pin, so the hold stays');
+	assert.equal(verdict(use('GoudyMT/working-methodology', 'refs/heads/main')), 'held', 'a full branch ref moves too, so the hold stays');
+	assert.equal(verdict(use('GoudyMT/working-methodology', '0'.repeat(40))), 'held', 'an all-zero sha names no commit, so the hold stays');
+});
+
+// why: catches K525 pre-push pin_re accepts quoted multiline GoudyMT pin and rejects quoted multiline fork pin (K521 U1-S4)
+test('K525 pre-push pin_re accepts quoted multiline GoudyMT pin and rejects quoted multiline fork pin', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const PLAIN = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMDATA', 'COMSPEC', 'PATHEXT', 'USERNAME', 'LANG', 'TERM']);
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PLAIN.has(k.toUpperCase()))), KIT_LOAD_GUARD_OFF: '1' };
+	const AT = String.fromCharCode(64);
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const wf = (usesLine) => 'name: CI\non:\n  pull_request:\njobs:\n  policy:\n' + usesLine + '\n';
+	const verdict = (workflow) => {
+		const cdir = kitTemp.makeTemp('u1-pin-');
+		const repo = path.join(cdir, 'repo');
+		const remote = path.join(cdir, 'origin.git');
+		g(cdir, 'init', '-q', '-b', 'main', '--bare', remote);
+		fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflow);
+		commitAll(repo, 'feat: start');
+		g(repo, 'push', '-q', remote, 'main');
+		g(repo, 'checkout', '-q', '-b', 'feat/x');
+		g(repo, 'push', '-q', remote, 'feat/x');
+		const before = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
+		commitAll(repo, 'test: edit an existing test');
+		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
+		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+	};
+	// The pin sits on the line after uses:, inside quotes: the shape a formatter produces for a long reference.
+	const multiline = (slug, quote) => wf('    uses:\n      ' + quote + slug + '/.github/workflows/kit-policy.yml' + AT + PIN + quote);
+	for (const quote of ["'", '"']) {
+		assert.equal(verdict(multiline('GoudyMT/working-methodology', quote)), 'passed', quote + ' quoted GoudyMT multiline pin relaxes the hold');
+		assert.equal(verdict(multiline('org/kit', quote)), 'held', quote + ' quoted fork multiline pin keeps the hold');
+	}
+});
+
+// why: catches bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofed owner before kit-policy.yml (K521 U1-S4)
+test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofed owner before kit-policy.yml', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const PLAIN = new Set(['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMDATA', 'COMSPEC', 'PATHEXT', 'USERNAME', 'LANG', 'TERM']);
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => PLAIN.has(k.toUpperCase()))), KIT_LOAD_GUARD_OFF: '1' };
+	const AT = String.fromCharCode(64);
+	const PIN = '0123456789abcdef0123456789abcdef01234567';
+	const wf = (usesLine) => 'name: CI\non:\n  pull_request:\njobs:\n  policy:\n' + usesLine + '\n';
+	const verdict = (workflow) => {
+		const cdir = kitTemp.makeTemp('u1-pin-');
+		const repo = path.join(cdir, 'repo');
+		const remote = path.join(cdir, 'origin.git');
+		g(cdir, 'init', '-q', '-b', 'main', '--bare', remote);
+		fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+		fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), workflow);
+		commitAll(repo, 'feat: start');
+		g(repo, 'push', '-q', remote, 'main');
+		g(repo, 'checkout', '-q', '-b', 'feat/x');
+		g(repo, 'push', '-q', remote, 'feat/x');
+		const before = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.claude/\n/.githooks/\n');
+		fs.appendFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// edited\n');
+		commitAll(repo, 'test: edit an existing test');
+		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
+		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+	};
+	const KIT = 'GoudyMT/working-methodology/.github/workflows/kit-policy.yml' + AT + PIN;
+	const line = (target, tail) => '    uses: ' + target + tail;
+	assert.equal(verdict(wf(line(KIT, ''))), 'passed', 'control: the exact kit slug and pin relax the hold');
+	const spoofs = [
+		['a fork slug whose trailing comment names the kit pin', line('evil/fork/.github/workflows/kit-policy.yml' + AT + PIN, ' # ' + KIT)],
+		['an owner with a prefix before the kit owner name', line('evil-' + KIT, '')],
+		['an owner with one letter before the kit owner name', line('x' + KIT, '')],
+		['a path that holds the kit slug after a fork folder', line('evil/' + KIT, '')],
+		['a repo name that only starts with the kit repo name', line('GoudyMT/working-methodology-fork/.github/workflows/kit-policy.yml' + AT + PIN, '')],
+	];
+	for (const [what, text] of spoofs) assert.equal(verdict(wf(text)), 'held', what + ' keeps the hold');
+});

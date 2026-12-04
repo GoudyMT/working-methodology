@@ -977,3 +977,22 @@ test('test-check does not count K48 as covered by a test named K480', () => {
 	assert.equal(r.status, 1, `K48 is not covered by a test named K480: ${out}`);
 	assert.match(out, /K48\b/, 'the uncovered id is named');
 });
+
+// why: catches K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies (K521 U1-S3)
+test('K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies', () => {
+	for (const rel of ['scripts/test-integrity.mjs', '.claude/test-integrity.mjs', '.claude/ci-test-integrity.mjs']) {
+		const { dir, red, bare } = pushRepo({ [rel]: '// ci test-integrity\n' });
+		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+		const edit = commit(dir, 'fix: change the add case');
+		put(dir, { 'tests/add.test.mjs': T0 });
+		const retest = commit(dir, 'retest: put the add case back');
+		let was = red;
+		for (const [what, sha] of [['edit', edit], ['retest', retest]]) {
+			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, 'refs/heads/feat/x ' + sha + ' refs/heads/feat/x ' + was + '\n');
+			assert.equal(r.status, 0, rel + ' on the default branch relaxes the ' + what + ': ' + r.stderr);
+			assert.doesNotMatch(r.stderr, /holds a test change/i, rel + ' on the default branch leaves no test-change hold for the ' + what);
+			assert.doesNotMatch(r.stderr, /owner's yes/i, rel + ' on the default branch asks no yes for the ' + what);
+			was = sha;
+		}
+	}
+});
