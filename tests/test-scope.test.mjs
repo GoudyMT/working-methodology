@@ -913,6 +913,7 @@ test('H3 test-scope implements 3-tier gate, self-hosting kit-launch fallback, co
 	write(kitRepo, 'rules/x.md', 'x\n');
 	write(kitRepo, 'user/kit-hooks/test-scope.cjs', fs.readFileSync(HOOK, 'utf8'));
 	write(kitRepo, 'project/.claude/guard.cjs', '// guard\n');
+	write(kitRepo, 'project/.claude/guard-read.cjs', fs.readFileSync(path.resolve('project/.claude/guard-read.cjs'), 'utf8'));
 	write(kitRepo, 'tests/old.test.mjs', 'old\n');
 	commit(g, 'base');
 	g('switch', '-qc', 'feat/x');
