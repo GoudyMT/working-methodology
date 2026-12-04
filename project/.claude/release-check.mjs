@@ -32,6 +32,8 @@ import { commonDirFs, isMain } from './cli.mjs';
 const kitTemp = createRequire(import.meta.url)('./kit-temp.cjs');
 
 const GREEN = ['success'];
+// The kit's own repo, lower case: a slug is compared lower-cased, so a case change cannot step round the kit's rules.
+const KIT_REPO = 'goudymt/working-methodology';
 const BESIDE = path.dirname(process.execPath);
 // gh's replies can pass 1 MB (build 24's API reply is 1.08 MB): gh gets 64 MB, and a reply over that is ENOBUFS.
 const GH_BUFFER = 64 * 1024 * 1024;
@@ -105,14 +107,14 @@ function notesOf(root, ver, scriptRoot = root) {
  * Adds one line for a complete release check to <project>/.git/kit-release-checks.jsonl, the fixed place the done mark
  * reads (state.mjs), with no git call; a linked worktree writes into the common folder commonDirFs proves, else none.
  */
-function recordComplete(dir, tag) {
+function recordComplete(dir, tag, facts = {}) {
 	try {
 		// The project's own .git folder first, as the done mark reads it. Only a linked worktree (its .git a file) takes the
 		// common folder, and only as commonDirFs proves it; a link or junction .git gets none.
 		const own = path.join(dir, '.git');
 		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(dir);
 		if (!home) return;
-		fs.appendFileSync(path.join(home, 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, '') })}\n`);
+		fs.appendFileSync(path.join(home, 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, ''), repo: facts.repo ?? null, steps: facts.steps ?? null, copy: Boolean(facts.copy), installed: Boolean(facts.installed), result: Boolean(facts.result), record: Boolean(facts.record), plugin: Boolean(facts.plugin), pluginSha: Boolean(facts.pluginSha), full: facts.full === true })}\n`);
 	} catch { /* the done mark asks for it, and names it */ }
 }
 
@@ -292,7 +294,11 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	log(missing.length ? `MISSING ${missing.length} step(s): the release is not done, and the closeout does not call it done.` : `RELEASE COMPLETE: every step of ${tag} is done.`);
 	// The build 20 sweep: a text file anyone can write is no proof, so a complete check is also written to a log in the
 	// project's git folder, which no tool writes (owner-proof.cjs), and a row is marked done only with it.
-	if (!missing.length) (deps.record || recordComplete)(installed || project, tag);
+	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
+	if (!missing.length) {
+		const full = slug.toLowerCase() === KIT_REPO ? steps === 12 : true;
+		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full });
+	}
 	return { ok: missing.length === 0, missing };
 }
 
