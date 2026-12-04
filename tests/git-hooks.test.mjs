@@ -768,7 +768,7 @@ test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-ca
 	const head = git('rev-parse', 'HEAD').stdout.trim();
 	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
 	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
-	const hook = (rel, input) => spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env });
+	const runHook = (rel, input) => spawnSync(bash, [rel, 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env });
 	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
 		for (const [kind, line] of [
 			['a remote ref outside refs/', `refs/heads/feat/x ${head} heads/feat/x ${old}\n`],
@@ -776,17 +776,17 @@ test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-ca
 			['a remote ref that starts with a dash', `refs/heads/feat/x ${head} --upload-pack=x ${old}\n`],
 			['a local ref that starts with a dash', `--force ${head} refs/heads/feat/x ${old}\n`],
 		]) {
-			const r = hook(rel, line);
+			const r = runHook(rel, line);
 			assert.notEqual(r.status, 0, `${rel}: ${kind} is refused: ${r.stdout}${r.stderr}`);
 			assert.match(r.stderr, /malformed ref line/i, `${rel}: ${kind}: the refusal names the line: ${r.stderr}`);
 		}
-		assert.equal(hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`).status, 0, `${rel}: control: a well-formed line passes`);
+		assert.equal(runHook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`).status, 0, `${rel}: control: a well-formed line passes`);
 	}
 	// The gate log holds the sha in lower case; a push line written in upper case is the same head and must be held.
 	fs.writeFileSync(path.join(clone, '.git', 'kit-merge-gate.log'), `t ARMED refs/pull/9 ${old.toUpperCase()}\n`);
 	for (const rel of ['.githooks/pre-push', 'project/.githooks/pre-push']) {
-		const lower = hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`);
-		const upper = hook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old.toUpperCase()}\n`);
+		const lower = runHook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`);
+		const upper = runHook(rel, `refs/heads/feat/x ${head} refs/heads/feat/x ${old.toUpperCase()}\n`);
 		assert.notEqual(lower.status, 0, `${rel}: an armed head is held whatever the case of the log entry: ${lower.stdout}${lower.stderr}`);
 		assert.match(lower.stderr, /PR 9 is armed/, `${rel}: the hold names the armed PR: ${lower.stderr}`);
 		assert.notEqual(upper.status, 0, `${rel}: an upper-case push sha is held too: ${upper.stdout}${upper.stderr}`);
