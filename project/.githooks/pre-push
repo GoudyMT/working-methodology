@@ -98,7 +98,7 @@ if [ -n "$def" ] && [ "$def" != "?" ]; then
 $ls_out
 EOF
   if is_sha40 "$base_sha" && GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
-    for p in scripts/test-integrity.mjs .claude/test-integrity.mjs; do
+    for p in scripts/test-integrity.mjs .claude/test-integrity.mjs .claude/ci-test-integrity.mjs; do
       if GIT_NO_REPLACE_OBJECTS=1 git cat-file -e "${base_sha}:${p}" 2>/dev/null; then
         blob_type=$(GIT_NO_REPLACE_OBJECTS=1 git cat-file -t "${base_sha}:${p}" 2>/dev/null) || blob_type=""
         blob_size=$(GIT_NO_REPLACE_OBJECTS=1 git cat-file -s "${base_sha}:${p}" 2>/dev/null) || blob_size=0
@@ -110,9 +110,11 @@ EOF
       fi
     done
     if [ "$has_base_integrity" != 1 ]; then
-      # Every workflow's kit-policy.yml reference must be a non-zero 40-hex pin (the SHA may be quoted, and a uses:
-      # line may carry its value on the next line); one pinned workflow never covers another that is not.
-      pin_re='^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*[^#]*kit-policy\.yml@[0-9a-fA-F]{40}['"'"'"]?([[:space:]]|$|#)'
+      # Every workflow's kit-policy.yml reference must be the kit's own workflow (exact, case-sensitive owner and repo,
+      # nothing before it but an optional quote) at a non-zero 40-hex pin (the SHA may be quoted, and a uses: line may
+      # carry its value on the next line); a fork or look-alike slug is no pin, and one pinned workflow never covers
+      # another that is not.
+      pin_re='^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*['"'"'"]?GoudyMT/working-methodology/\.github/workflows/kit-policy\.yml@[0-9a-fA-F]{40}['"'"'"]?([[:space:]]|$|#)'
       zero_re='kit-policy\.yml@0{40}['"'"'"]?([[:space:]]|$|#)'
       pinned=0
       unpinned=0
