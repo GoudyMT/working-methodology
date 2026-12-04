@@ -137,6 +137,40 @@ function gitSubAt(words, start) {
 // The git commands that run a project hook (pre-commit, commit-msg, pre-push and the others the shims run).
 const HOOK_SUBS = new Set(['commit', 'push', 'merge', 'rebase', 'am', 'pull', 'cherry-pick', 'revert', 'checkout', 'switch']);
 
+// K515: whether the words after `git config` are a plain read. Fails closed: any write, unset or edit flag, any flag not
+// listed (an abbreviation such as --unse included), a value flag with no value, or a second positional (a value to set)
+// is no read. A read mode takes its key (--get, --get-all, --get-regexp, get) or none (--list, -l, list); no mode with
+// exactly one key is a read too. --show-origin and --show-scope only change what a read prints.
+function configReadOnly(args, lenient = false) {
+	const WRITES = new Set(['-e', '--edit', 'edit', '--unset', '--unset-all', 'unset', '--add', '--replace-all', '--rename-section', '--remove-section', 'set', 'rename-section', 'remove-section']);
+	const GET_MODES = new Set(['--get', '--get-all', '--get-regexp', 'get']);
+	const LIST_MODES = new Set(['--list', '-l', 'list']);
+	const MODIFIERS = new Set(['--global', '--system', '--local', '--worktree', '--includes', '--no-includes', '--null', '-z', '--name-only', '--show-origin', '--show-scope']);
+	const VALUE_FLAGS = new Set(['-f', '--file', '--blob', '-t', '--type', '--default']);
+	// Type flags only change how a read prints; they pass when no hooks setting is named.
+	const TYPES = new Set(['--bool', '--int', '--bool-or-int', '--path', '--expiry-date', '--no-type', '--fixed-value']);
+	let mode = '';
+	let positionals = 0;
+	for (let i = 0; i < args.length; i++) {
+		const w = args[i];
+		if (w === '--') { positionals += args.length - i - 1; break; }
+		if (WRITES.has(w)) return false;
+		if (GET_MODES.has(w) || LIST_MODES.has(w)) {
+			// get and list are subcommands only as the first word; later they are a key or a value.
+			if ((w === 'get' || w === 'list') && positionals + (mode ? 1 : 0) > 0) { positionals++; continue; }
+			if (mode) return false;
+			mode = LIST_MODES.has(w) ? 'list' : 'get';
+			continue;
+		}
+		if (MODIFIERS.has(w) || (lenient && TYPES.has(w))) continue;
+		if (VALUE_FLAGS.has(w)) { if (i + 1 >= args.length) return false; i++; continue; }
+		if (/^--(file|blob|type|default)=/.test(w)) continue;
+		if (w.startsWith('-') && w !== '-') return false;
+		positionals++;
+	}
+	return mode === 'list' ? positionals === 0 : mode === 'get' ? (positionals === 1 || positionals === 2) : positionals === 1;
+}
+
 // The git hooks are the last check before a commit or a push leaves: skipping them, or moving where git finds them,
 // holds the command (T1: on 1.24.0 both ran with no guard, and a push then landed on main). Reading the setting passes.
 function gitHooksOff(words, start, at) {
@@ -158,10 +192,15 @@ function gitHooksOff(words, start, at) {
 	}
 	// An included config file can set the hooks path out of sight (-c include.path=f, includeIf.<cond>.path; the 1.26.0
 	// security review, S2).
-	if (words.some((w) => w.includes('hookspath') || /(^|=)include(if\..*)?\.path(=|$)/.test(w))) {
-		const reads = words[at] === 'config' && words.slice(at + 1).some((w) => /^(--get|--get-all|--get-regexp|--list|-l|get|list|--show-origin|--show-scope)$/.test(w));
-		if (!reads) return 'git with its hooks moved';
-	}
+	// K515: an inline override before the subcommand (-c core.hooksPath=x config --get y) is always held; a read after
+	// config passes only when every word is a known read flag and one key remains (configReadOnly).
+	const mentionsHooks = (w) => w.includes('hookspath') || /(^|=)include(if\..*)?\.path(=|$)/.test(w);
+	if (words.slice(0, at).some(mentionsHooks)) return 'git with its hooks moved';
+	const args = words.slice(at + 1);
+	const mentioned = args.some(mentionsHooks);
+	if (words[at] !== 'config') { if (mentioned) return 'git with its hooks moved'; }
+	// A config call that names a read flag is read strictly too: git config --get --remove-section a is no read.
+	else if ((mentioned || args.some((w) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(w))) && !configReadOnly(args, !mentioned)) return mentioned ? 'git with its hooks moved' : 'git config that is not a plain read';
 	// Another git folder brings its own config, aliases, hooks and the programs its config names (a pager, fsmonitor):
 	// any git command that names one is held, reads too (S2, and the reviews on a192e1f and 46260d3).
 	if (words.slice(0, at).some((w) => /^(--git-dir(=|$)|git_dir=|git_common_dir=)/.test(w))) return 'git with its hooks moved';
