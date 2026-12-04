@@ -3,7 +3,28 @@
 # The gate itself arms nothing here (the kit source has no standards/project-adapter.md at its root, so row A27 grants
 # no merge), but a head armed by hand is still held. Pushes stay the owner's by the permission rules; this only stops a push
 # over a head still armed, since GitHub documents no head pin past a writer's push (rule:standing-grants).
+set -f
 refs=$(cat)
+is_sha40() {
+  [ "${#1}" -eq 40 ] || return 1
+  case "$1" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  return 0
+}
+while read -r lref lsha rref rsha extra; do
+  [ -n "$lref$lsha$rref$rsha$extra" ] || continue
+  if [ -n "$extra" ] || [ -z "$rsha" ] || ! is_sha40 "$lsha" || ! is_sha40 "$rsha"; then
+    echo "Push blocked: malformed ref line on stdin." >&2
+    exit 1
+  fi
+  # A remote ref is a full ref name, and neither side may read as an option to a command.
+  case "$rref" in refs/*) ;; *) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
+  case "$lref" in -*) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
+  case "$rref" in -*) echo "Push blocked: malformed ref line on stdin." >&2; exit 1 ;; esac
+done <<EOF
+$refs
+EOF
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
 # marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
 if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE" ]; then
@@ -56,9 +77,10 @@ esac
 # A worker has no pop-up: its yes is a grant for this push, read as project/.githooks/pre-push reads it. Every ref is
 # read here, spending nothing; the grant is spent at the end, once every other check has passed.
 yes="$(dirname "$0")/../project/.claude/owner-yes.cjs"
+common=$(git rev-parse --git-common-dir 2>/dev/null) || common=""
 grant_ids=""
 if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
-  specs=$(printf '%s\n' "$refs" | while read -r lref lsha rref rsha; do
+  specs=$(while read -r lref lsha rref rsha extra; do
     [ -n "$rref" ] || continue
     kind=""
     case "$lsha" in *[!0]*) ;; *) kind=delete ;; esac
@@ -66,10 +88,25 @@ if [ "$KIT_OWNER_PUSH" != "1" ] && [ -f "$yes" ] && [ -n "$CLAUDE_CODE_SESSION_I
       [ -z "$kind" ] && ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null && kind=force ;;
     esac
     printf '%s%s\n' "${kind:+$kind:}" "$rref"
-  done)
-  # shellcheck disable=SC2086
-  grant_ids=$(node "$yes" --push-check --remote="$1" $specs) || grant_ids=""
-  grant_ids=$(printf '%s\n' "$grant_ids" | sort -u)
+  done <<EOF
+$refs
+EOF
+)
+  if [ -n "$specs" ]; then
+    # shellcheck disable=SC2086
+    grant_ids=$(node "$yes" --push-check --remote="$1" $specs)
+    check_rc=$?
+    case "$check_rc" in
+      0) ;;
+      1) grant_ids="" ;;
+      *)
+        echo "Push blocked: owner-yes.cjs --push-check failed (exit $check_rc), so grant state cannot be trusted." >&2
+        if [ -n "$common" ] && [ -d "$common" ]; then
+          node -e "const fs=require('fs'),p=require('path');try{fs.appendFileSync(p.join(process.argv[1],'kit-guard-open.log'),JSON.stringify({at:new Date().toISOString(),hook:'pre-push',cause:'owner-yes --push-check exited '+process.argv[2]})+'\n')}catch{}" "$common" "$check_rc" 2>/dev/null
+        fi
+        exit 1 ;;
+    esac
+  fi
 fi
 if [ -n "$retests" ] && [ -z "$grant_ids" ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
@@ -111,7 +148,12 @@ gatelog="$common/kit-merge-gate.log"
 if [ -f "$gatelog" ]; then
   while read -r lref lsha rref rsha; do
     case "$rsha" in *[!0]*) ;; *) continue ;; esac
-    pr=$(awk -v sha="$rsha" '$2=="ARMED" && $4==sha { n=$3; sub(/.*\//,"",n); armed[n]=1 } $2=="DISARMED" { delete armed[$3] } END { s=""; for (n in armed) { printf "%s%s", s, n; s=" " } }' "$gatelog")
+    pr=$(awk -v sha="$rsha" '$2=="ARMED" && tolower($4)==tolower(sha) { n=$3; sub(/.*\//,"",n); armed[n]=1 } $2=="DISARMED" { delete armed[$3] } END { s=""; for (n in armed) { printf "%s%s", s, n; s=" " } }' "$gatelog")
+    awk_rc=$?
+    if [ "$awk_rc" -ne 0 ]; then
+      echo "Push blocked: awk could not read $gatelog (exit $awk_rc), so an armed head cannot be ruled out." >&2
+      exit 1
+    fi
     if [ -n "$pr" ]; then
       echo "Push blocked: PR $pr is armed at this head. Run node ~/.claude/kit-tools/merge-gate.mjs disarm $pr first, then the gate again after the push." >&2
       exit 1

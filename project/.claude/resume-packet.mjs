@@ -10,7 +10,8 @@
 //          names any label or file name a check could not read.
 //   check  prints the sections rebuilt NOW from the files (never the saved text), one line per file (same / CHANGED /
 //          missing) against the saved hashes, git read live against the packet's, the orientation steps, and one line
-//          that starts "VERDICT:" (read <files> | full reading: <files>).
+//          that starts "VERDICT:" (read <files> | full reading: <files>). The task gate lifts a compact hold on this
+//          check's answer only when that line is "VERDICT: read ...": keep the line's start as it is.
 //
 // The saved packet supplies only its hashes and its git line; nothing else in it reaches the session, so an edited or
 // padded packet changes nothing a session reads. Every printed line from a file starts with "| ", and every reason is
@@ -24,6 +25,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const ROOT = process.cwd();
 const KIT = path.join(ROOT, '.kit');
@@ -266,6 +268,36 @@ function write(session, closed = false) {
 const ORIENT = 'Then, before source-of-truth work (rule:post-compact-orientation): anti-duplication spot-check; ASCII scan; size-cap table (node .claude/tracking-check.mjs caps); log compression check; Sweep check (a branch near a PR without a current report: sweep first); Branch check (work on main: branch first); state the working mode and the first action.';
 // A reason can carry a path from a file: no character in it may start a line of its own.
 const clean = (t) => t.replace(UNSAFE, ' ');
+const sanitizeBullet = (t) => clean(String(t ?? '')).replace(/\bVERDICT:/gi, 'verdict:').replace(/\s+/g, ' ').trim();
+const firstBulletText = (val, fallback) => {
+	const items = Array.isArray(val) ? val : val !== undefined && val !== null ? [val] : [];
+	for (const item of items) {
+		const txt = sanitizeBullet(String(item).replace(/^[|\-\s]+/, '')).slice(0, 140);
+		if (txt) return txt;
+	}
+	return fallback;
+};
+
+/** Five single-line resume bullets derived from the rebuilt sections, git state, and verdict read list. */
+export function capsuleOf(input = {}, gArg, readArg) {
+	const structured = input && typeof input === 'object' && ('s' in input || 'g' in input || 'readList' in input);
+	const s = (structured ? input.s : input) || {};
+	const g = (structured ? input.g : gArg) || {};
+	const readList = (structured ? input.readList : readArg) || [];
+	const branch = sanitizeBullet(g.branch || 'none') || 'none';
+	const head = sanitizeBullet(g.head || 'none') || 'none';
+	const reads = Array.isArray(readList) && readList.length
+		? readList.map((f) => sanitizeBullet(f)).filter(Boolean).join(', ') || 'nothing more'
+		: 'nothing more';
+	return [
+		`- Resume: ${firstBulletText(s['Resume Point'], 'none')}`,
+		`- Plan: ${firstBulletText(s.Plan, 'none')}`,
+		`- Pending: ${firstBulletText(s['Pending the owner'], 'none')}`,
+		`- Git: ${branch} @ ${head}`,
+		`- Read: ${reads}`,
+	].join('\n');
+}
+
 const full = (why) => console.log(`${clean(why)}\n\n${ORIENT}\nVERDICT: full reading: ${FULL}`);
 
 /** The saved packet's only inputs to the check: its git line and its Files list. Null when it is not one write made. */
@@ -326,21 +358,31 @@ function check() {
 	if (state[STATE_FILE] !== undefined && state[STATE_FILE] !== 'same') add(STATE_FILE);
 	for (const k of cut) for (const f of k === 'Resume Point' ? [now.resumeFrom] : SOURCES[k] || []) add(f);
 	for (const f of now.reads) add(f);
-	try { save(STAMP, `${JSON.stringify({ checked: new Date().toISOString() })}\n`); } catch { /* the stamp is only the use check's trace */ }
+	const capsule = capsuleOf({ s, g, readList });
+	out.push('', '## Capsule', capsule);
+	try { save(STAMP, `${JSON.stringify({ checked: new Date().toISOString(), capsule, head: g.head })}\n`); } catch { /* the stamp is only the use check's trace */ }
 	console.log(`${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
 }
 
-const [cmd, ...rest] = process.argv.slice(2);
-try {
-	// The options in any order (the build 16 sweep: --closed first dropped the session; --session --closed recorded it).
-	const at = rest.indexOf('--session');
-	const id = at >= 0 && rest[at + 1] && !rest[at + 1].startsWith('--') ? rest[at + 1] : '';
-	if (cmd === 'write') write(String(id).replace(/[^\w.-]/g, '').slice(0, 64), rest.includes('--closed'));
-	else if (cmd === 'check') check();
-	else console.log('usage: node .claude/resume-packet.mjs write [--session <id>] [--closed] | check');
-} catch (e) {
-	// A check that throws still ends in a verdict: the full reading.
-	if (cmd === 'check') full(`The check could not run (${String(e.message).slice(0, 120)}).`);
-	else console.log(`resume packet not written: ${String(e.message).slice(0, 120)}`);
+const isDirectRun = (() => {
+	if (!process.argv[1]) return false;
+	const self = fileURLToPath(import.meta.url);
+	return same(real(process.argv[1]) || path.resolve(process.argv[1]), real(self) || path.resolve(self));
+})();
+
+if (isDirectRun) {
+	const [cmd, ...rest] = process.argv.slice(2);
+	try {
+		// The options in any order (the build 16 sweep: --closed first dropped the session; --session --closed recorded it).
+		const at = rest.indexOf('--session');
+		const id = at >= 0 && rest[at + 1] && !rest[at + 1].startsWith('--') ? rest[at + 1] : '';
+		if (cmd === 'write') write(String(id).replace(/[^\w.-]/g, '').slice(0, 64), rest.includes('--closed'));
+		else if (cmd === 'check') check();
+		else console.log('usage: node .claude/resume-packet.mjs write [--session <id>] [--closed] | check');
+	} catch (e) {
+		// A check that throws still ends in a verdict: the full reading.
+		if (cmd === 'check') full(`The check could not run (${String(e.message).slice(0, 120)}).`);
+		else console.log(`resume packet not written: ${String(e.message).slice(0, 120)}`);
+	}
+	process.exitCode = 0;
 }
-process.exitCode = 0;

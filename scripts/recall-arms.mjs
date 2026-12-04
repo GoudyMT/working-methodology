@@ -208,12 +208,40 @@ function nextNumber(label, dirs) {
   return top + 1;
 }
 
+/**
+ * Confine --bare to the explicit --no-kit control arm (bare-for-no-kit-only):
+ * kit arms need their user-layer hooks, skills and settings.json loaded.
+ */
+export function bareAllowedForArm(arm) {
+  if (arm === '--no-kit') return true;
+  return Boolean(arm && typeof arm === 'object' && arm.noKit === true);
+}
+
+/**
+ * Build child environment for a recall arm without mutating input env:
+ * scrubs ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN on kit arms unless billing
+ * opt-in is set, and pins 5m cache TTL, MCP tasks off, 30000 output cap, and CodeMode off.
+ */
+export function recallArmEnv(env, arm) {
+  const out = { ...(env || {}) };
+  if (!bareAllowedForArm(arm) && out.KIT_ALLOW_API_KEY_BILLING !== '1') {
+    delete out.ANTHROPIC_API_KEY;
+    delete out.ANTHROPIC_AUTH_TOKEN;
+  }
+  out.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m';
+  out.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL = '5m';
+  out.CLAUDE_CODE_DISABLE_MCP_TASKS = '1';
+  out.BASH_MAX_OUTPUT_LENGTH = '30000';
+  out.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = '0';
+  return out;
+}
+
 function startArm(arm) {
   const child = spawn(process.execPath, [arm.script, arm.name, arm.kit], {
     cwd: SAFE_CWD,
     windowsHide: true,
     stdio: 'inherit',
-    env: { ...process.env, CLAUDE_CONFIG_DIR: arm.configDir, KIT_CLAUDE_HOME: arm.configDir },
+    env: { ...recallArmEnv(process.env, arm.name), CLAUDE_CONFIG_DIR: arm.configDir, KIT_CLAUDE_HOME: arm.configDir },
   });
   let settle;
   const done = new Promise((resolve) => { settle = resolve; });

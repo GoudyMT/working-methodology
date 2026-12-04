@@ -57,9 +57,12 @@ function stepOf(h) {
 	return carries ? { step: one(h.slice(0, d)), carries: one(carries), state: one(h.slice(o + 2, -1)) } : null;
 }
 const clip = (s) => (s.length > SHORT ? `${s.slice(0, SHORT - 3).replace(/[\s.,;:]+$/, '')}...` : s);
-// Any control character, line or paragraph separator, or bidi override: none belongs in one line of list text.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
+// Any control character, line or paragraph separator, bidi override, or invisible format character (soft hyphen, Arabic
+// letter mark, Mongolian vowel separator, zero-width and directional marks, word joiner and invisible operators, the byte
+// order mark, and the Unicode tag block that can carry hidden text): none belongs in one line of list text, because a
+// reader cannot see it. The u flag reads the tag block as code points. A no-break space and accented letters stay allowed.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]+/gu;
 // A value quoted in a message: one line, short, with no control character.
 const show = (v) => JSON.stringify(String(v ?? '')).replace(CONTROLS, ' ').slice(0, 40);
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
@@ -81,7 +84,7 @@ export function loadList(io) {
 	return { rows, exists: true };
 }
 
-const KEYS = ['id', 'title', 'short', 'tag', 'at', 'severity', 'origin', 'caught_by', 'escaped', 'measured', 'note', 'section', 'detail', 'verify'];
+const KEYS = ['id', 'title', 'short', 'tag', 'at', 'severity', 'origin', 'caught_by', 'escaped', 'measured', 'note', 'section', 'detail', 'verify', 'source'];
 /** What is wrong with a row's shape (not its owed labels), or null. */
 function shape(r, rows) {
 	if (!r || typeof r !== 'object' || Array.isArray(r)) return 'not an object';
@@ -98,9 +101,9 @@ function shape(r, rows) {
 	if (r.caught_by != null && !CAUGHT.includes(r.caught_by)) return `${r.id}: caught_by ${show(r.caught_by)} is not one of ${CAUGHT.join(', ')}`;
 	if (r.measured != null && !MEASURED.includes(r.measured)) return `${r.id}: measured ${show(r.measured)} is not one of ${MEASURED.join(', ')}`;
 	if (r.escaped != null && typeof r.escaped !== 'boolean') return `${r.id}: escaped is not true or false`;
-	for (const k of ['at', 'note', 'section', 'verify']) if (r[k] != null && typeof r[k] !== 'string') return `${r.id}: ${k} is not text`;
+	for (const k of ['at', 'note', 'section', 'verify', 'source']) if (r[k] != null && typeof r[k] !== 'string') return `${r.id}: ${k} is not text`;
 	if (r.detail != null && (typeof r.detail !== 'object' || Array.isArray(r.detail) || Object.values(r.detail).some((v) => typeof v !== 'string'))) return `${r.id}: detail is not a set of text cells`;
-	const texts = [r.title, r.short, r.at, r.note, r.section, r.verify, ...Object.keys(r.detail || {}), ...Object.values(r.detail || {})].filter((x) => x != null);
+	const texts = [r.title, r.short, r.at, r.note, r.section, r.verify, r.source, ...Object.keys(r.detail || {}), ...Object.values(r.detail || {})].filter((x) => x != null);
 	if (texts.some((x) => CONTROL.test(x))) return `${r.id}: a text field holds a line break or a control character`;
 	return null;
 }
@@ -367,6 +370,8 @@ export function refuse(r, others, marks = {}, { added = false } = {}) {
 	// A new row names itself short now; an old one is given its short name once (list shorten), so a change to it is
 	// never held for one.
 	if (added && r.short == null) return `${r.id} has no short name: give "short", the row in at most ${SHORT} characters, for the one-line view`;
+	// Every new row says who found it, so the catch rate by origin has no unlabelled rows to guess at (K395).
+	if (added && !r.origin) return `${r.id} has no origin: give "origin", one of ${ORIGINS.join(', ')}, so the row says who found it`;
 	const d = debt(r, marks);
 	const need = owed(r).filter((k) => !(k === 'caught-by' ? d.catcher : d.measure));
 	if (need.includes('caught-by')) return `${r.id} is ${r.tag} but names no catcher: set caught-by first (${CAUGHT.join(', ')})`;
@@ -388,8 +393,8 @@ export function setField(r, field, value) {
 	} else if (field === 'at') { if (v === '-') delete out.at; else out.at = v; }
 	else if (field === 'caught-by') out.caught_by = v;
 	else if (field === 'escaped') { if (!Object.hasOwn(yes, v)) return { why: 'escaped is yes or no' }; out.escaped = yes[v]; }
-	else if (['title', 'short', 'severity', 'origin', 'measured', 'note', 'section', 'verify'].includes(field)) out[field] = v;
-	else return { why: 'the field is one of tag, at, title, short, severity, origin, caught-by, escaped, measured, note, section, verify' };
+	else if (['title', 'short', 'severity', 'origin', 'measured', 'note', 'section', 'verify', 'source'].includes(field)) out[field] = v;
+	else return { why: 'the field is one of tag, at, title, short, severity, origin, caught-by, escaped, measured, note, section, verify, source' };
 	return { row: out };
 }
 

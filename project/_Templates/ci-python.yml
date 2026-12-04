@@ -83,14 +83,42 @@ jobs:
           python-version: <"3.12">
       - run: <pip install -r requirements.txt>
       - run: <pytest -m slow --strict-markers>
+  policy:
+    # K288/K439: enforce branch naming and test integrity without shell swallows.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Branch name
+        shell: bash
+        run: node .claude/name-check.mjs branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+      - name: Check test-integrity
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          if git cat-file -e "$BASE_SHA:.claude/test-integrity.mjs" 2>/dev/null; then
+            mkdir -p "$RUNNER_TEMP/base"
+            git archive "$BASE_SHA" .claude | tar -x -C "$RUNNER_TEMP/base"
+            node "$RUNNER_TEMP/base/.claude/test-integrity.mjs" "$BASE_SHA"
+          elif [ -f .claude/test-integrity.mjs ]; then
+            node .claude/test-integrity.mjs "$BASE_SHA"
+          else
+            echo "test-integrity: .claude/test-integrity.mjs is missing on base and head" >&2
+            exit 1
+          fi
   ci:
     # The one required check: it fails if any lane failed, and passes when the slow lane had nothing to run.
-    needs: [plan, fast, lanes, slow]
+    needs: [plan, fast, lanes, slow, policy]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - run: |
-          [ "${{ needs.fast.result }}" = success ] && [ "${{ needs.lanes.result }}" = success ] || exit 1
+          [ "${{ needs.fast.result }}" = success ] && [ "${{ needs.lanes.result }}" = success ] && [ "${{ needs.policy.result }}" = success ] || exit 1
           case "${{ needs.slow.result }}" in success|skipped) ;; *) exit 1;; esac
       - name: Fast lane budget (180 seconds)
         # K401: report only, so a slow runner never fails a PR. A project has no CI trend yet: it comes with K288.

@@ -28,6 +28,29 @@ function overview(file) {
 	return body.length >= 3;
 }
 
+const EVIDENCE_RE = /(?:\b[0-9a-f]{7,40}\b|(?:[\w.-]+\/)*[\w.-]+\.[a-z0-9]{1,5}:\d+|`[^`\n]*(?:\s|\/)[^`\n]*`|\b\d+\s*(?:of|\/)\s*\d+\b|\b\d+(?:\.\d+)?%|\b\d+\s+(?:tests?|runs?|cases?|checks?|files?|ms|s|bytes?|B|errors?|warnings?|issues?|findings?)\b)/i;
+const RISK_ACCEPT = /\b(?:accept\b[^.]*\brisk|waiv(?:e|ing)\b|ship\s+(?:now\b|anyway\b|as[- ]is\b|with(?:out)?\b)|bypass\b|skip\b[^.]*\b(?:gate|check|fix|test|review)s?\b|proceed\s+(?:anyway|without)\b|ignore\b[^.]*\b(?:finding|risk|gate|check|warning)s?\b)/i;
+
+/**
+ * K263: check one AskUserQuestion option list for misplaced or ungrounded risk-accepting choices.
+ *
+ * Returns problem descriptors when a risk-accepting option appears first, carries
+ * Recommended, or lacks verifiable evidence (commit sha, runnable command, file:line, or count).
+ */
+function riskAcceptProblems(q) {
+	const out = [];
+	const opts = (q && q.options) || [];
+	opts.forEach((opt, idx) => {
+		const label = String((opt && opt.label) || '');
+		const desc = String((opt && opt.description) || '');
+		if (!RISK_ACCEPT.test(label)) return;
+		if (idx === 0) out.push({ kind: 'risk', text: 'offers a risk-accepting choice as option 1' });
+		if (/\brecommended\b/i.test(label)) out.push({ kind: 'risk', text: 'marks a risk-accepting choice Recommended' });
+		if (!EVIDENCE_RE.test(desc)) out.push({ kind: 'risk', text: 'offers a risk-accepting choice with no verifiable evidence (commit sha, command, file:line, or count)' });
+	});
+	return out;
+}
+
 function problemsOf(input) {
 	const out = [];
 	for (const q of (input.tool_input && input.tool_input.questions) || []) {
@@ -44,6 +67,7 @@ function problemsOf(input) {
 				if (codes.length && plain(s).length < 6) out.push({ kind: 'code', text: `"${codes[0]}" in "${s.trim().slice(0, 60)}" has no plain words beside it` });
 			}
 		}
+		out.push(...riskAcceptProblems(q));
 		// Only a plan inside the project is read: a path elsewhere (a share named \\host\x, another drive, a link out of
 		// the project) is never opened (the commit security review: a pop-up's text must not make the hook open a network
 		// path). The pattern is bounded, so a long question costs no backtracking (the build 20 sweep).
@@ -70,7 +94,8 @@ function check(input) {
 	const fix = [];
 	if (found.some((f) => f.kind === 'code')) fix.push('Open the pop-up with the 60-second overview (what we are looking at, what was found or measured, what is being decided; _Templates/_Ask Formats.md) and give each item code a plain sentence');
 	if (found.some((f) => f.kind === 'plan')) fix.push('Add a "## Overview" of three lines (what we are looking at, what was found, what is being decided) at the top of the plan file');
+	if (found.some((f) => f.kind === 'risk')) fix.push('Put fix options before any risk-accepting option, never mark a risk-accepting option Recommended, and bring checkable evidence (commit sha, runnable command, file:line, or count)');
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Held: this pop-up ${found.slice(0, 3).map((f) => f.text).join('; ')}. ${fix.join('. ')}, then ask again.` } };
 }
 
-module.exports = { check };
+module.exports = { check, riskAcceptProblems, EVIDENCE_RE };

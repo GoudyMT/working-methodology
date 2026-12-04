@@ -216,3 +216,54 @@ test('the brief writer refuses a block holding <fill in> after a format example,
 	assert.match(r.stdout + r.stderr, /<fill in>/, 'the refusal does not name the slot');
 	assertCleanRefusal(r);
 });
+
+// NEW-9 (build 4, unit U5): the project adapter is a set of tables; only the Value column says what the project chose. A
+// placeholder in an Example or Notes column is teaching text, so it never counts as an unfilled slot.
+// why: catches an adapter check that reads the Example or Notes column, so a format sample marks a filled adapter as unfilled
+test('slots.mjs adapterValueSlots checks only Value table columns for placeholders while ignoring Example and Notes columns', async () => {
+	const mod = await import('../user/skills/pre-pr-sweep/slots.mjs');
+	assert.equal(typeof mod.adapterValueSlots, 'function', 'slots.mjs does not export adapterValueSlots yet');
+	const table = [
+		'| Field | Value | Example | Notes |',
+		'| --- | --- | --- | --- |',
+		'| Owner | Pat | <fill in> | TBD |',
+		'| Scanner | <fill in> | gitleaks | TODO check this |',
+		'| Logger | TBD | pino | |',
+		'| Region | us-east | TODO | <fill in> |',
+		'| Mode | TODO | none | |',
+	].join('\n');
+	// Each placeholder a Value cell holds, in reading order; none from the Example and Notes cells beside them.
+	assert.deepEqual(mod.adapterValueSlots(table), ['<fill in>', 'TBD', 'TODO']);
+	// The Value column is found by its heading, wherever it sits.
+	const moved = ['| Example | Value |', '| --- | --- |', '| <fill in> | Pat |', '| x | TODO |'].join('\n');
+	assert.deepEqual(mod.adapterValueSlots(moved), ['TODO']);
+	// A table with no Value column, and a placeholder in prose outside any table, hold no slot.
+	const none = ['Note: TODO later, <fill in> before release.', '', '| Name | Example |', '| --- | --- |', '| a | <fill in> |'].join('\n');
+	assert.deepEqual(mod.adapterValueSlots(none), []);
+	// Control: a filled adapter holds none.
+	assert.deepEqual(mod.adapterValueSlots(['| Field | Value | Example |', '| --- | --- | --- |', '| Owner | Pat | <fill in> |'].join('\n')), []);
+});
+
+// why: catches F3.6 an adapter Value cell still holding a named slot, another angle-bracket placeholder, a cell cut at an escaped pipe, a short divider table, or a fenced example table being read wrong
+test('F3.6 slots.mjs adapterValueSlots reports every SLOTS entry and angle-bracket placeholder in Value cells, splits only unescaped pipes, takes 2-dash rules, and skips fenced tables', async () => {
+	const mod = await import('../user/skills/pre-pr-sweep/slots.mjs');
+	assert.equal(typeof mod.adapterValueSlots, 'function', 'slots.mjs must export adapterValueSlots');
+	const table = (rows, rule = '| --- | --- | --- |') => ['| Field | Value | Notes |', rule, ...rows].join('\n');
+	// Every named slot is reported in its canonical spelling, case and spacing folded.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Boundary | <Data  Boundary> | |', '| Secrets | <SECRET FILES> | |', '| Logger | <safe logger> | |', '| Scanner | <scanner> | |', '| Name | <project name> | |'])), ['<data boundary>', '<secret files>', '<safe logger>', '<scanner>', '<PROJECT NAME>']);
+	// Any other angle-bracket token is a placeholder too, read whole: <fill in or n/a> is not cut to <fill in>.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Shell | <shell + quirks> | |', '| Region | <fill in or n/a> | |', '| Line | <line> then todo | |'])), ['<shell + quirks>', '<fill in or n/a>', '<line>', 'TODO']);
+	// A line break tag is no placeholder.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Notes | one<br>two<br/>three<br /> | |'])), []);
+	// An escaped pipe stays inside its cell: the Value cell is the whole "a \| <fill in>", and the Notes cell is not read.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Mode | a \\| <fill in> | TODO |'])), ['<fill in>']);
+	assert.deepEqual(mod.adapterValueSlots(table(['| Mode | a \\| b | <fill in> |'])), [], 'a placeholder after an escaped pipe sits in the Notes cell');
+	// A 2-dash divider rule is a table rule.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Owner | TBD | |'], '|--|--|--|')), ['TBD']);
+	assert.deepEqual(mod.adapterValueSlots(table(['| Owner | TBD | |'], '|:-|-:|--|')), ['TBD']);
+	// A table in a fenced code block is an example: skipped, with backticks or tildes, while a real table after it is read.
+	const fenced = ['```markdown', '| Field | Value |', '| --- | --- |', '| Owner | <fill in> |', '```', '', '~~~~', '| Field | Value |', '|--|--|', '| Owner | TODO |', '~~~~', '', '| Field | Value |', '| --- | --- |', '| Scanner | <scanner> |'].join('\n');
+	assert.deepEqual(mod.adapterValueSlots(fenced), ['<scanner>']);
+	// Control: a filled table holds none.
+	assert.deepEqual(mod.adapterValueSlots(table(['| Owner | Pat | <fill in> |', '| Scanner | gitleaks | TODO |'])), []);
+});

@@ -1,0 +1,226 @@
+// Build 4, U2 (B4-5.2.1): the lock-serialized event log user/kit-tools/event-log.mjs. The module does not exist when these
+// tests are written, so each one proves the file is there before it imports it by a dynamic import, and checks each export with
+// typeof before calling it: a missing module or export fails on an assertion, never on a load error.
+// The calls these tests pin (the plan names the behaviour; these are the shapes; each may be sync or async):
+//   withEventsLock(common, fn)         runs fn while <common>/kit-events.lock is held; returns fn's value
+//   writeLeases(common, obj)           writes <common>/kit-leases.json atomically (tmp file, then rename)
+//   recordSpawn(common, spawn)         spend accounting and the caps; a refusal is a throw, false or an object with ok false
+//        spawn = { head, usd, source, _kitSwarmCount, _kitSwarmAction }; source is one of contracts AUTH_SOURCES
+//   appendEvent(common, row)           validates the row against contracts, then appends it to <common>/kit-events.jsonl under the lock
+//   tailEvents(common, offset)         { rows, offset }: the rows after a byte offset and the new byte offset
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawn as spawnChild, spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
+const MOD = path.resolve('user/kit-tools/event-log.mjs');
+const AT = '2026-12-02T00:00:00.000Z';
+// A fixed instant in epoch seconds (2026-12-02), far older than the 30 s break limit on any machine that runs this.
+const OLD_SECONDS = 1796169600;
+
+async function load() {
+	assert.ok(fs.existsSync(MOD), 'user/kit-tools/event-log.mjs does not exist yet');
+	return import(pathToFileURL(MOD).href);
+}
+function need(mod, names) {
+	for (const n of names) assert.equal(typeof mod[n], 'function', `event-log.mjs must export the function ${n}`);
+}
+const allowed = async (fn) => {
+	try {
+		const r = await fn();
+		return !(r === false || (r !== null && typeof r === 'object' && r.ok === false));
+	} catch {
+		return false;
+	}
+};
+const commonDir = () => fs.realpathSync.native(kitTemp.makeTemp('u2-events-'));
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const head = (c) => c.repeat(40);
+
+// why: catches event-log.mjs serializes kit-events.lock with pid+token ownership, writes atomic leases, and enforces 20/HEAD, 64/run, and $35/run caps (U2 B4-5)
+test('event-log.mjs serializes kit-events.lock with pid+token ownership, writes atomic leases, and enforces 20/HEAD, 64/run, and $35/run caps', async () => {
+	const mod = await load();
+	need(mod, ['withEventsLock', 'writeLeases', 'recordSpawn']);
+	assert.equal(mod.LEASE_TTL_MS, 15 * 60 * 1000, 'a lease lives 15 minutes');
+	assert.equal(mod.LOCK_TIMEOUT_MS, 3000, 'a caller waits 3 seconds for the lock');
+	assert.ok(!new RegExp(`node:${'sql'}ite`).test(fs.readFileSync(MOD, 'utf8')), 'event-log.mjs imports no sqlite module');
+	// The lock: taken with wx, holding {pid, token, at}, and removed on exit only by the process whose pid and token it names.
+	const c1 = commonDir();
+	const lockFile = path.join(c1, 'kit-events.lock');
+	let inside = null;
+	const value = await mod.withEventsLock(c1, () => { inside = readJson(lockFile); return 'done'; });
+	assert.equal(value, 'done', 'withEventsLock returns what its callback returns');
+	assert.equal(inside.pid, process.pid, 'the lock names the holder pid');
+	assert.ok(typeof inside.token === 'string' && inside.token.length >= 8, 'the lock carries a random token');
+	assert.ok(typeof inside.at === 'string' && inside.at.length > 0, 'the lock carries the time it was taken');
+	assert.equal(fs.existsSync(lockFile), false, 'the lock is released when the callback returns');
+	const c2 = commonDir();
+	await mod.withEventsLock(c2, () => fs.writeFileSync(path.join(c2, 'kit-events.lock'), JSON.stringify({ pid: process.pid, token: 'another-holder', at: AT })));
+	assert.equal(fs.existsSync(path.join(c2, 'kit-events.lock')), true, 'a lock another token now owns is not removed by the first holder');
+	// A holder that is gone (a dead pid) and older than 30 s is broken; a live holder is waited for and never broken.
+	const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+	const c3 = commonDir();
+	fs.writeFileSync(path.join(c3, 'kit-events.lock'), JSON.stringify({ pid: Number(dead.stdout), token: 'gone', at: AT }));
+	fs.utimesSync(path.join(c3, 'kit-events.lock'), OLD_SECONDS, OLD_SECONDS);
+	assert.equal(await mod.withEventsLock(c3, () => 'got it'), 'got it', 'a lock of a dead pid older than 30 s is broken');
+	const c4 = commonDir();
+	fs.writeFileSync(path.join(c4, 'kit-events.lock'), 'not json at all');
+	fs.utimesSync(path.join(c4, 'kit-events.lock'), OLD_SECONDS, OLD_SECONDS);
+	assert.equal(await mod.withEventsLock(c4, () => 'got it'), 'got it', 'a corrupt lock older than 30 s is broken');
+	const c5 = commonDir();
+	fs.writeFileSync(path.join(c5, 'kit-events.lock'), JSON.stringify({ pid: process.pid, token: 'live-holder', at: AT }));
+	fs.utimesSync(path.join(c5, 'kit-events.lock'), OLD_SECONDS, OLD_SECONDS);
+	await assert.rejects(async () => mod.withEventsLock(c5, () => 'got it'), 'a lock whose holder is alive is never broken, so the caller times out');
+	assert.equal(readJson(path.join(c5, 'kit-events.lock')).token, 'live-holder', 'the live holder keeps its lock');
+	// A dead or corrupt holder younger than 30 s is not broken yet: the caller times out with the held message and the lock stays.
+	const c9 = commonDir();
+	fs.writeFileSync(path.join(c9, 'kit-events.lock'), 'not json at all');
+	assert.throws(() => mod.withEventsLock(c9, () => 'got it'), /is held by another process/, 'a fresh corrupt lock is not broken');
+	assert.equal(fs.readFileSync(path.join(c9, 'kit-events.lock'), 'utf8'), 'not json at all', 'the fresh corrupt lock is left in place');
+	const c10 = commonDir();
+	fs.writeFileSync(path.join(c10, 'kit-events.lock'), JSON.stringify({ pid: Number(dead.stdout), token: 'gone-fresh', at: AT }));
+	assert.throws(() => mod.withEventsLock(c10, () => 'got it'), /is held by another process/, 'a fresh lock of a dead pid is not broken');
+	assert.equal(readJson(path.join(c10, 'kit-events.lock')).token, 'gone-fresh', 'the fresh dead-pid lock is left in place');
+	// A callback that throws, or an async one that rejects, still releases the lock, so the next caller gets it at once.
+	const c11 = commonDir();
+	assert.throws(() => mod.withEventsLock(c11, () => { throw new Error('boom'); }), /boom/);
+	assert.equal(fs.existsSync(path.join(c11, 'kit-events.lock')), false, 'the lock is released after a throwing callback');
+	await assert.rejects(mod.withEventsLock(c11, async () => { throw new Error('later'); }), /later/);
+	assert.equal(fs.existsSync(path.join(c11, 'kit-events.lock')), false, 'the lock is released after a rejecting async callback');
+	assert.equal(mod.withEventsLock(c11, () => 'next'), 'next', 'the next caller takes the released lock');
+	// Four processes spending at once on one common folder: the lock serializes them, so no spawn count is lost.
+	const c12 = commonDir();
+	const child = (h) => new Promise((resolve) => {
+		const p = spawnChild(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(MOD).href)}); let ok = 0; for (let i = 0; i < 5; i++) if (m.recordSpawn(process.argv[1], { head: process.argv[2], usd: 0, source: 'sub' }).ok) ok++; process.stdout.write(String(ok));`, c12, h], { stdio: ['ignore', 'pipe', 'pipe'] });
+		let out = '';
+		let err = '';
+		p.stdout.on('data', (d) => { out += d; });
+		p.stderr.on('data', (d) => { err += d; });
+		p.on('close', (code) => resolve({ code, out, err }));
+	});
+	const racers = await Promise.all(['1', '2', '3', '4'].map((c) => child(head(c))));
+	assert.deepEqual(racers.map((r) => [r.code, r.out, r.err]), Array.from({ length: 4 }, () => [0, '5', '']), 'each of four racing processes has all 5 spawns counted');
+	const raced = readJson(path.join(c12, 'kit-spend-state.json'));
+	assert.equal(raced.runSpawns, 20, 'four processes of 5 spawns leave runSpawns at 20, none lost');
+	assert.deepEqual(raced.heads, { [head('1')]: 5, [head('2')]: 5, [head('3')]: 5, [head('4')]: 5 }, 'each HEAD holds its 5 spawns');
+	// Leases: written whole through a temp file and a rename, so no half-written file and no temp file is left.
+	const c6 = commonDir();
+	await mod.writeLeases(c6, { leases: [{ id: 'a', role: 'checker', expiresAtMs: 1796200900000 }] });
+	await mod.writeLeases(c6, { leases: [{ id: 'b', role: 'tester', expiresAtMs: 1796200900000 }] });
+	assert.deepEqual(readJson(path.join(c6, 'kit-leases.json')), { leases: [{ id: 'b', role: 'tester', expiresAtMs: 1796200900000 }] }, 'the second write replaces the first whole');
+	assert.deepEqual(fs.readdirSync(c6).filter((n) => /lease/.test(n)), ['kit-leases.json'], 'no temp lease file is left behind');
+	// A rename that cannot land (the target is a folder with files in it) throws, leaves the folder whole and no temp file behind.
+	const c13 = commonDir();
+	fs.mkdirSync(path.join(c13, 'kit-leases.json'));
+	fs.writeFileSync(path.join(c13, 'kit-leases.json', 'keep.txt'), 'kept');
+	assert.throws(() => mod.writeLeases(c13, { leases: [] }), 'a lease write onto a non-empty folder throws');
+	assert.deepEqual(fs.readdirSync(path.join(c13, 'kit-leases.json')), ['keep.txt'], 'the folder in the way keeps its content');
+	assert.equal(fs.readFileSync(path.join(c13, 'kit-leases.json', 'keep.txt'), 'utf8'), 'kept');
+	assert.deepEqual(fs.readdirSync(c13).filter((n) => /\.tmp$/.test(n)), [], 'a failed lease write leaves no temp file');
+	// The caps: 20 spawns per HEAD, 64 per run, $35.00 per run.
+	const c7 = commonDir();
+	const spawn = async (h, over = {}) => allowed(() => mod.recordSpawn(c7, { head: h, usd: 0, source: 'sub', ...over }));
+	const faults = [];
+	for (let i = 1; i <= 20; i++) if (!(await spawn(head('a')))) faults.push(`spawn ${i} on one HEAD was refused, the limit is 20`);
+	if (await spawn(head('a'))) faults.push('the 21st spawn on one HEAD was allowed');
+	if (!(await spawn(head('b')))) faults.push('a spawn on a new HEAD was refused while the run is under 64');
+	for (const h of ['c', 'd']) for (let i = 0; i < 20; i++) await spawn(head(h));
+	// 20 + 1 + 40 so far, and 3 more fill the run to 64.
+	for (let i = 0; i < 3; i++) if (!(await spawn(head('e')))) faults.push(`spawn ${62 + i} of the run was refused, the limit is 64`);
+	if (await spawn(head('f'))) faults.push('the 65th spawn of the run was allowed');
+	const c8 = commonDir();
+	const cost = async (h, usd) => allowed(() => mod.recordSpawn(c8, { head: h, usd, source: 'api' }));
+	if (!(await cost(head('a'), 34.5))) faults.push('a spawn that brings the run to $34.50 was refused');
+	if (!(await cost(head('b'), 0.4))) faults.push('a spawn that brings the run to $34.90 was refused');
+	if (await cost(head('c'), 0.2)) faults.push('a spawn that brings the run to $35.10 was allowed');
+	// The $35.00 cap is on API and subscription spend together, inclusive: exactly $35.00 passes, a cent more is refused.
+	const c14 = commonDir();
+	if (!(await allowed(() => mod.recordSpawn(c14, { head: head('a'), usd: 20, source: 'api' })))) faults.push('a $20.00 API spawn was refused');
+	if (!(await allowed(() => mod.recordSpawn(c14, { head: head('b'), usd: 15, source: 'sub' })))) faults.push('a subscription spawn that brings the run to exactly $35.00 was refused');
+	if (await allowed(() => mod.recordSpawn(c14, { head: head('c'), usd: 0.01, source: 'sub' }))) faults.push('a spawn that brings the run to $35.01 was allowed');
+	const capped = readJson(path.join(c14, 'kit-spend-state.json'));
+	if (capped.usdRun !== 35 || capped.apiUsdRun !== 20 || capped.subEqUsdRun !== 15 || capped.runSpawns !== 2) faults.push(`a refused spawn changed the state: ${JSON.stringify(capped)}`);
+	// A new run id starts the counts again.
+	const c15 = commonDir();
+	if (!(await allowed(() => mod.recordSpawn(c15, { head: head('a'), usd: 30, source: 'api', run: 'run-1' })))) faults.push('a $30.00 spawn in run-1 was refused');
+	if (!(await allowed(() => mod.recordSpawn(c15, { head: head('a'), usd: 30, source: 'api', run: 'run-2' })))) faults.push('a $30.00 spawn in a new run was refused: the run change did not reset the spend');
+	const reset = readJson(path.join(c15, 'kit-spend-state.json'));
+	if (reset.run !== 'run-2' || reset.runSpawns !== 1 || reset.usdRun !== 30 || reset.heads[head('a')] !== 1) faults.push(`the new run kept the old counts: ${JSON.stringify(reset)}`);
+	// A delegated call's cost is priced by prices.cjs dollars and counts no spawn.
+	const prices = (await import(pathToFileURL(path.resolve('user/kit-hooks/prices.cjs')).href)).default;
+	const usage = { input_tokens: 120000, output_tokens: 40000, cache_read_input_tokens: 500000 };
+	const priced = prices.dollars(usage, 'claude-opus-5-5');
+	const c16 = commonDir();
+	await mod.recordSpawn(c16, { head: head('a'), usd: 0, source: 'sub' });
+	const delegated = mod.recordDelegateCost(c16, { head: head('a'), model: 'claude-opus-5-5', usage, source: 'api' });
+	if (!(priced > 0) || delegated.ok !== true || Math.abs(delegated.usd - priced) > 1e-9) faults.push(`recordDelegateCost priced ${delegated.usd}, prices.cjs says ${priced}`);
+	const after = readJson(path.join(c16, 'kit-spend-state.json'));
+	if (after.runSpawns !== 1 || after.heads[head('a')] !== 1) faults.push(`recordDelegateCost counted a spawn: ${JSON.stringify(after)}`);
+	if (Math.abs(after.apiUsdRun - priced) > 1e-9 || Math.abs(after.usdRun - priced) > 1e-9) faults.push(`recordDelegateCost's dollars are not in the API spend: ${JSON.stringify(after)}`);
+	assert.deepEqual(faults, [], `the caps:\n${faults.join('\n')}`);
+});
+
+// why: catches event-log.mjs adds _kitSwarmCount to spend state, skips status/models/title/kill, splits apiUsdRun/subEqUsdRun, and tails by byte offset (U2 B4-5)
+test('event-log.mjs adds _kitSwarmCount to spend state, skips status/models/title/kill, splits apiUsdRun/subEqUsdRun, and tails by byte offset', async () => {
+	const mod = await load();
+	need(mod, ['recordSpawn', 'appendEvent', 'tailEvents']);
+	// A swarm call that starts n agents counts n, so three calls of 8 (24) pass the 20 per HEAD limit only if they are counted whole.
+	const c1 = commonDir();
+	const swarm = async (n) => allowed(() => mod.recordSpawn(c1, { head: head('a'), usd: 0, source: 'sub', _kitSwarmCount: n }));
+	const counted = [await swarm(8), await swarm(8), await swarm(8)];
+	assert.deepEqual(counted, [true, true, false], 'a swarm of 8 counts 8: the third call (24 on one HEAD) is refused');
+	assert.equal(await allowed(() => mod.recordSpawn(c1, { head: head('a'), usd: 0, source: 'sub' })), true, 'a call with no _kitSwarmCount counts 1 (17 of 20)');
+	// A swarm status, models, title or kill call starts no agent: it writes no spend and no event, however often it is made.
+	const c2 = commonDir();
+	for (const action of ['status', 'models', 'title', 'kill']) {
+		for (let i = 0; i < 30; i++) assert.deepEqual(await mod.recordSpawn(c2, { head: head('b'), usd: 5, source: 'api', _kitSwarmAction: action, _kitSwarmCount: 8 }), { ok: true, skipped: true }, `a ${action} call answers skipped`);
+	}
+	assert.equal(fs.existsSync(path.join(c2, 'kit-events.jsonl')), false, 'a skipped call logs no event');
+	assert.equal(fs.existsSync(path.join(c2, 'kit-spend-state.json')), false, 'a skipped call writes no spend state');
+	assert.deepEqual(fs.readdirSync(c2), [], 'a skipped call leaves the common folder empty');
+	let after = 0;
+	for (let i = 0; i < 20; i++) if (await allowed(() => mod.recordSpawn(c2, { head: head('b'), usd: 0, source: 'sub' }))) after++;
+	assert.equal(after, 20, 'after 120 skipped calls the full 20 spawns per HEAD are still free');
+	// Spend is split by who pays: an API-billed call counts to apiUsdRun, a subscription call to subEqUsdRun, both to usdRun.
+	const c3 = commonDir();
+	await mod.recordSpawn(c3, { head: head('c'), usd: 1.25, source: 'api' });
+	await mod.recordSpawn(c3, { head: head('c'), usd: 2.5, source: 'sub' });
+	await mod.recordSpawn(c3, { head: head('c'), usd: 0.5, source: 'oauth-tok' });
+	const spend = readJson(path.join(c3, 'kit-spend-state.json'));
+	const near = (a, b) => Math.abs(a - b) < 1e-9;
+	assert.ok(near(spend.usdRun, 4.25), `usdRun is the sum, got ${spend.usdRun}`);
+	assert.ok(near(spend.apiUsdRun, 1.25), `apiUsdRun holds the API-billed spend, got ${spend.apiUsdRun}`);
+	assert.ok(near(spend.subEqUsdRun, 3), `subEqUsdRun holds the subscription spend, got ${spend.subEqUsdRun}`);
+	// The event log: a row over 512 bytes is refused, and tailEvents reads by byte offset, so a second read returns only new rows.
+	const c4 = commonDir();
+	const row = (n) => ({ kind: 'phase-ack', unit: 'U1', at: AT, msg: `row ${n}` });
+	await assert.rejects(async () => mod.appendEvent(c4, { ...row(0), kind: 'fence-expand', reason: 'z'.repeat(600) }), 'a row over 512 bytes is refused');
+	for (const n of [1, 2, 3]) await mod.appendEvent(c4, row(n));
+	const first = await mod.tailEvents(c4, 0);
+	assert.deepEqual(first.rows.map((r) => r.msg), ['row 1', 'row 2', 'row 3']);
+	assert.equal(first.offset, fs.statSync(path.join(c4, 'kit-events.jsonl')).size, 'the offset is the file size in bytes');
+	for (const n of [4, 5]) await mod.appendEvent(c4, row(n));
+	const second = await mod.tailEvents(c4, first.offset);
+	assert.deepEqual(second.rows.map((r) => r.msg), ['row 4', 'row 5'], 'a read from the saved offset returns only the new rows');
+	assert.deepEqual((await mod.tailEvents(c4, second.offset)).rows, [], 'a read at the end returns no rows');
+	assert.ok(fs.readFileSync(path.join(c4, 'kit-events.jsonl'), 'utf8').split('\n').filter(Boolean).every((l) => Buffer.byteLength(l) <= 512), 'every logged line is at most 512 bytes');
+	// A torn last line waits for the next read, a damaged line is skipped, and an offset past the end (a truncated log) reads from 0.
+	const c5 = commonDir();
+	const log = path.join(c5, 'kit-events.jsonl');
+	const line = (n) => JSON.stringify(row(n));
+	fs.writeFileSync(log, `${line(1)}\nnot json {\n${line(2)}\n${line(3).slice(0, 20)}`);
+	const torn = await mod.tailEvents(c5, 0);
+	assert.deepEqual(torn.rows.map((r) => r.msg), ['row 1', 'row 2'], 'the damaged line is skipped and the torn line is not read');
+	assert.equal(torn.offset, Buffer.byteLength(`${line(1)}\nnot json {\n${line(2)}\n`), 'the offset stops at the last whole line');
+	fs.appendFileSync(log, `${line(3).slice(20)}\n`);
+	const mended = await mod.tailEvents(c5, torn.offset);
+	assert.deepEqual(mended.rows.map((r) => r.msg), ['row 3'], 'the finished line is read on the next call');
+	assert.equal(mended.offset, fs.statSync(log).size);
+	const past = await mod.tailEvents(c5, mended.offset + 1000);
+	assert.deepEqual(past.rows.map((r) => r.msg), ['row 1', 'row 2', 'row 3'], 'an offset past the end reads the log again from 0');
+	assert.equal(past.offset, fs.statSync(log).size);
+});

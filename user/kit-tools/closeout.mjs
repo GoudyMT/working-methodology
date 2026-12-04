@@ -690,12 +690,18 @@ function logFail(root, cause) {
 	fs.appendFileSync(path.resolve(root, common, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'closeout', cause })}\n`);
 }
 
-function check(root) {
-	// K413 (U21 S7): a project with no VERSION has no build record, so nothing is owed: no log line, exit 0.
-	if (!fs.existsSync(path.join(root, 'VERSION'))) {
-		process.stdout.write('no build record: nothing to close out\n');
-		return 0;
-	}
+/**
+ * Check the build closeout at `root` in-process without printing or logging.
+ *
+ * Args:
+ *     root: path to the git repository root
+ *
+ * Returns:
+ *     { problems } matching CLI stderr lines without the "closeout: " prefix
+ */
+export function checkResult(root) {
+	// K413 (U21 S7): a project with no VERSION has no build record, so nothing is owed.
+	if (!fs.existsSync(path.join(root, 'VERSION'))) return { problems: [] };
 	let problems;
 	try {
 		problems = problemsIn(root);
@@ -703,6 +709,16 @@ function check(root) {
 		if (!(e instanceof Unreadable)) throw e;
 		problems = [e.message];
 	}
+	return { problems };
+}
+
+function check(root) {
+	// K413 (U21 S7): a project with no VERSION has no build record, so nothing is owed: no log line, exit 0.
+	if (!fs.existsSync(path.join(root, 'VERSION'))) {
+		process.stdout.write('no build record: nothing to close out\n');
+		return 0;
+	}
+	const { problems } = checkResult(root);
 	if (problems.length === 0) return 0;
 	for (const p of problems) process.stderr.write(`closeout: ${p}\n`);
 	logFail(root, problems.join('; '));

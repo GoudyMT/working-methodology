@@ -72,47 +72,282 @@ function needs(command, tool, depth = 0) {
 	return out;
 }
 
+const TAIL_BYTES = 512 * 1024;
+const TRANSCRIPT_MEMO = new Map();
+const OPEN_TOOLS = new Set(['Read', 'Grep', 'Glob', 'View', 'SubagentHandback']);
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
+const SAFE_COMPACT_READERS = new Set(['cat', 'head', 'tail', 'wc', 'ls', 'dir', 'grep', 'egrep', 'fgrep', 'rg', 'get-content', 'gc', 'select-string', 'sls', 'get-childitem', 'gci', 'pwd', 'test-path']);
+const UNSAFE_SHELL_CHARS = new RegExp(`[\\r\\n;|&<>\\x00-\\x1f${['2018-201F', '0085', '2028', '2029'].map((h) => h.split('-').map((x) => String.fromCharCode(parseInt(x, 16))).join('-')).join('')}]|\\$\\(|\\$\\{|\`|<<|<\\(|>\\(`);
+
+function gitCommonDir(startDir) {
+	for (let dir = path.resolve(String(startDir || process.cwd())); ; dir = path.dirname(dir)) {
+		const dotGit = path.join(dir, '.git');
+		try {
+			const st = fs.statSync(dotGit);
+			if (st.isDirectory()) return dotGit;
+			if (st.isFile()) {
+				const m = /^gitdir:\s*(.+)$/mi.exec(fs.readFileSync(dotGit, 'utf8'));
+				if (m) {
+					const gitDir = path.resolve(dir, m[1].trim());
+					try {
+						const c = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+						if (c) return path.resolve(gitDir, c);
+					} catch { /* single checkout */ }
+					return gitDir;
+				}
+			}
+		} catch { /* walk up */ }
+		if (path.dirname(dir) === dir) return null;
+	}
+}
+
+function logOpen(root, cause) {
+	try {
+		const common = gitCommonDir(root);
+		if (!common) return;
+		const cleanCause = String((cause && cause.code) || (cause && cause.message) || cause).replace(/[\r\n]+/g, ' ').slice(0, 160);
+		fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'task-gate', cause: cleanCause })}\n`, 'utf8');
+	} catch { /* best effort */ }
+}
+
+const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const cmdBase = (w) => String(w || '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+
+function singleSafeWords(command, tool) {
+	const raw = String(command || '');
+	if (!raw.trim() || UNSAFE_SHELL_CHARS.test(raw)) return null;
+	const segs = tokenize(plainText(joinContinuations(raw), tool));
+	if (segs.length !== 1 || !segs[0].length || segs[0].some((x) => x.redirect)) return null;
+	return segs[0].map((x) => x.value);
+}
+
+function isPinnedResumeCheck(command, tool, root) {
+	const w = singleSafeWords(command, tool);
+	if (!w || w.length !== 3 || cmdBase(w[0]) !== 'node' || w[2] !== 'check') return false;
+	if (w.some((tok) => /[*?[\]]/.test(tok))) return false;
+	const norm = String(w[1]).replace(/\\/g, '/');
+	if (norm.split('/').includes('..')) return false;
+	return same(path.resolve(root, w[1]), path.resolve(root, '.claude', 'resume-packet.mjs'));
+}
+
+function isSafeGitRead(words) {
+	if (cmdBase(words[0]) !== 'git') return false;
+	const rest = words.slice(1);
+	if (rest.some((w) => /[*?[\]\\{}~$`,@()]/.test(w))) return false;
+	let k = 0;
+	while (k < rest.length && /^-/.test(rest[k])) {
+		if (rest[k] === '-C' && k + 1 < rest.length) k += 2;
+		else if (rest[k] === '--no-pager') k += 1;
+		else return false;
+	}
+	// git status runs the repo's clean filter, so it waits; git diff needs both --no-ext-diff and --no-textconv and git
+	// log needs --no-textconv, before any -- (after it an option is a path), so no repo-set program runs.
+	const sub = rest[k];
+	if (sub !== 'diff' && sub !== 'log') return false;
+	const badFlag = (w) => {
+		if (/^--./.test(w)) {
+			const flag = w.slice(2).split('=')[0].toLowerCase();
+			if (['output', 'output-directory', 'ext-diff', 'textconv', 'open-files-in-pager', 'exec', 'upload-pack'].some((o) => o.startsWith(flag))) return true;
+		}
+		return /^-[^-]*[oO]/.test(w);
+	};
+	const args = rest.slice(k + 1);
+	if (args.some(badFlag)) return false;
+	const opts = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+	if (!opts.includes('--no-textconv')) return false;
+	return sub === 'log' || opts.includes('--no-ext-diff');
+}
+
+// rg runs a program with these: a preprocessor (--pre, --pre-glob), a decompressor (-z, --search-zip, alone or in a
+// bundle of short flags) or a hostname program (--hostname-bin).
+const RG_RUNS = (arg) => /^--(pre|pre-glob|search-zip|hostname-bin)(=|$)/i.test(arg) || /^-[^-]*z/.test(arg);
+
+function shellAllowedWhileCompactHeld(command, tool, root) {
+	if (isPinnedResumeCheck(command, tool, root)) return true;
+	const w = singleSafeWords(command, tool);
+	if (!w) return false;
+	if (isSafeGitRead(w)) return true;
+	const bin = cmdBase(w[0]);
+	if (!SAFE_COMPACT_READERS.has(bin)) return false;
+	if (bin === 'rg' && w.slice(1).some(RG_RUNS)) return false;
+	return true;
+}
+
+// The check's answer lifts the hold only when it ran to a read verdict (resume-packet.mjs prints "VERDICT: read <files>"
+// on its own line). The full reading, or an answer with no verdict (a crash, a stub, a check that never ran), keeps the
+// hold until the session reads _Active Plan.md itself.
+function readVerdict(content) {
+	const text = typeof content === 'string' ? content
+		: Array.isArray(content) ? content.map((x) => (x && x.type === 'text' && typeof x.text === 'string' ? x.text : '')).join('\n') : '';
+	return /^VERDICT:\s+read\b/m.test(text) && !/^VERDICT:\s+full reading\b/im.test(text);
+}
+
+const BOUNDARY_MARK = Buffer.from('compact_boundary');
+
 // The files read since the session started or last compacted: by the Read tool (its path), or by a shell reader (each
-// word of its command), read from the project root. Only this project's own copy counts (F12).
-function readSince(transcript, root) {
-	const lines = fs.readFileSync(transcript, 'utf8').split('\n');
+// word of its command), read from the project root, plus compact_boundary hold state (memoized per size/mtimeMs).
+function parseTranscript(text, root) {
+	const resolvedRoot = path.resolve(root);
+	const activePlan = path.resolve(resolvedRoot, '_Active Plan.md');
 	let seen = [];
-	for (const line of lines) {
-		if (!line) continue;
+	let compactHeld = false;
+	let sawBoundary = false;
+	let failCause = null;
+	const pendingTools = new Map();
+	for (const line of text.split('\n')) {
+		if (!line.trim()) continue;
 		let e;
-		try { e = JSON.parse(line); } catch { continue; }
-		if (e.type === 'system' && e.subtype === 'compact_boundary') { seen = []; continue; }
-		const c = e.message && Array.isArray(e.message.content) ? e.message.content : [];
-		for (const b of c) {
-			if (!b || b.type !== 'tool_use' || !b.input) continue;
-			if (b.name === 'Read') seen.push(path.resolve(root, String(b.input.file_path || '')));
-			// A shell read counts only by a reader program, never a command that merely names the file (a commit message
-			// citing it, Test-Path), the gated step itself included (the 1.24.0 sweep).
-			else if ((b.name === 'Bash' || b.name === 'PowerShell') && READERS.test(String(b.input.command || '').trim())) {
-				for (const segment of tokenize(plainText(String(b.input.command || ''), b.name))) for (const word of segment) seen.push(path.resolve(root, word.value));
+		try { e = JSON.parse(line); }
+		catch {
+			if (line.includes('compact_boundary') && !failCause) failCause = 'corrupt compact_boundary line in transcript';
+			continue;
+		}
+		if (!e || typeof e !== 'object') continue;
+		if (e.type === 'system' && e.subtype === 'compact_boundary') {
+			seen = [];
+			compactHeld = true;
+			sawBoundary = true;
+			pendingTools.clear();
+			continue;
+		}
+		const m = e.message;
+		if (!m || typeof m !== 'object' || !Array.isArray(m.content)) continue;
+		if (m.role === 'assistant') {
+			for (const b of m.content) {
+				if (!b || typeof b !== 'object' || b.type !== 'tool_use' || !b.input) continue;
+				if (b.id) pendingTools.set(b.id, { name: b.name, input: b.input });
+				if (b.name === 'Read') seen.push(path.resolve(resolvedRoot, String(b.input.file_path || '')));
+				// A shell read counts only by a reader program, never a command that merely names the file (a commit message
+				// citing it, Test-Path), the gated step itself included (the 1.24.0 sweep).
+				else if ((b.name === 'Bash' || b.name === 'PowerShell') && READERS.test(String(b.input.command || '').trim())) {
+					for (const segment of tokenize(plainText(String(b.input.command || ''), b.name))) for (const word of segment) seen.push(path.resolve(resolvedRoot, word.value));
+				}
+			}
+		} else if (m.role === 'user') {
+			for (const b of m.content) {
+				if (!b || typeof b !== 'object' || b.type !== 'tool_result' || !b.tool_use_id) continue;
+				const call = pendingTools.get(b.tool_use_id);
+				pendingTools.delete(b.tool_use_id);
+				// Only an answer that is plainly no error lifts the hold: is_error false or absent, never "true" or 1.
+				if (call && compactHeld && (b.is_error === false || b.is_error === undefined)) {
+					if (call.name === 'Read' && same(path.resolve(resolvedRoot, String(call.input.file_path || '')), activePlan)) {
+						compactHeld = false;
+					} else if ((call.name === 'Bash' || call.name === 'PowerShell') && isPinnedResumeCheck(call.input.command, call.name, resolvedRoot) && readVerdict(b.content)) {
+						compactHeld = false;
+					}
+				}
 			}
 		}
 	}
-	return seen;
+	return { seen, compactHeld, sawBoundary, failCause };
 }
-const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+function chunksMightHaveBoundary(chunks) {
+	for (let i = 0; i < chunks.length; i++) {
+		if (chunks[i].includes(BOUNDARY_MARK)) return true;
+		if (i + 1 < chunks.length) {
+			const edge = Buffer.concat([
+				chunks[i].subarray(Math.max(0, chunks[i].length - 32)),
+				chunks[i + 1].subarray(0, Math.min(32, chunks[i + 1].length)),
+			]);
+			if (edge.includes(BOUNDARY_MARK)) return true;
+		}
+	}
+	return false;
+}
+
+// Read the last 512 KB chunk first; when a compact hold scan is needed and no boundary appears in that chunk, scan
+// backward in 512 KB chunks until compact_boundary (or corrupt boundary) or byte 0 so long allowed reads cannot erase a hold.
+function readTailState(resolvedTranscript, size, resolvedRoot, scanToBoundary) {
+	const chunks = [];
+	let end = size;
+	let fd;
+	try {
+		fd = fs.openSync(resolvedTranscript, 'r');
+		while (end > 0) {
+			const from = Math.max(0, end - TAIL_BYTES);
+			const buf = Buffer.alloc(end - from);
+			fs.readSync(fd, buf, 0, buf.length, from);
+			chunks.unshift(buf);
+			if (from === 0) {
+				const text = (chunks.length === 1 ? buf : Buffer.concat(chunks)).toString('utf8');
+				return parseTranscript(text, resolvedRoot);
+			}
+			if (!scanToBoundary) {
+				const raw = buf.toString('utf8');
+				const nl = raw.indexOf('\n');
+				return parseTranscript(nl >= 0 ? raw.slice(nl + 1) : '', resolvedRoot);
+			}
+			if (chunksMightHaveBoundary(chunks)) {
+				const combined = chunks.length === 1 ? buf : Buffer.concat(chunks);
+				const nlIdx = combined.indexOf(0x0a);
+				if (nlIdx >= 0) {
+					const st = parseTranscript(combined.subarray(nlIdx + 1).toString('utf8'), resolvedRoot);
+					if (st.sawBoundary || st.failCause) return st;
+				}
+			}
+			end = from;
+		}
+		return parseTranscript('', resolvedRoot);
+	} finally {
+		if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ }
+	}
+}
+
+function readTranscriptState(transcript, root, scanToBoundary = false) {
+	if (!transcript) return { seen: [], compactHeld: false, sawBoundary: false, failCause: 'missing transcript_path' };
+	const resolvedTranscript = path.resolve(String(transcript));
+	const resolvedRoot = path.resolve(root);
+	let st;
+	try { st = fs.statSync(resolvedTranscript); }
+	catch (e) { return { seen: [], compactHeld: false, sawBoundary: false, failCause: (e && (e.code || e.message)) || 'transcript unreadable' }; }
+	if (!st.isFile()) return { seen: [], compactHeld: false, sawBoundary: false, failCause: 'transcript is not a regular file' };
+	const key = `${resolvedTranscript}\0${resolvedRoot}`;
+	const hit = TRANSCRIPT_MEMO.get(key);
+	if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && (!scanToBoundary || hit.compactScanned)) return hit.state;
+	let state;
+	try {
+		state = readTailState(resolvedTranscript, st.size, resolvedRoot, scanToBoundary);
+	} catch (e) {
+		return { seen: [], compactHeld: false, sawBoundary: false, failCause: (e && (e.code || e.message)) || 'transcript read failed' };
+	}
+	const compactScanned = Boolean(scanToBoundary || state.sawBoundary || st.size <= TAIL_BYTES);
+	TRANSCRIPT_MEMO.set(key, { size: st.size, mtimeMs: st.mtimeMs, compactScanned, state });
+	return state;
+}
+
+const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 
 // The gate's answer for one tool call: a refusal, or null. The dispatcher (guard.cjs) calls this.
 function check(input) {
 	if (input.agent_id) return null;
 	const t = input.tool_input || {};
+	const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+	const hasPacket = fs.existsSync(path.join(root, '.kit', 'resume-packet.md'));
+	let state = null;
+	if (hasPacket) {
+		state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root, true);
+		if (state.compactHeld || state.failCause) {
+			const allowed = OPEN_TOOLS.has(input.tool_name) || (input.tool_name !== 'Monitor' && SHELL_TOOLS.has(input.tool_name) && shellAllowedWhileCompactHeld(t.command, input.tool_name, root));
+			if (!allowed) {
+				if (state.failCause) logOpen(root, state.failCause);
+				const detail = state.failCause ? ` (${state.failCause})` : '';
+				return deny(`Held after compaction${detail}: run \`node .claude/resume-packet.mjs check\` and read \`_Active Plan.md\` first, then retry.`);
+			}
+		}
+	}
 	let want = [];
 	if (input.tool_name === 'Agent' || input.tool_name === 'Task') want = [[TEAMS, 'an agent fan-out']];
-	else if (['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal'].includes(input.tool_name)) want = needs(t.command, input.tool_name);
+	else if (SHELL_TOOLS.has(input.tool_name)) want = needs(t.command, input.tool_name);
 	// A project without the module (the kit not installed here) has nothing to read: the step goes on.
-	const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 	want = want.filter(([file]) => fs.existsSync(path.join(root, file)));
 	if (want.length === 0) return null;
-	const seen = readSince(String(input.transcript_path), path.resolve(root));
-	const missing = want.filter(([file]) => !seen.some((s) => same(s, path.resolve(root, file))));
+	if (!state) state = readTranscriptState(input.transcript_path ? String(input.transcript_path) : '', root, false);
+	if (state.failCause) return null;
+	const missing = want.filter(([file]) => !state.seen.some((s) => same(s, path.resolve(root, file))));
 	if (missing.length === 0) return null;
 	const files = [...new Set(missing.map(([f]) => f))];
-	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Held: before ${missing[0][1]}, read ${files.join(' and ')} (the step's rules, kept out of the start load), then run this again.` } };
+	return deny(`Held: before ${missing[0][1]}, read ${files.join(' and ')} (the step's rules, kept out of the start load), then run this again.`);
 }
 
 // A gate that cannot read the transcript passes: the output checks behind it still hold.

@@ -10,7 +10,10 @@
 //   node .claude/loop.mjs next | show                          the one next step | the run, its counts and loop mode
 //   node .claude/loop.mjs done <step> --evidence "<proof>"     an owner's step needs the owner's Yes to the
 //                                                              `loop <step> <code>` act next prints, after it opened
-//   node .claude/loop.mjs count fix-round|canary-miss --unit <id> | visual | visual-check | ci-fix | ci-green
+//   node .claude/loop.mjs horizon --base <ref> [--label <label>]...   which Dual-Horizon triggers the branch meets (one JSON line)
+//   node .claude/loop.mjs count fix-round|canary-miss|debug-tries|bakeoff --unit <id> | visual | visual-check | ci-fix | ci-green
+//        fix-round, ci-fix, debug-tries and bakeoff also write a row to <git common dir>/kit-fix-rounds.jsonl, the ledger
+//        ci-fix.mjs and the ci-fix hook share, so a count carries across commits (ci-green writes a reset row only when kit-ci-state.json is green for HEAD)
 //        visual-check is the owner looking: it needs their Yes to `loop visual-check <code>` (show prints it)
 //        ci-fix is one push meant to fix a red CI run; it halts at limits.ciFix when the owner set one, and ci-green
 //        (or the ci step done) ends the red streak (K210)
@@ -51,8 +54,15 @@ import safeSpawn from './safe-spawn.cjs';
 
 const yesReader = createRequire(import.meta.url)('./owner-yes.cjs');
 const PHRASE = 'begin loop workflow';
-const COUNTERS = { 'fix-round': 'fixRound', 'canary-miss': 'canaryMiss', visual: 'visual', 'visual-check': null, 'ci-fix': 'ciFix', 'ci-green': null };
-const PER_UNIT = new Set(['fix-round', 'canary-miss']);
+const COUNTERS = { 'fix-round': 'fixRound', 'canary-miss': 'canaryMiss', visual: 'visual', 'visual-check': null, 'ci-fix': 'ciFix', 'ci-green': null, 'debug-tries': 'debugTries', bakeoff: 'bakeoff' };
+const PER_UNIT = new Set(['fix-round', 'canary-miss', 'debug-tries', 'bakeoff']);
+// NEW-4: the retry ledger every fix loop shares (loop.mjs, ci-fix.mjs and the ci-fix hook), one row per count, so a
+// count carries across commits and threads. Its limit is a fixed 1 for a bake-off and 2 for the rest, not the bounds
+// file's number: a row is a record of what happened, and a reader checks it against this one shape.
+const LEDGER_KIND = { 'fix-round': 'fixRound', 'ci-fix': 'ciFix', 'debug-tries': 'debugTries', bakeoff: 'bakeoff' };
+const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
+const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
+const LEDGER_MAX_BYTES = 512;
 const WHO = ['alone', 'owner', 'guard'];
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
@@ -64,6 +74,76 @@ const GIT = common.status === 0 ? common.stdout.trim() : null;
 const LOG = GIT ? path.join(GIT, 'kit-loop.jsonl') : null;
 const HEAD = LOG ? `${LOG}.head` : null;
 const BOUNDS = path.join(ROOT, '.claude', 'bounds.json');
+const LEDGER = GIT ? path.join(GIT, 'kit-fix-rounds.jsonl') : null;
+
+// The first fault in a ledger's text, or null: every non-blank line is one JSON object of exactly the seven keys, in
+// 512 bytes, with a known kind, the limit that kind carries, a whole attempt from 1, and non-empty names.
+function ledgerFault(text) {
+	const lines = String(text).split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].trim() === '') continue;
+		let r;
+		try { r = JSON.parse(lines[i]); } catch { return `line ${i + 1} is not JSON`; }
+		if (!r || typeof r !== 'object' || Array.isArray(r)) return `line ${i + 1} is not an object`;
+		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return `line ${i + 1} is over ${LEDGER_MAX_BYTES} bytes`;
+		const keys = Object.keys(r);
+		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return `line ${i + 1} does not hold exactly ${LEDGER_KEYS.join(', ')}`;
+		if (!LEDGER_KINDS.includes(r.kind)) return `line ${i + 1} has an unknown kind`;
+		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return `line ${i + 1} has a limit its kind does not carry`;
+		if (!Number.isInteger(r.attempt) || r.attempt < 1) return `line ${i + 1} has no whole attempt from 1`;
+		for (const k of ['at', 'runId', 'logicalId', 'source']) if (typeof r[k] !== 'string' || r[k].trim() === '') return `line ${i + 1} has an empty ${k}`;
+	}
+	return null;
+}
+// The ledger's first problem, or null: only a missing file is an empty ledger. A link, a folder or a file that cannot be
+// read is a fault, so a count is never kept (or a streak never ended) beside a ledger the readers would not trust.
+function ledgerProblem() {
+	if (LEDGER === null) return null;
+	let text;
+	try {
+		const st = fs.lstatSync(LEDGER);
+		if (st.isSymbolicLink() || !st.isFile()) return 'it is a link or not a plain file';
+		text = fs.readFileSync(LEDGER, 'utf8');
+	} catch (e) {
+		return e.code === 'ENOENT' ? null : `it cannot be read (${e.code || e.message})`;
+	}
+	return ledgerFault(text);
+}
+// A green CI for this very HEAD, from the settled state the CI tools keep beside the ledger: a streak is ended by a run
+// that went green, not by a thread saying so. A link, a folder or a state of another commit is no proof.
+function ciStateGreen() {
+	if (!GIT) return false;
+	const file = path.join(GIT, 'kit-ci-state.json');
+	try {
+		const lst = fs.lstatSync(file);
+		if (lst.isSymbolicLink() || !lst.isFile()) return false;
+		const st = JSON.parse(fs.readFileSync(file, 'utf8'));
+		const head = safeSpawn.gitRead(ROOT, ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+		if (head.status !== 0) return false;
+		return Boolean(st && typeof st === 'object' && !Array.isArray(st) && st.verdict === 'green' && st.settled !== false && st.provisional !== true && typeof st.sha === 'string' && st.sha.toLowerCase() === head.stdout.trim().toLowerCase());
+	} catch {
+		return false;
+	}
+}
+// The ciFix rounds on the ledger since its last ciFix reset, whoever wrote them (this loop's pushes and ci-fix.mjs's runs): a
+// reset thread with no green CI cannot start the count again, because the ledger still holds the streak.
+function ledgerCiFixRounds() {
+	if (LEDGER === null) return 0;
+	let rounds = 0;
+	let text;
+	try { text = fs.readFileSync(LEDGER, 'utf8'); } catch { return 0; }
+	for (const line of text.split(/\r?\n/)) {
+		if (line.trim() === '') continue;
+		const r = JSON.parse(line);
+		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = 0;
+		else if (r.kind === 'ciFix') rounds++;
+	}
+	return rounds;
+}
+function ledgerAppend(s, kind, logicalId, attempt) {
+	const row = { at: new Date().toISOString(), runId: s.run.id, logicalId: String(logicalId).slice(0, 200), kind, attempt, limit: kind === 'bakeoff' ? 1 : 2, source: 'loop' };
+	fs.appendFileSync(LEDGER, `${JSON.stringify(row)}\n`);
+}
 
 const out = (s) => process.stdout.write(`${s}\n`);
 function write(entry) {
@@ -83,7 +163,7 @@ function bounds() {
 	if (!steps.length || steps.some((s) => !s || !/^[a-z][a-z-]*$/.test(String(s.step)) || !WHO.includes(s.who))) return { why: `.claude/bounds.json needs steps, each { "step": "<name>", "who": "${WHO.join('" | "')}" }` };
 	const limits = (b && b.limits) || {};
 	for (const k of ['fixRound', 'canaryMiss', 'visual']) if (!Number.isInteger(limits[k]) || limits[k] < 1) return { why: `.claude/bounds.json needs limits.${k}, a whole number of at least 1` };
-	for (const k of ['threadsPerDay', 'ciFix']) if (limits[k] !== undefined && (!Number.isInteger(limits[k]) || limits[k] < 1)) return { why: `.claude/bounds.json: limits.${k}, when set, is a whole number of at least 1` };
+	for (const k of ['threadsPerDay', 'ciFix', 'debugTries', 'bakeoff']) if (limits[k] !== undefined && (!Number.isInteger(limits[k]) || limits[k] < 1)) return { why: `.claude/bounds.json: limits.${k}, when set, is a whole number of at least 1` };
 	// The plan shadow (T7 slice 2, S3): which owner step is the plan lock, and how many agreeing plans in a row the
 	// owner's bar is (10, the owner's pick 2026-11-16). Self-approval itself is not built; the streak is data.
 	const shadow = { step: 'design', streak: 10, ...((b && b.shadow) || {}) };
@@ -312,7 +392,18 @@ function verdict(rest, opt) {
 	return { would, why: String(why), risks };
 }
 
+// NEW-6: loop.mjs horizon is the horizon tool (user/kit-tools/horizon-trigger.mjs), run on the caller's folder with its
+// arguments as given, so its refusal of a dash --base and its one JSON line are the tool's own. The tool sits beside
+// the kit's project folder in the kit's own repo and in the Claude folder's kit-tools once installed.
+function horizon(args) {
+	const tool = [path.join(ROOT, '..', 'user', 'kit-tools', 'horizon-trigger.mjs'), path.join(yesReader.home(), 'kit-tools', 'horizon-trigger.mjs')].find((f) => fs.existsSync(f));
+	if (!tool) { out('loop: the horizon tool is not installed (kit-tools/horizon-trigger.mjs); run install user from the release copy.'); return 1; }
+	const r = spawnSync(process.execPath, [tool, ...args], { cwd: process.cwd(), stdio: 'inherit' });
+	return r.status === null ? 1 : r.status;
+}
+
 function main(argv) {
+	if (argv[0] === 'horizon') return horizon(argv.slice(1));
 	if (!LOG) { out('loop: this project is in no git repository, so there is nowhere to keep the run.'); return 1; }
 	const [cmd, ...rest] = argv;
 	const opt = (name) => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : undefined; };
@@ -472,6 +563,8 @@ function main(argv) {
 			tap = yes.tap;
 		}
 		write({ kind: 'done', step: step.step, evidence: String(evidence), ...(tap ? { tap } : {}), ...(shadowed ? { shadow: shadowed } : {}) });
+		// A green CI ends the red streak in the shared ledger as it does in this log, or an old streak would cap a new one.
+		if (step.step === 'ci' && ledgerProblem() === null && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		const next = nextStep(read(), b);
 		if (!next) { write({ kind: 'close' }); out(`Run ${s.run.item}: every step is done; the run is closed.`); return 0; }
 		out(`NEXT ${next.step}: ${whoFor(next) === 'alone' ? 'alone' : whoFor(next) === 'guard' ? 'the guard\'s' : 'the owner\'s'}`);
@@ -490,15 +583,27 @@ function main(argv) {
 			if (!yes.tap) { out(`loop: refused: the visual check is the owner looking, and ${yes.why}. Ask in the pop-up, the question quoting \`${checkAct(s)}\`. Nothing written.`); return 1; }
 			tap = yes.tap;
 		}
+		// A ledger row the readers cannot read stops the count before anything is written: a count that cannot be kept is no count.
+		const ledgered = counter in LEDGER_KIND || counter === 'ci-green';
+		const fault = ledgered ? ledgerProblem() : null;
+		if (fault) { out(`loop: refused: ${LEDGER} is unreadable (${fault}), so the retry count cannot be kept; the owner looks at kit-fix-rounds.jsonl first. Nothing written.`); return 1; }
+		// A ci-green count is the thread's word that CI went green: it is taken only beside a settled green state for HEAD.
+		if (counter === 'ci-green' && !ciStateGreen()) { out('loop: refused: ci-green requires a settled green CI state for HEAD. Nothing written.'); return 1; }
 		write({ kind: 'count', counter, key, ...(unit ? { unit: unitKey(unit) } : {}), ...(tap ? { tap } : {}) });
 		const now = read();
 		const limit = COUNTERS[counter] ? b.limits[COUNTERS[counter]] : null;
-		const n = counter === 'visual' ? now.visualSince : now.counts[key];
+		let n = counter === 'visual' ? now.visualSince : now.counts[key];
+		// The shared ledger holds the streak this log may have lost (a reset with no green CI): the count is the larger of the two.
+		if (counter === 'ci-fix') n = Math.max(n, ledgerCiFixRounds() + 1);
+		if (counter in LEDGER_KIND) ledgerAppend(s, LEDGER_KIND[counter], PER_UNIT.has(counter) ? unitKey(unit) : counter, n);
+		else if (counter === 'ci-green') ledgerAppend(s, 'reset', 'ciFix', 1);
 		if (limit && n >= limit) {
 			const why = counter === 'fix-round' ? `fix round ${n} of unit ${unitKey(unit)} (the bounds allow ${limit - 1})`
 				: counter === 'canary-miss' ? `canary miss ${n} on unit ${unitKey(unit)}: a second strike stops the run`
 					: counter === 'ci-fix' ? `ci-fix round ${n} since the last green CI (the bounds allow ${limit - 1}): the owner looks at the red run before more`
-					: `${n} visual increments since the last check: the owner looks before more`;
+						: counter === 'debug-tries' ? `debug try ${n} on unit ${unitKey(unit)} (the bounds allow ${limit - 1}): the owner looks before more`
+							: counter === 'bakeoff' ? `bake-off round ${n} on unit ${unitKey(unit)} (the bounds allow ${limit - 1}): the owner picks the winner`
+								: `${n} visual increments since the last check: the owner looks before more`;
 			write({ kind: 'halt', why });
 			out(card(read(), b, why));
 			return 3;

@@ -564,7 +564,8 @@
     "tests/kit-report.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/slots.test.mjs",
-    "tests/use-check.test.mjs"
+    "tests/use-check.test.mjs",
+    "tests/vendor-prose.test.mjs"
    ],
    "workflows": []
   },

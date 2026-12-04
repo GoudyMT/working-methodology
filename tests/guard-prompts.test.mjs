@@ -182,3 +182,80 @@ test('the delete guard reads every here-document body as commands, in every spel
 	// A mark inside quotes starts no here-document, so the lines after it are commands.
 	assert.equal(hook('guard-delete.cjs', `cat "a<<'X'"\nrm -rf ${OUT}\nX`), 'deny');
 });
+
+// Build 4 U1 (K297, K515 parts 2-4, Intake 10 and 17): owner-proof holds a read of a guard file's size, a redirect of a
+// release check into results/, and a test run from a scratch folder, though none of them changes a protected file; and
+// it holds no gate unlock from a subagent. It also makes the red-run key the first time it runs, outside the project.
+// why: catches K297 K515 owner-proof closes statSync and parts 2-4, lazily creates 0600 red-run.key, and adds unlockGateCommand for plan-check --unlock-gate (U1 B4-5)
+test('K297 K515 owner-proof closes statSync and parts 2-4, lazily creates 0600 red-run.key, and adds unlockGateCommand for plan-check --unlock-gate', async () => {
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)(path.resolve('user/kit-tools/kit-launch.cjs'));
+	const project = kitTemp.makeTemp('proof-proj-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: project }).status, 0, 'git init');
+	for (const d of ['.claude', '.githooks', 'results']) fs.mkdirSync(path.join(project, d));
+	const scratch = kitTemp.makeTemp('proof-scratch-').split(path.sep).join('/');
+	const proof = (home, tool, command, extra = {}) => {
+		const r = spawnSync(process.execPath, [path.resolve('project/.claude/owner-proof.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: project, session_id: 'sess-proof', ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home, CLAUDE_PROJECT_DIR: project } });
+		assert.equal(r.status, 0, `owner-proof crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const home = kitTemp.makeTemp('proof-home-');
+	const faults = [];
+	const expect = (label, tool, command, decision, extra = {}) => {
+		const r = proof(home, tool, command, extra);
+		if (r.decision !== decision) faults.push(`${label}: ${r.decision}, not ${decision} (${r.reason.slice(0, 80)})`);
+		return r;
+	};
+	// K297: reading the size of a guard file changes nothing, so it passes; a write of the same file is still held.
+	for (const read of ["console.log(require('fs').statSync('.claude/guard.cjs').size)", "console.log(require('node:fs').statSync('.claude/guard.cjs').size)", "const fs = require('fs'); console.log(fs.statSync('.claude/guard.cjs').size)"]) {
+		expect(`K297 ${read}`, 'Bash', `node -e "${read}"`, 'allow');
+		expect(`K297 PowerShell ${read}`, 'PowerShell', `node -e "${read}"`, 'allow');
+	}
+	expect('K297 a write of the guard file', 'Bash', `node -e "require('fs').writeFileSync('.claude/guard.cjs', 'x')"`, 'deny');
+	expect('K297 a read and then a delete', 'Bash', `node -e "require('fs').statSync('a'); require('fs').unlinkSync('.claude/guard.cjs')"`, 'deny');
+	// K515 part 2: the release check's output redirected into results/ passes; into a guard file it does not.
+	expect('K515-2 redirect into results', 'PowerShell', 'node .claude/release-check.mjs 1.55.0 *> results/rc.txt', 'allow');
+	expect('K515-2 redirect into a guard file', 'PowerShell', 'node .claude/release-check.mjs 1.55.0 *> .claude/guard.cjs', 'deny');
+	// K515 part 3: a test run piped through Tee-Object -FilePath into results/.
+	expect('K515-3 Tee-Object into results', 'PowerShell', 'node --test tests/x.test.mjs | Tee-Object -FilePath results/t.txt', 'allow');
+	expect('K515-3 Tee-Object into a guard file', 'PowerShell', 'node .claude/state.mjs list | Tee-Object -FilePath .claude/guard.cjs', 'deny');
+	// K515 part 4: a move into a scratch folder, then a test run there. A move into the guard folder, or a delete there, is held.
+	expect('K515-4 scratch folder then tests', 'PowerShell', `Set-Location ${scratch}; node --test tests/x.test.mjs`, 'allow');
+	expect('K515-4 guard folder then tests', 'PowerShell', 'Set-Location .claude; node --test tests/x.test.mjs', 'deny');
+	expect('K515-4 scratch folder then a delete', 'PowerShell', `Set-Location ${scratch}; Remove-Item -Recurse ${project.split(path.sep).join('/')}/.claude`, 'deny');
+	// The key is made on the first call, once, with nothing but owner access, outside the project.
+	const keys = (h) => { const dir = path.join(h, 'kit-guard'); return fs.existsSync(dir) ? fs.readdirSync(dir).map((n) => path.join(dir, n, 'red-run.key')).filter((f) => fs.existsSync(f)) : []; };
+	const fresh = kitTemp.makeTemp('proof-fresh-home-');
+	proof(fresh, 'Bash', 'git status');
+	const made = keys(fresh);
+	if (made.length !== 1) faults.push(`the red-run key was not made once under the Claude folder: ${made.length} found`);
+	else {
+		if (![recordName(project), recordName(fs.realpathSync(project))].includes(path.basename(path.dirname(made[0])))) faults.push('the key does not sit under the project record folder');
+		if (fs.statSync(made[0]).size !== 32) faults.push(`the key holds ${fs.statSync(made[0]).size} bytes, not 32`);
+		if (process.platform !== 'win32' && (fs.statSync(made[0]).mode & 0o777) !== 0o600) faults.push('the key is not owner-only');
+		const first = fs.readFileSync(made[0]);
+		proof(fresh, 'Bash', 'git status');
+		if (!fs.readFileSync(made[0]).equals(first)) faults.push('a second call changed the key');
+	}
+	for (const inside of [path.join(project, 'red-run.key'), path.join(project, '.claude', 'red-run.key')]) if (fs.existsSync(inside)) faults.push(`a key was written inside the project: ${inside}`);
+	// A folder that is a link is never written through.
+	const linked = kitTemp.makeTemp('proof-linked-home-');
+	const target = kitTemp.makeTemp('proof-link-target-');
+	let linkMade = true;
+	try { fs.symlinkSync(target, path.join(linked, 'kit-guard'), 'junction'); } catch { linkMade = false; }
+	if (linkMade) {
+		proof(linked, 'Bash', 'git status');
+		if (fs.readdirSync(target, { recursive: true }).some((n) => /red-run\.key$/.test(String(n)))) faults.push('the key was written through a link');
+	}
+	// plan-check --unlock-gate: no subagent unlocks the gate, and the lead's unlock waits for the owner's yes.
+	for (const tool of ['Bash', 'PowerShell']) {
+		const command = 'node user/kit-tools/plan-check.mjs docs/plans/x.md --unlock-gate';
+		const lead = expect(`unlock-gate by the lead in ${tool}`, tool, command, 'deny');
+		if (!/Owner's yes needed/.test(lead.reason)) faults.push(`unlock-gate by the lead in ${tool} refused with the wrong words: ${lead.reason.slice(0, 80)}`);
+		expect(`unlock-gate by a subagent in ${tool}`, tool, command, 'deny', { agent_id: 'a1b2c3', agent_type: 'builder' });
+	}
+	expect('an installed copy of plan-check --unlock-gate by the lead', 'Bash', 'node ~/.claude/kit-tools/plan-check.mjs docs/plans/x.md --unlock-gate', 'deny');
+	expect('plan-check --lock-rows is not an unlock', 'Bash', 'node user/kit-tools/plan-check.mjs docs/plans/x.md --lock-rows', 'allow');
+	assert.deepEqual(faults, []);
+});

@@ -568,3 +568,57 @@ test('SH-R2: after the sweep a reviewer named with an agent- prefix, other case 
 	for (const to of ['agent-r1', 'ghost']) assert.equal(send(none, to), null, `control: with no sweep recorded "${to}" goes through`);
 	assert.equal(send(none, 'r1', false), null, 'control: with no sweep recorded a call with no transcript_path goes through');
 });
+
+// why: catches build-record.mjs adds contracts, event-log, and horizon-trigger allowlist and --parity runs binary-safe git archive base check, A7/E-4, pr-body-audit, and body (U2 B4-5)
+test('build-record.mjs adds contracts, event-log, and horizon-trigger allowlist and --parity runs binary-safe git archive base check, A7/E-4, pr-body-audit, and body', async () => {
+	const crypto = (await import('node:crypto')).default;
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(path.resolve('scripts/build-record.mjs')).href);
+	assert.ok(mod.GUARDED instanceof RegExp, 'build-record.mjs exports GUARDED');
+	const faults = [];
+	// The guarded list: the three new U2 and U5 tool files are gate files, so a fix that touches one needs a named test.
+	const guarded = (file, expected) => { if (mod.GUARDED.test(file) !== expected) faults.push(`GUARDED on ${file}: ${!expected}, wanted ${expected}`); };
+	for (const f of ['contracts.mjs', 'event-log.mjs', 'horizon-trigger.mjs']) guarded(`user/kit-tools/${f}`, true);
+	guarded('user/kit-tools/owner-yes.cjs', true);
+	guarded('user/kit-tools/plan-check.mjs', false);
+	guarded('user/kit-tools/contracts.mjs.bak', false);
+	// --parity: the base copy of scripts, project, tests and user is read out of git as raw bytes, and the base copy's own
+	// build-record check runs on it with PR_BASE=origin/main. The base here holds a stub build-record that prints PR_BASE and the
+	// sha256 of a binary file (every byte value, CR LF pairs and a Ctrl-Z among them), so a text-mode or piped archive shows.
+	const blob = Buffer.concat([Buffer.from(Array.from({ length: 256 }, (_, i) => i)), Buffer.from([0x0d, 0x0a, 0x1a, 0x00, 0x0d, 0x0a, 0x0a, 0x0d])]);
+	const stub = [
+		"import fs from 'node:fs';",
+		"import crypto from 'node:crypto';",
+		"import path from 'node:path';",
+		"import { fileURLToPath } from 'node:url';",
+		"const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');",
+		"const sha = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'tests', 'blob.bin'))).digest('hex');",
+		"process.stdout.write(`BASE_COPY_RAN cmd=${process.argv[2]} pr_base=${process.env.PR_BASE} blob=${sha}\\n`);",
+		'',
+	].join('\n');
+	const repo = fs.realpathSync.native(kitTemp.makeTemp('parity-repo-'));
+	git(repo, ['init', '-q', '-b', 'main']);
+	git(repo, ['config', 'core.autocrlf', 'false']);
+	const put = (rel, data) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), data); };
+	put('VERSION', '1.0.0\n');
+	put('docs/builds/1.0.0.json', '{}\n');
+	put('CHANGELOG.md', '# Changelog\n');
+	put('scripts/build-record.mjs', stub);
+	put('tests/blob.bin', blob);
+	put('project/.claude/keep.txt', 'keep\n');
+	put('user/keep.txt', 'keep\n');
+	git(repo, ['add', '-A']);
+	git(repo, ['commit', '-q', '-m', 'base']);
+	git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+	put('tests/blob.bin', Buffer.concat([blob, Buffer.from([0xff])]));
+	git(repo, ['add', '-A']);
+	git(repo, ['commit', '-q', '-m', 'head']);
+	const env = isolatedEnv({ KIT_RECORD_ROOT: repo });
+	delete env.PR_BASE;
+	const r = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--parity'], { cwd: path.resolve('.'), env, encoding: 'utf8', timeout: 120000 });
+	const out = `${r.stdout}\n${r.stderr}`;
+	const want = `BASE_COPY_RAN cmd=check pr_base=origin/main blob=${crypto.createHash('sha256').update(blob).digest('hex')}`;
+	if (!out.includes(want)) faults.push(`--parity did not run the base copy's check byte-exact with PR_BASE=origin/main (wanted "${want}"), got:\n${out.slice(0, 600)}`);
+	if (fs.readdirSync(repo).some((n) => /\.tar$/i.test(n))) faults.push('--parity left a tar file in the repo');
+	assert.deepEqual(faults, [], `build-record.mjs:\n${faults.join('\n')}`);
+});

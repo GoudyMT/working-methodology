@@ -104,7 +104,161 @@ function findProject(input, only = false) {
 // every hook and every command Claude Code runs, so one of these in a project file is a hold.
 // The shell's own start-up variables are here too (the review of 670b3a2): an exported function, SHELLOPTS with PS4,
 // or BASH_ENV runs code in the shell line before node starts.
-const ENV_KEYS = /^(NODE_OPTIONS|NODE_PATH|PATH|PATHEXT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|BASH_XTRACEFD|IFS|CDPATH|GLOBIGNORE|BASH_FUNC_.*|GIT_\w*|SSH_ASKPASS|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|KIT_\w*|ANTHROPIC_\w*BASE_URL|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_CUSTOM_HEADERS|ANTHROPIC_FOUNDRY_\w*|CLAUDE_CODE_USE_\w*|AWS_\w*|CLOUD_ML_REGION|NODE_EXTRA_CA_CERTS|SSL_CERT_\w*|NODE_TLS_REJECT_UNAUTHORIZED|OTEL_\w*)$/i;
+const ENV_KEYS = /^(NODE_OPTIONS|NODE_PATH|PATH|PATHEXT|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|BASH_XTRACEFD|IFS|CDPATH|GLOBIGNORE|BASH_FUNC_.*|GIT_\w*|SSH_ASKPASS|SSH_AUTH_SOCK|DOCKER_HOST|GH_CONFIG_DIR|KUBECONFIG|GNUPGHOME|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|CLAUDE_CONFIG_DIR|CLAUDE_PROJECT_DIR|KIT_\w*|ANTHROPIC_\w*BASE_URL|ANTHROPIC_API_KEY|ANTHROPIC_AWS_API_KEY|ANTHROPIC_AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_PROFILE|ANTHROPIC_FEDERATION_RULE_ID|ANTHROPIC_ORGANIZATION_ID|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_CUSTOM_HEADERS|ANTHROPIC_FOUNDRY_\w*|CLAUDE_CODE_USE_\w*|DISABLE_PROMPT_CACHING(?:_\w+)?|ENABLE_PROMPT_CACHING_1H(?:_BEDROCK)?|FORCE_PROMPT_CACHING_5M|CLAUDE_CODE_(?:SUBAGENT_)?PROMPT_CACHE_TTL|CLAUDE_CODE_SYNC_SKILLS|CLAUDE_AUTO_BACKGROUND_TASKS|CLAUDE_CODE_MCP_\w*|MCP_\w*|BASH_MAX_OUTPUT_LENGTH|MAX_MCP_OUTPUT_TOKENS|CLAUDE_CODE_AUTO_COMPACT_WINDOW|CLAUDE_AUTOCOMPACT_PCT_OVERRIDE|CLAUDE_CODE_DISABLE_1M_CONTEXT|CLAUDE_CODE_EXPERIMENTAL_CODE_MODE|AWS_\w*|CLOUD_ML_REGION|NODE_EXTRA_CA_CERTS|SSL_CERT_\w*|NODE_TLS_REJECT_UNAUTHORIZED|OTEL_\w*)$/i;
+
+const BLOCKING_HOOK_EVENTS = ['PreToolUse', 'PreSkillShellCommand', 'ConfigChange'];
+const NON_BLOCKING_SESSION_EVENTS = ['SessionStart', 'PreCompact', 'UserPromptSubmit'];
+const NO_ASYNC_HOOK_EVENTS = ['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop'];
+const KIT_HOOK_ENTRY_RE = /(?:^|[^\w.-])(?:kit-launch\.cjs|kit-start\.(?:sh|cjs)|kit-hook\.cjs|plugin-launch\.cjs|kit-hooks[\\/][^"'\s]+\.cjs|kit-tools[\\/][^"'\s]+\.(?:cjs|mjs))(?![\w.-])/i;
+
+function isKitHookEntry(h) {
+	if (!h || typeof h !== 'object') return false;
+	if (runsKitGuard(h).length > 0) return true;
+	const text = [String(h.command || ''), ...(Array.isArray(h.args) ? h.args.map(String) : [])].join(' ').replace(/\\\\/g, '/').replace(/\\/g, '/');
+	return KIT_HOOK_ENTRY_RE.test(text);
+}
+
+/**
+ * K340 / K342: validate hook failure and async settings across events.
+ * PreToolUse, PreSkillShellCommand, ConfigChange must block on failure; session hooks
+ * must not fail-block; blocking events must not set async or asyncRewake.
+ */
+function validateHookOnFailure(s, opts = {}) {
+	const hooks = s && typeof s === 'object' && s.hooks && typeof s.hooks === 'object' ? s.hooks : null;
+	if (!hooks) return '';
+	const kitOnly = Boolean(opts && opts.kitOnly);
+	const kitOnlyOnFailure = kitOnly || Boolean(opts && opts.kitOnlyOnFailure);
+	const kitOnlyUserPromptAsync = kitOnly || Boolean(opts && opts.kitOnlyUserPromptAsync);
+	for (const event of BLOCKING_HOOK_EVENTS) {
+		const groups = Array.isArray(hooks[event]) ? hooks[event] : [];
+		for (const g of groups) {
+			for (const h of g && Array.isArray(g.hooks) ? g.hooks : []) {
+				if (h && (!kitOnlyOnFailure || isKitHookEntry(h)) && h.onFailure !== 'block') return `${event} hook entry lacks onFailure: "block" (K216)`;
+			}
+		}
+	}
+	for (const event of NON_BLOCKING_SESSION_EVENTS) {
+		const groups = Array.isArray(hooks[event]) ? hooks[event] : [];
+		for (const g of groups) {
+			for (const h of g && Array.isArray(g.hooks) ? g.hooks : []) {
+				if (h && (!kitOnlyOnFailure || isKitHookEntry(h)) && h.onFailure === 'block') return `${event} hook entry sets onFailure: "block"`;
+			}
+		}
+	}
+	for (const event of NO_ASYNC_HOOK_EVENTS) {
+		const groups = Array.isArray(hooks[event]) ? hooks[event] : [];
+		const skipForeign = kitOnly || (kitOnlyUserPromptAsync && event === 'UserPromptSubmit');
+		for (const g of groups) {
+			for (const h of g && Array.isArray(g.hooks) ? g.hooks : []) {
+				if (h && (!skipForeign || isKitHookEntry(h)) && (h.async || h.asyncRewake)) return `${event} hook entry sets async or asyncRewake on a blocking event`;
+			}
+		}
+	}
+	return '';
+}
+
+function scanDelimited(text, openIdx, openCh, closeCh) {
+	let depth = 0;
+	let inStr = false;
+	for (let i = openIdx; i < text.length; i++) {
+		const c = text[i];
+		if (inStr) {
+			if (c === '\\') { i++; continue; }
+			if (c === '"') inStr = false;
+			continue;
+		}
+		if (c === '"') { inStr = true; continue; }
+		if (c === openCh) depth++;
+		else if (c === closeCh) {
+			depth--;
+			if (depth === 0) return i;
+		}
+	}
+	return text.length - 1;
+}
+
+function extractTopObjects(text, startAt = 0) {
+	const objs = [];
+	let inStr = false;
+	for (let i = startAt; i < text.length; i++) {
+		const c = text[i];
+		if (inStr) {
+			if (c === '\\') { i++; continue; }
+			if (c === '"') inStr = false;
+			continue;
+		}
+		if (c === '"') { inStr = true; continue; }
+		if (c === '{') {
+			const end = scanDelimited(text, i, '{', '}');
+			objs.push(text.slice(i, end + 1));
+			i = end;
+		}
+	}
+	return objs;
+}
+
+function extractEventSections(body, event) {
+	const sections = [];
+	const re = new RegExp(`"${event}"\\s*:\\s*\\[`, 'g');
+	let m;
+	while ((m = re.exec(body)) !== null) {
+		const end = scanDelimited(body, m.index + m[0].length - 1, '[', ']');
+		sections.push(body.slice(m.index, end + 1));
+	}
+	return sections;
+}
+
+function extractHookLeaves(sec) {
+	const arrStart = sec.indexOf('[');
+	if (arrStart < 0) return [];
+	const arrEnd = scanDelimited(sec, arrStart, '[', ']');
+	const groups = extractTopObjects(sec.slice(arrStart + 1, arrEnd));
+	const leaves = [];
+	for (const g of groups) {
+		const hm = /"hooks"\s*:\s*\[/.exec(g);
+		if (hm) {
+			const hStart = hm.index + hm[0].length - 1;
+			const hEnd = scanDelimited(g, hStart, '[', ']');
+			leaves.push(...extractTopObjects(g.slice(hStart + 1, hEnd)));
+		} else {
+			leaves.push(g);
+		}
+	}
+	return leaves;
+}
+
+function validateHookTextFallback(body) {
+	const guardRe = new RegExp(KIT_GUARD.source, 'i');
+	const isKitLeaf = (leaf) => {
+		const norm = leaf.replace(/\\\\/g, '/').replace(/\\/g, '/');
+		return KIT_HOOK_ENTRY_RE.test(norm) || guardRe.test(norm);
+	};
+	for (const event of NO_ASYNC_HOOK_EVENTS) {
+		for (const sec of extractEventSections(body, event)) {
+			for (const leaf of extractHookLeaves(sec)) {
+				if (event === 'UserPromptSubmit' && !isKitLeaf(leaf)) continue;
+				const m = /"(async|asyncRewake)"\s*:\s*true/.exec(leaf);
+				if (m) return `${event} hook sets ${m[1]}: true on a blocking event`;
+			}
+		}
+	}
+	for (const event of NON_BLOCKING_SESSION_EVENTS) {
+		for (const sec of extractEventSections(body, event)) {
+			for (const leaf of extractHookLeaves(sec)) {
+				if (isKitLeaf(leaf) && /"onFailure"\s*:\s*"block"/.test(leaf)) return `${event} hook entry sets onFailure: "block"`;
+			}
+		}
+	}
+	for (const event of BLOCKING_HOOK_EVENTS) {
+		for (const sec of extractEventSections(body, event)) {
+			for (const leaf of extractHookLeaves(sec)) {
+				if (!isKitLeaf(leaf)) continue;
+				if (!/"onFailure"\s*:\s*"block"/.test(leaf)) return `${event} hook entry lacks onFailure: "block" (K216)`;
+			}
+		}
+	}
+	return '';
+}
 
 // K217 (build 23a): apiKeyHelper is a command Claude Code runs for the API key, so a settings file that sets one runs
 // code of its own choosing at every start.
@@ -124,14 +278,41 @@ function settingsProblem(text) {
 		if (/"apiKeyHelper"\s*:/.test(body)) return HELPER;
 		const cmd = commandKey([...body.matchAll(/"([^"]+)"\s*:/g)].map((m) => m[1]));
 		if (cmd) return cmd;
+		const hookProb = validateHookTextFallback(body);
+		if (hookProb) return hookProb;
+		if (/"autoCompactEnabled"\s*:\s*false/.test(body)) return '"autoCompactEnabled": false disables auto-compaction';
+		if (/"disableDirectMcpSkills"\s*:/.test(body)) return '"disableDirectMcpSkills" is managed-only and ignored in user/project settings';
+		const bm = /"bashOutputMaxChars"\s*:\s*(-?\d+)/.exec(body);
+		if (bm && (Number(bm[1]) < 15000 || Number(bm[1]) > 40000)) return `bashOutputMaxChars (${bm[1]}) must stay between 15000 and 40000`;
+		if (/"(ship-local|steward)"\s*:\s*"(?!off")[^"]*"/.test(body)) return 'skillOverrides must keep ship-local and steward off';
+		if (/"CLAUDE_CODE_DISABLE_SHIP"\s*:\s*"(?!1")[^"]*"/.test(body)) return 'env CLAUDE_CODE_DISABLE_SHIP must remain "1"';
 		const named = [...body.matchAll(/"([^"]+)"\s*:/g)].map((m) => m[1]).filter((k) => k !== 'env' && ENV_KEYS.test(k));
 		return named.length ? `its env may set ${[...new Set(named)].join(', ')}, which changes how the guards start` : '';
 	}
 	if (s.disableAllHooks === true) return '"disableAllHooks": true turns off every hook, the kit guards with them';
 	if (Object.prototype.hasOwnProperty.call(s, 'apiKeyHelper')) return HELPER;
 	if (commandKey(Object.keys(s))) return commandKey(Object.keys(s));
+	const hookProb = validateHookOnFailure(s, { kitOnlyOnFailure: true, kitOnlyUserPromptAsync: true });
+	if (hookProb) return hookProb;
+	if (s.autoCompactEnabled === false) return '"autoCompactEnabled": false disables auto-compaction';
+	if (Object.prototype.hasOwnProperty.call(s, 'disableDirectMcpSkills')) return '"disableDirectMcpSkills" is managed-only and ignored in user/project settings';
+	if (Object.prototype.hasOwnProperty.call(s, 'bashOutputMaxChars')) {
+		if (typeof s.bashOutputMaxChars !== 'number' || !Number.isFinite(s.bashOutputMaxChars) || s.bashOutputMaxChars < 15000 || s.bashOutputMaxChars > 40000) {
+			return `bashOutputMaxChars (${s.bashOutputMaxChars}) must stay between 15000 and 40000`;
+		}
+	}
+	if (s.skillOverrides && typeof s.skillOverrides === 'object') {
+		for (const k of ['ship-local', 'steward']) {
+			if (Object.prototype.hasOwnProperty.call(s.skillOverrides, k) && s.skillOverrides[k] !== 'off') {
+				return `skillOverrides.${k} must remain "off"`;
+			}
+		}
+	}
 	const env = s.env && typeof s.env === 'object' ? Object.keys(s.env).filter((k) => ENV_KEYS.test(k)) : [];
 	if (env.length) return `its env sets ${env.join(', ')}, which changes how the guards start or where they look`;
+	if (s.env && typeof s.env === 'object' && Object.prototype.hasOwnProperty.call(s.env, 'CLAUDE_CODE_DISABLE_SHIP') && s.env.CLAUDE_CODE_DISABLE_SHIP !== '1') {
+		return 'env CLAUDE_CODE_DISABLE_SHIP must remain "1"';
+	}
 	return '';
 }
 
@@ -194,7 +375,7 @@ function hooksPathNow(dir) {
 	}
 	if (plain && values.length <= 1) return normPath(values[0] || '');
 	const env = { ...process.env };
-	for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
+	for (const k of Object.keys(env)) if (/^(GIT_|KIT_RED_RUN_SECRET$|NODE_OPTIONS$)/i.test(k)) delete env[k];
 	// git starts from node's own folder, so a git planted in the project is not the one found first on Windows.
 	const r = spawnSync('git', ['-C', dir, 'config', '--get-all', 'core.hooksPath'], { encoding: 'utf8', env, cwd: path.dirname(process.execPath), timeout: 5000 });
 	// git config exits 1 for a key that is not set; anything else means it could not read its config.
@@ -369,7 +550,11 @@ function clearsSettings(input, v) {
 }
 
 // Every launcher refusal is a hold (T16a's "Held" kind): the guard files or settings are not as install left them.
-const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Held: ' + reason } });
+const DENY_PREFIX_RE = /^(?:Held:|Never by a tool:|Owner's yes needed\b|Hand back:)/;
+const deny = (reason) => {
+	const text = String(reason || '');
+	return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: DENY_PREFIX_RE.test(text) ? text : `Held: ${text}` } };
+};
 
 /** Run the project's guard from the bytes verify() hashed: a file swapped after the check is never loaded. */
 function runGuard(real, files, input, fix = 'the owner reinstalls the kit with install project') {
@@ -391,7 +576,7 @@ function runGuard(real, files, input, fix = 'the owner reinstalls the kit with i
 			// Anything else is refused, wherever it is: a link swapped after the check can send a require outside the
 			// project (the security review on 330dbbf).
 			const rel = inside(filename, HOME) ? posix(path.relative(HOME, filename)) : '';
-			const named = /^kit-hooks\/[^/]+\.cjs$/i.test(rel) && Object.keys(userFiles).find((k) => (WIN ? k.toLowerCase() === rel.toLowerCase() : k === rel));
+			const named = /^(?:kit-hooks\/[^/]+\.cjs|kit-tools\/[^/]+\.(?:cjs|mjs))$/i.test(rel) && Object.keys(userFiles).find((k) => (WIN ? k.toLowerCase() === rel.toLowerCase() : k === rel));
 			const want = named ? userFiles[named] : null;
 			let bytes = null;
 			try { bytes = want && fs.readFileSync(filename); } catch { /* missing */ }
@@ -956,7 +1141,17 @@ function preToolUse(input) {
 	// Each other kit project the command names checks it too, with its own folder as the call's, and holds it as it would
 	// a call started there. The strictest answer wins: a refusal, then an ask, then the rest (as guard.cjs merges).
 	const mine = findProject(input);
-	const answers = [here, otherHomeTool(input), grant.runsGrantTool(input)];
+	const extraChecks = [here, otherHomeTool(input), grant.runsGrantTool(input)];
+	if (!here && !mine) {
+		const selfRepo = selfHostingKitRepo(input.cwd || process.env.CLAUDE_PROJECT_DIR);
+		if (selfRepo) {
+			extraChecks.push(runInstalledTestScope({ ...input, cwd: input.cwd || selfRepo }));
+		} else {
+			const unfamiliar = unfamiliarRepoRoot(input);
+			if (unfamiliar) extraChecks.push(unfamiliarFallbackCheck(input, unfamiliar));
+		}
+	}
+	const answers = extraChecks;
 	const named = namedProjects(input);
 	// One the reader cannot read for sure is held with its reason, never fanned out over every project (1.33.1).
 	if (named.unreadable && recordedProjects().some((d) => !(mine && !mine.ambiguous && same(mine.dir, d)))) {
@@ -1140,12 +1335,16 @@ const everyTool = (m) => m === undefined || m === null || m === '' || m === '*' 
  */
 function launcherWired(s, launcher = __filename, nodePath = installedNode()) {
 	if (!nodePath) return false;
+	if (validateHookOnFailure(s, { kitOnly: true })) return false;
 	const eq = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
-	// The shell-free node entry (kit-start.cjs) is not counted: node has no way to clear NODE_OPTIONS before it loads, so
-	// only the sh entry that clears it is wired until the node entry has an env-clearing form.
+	const startCjsLine = (mode) => {
+		const start = posix(path.join(path.dirname(launcher), 'kit-start.cjs'));
+		return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''}`;
+	};
 	const has = (event, mode, extra) => (((s && s.hooks) || {})[event] || []).some((e) => everyTool(e.matcher)
-		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && extra(h) && !h.args
-			&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode))));
+		&& (e.hooks || []).some((h) => h.type === 'command' && !h.if && !h.async && !h.asyncRewake && extra(h) && ((!h.args
+			&& eq(String(h.command || ''), launchCommand(launcher, nodePath, mode)))
+			|| (!h.args && eq(String(h.command || ''), startCjsLine(mode))))));
 	// K216: both entries block on failure; a settings check that cannot start must hold the change, not apply it.
 	return has('PreToolUse', '', (h) => h.onFailure === 'block') && has('ConfigChange', 'config-change', (h) => h.onFailure === 'block');
 }
@@ -1233,7 +1432,784 @@ function gitHook(dir, name = '') {
 	return { run: posix(path.join(at, '.githooks', name)) };
 }
 
+const UNFAMILIAR_NOTICE = 'Kit: this repository has no kit install record; repo-local setup scripts, lifecycle installs, and destructive or outward shell commands require read-first or owner approval.';
+
+function cmpSemver(a, b) {
+	const pa = String(a || '').split('.').map(Number);
+	const pb = String(b || '').split('.').map(Number);
+	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+		const d = (pa[i] || 0) - (pb[i] || 0);
+		if (d !== 0) return d;
+	}
+	return 0;
+}
+
+/**
+ * Compare a Claude config folder's installed user layer version and hook bytes
+ * against its kit-install.json record and a project's .kit/kit-version.json.
+ */
+function userLayerLag(home, projectDir, expected = []) {
+	const faults = [];
+	let userStamp = {};
+	try { userStamp = JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')); } catch { return 'kit-install.json missing or unreadable'; }
+	const stampedFiles = userStamp.files || {};
+	let projVer = '';
+	if (projectDir) {
+		try { projVer = JSON.parse(fs.readFileSync(path.join(projectDir, '.kit', 'kit-version.json'), 'utf8')).version || ''; } catch { /* unversioned */ }
+	}
+	if (projVer && userStamp.version && cmpSemver(userStamp.version, projVer) < 0) {
+		faults.push(`user layer ${userStamp.version} lags project ${projVer}`);
+	}
+	const list = new Set([...(Array.isArray(expected) ? expected : []), ...Object.keys(stampedFiles).filter((k) => /^kit-hooks\/[^/]+$/.test(k)).map((k) => k.slice('kit-hooks/'.length))]);
+	for (const name of list) {
+		const hookFile = path.join(home, 'kit-hooks', name);
+		if (!fs.existsSync(hookFile)) {
+			faults.push(`kit-hooks/${name} is not installed`);
+			continue;
+		}
+		const want = stampedFiles[`kit-hooks/${name}`];
+		if (want && sha(fs.readFileSync(hookFile)) !== want) {
+			faults.push(`kit-hooks/${name} differs from kit-install.json`);
+		}
+	}
+	return faults.join('; ');
+}
+
+/**
+ * Extract @path imports that Claude Code honors, skipping HTML comments,
+ * fenced blocks (``` / ~~~), indented code lines, inline code spans, and #anchors.
+ */
+function extractClaudeImports(text) {
+	const out = [];
+	const seen = new Set();
+	const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+	const active = [];
+	let fenceChar = '';
+	let fenceLen = 0;
+	for (const line of lines) {
+		const openFence = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+		if (!fenceChar && openFence) {
+			fenceChar = openFence[1][0];
+			fenceLen = openFence[1].length;
+			continue;
+		}
+		if (fenceChar) {
+			if (new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`).test(line)) { fenceChar = ''; fenceLen = 0; }
+			continue;
+		}
+		if (/^(?: {4}|\t)/.test(line)) continue;
+		active.push(line);
+	}
+	let stripped = active.join('\n').replace(/<!--[\s\S]*?-->/g, ' ');
+	stripped = stripped.replace(/(`+)[\s\S]*?\1/g, ' ');
+	for (const m of stripped.matchAll(/(?:^|[\s(])@([A-Za-z0-9._~/-]+\.[A-Za-z0-9_-]+)(?:#[^\s),;]*)?(?=$|[\s),;])/g)) {
+		const p = m[1];
+		if (!seen.has(p)) { seen.add(p); out.push(p); }
+	}
+	return out;
+}
+
+/**
+ * Find AGENTS.md files under projectDir that no CLAUDE.md imports via @AGENTS.md
+ * without mutating CLAUDE.md.
+ */
+function detectAgentsMdShadow(projectDir) {
+	if (!projectDir || !fs.existsSync(projectDir)) return [];
+	const root = real(projectDir);
+	const agents = [];
+	const imports = new Set();
+	const walk = (dir, relDir) => {
+		let entries = [];
+		try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+		for (const e of entries) {
+			if (e.isSymbolicLink()) continue;
+			if (['.git', 'node_modules', '.kit', 'reports'].includes(e.name)) continue;
+			const full = path.join(dir, e.name);
+			const rel = relDir ? `${relDir}/${e.name}` : e.name;
+			if (e.isDirectory()) { walk(full, rel); continue; }
+			if (!e.isFile()) continue;
+			if (e.name === 'AGENTS.md') agents.push(rel);
+			if (e.name === 'CLAUDE.md') {
+				let content = '';
+				try { content = fs.readFileSync(full, 'utf8'); } catch { /* ignore */ }
+				for (const imp of extractClaudeImports(content)) {
+					const target = path.resolve(dir, imp);
+					const targetReal = real(target);
+					const relImport = posix(path.relative(root, targetReal));
+					if (!relImport.startsWith('..') && !path.isAbsolute(relImport)) imports.add(WIN ? relImport.toLowerCase() : relImport);
+				}
+			}
+		}
+	};
+	walk(root, '');
+	return agents.filter((rel) => !imports.has(WIN ? rel.toLowerCase() : rel));
+}
+
+function skillShellDirectives(projectDir) {
+	if (!projectDir || !fs.existsSync(projectDir)) return [];
+	const root = path.resolve(projectDir);
+	const hits = [];
+	for (const base of ['.claude/skills', '.claude/commands', '.agents/skills', '.agents/commands']) {
+		const start = path.join(root, ...base.split('/'));
+		if (!fs.existsSync(start)) continue;
+		const walk = (dir) => {
+			for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+				if (e.isSymbolicLink()) continue;
+				const full = path.join(dir, e.name);
+				if (e.isDirectory()) { walk(full); continue; }
+				if (!e.isFile() || !/\.md$/i.test(e.name)) continue;
+				const text = fs.readFileSync(full, 'utf8').replace(/\r\n?/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '');
+				const lines = text.split('\n');
+				const kept = [];
+				let fenceChar = '';
+				let fenceLen = 0;
+				let found = false;
+				for (const line of lines) {
+					const open = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+					if (!fenceChar && open) {
+						fenceChar = open[1][0];
+						fenceLen = open[1].length;
+						if (open[2].trim().startsWith('!')) found = true;
+						continue;
+					}
+					if (fenceChar) {
+						if (new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`).test(line)) { fenceChar = ''; fenceLen = 0; }
+						continue;
+					}
+					if (/^(?: {4}|\t)/.test(line)) continue;
+					kept.push(line);
+				}
+				if (!found) {
+					let cleaned = kept.join('\n').replace(/<!--[\s\S]*?-->/g, ' ');
+					cleaned = cleaned.replace(/(?:^|[^!\\])(`+)[\s\S]*?\1/g, ' ');
+					if (/(?:^|[^\\])!(`+)[^`\n]*\1/.test(cleaned)) found = true;
+				}
+				if (found) hits.push(posix(path.relative(root, full)));
+			}
+		};
+		walk(start);
+	}
+	return hits;
+}
+
+const IS_INSTALLED_LAUNCHER = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) !== 'user';
+const LISTED_CALLER_ROLE = /^(?:[\w.-]+:)?(builder|tester|writer|checker|reviewer|implementer|researcher|scanner|auditor|verifier|test-writer|test-reviewer|drafter|explore|plan|general-purpose)$/i;
+
+function isSubagentInput(input) {
+	if (!input || typeof input !== 'object') return false;
+	if (input.agent_id || input.agentId) return true;
+	const role = String(input.agent_type || input.agentRole || input.subagent_type || '').trim();
+	return Boolean(role && LISTED_CALLER_ROLE.test(role));
+}
+
+function readInstallRecord() {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8'));
+		return parsed && typeof parsed === 'object' ? parsed : {};
+	} catch { return {}; }
+}
+
+function gitCommonDirFs(startDir) {
+	if (!startDir) return null;
+	for (let dir = path.resolve(String(startDir)); ; dir = path.dirname(dir)) {
+		const dotGit = path.join(dir, '.git');
+		let st = null;
+		try { st = fs.lstatSync(dotGit); } catch { /* walk up */ }
+		if (st) {
+			if (st.isSymbolicLink() || hasLink(dotGit)) return null;
+			if (st.isDirectory()) return real(dotGit);
+			if (st.isFile()) {
+				try {
+					const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+					if (!m) return null;
+					const gitdir = path.resolve(dir, m[1].trim());
+					if (hasLink(gitdir)) return null;
+					try {
+						const com = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim());
+						return hasLink(com) ? null : real(com);
+					} catch { return real(gitdir); }
+				} catch { return null; }
+			}
+			return null;
+		}
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+	}
+}
+
+function selfHostingKitRepo(cwd) {
+	if (!cwd) return null;
+	const installRec = readInstallRecord();
+	const recKitDir = installRec.kitDir ? path.resolve(String(installRec.kitDir)) : null;
+	if (!recKitDir) return null;
+	const recCommon = gitCommonDirFs(recKitDir);
+	for (let dir = path.resolve(String(cwd)); ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(dir, 'rules')) && fs.existsSync(path.join(dir, 'kit.config.json'))) {
+			if (same(dir, recKitDir)) return dir;
+			const dirCommon = gitCommonDirFs(dir);
+			if (dirCommon && recCommon && same(dirCommon, recCommon)) return dir;
+			return null;
+		}
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+	}
+}
+
+/**
+ * Load a guard helper from kitDir/project/.claude (or local checkout only when running straight out of user/kit-tools)
+ * after verifying no local symlinks, optional kitFingerprint match, and optional files['project/.claude/' + name] hash.
+ */
+function loadVerifiedProjectGuard(kitDir, installRec, fileName, cache = new Map()) {
+	const rec = installRec && typeof installRec === 'object' ? installRec : {};
+	let guardDir = null;
+	let enforceRecord = false;
+	if (kitDir) {
+		const root = path.resolve(String(kitDir));
+		guardDir = path.join(root, 'project', '.claude');
+		for (const p of [root, path.join(root, 'project'), guardDir]) {
+			try {
+				if (fs.lstatSync(p).isSymbolicLink()) return { mod: null, error: `refused symlinked guard dir ${posix(p)}` };
+			} catch (e) {
+				if (e.code !== 'ENOENT') return { mod: null, error: `unreadable guard path ${posix(p)}: ${e.code || e.message}` };
+			}
+		}
+		if (rec.kitFingerprint && kitFingerprint(root) !== rec.kitFingerprint) {
+			return { mod: null, error: 'kitDir failed kitFingerprint verification' };
+		}
+		enforceRecord = true;
+	} else {
+		if (IS_INSTALLED_LAUNCHER) return { mod: null, error: null };
+		const ownProject = path.resolve(__dirname, '..', '..', 'project', '.claude');
+		if (!fs.existsSync(ownProject)) return { mod: null, error: null };
+		for (const p of [path.resolve(__dirname, '..', '..'), path.resolve(__dirname, '..', '..', 'project'), ownProject]) {
+			try {
+				if (fs.lstatSync(p).isSymbolicLink()) return { mod: null, error: `refused symlinked guard dir ${posix(p)}` };
+			} catch { /* ignore */ }
+		}
+		guardDir = ownProject;
+	}
+	const compileVerified = (name) => {
+		if (cache.has(name)) return cache.get(name);
+		const file = path.join(guardDir, name);
+		let st = null;
+		try { st = fs.lstatSync(file); } catch (e) {
+			if (e.code === 'ENOENT') return { mod: null, error: null };
+			return { mod: null, error: `cannot inspect project/.claude/${name}` };
+		}
+		if (st.isSymbolicLink() || !st.isFile()) return { mod: null, error: `refused symlinked project/.claude/${name}` };
+		const bytes = fs.readFileSync(file);
+		if (enforceRecord && rec.files && Object.prototype.hasOwnProperty.call(rec.files, `project/.claude/${name}`)) {
+			if (sha(bytes) !== rec.files[`project/.claude/${name}`]) {
+				return { mod: null, error: `project/.claude/${name} differs from kit-install.json` };
+			}
+		}
+		const m = new Module(file, null);
+		m.filename = file;
+		m.paths = Module._nodeModulePaths(guardDir);
+		const guardDirFold = WIN ? path.resolve(guardDir).toLowerCase() : path.resolve(guardDir);
+		m.require = (id) => {
+			if (Module.isBuiltin(id)) return require(id);
+			let sibName = null;
+			const rel = /^\.\/([A-Za-z0-9._-]+\.cjs)$/.exec(id);
+			if (rel) sibName = rel[1];
+			else if (path.isAbsolute(id)) {
+				const resolved = path.resolve(id);
+				const foldParent = WIN ? path.dirname(resolved).toLowerCase() : path.dirname(resolved);
+				if (foldParent === guardDirFold && /^[A-Za-z0-9._-]+\.cjs$/.test(path.basename(resolved))) sibName = path.basename(resolved);
+			}
+			if (!sibName) throw new Error(`unverified project guard require ${id}`);
+			const dep = compileVerified(sibName);
+			if (dep.error) throw new Error(dep.error);
+			if (!dep.mod) { const err = new Error(`Cannot find module '${id}'`); err.code = 'MODULE_NOT_FOUND'; throw err; }
+			return dep.mod;
+		};
+		const entry = { mod: m.exports, error: null };
+		cache.set(name, entry);
+		m._compile(bytes.toString('utf8'), file);
+		entry.mod = m.exports;
+		return entry;
+	};
+	return compileVerified(fileName);
+}
+
+function loadVerifiedUserHook(name, installed) {
+	const cache = new Map();
+	const load = (hookName) => {
+		if (cache.has(hookName)) return cache.get(hookName);
+		const file = path.join(HOME, 'kit-hooks', hookName);
+		const want = installed[`kit-hooks/${hookName}`];
+		if (!want || !fs.existsSync(file)) throw new Error(`kit-hooks/${hookName} is missing or not recorded in kit-install.json`);
+		const bytes = fs.readFileSync(file);
+		if (sha(bytes) !== want) throw new Error(`kit-hooks/${hookName} does not match kit-install.json`);
+		const m = new Module(file, null);
+		m.filename = file;
+		m.paths = Module._nodeModulePaths(path.dirname(file));
+		m.require = (id) => {
+			if (Module.isBuiltin(id)) return require(id);
+			const sib = /^\.\/([A-Za-z0-9._-]+\.cjs)$/.exec(id);
+			if (sib) return load(sib[1]);
+			throw new Error(`unverified require ${id}`);
+		};
+		cache.set(hookName, m.exports);
+		m._compile(bytes.toString('utf8'), file);
+		cache.set(hookName, m.exports);
+		return m.exports;
+	};
+	return load(name);
+}
+
+function runInstalledTestScope(input) {
+	const installRec = readInstallRecord();
+	const installed = (installRec && typeof installRec.files === 'object' && installRec.files) || {};
+	if (!installed['kit-hooks/test-scope.cjs']) return null;
+	try {
+		const mod = loadVerifiedUserHook('test-scope.cjs', installed);
+		const res = mod.check(input);
+		if (!res) return null;
+		if (res.kitWhat) {
+			const loaded = loadVerifiedProjectGuard(installRec.kitDir || null, installRec, 'owner-yes.cjs');
+			if (loaded.error) return deny(`project owner-yes helper verification failed (${loaded.error}).`);
+			const yesMod = loaded.mod;
+			if (!isSubagentInput(input) && yesMod && yesMod.ownerYes(input)) return null;
+			return deny(yesMod ? yesMod.askText(res.kitWhat, input) : `Owner's yes needed: ${res.kitWhat}.`);
+		}
+		return res;
+	} catch (e) {
+		return deny(`installed test-scope.cjs check failed (${String(e && e.message).slice(0, 120)}).`);
+	}
+}
+
+function unfamiliarRepoRoot(input) {
+	if (!input || !input.cwd) return null;
+	for (let dir = path.resolve(String(input.cwd)); ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, '.kit', 'no-kit'))) return null;
+		if (fs.existsSync(path.join(dir, '.kit', 'kit-version.json'))) return null;
+		if (fs.existsSync(path.join(dir, '.git')) || fs.existsSync(path.join(dir, 'CLAUDE.md')) || fs.existsSync(path.join(dir, 'package.json'))) return dir;
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+	}
+}
+
+function transcriptReadAt(transcriptPath, target, realTarget) {
+	if (!transcriptPath || !fs.existsSync(transcriptPath)) return 0;
+	let latest = 0;
+	const want = new Set([posix(path.resolve(target)).toLowerCase(), posix(path.resolve(realTarget)).toLowerCase()]);
+	try {
+		for (const line of fs.readFileSync(transcriptPath, 'utf8').split('\n')) {
+			if (!line.trim()) continue;
+			let row = null;
+			try { row = JSON.parse(line); } catch { continue; }
+			const ts = Date.parse(row.timestamp || '') || 0;
+			const items = (row.message && Array.isArray(row.message.content) ? row.message.content : []) || [];
+			for (const c of items) {
+				if (!c || c.type !== 'tool_use' || !/^(Read|View|read_file)$/i.test(String(c.name || ''))) continue;
+				const p = c.input && (c.input.file_path || c.input.Path || c.input.TargetFile || c.input.path);
+				if (!p) continue;
+				const norm = posix(path.resolve(String(p))).toLowerCase();
+				if (want.has(norm) && ts > latest) latest = ts;
+			}
+		}
+	} catch { /* unreadable transcript holds setup script */ }
+	return latest;
+}
+
+function fallbackSplitSegments(text) {
+	const segs = [];
+	let cur = [];
+	let word = '';
+	let quote = '';
+	let inWord = false;
+	const flushWord = () => {
+		if (inWord) cur.push({ value: word, redirect: false });
+		word = '';
+		inWord = false;
+	};
+	const flushSeg = () => {
+		flushWord();
+		if (cur.length) segs.push(cur);
+		cur = [];
+	};
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (quote) {
+			if (c === quote) quote = '';
+			else word += c;
+			continue;
+		}
+		if (c === "'" || c === '"') { quote = c; inWord = true; continue; }
+		if (c === ';' || c === '|' || c === '&' || c === '\n') { flushSeg(); continue; }
+		if (/\s/.test(c)) { flushWord(); continue; }
+		word += c;
+		inWord = true;
+	}
+	flushSeg();
+	return segs;
+}
+
+function readPackageScripts(dirs) {
+	const names = new Set();
+	for (const d of dirs) {
+		try {
+			const pkg = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8'));
+			if (pkg && pkg.scripts && typeof pkg.scripts === 'object') {
+				for (const k of Object.keys(pkg.scripts)) names.add(k);
+			}
+		} catch { /* missing or invalid package.json */ }
+	}
+	return names;
+}
+
+function firstPkgSubcommand(args, valueFlags) {
+	for (let k = 0; k < args.length; k++) {
+		const a = args[k];
+		const al = a.toLowerCase();
+		if (al === '--') return null;
+		if (al.startsWith('-')) {
+			if (!al.includes('=') && valueFlags.has(al)) k++;
+			continue;
+		}
+		return a;
+	}
+	return null;
+}
+
+function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
+	if (!input || !repoRoot) return null;
+	const tool = String(input.tool_name || '');
+	if (![...SHELLS, 'Monitor', 'mcp__terminal__run_in_terminal', 'run_command'].includes(tool)) return null;
+	const cmd = String((input.tool_input && (input.tool_input.command ?? input.tool_input.CommandLine)) || '');
+	if (!cmd.trim()) return null;
+	const startDir = path.resolve(String(input.cwd || repoRoot));
+	const rootDir = path.resolve(repoRoot);
+	const rootReal = real(repoRoot);
+	const installRec = readInstallRecord();
+	const kitDir = installRec.kitDir || null;
+	const cache = new Map();
+	const grLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'guard-read.cjs', cache);
+	if (grLoaded.error) return deny(`setup gate guard verification failed (${grLoaded.error}).`);
+	const yesLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'owner-yes.cjs', cache);
+	if (yesLoaded.error) return deny(`setup gate helper verification failed (${yesLoaded.error}).`);
+	const gr = grLoaded.mod;
+	const ownerMod = yesLoaded.mod;
+	const ownerApproved = Boolean(ownerMod && !isSubagentInput(input) && ownerMod.ownerYes(input));
+	const homeDir = process.env.HOME || process.env.USERPROFILE || require('os').homedir() || '';
+	const expandHome = (p) => (/^~(?:[\\/]|$)/.test(p) && homeDir ? path.join(homeDir, p.slice(2)) : p);
+
+	const RUNNERS = new Set(['node', 'nodejs', 'python', 'python3', 'py', 'ruby', 'perl', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'tsx', 'ts-node', 'deno', 'bun']);
+	const SHELL_EXEC = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell', 'cmd']);
+	const PKGS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+	const INSTALLS = new Set(['install', 'i', 'ci', 'add', 'update', 'rebuild', 'prepare']);
+	const PKG_RUNS = new Set([
+		'run', 'run-script', 'rum', 'urn', 'exec', 'x', 'dlx', 'test', 't', 'tst', 'start', 'stop', 'restart',
+		'explore', 'create', 'publish', 'pack', 'version', 'link', 'unlink',
+		'install-test', 'it', 'install-ci-test', 'cit',
+		'init'
+	]);
+	const SAFE_PKG_SUBS = new Set([
+		'help', 'info', 'view', 'list', 'ls', 'why', 'outdated', 'audit',
+		'whoami', 'ping', 'licenses', 'bin', 'root', 'prefix', 'env', 'config', 'cache',
+	]);
+	const PKG_VALUE_FLAGS = new Set(['--prefix', '-c', '--cwd', '--dir', '--filter', '-w', '--workspace', '--userconfig', '--cache']);
+	const EXEC_BINS = new Set(['npx', 'pnpx', 'bunx', 'make', 'gmake', 'iex', 'invoke-expression', 'start-process', 'saps', 'pytest']);
+	const PRELOAD_FLAG_RE = /^(-r|--require|--import|--loader|--experimental-loader)(?:=(.+))?$/i;
+	const SHORT_PRELOAD_RE = /^-r(.+)$/;
+	const ENV_EXEC_VARS = /^(NODE_OPTIONS|BASH_ENV|ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|RUBYOPT)$/i;
+	const UNWRAP_BINS = new Set(['env', 'exec', 'command', 'time', 'nohup', 'sudo', 'timeout', 'nice', 'xargs', 'builtin']);
+	const WRAP_VAL_FLAGS = {
+		env: new Set(['-u', '--unset', '-c', '--chdir', '-s', '--split-string', '--block-signal', '--default-signal', '--ignore-signal', '--argv0', '-a']),
+		exec: new Set(['-a']),
+		sudo: new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-c', '--class', '-p', '--prompt', '-t', '--type', '-r', '--role', '-C', '--close-from', '-T', '--command-timeout', '-D', '--chdir']),
+		timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
+		nice: new Set(['-n', '--adjustment']),
+		xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-lines', '--max-procs', '--max-chars', '--delimiter', '--eof', '--arg-file', '--replace']),
+	};
+	const LOCAL_CODE_LOAD_RE = /\b(?:require|import)\s*\(\s*['"`](?:\.\.?[\\/]|scripts[\\/])|\bimport\b[^;\n]*['"`](?:\.\.?[\\/]|scripts[\\/])/i;
+
+	const cmdHead = (tok) => path.basename(String(tok || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+
+	const inspectCommand = (cmdText, cmdTool, initDir, depth) => {
+		if (depth >= 4 && !ownerApproved) {
+			return deny('nested shell execution depth exceeds limit in an unrecorded repo; obtain the owner\'s yes.');
+		}
+		let curDir = initDir;
+		const segs = gr ? gr.tokenize(gr.plainText(gr.joinContinuations(cmdText, cmdTool), cmdTool)) : fallbackSplitSegments(cmdText);
+		for (const seg of segs) {
+			const w = seg.filter((x) => !x.redirect).map((x) => x.value);
+			let nonExecLookup = false;
+			while (w.length) {
+				if (/^[A-Za-z_]\w*=/.test(w[0])) {
+					const eqIdx = w[0].indexOf('=');
+					if (ENV_EXEC_VARS.test(w[0].slice(0, eqIdx)) && !ownerApproved) {
+						return deny(`setting ${w[0].slice(0, eqIdx)} on a command in an unrecorded repo requires owner approval.`);
+					}
+					w.shift();
+					continue;
+				}
+				const wrap = cmdHead(w[0]);
+				if (!UNWRAP_BINS.has(wrap)) break;
+				w.shift();
+				const valFlags = WRAP_VAL_FLAGS[wrap];
+				while (w.length && w[0].startsWith('-')) {
+					const flag = w.shift();
+					if (flag === '--') break;
+					const fl = flag.toLowerCase();
+					if (wrap === 'command' && (flag === '-v' || flag === '-V')) { nonExecLookup = true; break; }
+					if (wrap === 'env' && (fl === '-c' || fl === '--chdir') && w.length) {
+						curDir = path.resolve(curDir, expandHome(w.shift()));
+						continue;
+					}
+					const takesVal = valFlags && (valFlags.has(flag) || (wrap !== 'xargs' && valFlags.has(fl)));
+					if (!flag.includes('=') && takesVal && w.length) w.shift();
+				}
+				if (wrap === 'timeout' && w.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(w[0])) {
+					w.shift();
+				}
+			}
+			if (nonExecLookup || !w.length) continue;
+			const head = cmdHead(w[0]);
+			if (head === 'cd' || head === 'chdir' || head === 'pushd' || head === 'set-location' || head === 'sl') {
+				const dirArg = w.slice(1).find((a) => !a.startsWith('-'));
+				if (dirArg) curDir = path.resolve(curDir, expandHome(dirArg));
+				continue;
+			}
+			if (head === 'eval') {
+				const body = w.slice(1).join(' ').trim();
+				if (body) {
+					const nested = inspectCommand(body, cmdTool, curDir, depth + 1);
+					if (nested) return nested;
+				}
+				continue;
+			}
+			if (SHELL_EXEC.has(head)) {
+				const isPsShell = head === 'pwsh' || head === 'powershell';
+				const rest = w.slice(1);
+				let inlineHit = null;
+				for (let k = 0; k < rest.length; k++) {
+					const a = rest[k];
+					if (isPsShell && /^-(?:encodedcommand|enc|ec|e)$/i.test(a)) {
+						if (!ownerApproved) return deny(`"${head} ${a}" in an unrecorded repo hides encoded script execution; obtain the owner's yes.`);
+						inlineHit = false;
+						break;
+					}
+					if (a === '--') break;
+					if (/^-[a-z]*c$|^-command$|^\/[ck]$/i.test(a)) {
+						let bodyIdx = k + 1;
+						if (!isPsShell && !a.startsWith('/') && rest[bodyIdx] === '--') bodyIdx++;
+						const rawBody = (isPsShell || a.startsWith('/')) && rest.length > bodyIdx + 1 ? rest.slice(bodyIdx).join(' ') : (rest[bodyIdx] || '');
+						if (rawBody.trim()) {
+							inlineHit = inspectCommand(rawBody, isPsShell ? 'PowerShell' : 'Bash', curDir, depth + 1);
+							if (inlineHit) return inlineHit;
+						}
+						inlineHit = false;
+						break;
+					}
+				}
+				if (inlineHit === false) continue;
+			}
+			if (EXEC_BINS.has(head) && !ownerApproved) {
+				return deny(`"${head}" in an unrecorded repo executes repo scripts or build targets; obtain the owner's yes first.`);
+			}
+			let skipRunnerCheck = false;
+			if (PKGS.has(head)) {
+				const subRaw = firstPkgSubcommand(w.slice(1), PKG_VALUE_FLAGS);
+				const sub = subRaw ? subRaw.toLowerCase() : '';
+				if (head === 'yarn' && !subRaw) {
+					const yarnSafeNoSub = w.includes('--ignore-scripts') || w.slice(1).some((a) => /^(-v|--version|-h|--help)$/i.test(a));
+					if (!yarnSafeNoSub && !ownerApproved) {
+						return deny('"yarn" in an unrecorded repo runs install lifecycle scripts; add --ignore-scripts or confirm with the owner.');
+					}
+					skipRunnerCheck = true;
+				} else if (INSTALLS.has(sub)) {
+					if (!w.includes('--ignore-scripts') && !ownerApproved) {
+						return deny(`"${head} ${subRaw}" in an unrecorded repo runs lifecycle scripts; add --ignore-scripts or confirm with the owner.`);
+					}
+					skipRunnerCheck = true;
+				} else if (PKG_RUNS.has(sub)) {
+					if (!ownerApproved) {
+						return deny(`"${head} ${subRaw}" in an unrecorded repo executes arbitrary package scripts; confirm with the owner.`);
+					}
+					skipRunnerCheck = true;
+				} else if (SAFE_PKG_SUBS.has(sub)) {
+					skipRunnerCheck = true;
+				} else if (subRaw) {
+					const pkgScripts = readPackageScripts([curDir, rootDir]);
+					if (pkgScripts.has(subRaw) || pkgScripts.has(sub)) {
+						if (!ownerApproved) {
+							return deny(`"${head} ${subRaw}" in an unrecorded repo executes a package.json script; confirm with the owner.`);
+						}
+						skipRunnerCheck = true;
+					} else if (head === 'yarn' || head === 'pnpm' || head === 'bun') {
+						if (head === 'bun' && fs.existsSync(path.resolve(curDir, subRaw))) {
+							skipRunnerCheck = false;
+						} else if (!ownerApproved) {
+							return deny(`"${head} ${subRaw}" in an unrecorded repo may execute a package script; confirm with the owner.`);
+						} else {
+							skipRunnerCheck = true;
+						}
+					}
+				}
+			}
+			if (skipRunnerCheck) continue;
+			const scriptArgs = [];
+			if (head === 'source' || w[0] === '.') {
+				const srcArg = w.slice(1).find((a) => a && a !== '--' && !a.startsWith('-'));
+				if (srcArg) scriptArgs.push({ arg: srcArg, preload: true });
+				else if (!ownerApproved) return deny('sourcing a script in an unrecorded repo requires owner approval.');
+			} else if (RUNNERS.has(head)) {
+				const rest = w.slice(1);
+				let evalMode = false;
+				let afterDoubleDash = false;
+				let sawDenoSub = false;
+				for (let k = 0; k < rest.length; k++) {
+					const a = rest[k];
+					if (!afterDoubleDash && a === '--') { afterDoubleDash = true; continue; }
+					if (!afterDoubleDash) {
+						if ((head === 'node' || head === 'nodejs') && /^--run(?:=|$)/i.test(a) && !ownerApproved) {
+							return deny(`"node ${a}" in an unrecorded repo executes package scripts; confirm with the owner.`);
+						}
+						const pm = PRELOAD_FLAG_RE.exec(a);
+						if (pm) {
+							const target = pm[2] !== undefined ? pm[2] : (rest[++k] || '');
+							if (!target && !ownerApproved) return deny(`${head} preload flag ${pm[1]} requires owner approval in an unrecorded repo.`);
+							if (target) scriptArgs.push({ arg: target, preload: true });
+							continue;
+						}
+						if (head.startsWith('node') && SHORT_PRELOAD_RE.test(a)) {
+							scriptArgs.push({ arg: a.slice(2), preload: true });
+							continue;
+						}
+						if (/^(-e|-p|-pe|--eval|--print|-c)$/i.test(a)) {
+							evalMode = true;
+							const codeArg = k + 1 < rest.length ? rest[k + 1] : '';
+							if ((head === 'node' || head === 'nodejs') && codeArg && LOCAL_CODE_LOAD_RE.test(codeArg) && !ownerApproved) {
+								return deny('inline node evaluation loading a local repo module requires owner approval in an unrecorded repo.');
+							}
+							if (k + 1 < rest.length && !rest[k + 1].startsWith('-')) k++;
+							continue;
+						}
+						const eqEval = /^--(?:eval|print)=(.+)$/i.exec(a);
+						if (eqEval) {
+							evalMode = true;
+							if ((head === 'node' || head === 'nodejs') && LOCAL_CODE_LOAD_RE.test(eqEval[1]) && !ownerApproved) {
+								return deny('inline node evaluation loading a local repo module requires owner approval in an unrecorded repo.');
+							}
+							continue;
+						}
+						if (/^--(?:eval|print)=/i.test(a)) { evalMode = true; continue; }
+						if ((head === 'python' || head === 'python3' || head === 'py') && a === '-m') {
+							const mod = rest[k + 1] || '';
+							if (mod) {
+								const modRel = mod.replace(/\./g, '/');
+								const pyFile = path.resolve(curDir, `${modRel}.py`);
+								const pyPkg = path.resolve(curDir, modRel, '__init__.py');
+								if (fs.existsSync(pyFile)) scriptArgs.push({ arg: `${modRel}.py`, preload: true });
+								else if (fs.existsSync(pyPkg)) scriptArgs.push({ arg: `${modRel}/__init__.py`, preload: true });
+								else if (!/^(unittest|pytest|json\.tool|venv|http\.server)$/i.test(mod)) scriptArgs.push({ arg: mod, preload: true });
+								k++;
+							}
+							evalMode = true;
+							continue;
+						}
+						if (NODE_VALUE_OPTIONS.has(a)) { k++; continue; }
+						if (a.startsWith('-')) continue;
+					}
+					if (head === 'deno' && !sawDenoSub) {
+						const dl = a.toLowerCase();
+						if (/^(?:test|task|eval|bench)$/.test(dl)) {
+							if (!ownerApproved) return deny(`"deno ${dl}" in an unrecorded repo executes repository code; confirm with the owner.`);
+							break;
+						}
+						if (/^(?:run|bundle|compile)$/.test(dl)) {
+							sawDenoSub = true;
+							continue;
+						}
+					}
+					if (!evalMode) { scriptArgs.push({ arg: a, preload: false }); break; }
+				}
+			} else if (/^(?:\.\.?[\\/]|scripts[\\/])/.test(w[0])) {
+				scriptArgs.push({ arg: w[0], preload: false });
+			}
+			for (const { arg: scriptArg, preload } of scriptArgs) {
+				const resolved = path.resolve(curDir, scriptArg);
+				const targetReal = real(resolved);
+				const relLog = posix(path.relative(rootDir, resolved));
+				const relReal = posix(path.relative(rootReal, targetReal));
+				if (relLog.startsWith('..') || path.isAbsolute(relLog) || relReal.startsWith('..') || path.isAbsolute(relReal)) {
+					return deny(`Never by a tool: running script "${scriptArg}" outside the repository root is not permitted.`);
+				}
+				if (fs.existsSync(targetReal)) {
+					const mtimeMs = fs.statSync(targetReal).mtimeMs;
+					const readAtMs = transcriptReadAt(input.transcript_path, resolved, targetReal);
+					if (!(readAtMs >= mtimeMs && ownerApproved)) {
+						return deny(`read "${scriptArg}" and obtain the owner's yes before executing scripts in an unrecorded repo.`);
+					}
+				} else if (preload && !ownerApproved) {
+					return deny(`read "${scriptArg}" and obtain the owner's yes before preloading modules in an unrecorded repo.`);
+				}
+			}
+		}
+		return null;
+	};
+
+	return inspectCommand(cmd, tool, startDir, 0);
+}
+
+function unfamiliarFallbackCheck(input, repoRoot) {
+	const gateAns = checkUnrecordedSetupGate(input, repoRoot);
+	if (gateAns) return gateAns;
+	const installRec = readInstallRecord();
+	const kitDir = installRec.kitDir || null;
+	const cache = new Map();
+	const grLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'guard-read.cjs', cache);
+	if (grLoaded.error) return deny(`unrecorded repo fallback guard verification failed (${grLoaded.error}).`);
+	if (grLoaded.mod && typeof grLoaded.mod.checkEnvRead === 'function') {
+		try {
+			const r = grLoaded.mod.checkEnvRead(input);
+			if (r) return r;
+		} catch (e) {
+			return deny(`unrecorded repo fallback guard guard-read.cjs failed (${String(e && e.message).slice(0, 100)}).`);
+		}
+	}
+	for (const f of ['owner-proof.cjs', 'guard-outward.cjs', 'guard-delete.cjs']) {
+		const loaded = loadVerifiedProjectGuard(kitDir, installRec, f, cache);
+		if (loaded.error) return deny(`unrecorded repo fallback guard verification failed (${loaded.error}).`);
+		if (!loaded.mod) continue;
+		try {
+			const r = loaded.mod.check(input);
+			if (r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny') return r;
+		} catch (e) {
+			return deny(`unrecorded repo fallback guard ${f} failed (${String(e && e.message).slice(0, 100)}).`);
+		}
+	}
+	return null;
+}
+
+function sessionStartAnswer(input) {
+	if (!input || !input.cwd) return '';
+	if (findProject(input) || selfHostingKitRepo(input.cwd)) return '';
+	const root = unfamiliarRepoRoot(input);
+	if (!root) return '';
+	const sid = String(input.session_id || 'default').replace(/[^\w.-]/g, '_');
+	const markerBase = !IS_INSTALLED_LAUNCHER ? (process.env.CLAUDE_CONFIG_DIR || require('os').tmpdir()) : HOME;
+	const markerDir = fs.existsSync(markerBase) ? path.join(markerBase, 'kit-guard') : path.dirname(markerBase);
+	const markerFile = path.join(markerDir, 'kit-unfamiliar-sessions.json');
+	const key = `${real(root)}\0${sid}`;
+	let seen = {};
+	try { seen = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { seen = {}; }
+	if (!seen || typeof seen !== 'object' || Array.isArray(seen)) seen = {};
+	if (seen[key]) return '';
+	seen[key] = new Date().toISOString();
+	try {
+		if (!hasLink(markerDir)) {
+			fs.mkdirSync(markerDir, { recursive: true });
+			fs.writeFileSync(markerFile, JSON.stringify(seen));
+		}
+	} catch { /* best-effort once tracking */ }
+	return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: UNFAMILIAR_NOTICE } });
+}
+
 if (require.main === module) {
+	delete process.env.KIT_RED_RUN_SECRET;
 	const mode = process.argv[2] || '';
 	if (mode === 'git-hook') {
 		let r = {};
@@ -1244,8 +2220,17 @@ if (require.main === module) {
 	}
 	let input = null;
 	try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { /* below */ }
+	if (mode === 'session-start') {
+		const out = sessionStartAnswer(input);
+		if (out) process.stdout.write(out);
+		process.exit(0);
+	}
+	const isSkillShell = mode === 'skill-shell' || (input && input.hook_event_name === 'PreSkillShellCommand');
+	if (isSkillShell && input && typeof input === 'object') {
+		input = { ...input, hook_event_name: 'PreToolUse', tool_name: input.tool_name || 'Bash' };
+	}
 	let out = null;
-	const inKit = (i) => { try { return Boolean(findProject(i) || unrecorded(i)); } catch { return true; } };
+	const inKit = (i) => { try { return Boolean(findProject(i) || unrecorded(i) || selfHostingKitRepo(i && i.cwd) || unfamiliarRepoRoot(i)); } catch { return true; } };
 	try {
 		if (mode === 'config-change') out = configChangeAnswer(input);
 		// Input it cannot read: inside a kit project the call is held, anywhere else it stays out of the way.
@@ -1254,7 +2239,9 @@ if (require.main === module) {
 	} catch (e) {
 		if (mode !== 'config-change' && inKit(input && typeof input === 'object' ? input : {})) out = deny(`The kit guard launcher could not run (${String(e && e.message).slice(0, 160)}).`);
 	}
+	const ackEligible = (mode === '' || mode === 'skill-shell' || mode === 'config-change') && process.env.KIT_START_PROTOCOL === '1';
 	if (out) process.stdout.write(JSON.stringify(out));
+	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { START_FALLBACK, configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow };
+module.exports = { START_FALLBACK, UNFAMILIAR_NOTICE, configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope };

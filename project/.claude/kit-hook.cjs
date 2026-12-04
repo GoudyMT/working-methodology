@@ -61,9 +61,54 @@ function loopMode() {
 	} catch { /* a hook that errors must never stop a session */ }
 }
 
+const BLOCKED_PROMPT_RE = /^\/(?:ship|ship-local|steward|claude-approvals)(?:$|\s)|^\/mcp__[^\s]+|^\/(?!kit:)[A-Za-z0-9_.-]+:[^\s]+/i;
+
+function sessionStartNotices(kit, projectDir) {
+	const notices = [];
+	const candidates = [
+		path.join(HOME, 'kit-tools', 'kit-launch.cjs'),
+		path.join(kit, 'user', 'kit-tools', 'kit-launch.cjs'),
+	];
+	const launchFile = candidates.find((p) => fs.existsSync(p));
+	const launch = launchFile ? (() => { try { return require(launchFile); } catch { return null; } })() : null;
+	if (launch && typeof launch.userLayerLag === 'function') {
+		const lag = launch.userLayerLag(HOME, projectDir);
+		if (lag) notices.push(`Kit user layer lag: ${lag}`);
+	}
+	if (launch && typeof launch.detectAgentsMdShadow === 'function') {
+		const shadowed = launch.detectAgentsMdShadow(projectDir);
+		if (Array.isArray(shadowed) && shadowed.length) {
+			notices.push(`AGENTS.md is not imported by CLAUDE.md and will be ignored: ${shadowed.join(', ')}. Add @${shadowed[0]} to CLAUDE.md if needed.`);
+		}
+	}
+	const credsExist = fs.existsSync(path.join(HOME, '.credentials.json'));
+	const keyVars = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'].filter((k) => Boolean(process.env[k]));
+	if (credsExist && keyVars.length) {
+		notices.push(`Auth coexistence warning: ${keyVars.join(', ')} is set alongside ~/.credentials.json OAuth; non-interactive claude -p uses API key billing unless scrubbed.`);
+	}
+	if (launch && typeof launch.skillShellDirectives === 'function') {
+		const found = launch.skillShellDirectives(projectDir);
+		if (Array.isArray(found) && found.length) {
+			notices.push(`Skill/command inline shell directives (!) found in: ${found.join(', ')}.`);
+		}
+	}
+	return notices;
+}
+
 async function main() {
+	if (INPUT && INPUT.source === 'poll_event') return;
 	// First, so a missing kit never leaves an armed loop on; its two calls are cut at 3 seconds each, inside the hook's 10.
 	loopMode();
+	if (MODE === 'prompt') {
+		const p = String(INPUT.prompt || '').trimStart();
+		if (BLOCKED_PROMPT_RE.test(p)) {
+			process.stdout.write(JSON.stringify({
+				decision: 'block',
+				reason: 'Blocked: /ship, /steward, /claude-approvals, /mcp__*, and non-kit /server:skill prompt invocations are disabled by kit policy.',
+			}));
+			return;
+		}
+	}
 	const packet = MODE === 'pre-compact' ? writePacket() : '';
 	const stampPath = path.join(HOME, 'kit-install.json');
 	let kit = null;
@@ -100,7 +145,8 @@ async function main() {
 	const ctx = { kit, home: HOME, projectDir: PROJECT, source: INPUT.source, session: INPUT.session_id };
 	if (MODE === 'session-start') {
 		const text = lib.sessionStartReport(ctx);
-		if (text) emit(text);
+		const combined = [text, ...sessionStartNotices(kit, PROJECT)].filter(Boolean).join('\n');
+		if (combined) emit(combined);
 	} else if (MODE === 'prompt') {
 		// K191: the closeout cue rides the same message; a kit too old to have it says nothing.
 		const prompt = String(INPUT.prompt || '');

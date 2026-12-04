@@ -63,10 +63,10 @@ function integrity(dir, base, args = [], env = {}) {
 }
 
 // A repo with a bare origin that already holds main, so a push to a feature branch is not a first push.
-function pushRepo() {
+function pushRepo(extra = {}) {
 	const dir = kitTemp.makeTemp('integrity-push-');
 	git(dir, ['init', '-q', '-b', 'main']);
-	put(dir, { 'src/add.js': SRC0, 'tests/add.test.mjs': T0 });
+	put(dir, { 'src/add.js': SRC0, 'tests/add.test.mjs': T0, ...extra });
 	const red = commit(dir, 'test: add cases');
 	const bare = kitTemp.makeTemp('integrity-bare-');
 	git(bare, ['init', '-q', '--bare', '-b', 'main']);
@@ -79,10 +79,9 @@ function pushRun(hook, dir, bare, input) {
 	return spawnSync('sh', [hook, 'origin', bare], { cwd: dir, env: isolatedEnv(NO_MARKERS), input, encoding: 'utf8' });
 }
 
-// why: catches a feature-branch push that changes, deletes or retests a test still asking for the owner's yes (K367 S1)
+// why: catches a feature-branch push that changes, deletes or retests a test still asking for the owner's yes under kit hook or CI-integrity project hook, or relaxing when main lacks CI integrity (K367 S1, K439)
 test('a feature-branch push that edits, deletes or retests a test passes both pre-push hooks with no ask', () => {
-	for (const [label, hook] of [['project hook', PROJECT_PRE_PUSH], ['kit hook', KIT_PRE_PUSH]]) {
-		const { dir, red, bare } = pushRepo();
+	const featCommits = (dir, red) => {
 		git(dir, ['checkout', '-q', '-b', 'feat/x', red]);
 		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
 		const edit = commit(dir, 'fix: change the add case');
@@ -90,10 +89,14 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 		const del = commit(dir, 'fix: drop the add test file');
 		put(dir, { 'tests/add.test.mjs': T0 });
 		const retest = commit(dir, 'retest: put the add case back');
+		return [['edit', edit], ['delete', del], ['retest', retest]];
+	};
+	for (const [label, hook] of [['project hook', PROJECT_PRE_PUSH], ['kit hook', KIT_PRE_PUSH]]) {
+		const { dir, red, bare } = pushRepo();
 		let was = red;
-		for (const [what, sha] of [['edit', edit], ['delete', del], ['retest', retest]]) {
+		for (const [what, sha] of featCommits(dir, red)) {
 			const r = pushRun(hook, dir, bare, `refs/heads/feat/x ${sha} refs/heads/feat/x ${was}\n`);
-			// Owner's pick (option A): only the kit source's own hook relaxes; a project's hook keeps its test-change scan.
+			// K439: kit hook relaxes on feature branches; plain project hook without CI test-integrity on main holds every test change.
 			if (hook === KIT_PRE_PUSH) {
 				assert.equal(r.status, 0, `${label} ${what}: ${r.stderr}`);
 				assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${label} ${what} asks no yes`);
@@ -103,6 +106,21 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 				assert.match(r.stderr, /holds a test change/i, `${label} ${what} keeps its test-change hold text`);
 				assert.match(r.stderr, /owner'?s? yes/i, `${label} ${what} asks the owner's yes`);
 			}
+			was = sha;
+		}
+	}
+	// K439: project hook relaxes feature-branch test edits when origin main enforces test integrity (.claude/test-integrity.mjs or pinned kit-policy.yml).
+	for (const [caseName, extra] of [
+		['project hook + .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n' }],
+		['project hook + pinned kit-policy.yml', { '.github/workflows/ci.yml': `jobs:\n  policy:\n    uses: owner/repo/.github/workflows/kit-policy.yml@${'a'.repeat(40)}\n` }],
+	]) {
+		const { dir, red, bare } = pushRepo(extra);
+		let was = red;
+		for (const [what, sha] of featCommits(dir, red)) {
+			const r = pushRun(PROJECT_PRE_PUSH, dir, bare, `refs/heads/feat/x ${sha} refs/heads/feat/x ${was}\n`);
+			assert.equal(r.status, 0, `${caseName} ${what}: ${r.stderr}`);
+			assert.doesNotMatch(r.stderr, /owner'?s? yes/i, `${caseName} ${what} asks no yes`);
+			assert.doesNotMatch(r.stderr, /test change|test-change/i, `${caseName} ${what} names no test hold`);
 			was = sha;
 		}
 	}

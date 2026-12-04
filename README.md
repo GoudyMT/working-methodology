@@ -184,7 +184,8 @@ latest kit; an existing one catches up with one command.
 3. `node scripts/test-run.mjs` and `node scripts/kit.mjs scrub` must both pass. The runner refuses to start above
    80% of the temp disk's inodes used, clears the folders of killed runs, and fails if a run leaves anything in temp.
    In the Cowork VM, run the full suite only through it: the VM's shell time limit kills long runs, and a killed
-   run's folder stays until the next run sweeps it.
+   run's folder stays until the next run sweeps it. A full or `--changed` run is CI's job:
+   off CI, `test-run.mjs` refuses one unless the run passes `--owner-yes`; `--map` and `--changed --pick` are exempt.
 4. Merge and retire before the bump. A new rule goes in as a trial (`TRIALS.md`) unless the owner promotes it.
    `node scripts/kit.mjs bump minor "<what changed>"` raises `VERSION` and adds a `CHANGELOG.md` entry.
 5. Commit, then push on the owner's yes. Other projects pull it with `install project`.

@@ -1756,3 +1756,392 @@ test('approve --retry accepts a crashed reviewer whose meta file was zeroed, and
 	assert.equal(replay.status, 1, replay.stdout);
 	assert.equal(fs.existsSync(path.join(cdir, '.git', 'kit-sweep-approvals.jsonl')), false);
 });
+
+// Build 4 (unit U5): the sweep script's taxonomy, model-rank and gate rules, and the clean-run meter. The new exports of
+// approve.mjs are read in a child process that prints one marked JSON line, because the script runs its own main() when it is
+// loaded as a module on a tree that has not guarded it yet; a missing export is then an assertion, never a crashed load.
+// Each test below holds its own helpers and loads the shared fixtures by a dynamic import.
+
+// why: catches a taxonomy check that lets a high finding be filed as a nit, or a pre-existing finding with no file and no repro command, or an open Important in round 2
+test('NEW-9 approve.mjs exports checkableMethodFault, classifyFinding, and validateSweepTaxonomy with FIX_EXIT 3 on downgrades or open Round 2 Important', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const MARK = '@@RESULT@@';
+	const CHILD = `
+const m = await import(process.env.APPROVE_URL);
+const fns = ['checkableMethodFault', 'classifyFinding', 'validateSweepTaxonomy'];
+const out = { types: Object.fromEntries(fns.map((f) => [f, typeof m[f]])), FIX_EXIT: m.FIX_EXIT };
+if (fns.every((f) => typeof m[f] === 'function')) {
+	const f = (over) => ({ id: 'F1', severity: 'high', class: 'Important', status: 'fixed', ...over });
+	const pre = { id: 'F2', severity: 'low', class: 'Pre-existing', status: 'fixed', file: 'src/a.mjs', reproCmd: 'node a.mjs' };
+	const tax = (round, findings) => m.validateSweepTaxonomy({ round, findings });
+	const nits = (n) => Array.from({ length: n }, (_, i) => f({ id: 'N' + i, severity: 'low', class: 'Nit' }));
+	out.classify = ['critical', 'high', 'medium', 'low', 'nit'].map((s) => m.classifyFinding({ severity: s }));
+	out.classifyPre = m.classifyFinding({ severity: 'high', preExisting: true });
+	out.method = [m.checkableMethodFault({ file: 'a.mjs', reproCmd: 'node a.mjs' }), m.checkableMethodFault({ file: 'a.mjs' }), m.checkableMethodFault({ reproCmd: 'node a.mjs' }), m.checkableMethodFault({})];
+	out.clean = tax(1, [f(), pre]);
+	out.downgrades = ['critical', 'high', 'medium'].map((s) => tax(1, [f({ severity: s, class: 'Nit' })]));
+	out.lowNit = tax(1, [f({ severity: 'low', class: 'Nit' })]);
+	out.preNoFile = tax(1, [{ ...pre, file: undefined }]);
+	out.preNoRepro = tax(1, [{ ...pre, reproCmd: undefined }]);
+	out.round1Open = tax(1, [f({ status: 'open' })]);
+	out.round2Open = tax(2, [f({ status: 'open' })]);
+	out.round2OpenAgain = tax(2, [f({ status: 'open' })]);
+	out.round2Fixed = tax(2, [f()]);
+	out.fiveNits = tax(1, nits(5));
+	out.sixNits = tax(1, nits(6));
+}
+process.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');
+`;
+	const dir = kitTemp.makeTemp('approve-mod-');
+	const script = path.join(dir, 'child.mjs');
+	fs.writeFileSync(script, CHILD);
+	const ran = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, APPROVE_URL: pathToFileURL(sweepKit.APPROVE).href } });
+	const line = ran.stdout.split('\n').find((l) => l.startsWith(MARK));
+	const got = line ? JSON.parse(line.slice(MARK.length)) : null;
+	assert.ok(got, 'the child printed no result line');
+	assert.deepEqual(got.types, { checkableMethodFault: 'function', classifyFinding: 'function', validateSweepTaxonomy: 'function' }, 'approve.mjs does not export the taxonomy functions yet');
+	assert.equal(got.FIX_EXIT, 3, 'a taxonomy fault sends the contract back to fix, exit 3');
+	// Severity decides the class: critical, high and medium are Important; low and nit are Nit; a pre-existing flag wins.
+	assert.deepEqual(got.classify, ['Important', 'Important', 'Important', 'Nit', 'Nit']);
+	assert.equal(got.classifyPre, 'Pre-existing');
+	// A checkable finding names its file and a command that reproduces it; the fault says which is missing.
+	assert.equal(got.method[0], null);
+	assert.match(got.method[1], /reproCmd/);
+	assert.match(got.method[2], /file/);
+	assert.equal(typeof got.method[3], 'string');
+	// A clean taxonomy passes; each fault sends it back, with the finding named.
+	assert.deepEqual(got.clean, { exit: 0, faults: [] });
+	for (const [i, sev] of ['critical', 'high', 'medium'].entries()) {
+		assert.equal(got.downgrades[i].exit, 3, `a ${sev} finding filed as a Nit`);
+		assert.match(got.downgrades[i].faults.join('\n'), /F1/, `the ${sev} downgrade names the finding`);
+	}
+	assert.equal(got.lowNit.exit, 0, 'a low finding is a Nit by right');
+	assert.equal(got.preNoFile.exit, 3, 'a Pre-existing finding with no file');
+	assert.equal(got.preNoRepro.exit, 3, 'a Pre-existing finding with no reproCmd');
+	assert.equal(got.round1Open.exit, 0, 'an open Important in round 1 is the work still to do');
+	assert.equal(got.round2Open.exit, 3, 'an open Important ending round 2');
+	assert.equal(got.round2Fixed.exit, 0, 'a fixed Important ending round 2');
+	assert.equal(got.fiveNits.exit, 0, 'five Nits are the cap');
+	assert.equal(got.sixNits.exit, 3, 'a sixth Nit');
+	assert.deepEqual(got.round2OpenAgain, got.round2Open, 'the same input gives the same verdict');
+});
+
+// why: catches a decide() that approves a reviewer below rank 2, a top-only role below rank 3, a same-family deliberator, an open parking lot, an unfilled adapter, or a rebased first sweep it forgets
+test('approve.mjs decide enforces catalogRank >= 2, TOP_ONLY >= 3, cross-family E40, preSweepGateFaults, and K478 samePatches parity', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const withModels = (models) => {
+		const c = sweepKit.featureContract();
+		for (const r of c.roles) if (models[r.kind]) r.model = models[r.kind];
+		return c;
+	};
+	const said = (r) => `${r.stdout}${r.stderr}`;
+	// A sweep repo with the parking lot and the project adapter written but excluded from git, so they are read from the
+	// checkout and the tree stays clean.
+	const gateRepo = ({ parking, adapter }) => {
+		const dir = sweepKit.sweepRepo();
+		fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '.kit/\nstandards/\n');
+		if (parking) {
+			fs.mkdirSync(path.join(dir, '.kit'));
+			fs.writeFileSync(path.join(dir, '.kit', 'parking-lot.jsonl'), parking.map((x) => JSON.stringify(x)).join('\n') + '\n');
+		}
+		if (adapter) {
+			fs.mkdirSync(path.join(dir, 'standards'));
+			fs.writeFileSync(path.join(dir, 'standards', 'project-adapter.md'), adapter);
+		}
+		return dir;
+	};
+	const openItem = { id: 'P-1', text: 'look at the cache window', status: 'open', at: '2026-12-01T10:00:00.000Z' };
+	const triagedItem = { id: 'P-2', text: 'rename the helper', status: 'triaged', at: '2026-12-01T10:00:00.000Z', disp: 'next', why: 'after the release', triagedAt: '2026-12-01T11:00:00.000Z' };
+	const adapterWith = (value, example) => ['| Field | Value | Example |', '| --- | --- | --- |', `| Scanner | ${value} | ${example} |`, ''].join('\n');
+	// The log with its chain links rewritten after `edit` changes each decision row, as approve.mjs chains its own lines.
+	const rewriteDecisions = (dir, edit) => {
+		const file = path.join(dir, '.git', 'kit-sweep-approvals.jsonl');
+		const link = (x) => crypto.createHash('sha256').update(x).digest('hex').slice(0, 16);
+		const lines = [];
+		for (const l of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+			const { prev: _prev, ...row } = JSON.parse(l);
+			lines.push(JSON.stringify({ ...(row.kind === 'decision' ? edit(row) : row), prev: lines.length ? link(lines[lines.length - 1]) : '' }));
+		}
+		fs.writeFileSync(file, `${lines.join('\n')}\n`);
+	};
+	// A role on a catalog model under rank 2 is sent back to fix; a rank 2 model is fine.
+	const low = sweepKit.approveRun(withModels({ 'test-value': 'claude-haiku-5-5' }));
+	assert.equal(low.status, 1, `a rank 1 reviewer asks the owner: ${said(low)}`);
+	assert.match(said(low), /rank/i, 'the refusal names the rank');
+	assert.equal(sweepKit.approveRun(withModels({ 'test-value': 'claude-sonnet-5-5' })).status, 0, 'a rank 2 reviewer is approved');
+	// A security or novel-lens role needs rank 3: a rank 2 model is refused, a rank 3 model from any family is approved.
+	const weak = sweepKit.approveRun(withModels({ security: 'claude-sonnet-5-5' }));
+	assert.equal(weak.status, FIX_EXIT, `a rank 2 security reviewer is refused: ${said(weak)}`);
+	assert.match(said(weak), /rank/i, 'the refusal names the rank');
+	const top = sweepKit.approveRun(withModels({ security: 'gemini-4-neon', 'novel-lens': 'gemini-4-neon' }));
+	assert.equal(top.status, 0, `a rank 3 model of another family is approved: ${said(top)}`);
+	// E40: a deliberator on the reviewers' own family is sent back, another family passes, and a single-family run
+	// that says so (degradedDeliberation) passes.
+	const same = sweepKit.approveRun({ ...withModels({}), deliberator: { model: 'claude-opus-5-5' } });
+	assert.equal(same.status, FIX_EXIT, `a same-family deliberator is refused: ${said(same)}`);
+	assert.match(said(same), /E40/, 'the refusal names the rule');
+	assert.equal(sweepKit.approveRun({ ...withModels({}), deliberator: { model: 'gemini-4-neon' } }).status, 0, 'a cross-family deliberator is approved');
+	assert.equal(sweepKit.approveRun({ ...withModels({}), deliberator: { model: 'claude-opus-5-5' }, degradedDeliberation: true }).status, 0, 'a declared single-family run is approved');
+	// The pre-sweep gate: an open parking-lot item, or a Value cell of the project adapter that is still a placeholder.
+	const parked = sweepKit.approveRun(sweepKit.featureContract(), gateRepo({ parking: [openItem] }));
+	assert.equal(parked.status, FIX_EXIT, `an open parking-lot item stops the sweep: ${said(parked)}`);
+	assert.match(said(parked), /parking lot/i);
+	assert.equal(sweepKit.approveRun(sweepKit.featureContract(), gateRepo({ parking: [triagedItem] })).status, 0, 'a triaged parking lot is no stop');
+	const unfilled = sweepKit.approveRun(sweepKit.featureContract(), gateRepo({ adapter: adapterWith('<fill in>', 'gitleaks') }));
+	assert.equal(unfilled.status, FIX_EXIT, `an unfilled adapter value stops the sweep: ${said(unfilled)}`);
+	assert.match(said(unfilled), /project-adapter/);
+	assert.equal(sweepKit.approveRun(sweepKit.featureContract(), gateRepo({ adapter: adapterWith('gitleaks', '<fill in>') })).status, 0, 'a placeholder in the Example column is no stop');
+	// K478: a first sweep whose row records no patches and an unknown head still counts after a rebase and a rename, as the
+	// agent-model lock reads it; a row whose recorded patches the branch lacks does not.
+	const unreadable = (patches) => {
+		const first = sweepKit.firstSweep();
+		sweepKit.g(first.dir, 'branch', '-q', '-m', 'feat/sync-two');
+		rewriteDecisions(first.dir, ({ patches: _old, ...row }) => ({ ...row, head: 'f'.repeat(40), ...(patches ? { patches } : {}) }));
+		const second = path.join(first.dir, 'sweeps', 'second.json');
+		fs.writeFileSync(second, JSON.stringify(sweepKit.featureContract()));
+		return sweepKit.approveIn(first.dir, [second]);
+	};
+	const noPatches = unreadable(null);
+	assert.equal(noPatches.status, 1, `a row with no patches and an unknown head is a first sweep: ${noPatches.stdout}`);
+	assert.match(noPatches.stdout, /ASK THE OWNER[\s\S]*a second sweep on this branch/);
+	assert.equal(unreadable(['0'.repeat(40)]).status, 0, 'recorded patches this branch lacks are another sweep');
+});
+
+// why: catches a drift warning or a fence expansion that leaves the clean-sweep run standing, or a zero one-hour write that widens every logged split
+test('O3 approve.mjs resets cleanCount to 0 on drift warning or fence-expand event and omits zero cacheWrite1h from split', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	// A chained approvals log of the given rows, and the run count --summary prints for it.
+	const cleanRunOf = (entries) => {
+		const dir = sweepKit.makeTemp('clean-run-');
+		sweepKit.g(dir, 'init', '-q', '-b', 'main');
+		const link = (x) => crypto.createHash('sha256').update(x).digest('hex').slice(0, 16);
+		const lines = [];
+		const events = [];
+		// Strictly increasing stamps, a minute apart, so the log's order and the events' times agree. A fence expansion is an
+		// event of the event log (kit-events.jsonl, with an `at` and no round), not a line of the approvals log.
+		entries.forEach((e, i) => {
+			const ts = `2026-12-01T10:${String(i).padStart(2, '0')}:00.000Z`;
+			if (e.kind === 'fence-expand') events.push(JSON.stringify({ kind: 'fence-expand', unit: e.unit, role: e.role, file: e.file, reason: e.reason, at: ts }));
+			else lines.push(JSON.stringify({ time: ts, ...e, prev: lines.length ? link(lines[lines.length - 1]) : '' }));
+		});
+		fs.writeFileSync(path.join(dir, '.git', 'kit-sweep-approvals.jsonl'), `${lines.join('\n')}\n`);
+		if (events.length) fs.writeFileSync(path.join(dir, '.git', 'kit-events.jsonl'), `${events.join('\n')}\n`);
+		const r = spawnSync(process.execPath, [sweepKit.APPROVE, '--summary'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH } });
+		return (r.stdout.match(/clean sweeps in a row: (\d+)/) || [])[1];
+	};
+	const cleanOutcome = { kind: 'outcome', contract: 'c.json', decisionAt: '2026-11-23T10:00:00.000Z', budget: 1000, tokens: 500, findings: 0, real: 0, duplicates: 0, roles: [{ role: 'r', kind: 'fix-root', tokens: 500, calls: 6, ceiling: 1000, stopped: false }] };
+	const driftWarning = { kind: 'warning', contract: 'c.json', hash: 'abc123abc123abcd', reason: '2 cache re-writes after the first call' };
+	const fenceExpand = { kind: 'fence-expand', unit: 'U5', role: 'tester', file: 'tests/a.test.mjs', reason: 'a test needs a helper' };
+	// A sweep whose reviewers read back each call; `oneHour` of its second call's cache write is the one-hour kind. The split
+	// the outcome logs for the first reviewer.
+	const outcomeSplit = (oneHour) => {
+		const dir = sweepKit.sweepRepo();
+		sweepKit.seedOutcomes(dir, Array.from({ length: 25 }, () => sweepKit.pastRole(200000)));
+		const r = sweepKit.approveRun(sweepKit.featureContract(), dir);
+		assert.equal(r.status, 0, r.stdout);
+		const ids = ['w1', 'w2', 'w3', 'w4', 'w5'].map((x) => `${x}h${oneHour}`);
+		const call = () => [[10000, 0, 0, 0], [0, 28000, 4000, 0], ...Array(4).fill([0, 28000, 0, 0])];
+		const cfg = sweepKit.transcripts(Object.fromEntries(ids.map((id) => [id, call()])), {}, undefined, undefined, sweepKit.roleModels(ids, sweepKit.featureContract().roles));
+		const file = path.join(cfg, 'projects', 'C--repo', 'session-1', 'subagents', `agent-${ids[0]}.jsonl`);
+		const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+		rows.filter((x) => x.type === 'assistant' && x.message.usage)[1].message.usage.cache_creation = { ephemeral_5m_input_tokens: 4000 - oneHour, ephemeral_1h_input_tokens: oneHour };
+		fs.writeFileSync(file, `${rows.map((x) => JSON.stringify(x)).join('\n')}\n`);
+		const o = sweepKit.approveIn(dir, [r.f, '--outcome', '--agents', ids.join(','), '--findings', '4', '--real', '3', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+		assert.equal(o.status, 0, o.stdout);
+		return sweepKit.approvalLog(dir).filter((e) => e.kind === 'outcome').pop().roles[0].split;
+	};
+	// A drift warning or a fence expansion ends the run; the sweeps after it count again from one.
+	assert.equal(cleanRunOf([cleanOutcome, cleanOutcome, driftWarning]), '0', 'a drift warning resets the run');
+	assert.equal(cleanRunOf([cleanOutcome, cleanOutcome, driftWarning, cleanOutcome]), '1', 'the run counts again after it');
+	assert.equal(cleanRunOf([cleanOutcome, fenceExpand]), '0', 'a fence expansion after the sweep resets the run');
+	assert.equal(cleanRunOf([cleanOutcome, fenceExpand, cleanOutcome]), '1', 'the run counts again after a fence expansion');
+	assert.equal(cleanRunOf([cleanOutcome, cleanOutcome, cleanOutcome]), '3', 'with neither, clean sweeps keep counting');
+	// One-hour cache writes are logged beside the total; with none, the split keeps its four keys.
+	assert.deepEqual(outcomeSplit(3000), { input: 10000, cacheRead: 140000, cacheWrite: 4000, output: 0, cacheWrite1h: 3000 });
+	assert.deepEqual(outcomeSplit(0), { input: 10000, cacheRead: 140000, cacheWrite: 4000, output: 0 });
+});
+
+// why: catches a non-Anthropic reviewer rerun on a downgraded model logged as a match, or a single-family declaration that skips the family check, so a sweep reads as cross-checked when it was not.
+test('approve.mjs Round 1 --outcome warns when a non-Anthropic role ran on another model, and E40 gates degradedDeliberation on the active families', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const said = (r) => `${r.stdout}${r.stderr}`;
+	// 1. F1: the contract names gemini-4-neon for each security and novel-lens role; the transcripts say what each ran on.
+	const TOPS = ['security', 'novel-lens'];
+	let seq = 0;
+	const sweepOn = (ranOn) => {
+		const dir = sweepKit.sweepRepo();
+		const contract = sweepKit.featureContract();
+		for (const r of contract.roles) if (TOPS.includes(r.kind)) r.model = 'gemini-4-neon';
+		const named = contract.roles.filter((r) => TOPS.includes(r.kind)).length;
+		const approved = sweepKit.approveRun(contract, dir);
+		assert.equal(approved.status, 0, `a rank 3 model of another family is approved: ${said(approved)}`);
+		const ids = contract.roles.map(() => `f1-${++seq}`);
+		const models = Object.fromEntries(ids.map((id, i) => [id, TOPS.includes(contract.roles[i].kind) ? ranOn : sweepKit.roleModel(contract.roles[i])]));
+		const cfg = sweepKit.transcripts(Object.fromEntries(ids.map((id) => [id, [[0, 40000, 0, 0]]])), {}, undefined, undefined, models);
+		const logged = sweepKit.approveIn(dir, [approved.f, '--outcome', '--agents', ids.join(','), '--findings', '4', '--real', '3', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+		assert.equal(logged.status, 0, `a mismatch is a warning, never a pause: ${said(logged)}`);
+		const marks = sweepKit.approvalLog(dir).filter((e) => e.kind === 'warning' && e.mismatch === true);
+		const summary = spawnSync(process.execPath, [sweepKit.APPROVE, '--summary'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH } });
+		return { marks, named, run: (summary.stdout.match(/clean sweeps in a row: (\d+)/) || [])[1] };
+	};
+	for (const same of ['gemini-4-neon', 'antigravity/gemini-4-neon-20261201']) {
+		const kept = sweepOn(same);
+		assert.deepEqual(kept.marks, [], `${same} is the model the contract named: ${JSON.stringify(kept.marks)}`);
+		assert.equal(kept.run, '1', `a matching sweep is a clean one (${same})`);
+	}
+	for (const other of ['gemini-3.8-flash', 'claude-haiku-5-5']) {
+		const moved = sweepOn(other);
+		assert.equal(moved.marks.length, moved.named, `each role that ran on ${other} is a mismatch row: ${JSON.stringify(moved.marks)}`);
+		for (const m of moved.marks) assert.ok(m.reason.includes(other), `the row names the model it ran on: ${m.reason}`);
+		assert.equal(moved.run, '0', `a mismatch keeps the sweep out of the clean run (${other})`);
+	}
+	// 2. F4: degradedDeliberation excuses a same-family deliberator only on fewer than three active families (kit.config.json models.measured).
+	const configRepo = (config) => {
+		const dir = sweepKit.sweepRepo();
+		fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), 'kit.config.json\n');
+		if (config !== null) fs.writeFileSync(path.join(dir, 'kit.config.json'), config);
+		return dir;
+	};
+	const measured = (...models) => JSON.stringify({ models: { measured: models } });
+	const declared = (model) => ({ ...sweepKit.featureContract(), deliberator: { model }, degradedDeliberation: true });
+	const THREE = measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7');
+	const ONE = measured('claude-opus-5-5', 'claude-sonnet-5-5');
+	assert.equal(sweepKit.approveRun(declared('claude-opus-5-5'), configRepo(null)).status, 0, 'a declared single-family run with no config is approved');
+	assert.equal(sweepKit.approveRun(declared('claude-opus-5-5'), configRepo(ONE)).status, 0, 'a declared single-family run on one active family is approved');
+	assert.equal(sweepKit.approveRun({ ...sweepKit.featureContract(), deliberator: { model: 'gemini-4-neon' } }, configRepo(THREE)).status, 0, 'a cross-family deliberator on three families is approved');
+	for (const [what, config, model] of [['three active families', THREE, 'claude-opus-5-5'], ['a kit.config.json that does not read', '{not json', 'claude-opus-5-5'], ['an unknown deliberator model', ONE, 'mystery-model-9']]) {
+		const got = sweepKit.approveRun(declared(model), configRepo(config));
+		assert.equal(got.status, FIX_EXIT, `degradedDeliberation passed with ${what}: ${said(got)}`);
+		assert.match(said(got), /E40/, `the refusal names the rule (${what})`);
+	}
+});
+
+// why: catches F3.1 a gpt-opus reviewer logged as the opus the contract named, an unknown or under-rank deliberator approved, a reviewer of no known family dropped from E40, or a deleted kit.config.json taking the degraded flag
+test('F3.1 approve.mjs matches Claude lines only on whole ids, holds E40 to a known top-rank deliberator and known reviewer families, and reads a deleted or listless kit.config.json closed', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const said = (r) => `${r.stdout}${r.stderr}`;
+	const contract = (deliberator, models = {}, over = {}) => {
+		const c = sweepKit.featureContract();
+		for (const r of c.roles) if (models[r.kind]) r.model = models[r.kind];
+		return { ...c, deliberator, ...over };
+	};
+	// 1. The deliberator is a catalog model at the top rank, at the effort it names.
+	assert.equal(sweepKit.approveRun(contract({ model: 'gemini-4-neon' })).status, 0, 'control: a rank 3 deliberator of another family');
+	const xhigh = sweepKit.approveRun(contract({ model: 'grok-4.7', effort: 'xhigh' }));
+	assert.equal(xhigh.status, 0, `grok-4.7 at xhigh is a top-rank deliberator: ${said(xhigh)}`);
+	for (const [what, d] of [['an unknown model', { model: 'gpt-nonsense' }], ['a rank 2 model', { model: 'gpt-5.4-mini' }], ['grok-4.7 with no effort', { model: 'grok-4.7' }], ['grok-4.7 at high', { model: 'grok-4.7', effort: 'high' }]]) {
+		const got = sweepKit.approveRun(contract(d));
+		assert.equal(got.status, FIX_EXIT, `${what} passed as the deliberator: ${said(got)}`);
+		assert.match(said(got), /E40: the deliberator's model/, what);
+	}
+	// 2. A reviewer whose model is in no known family fails E40 closed, never dropped from the family check.
+	const unknown = sweepKit.approveRun(contract({ model: 'gemini-4-neon' }, { 'test-value': 'gpt-opus' }));
+	assert.equal(unknown.status, FIX_EXIT, said(unknown));
+	assert.match(said(unknown), /E40:.*role 4.*gpt-opus.*no family/);
+	// 3. degradedDeliberation: a kit.config.json deleted from the checkout is read from HEAD; one with no list is refused.
+	const measured = (...models) => JSON.stringify({ models: { measured: models } });
+	const deletedRepo = (config) => {
+		const dir = sweepKit.sweepRepo({ 'src/sync.ts': 'export const sync = 1;\n', 'src/sync.test.ts': 'test\n', 'kit.config.json': config });
+		sweepKit.g(dir, 'update-index', '--skip-worktree', 'kit.config.json');
+		fs.rmSync(path.join(dir, 'kit.config.json'));
+		return dir;
+	};
+	const declared = contract({ model: 'claude-opus-5-5' }, {}, { degradedDeliberation: true });
+	const wide = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7')));
+	assert.equal(wide.status, FIX_EXIT, `a deleted kit.config.json naming three families let the flag through: ${said(wide)}`);
+	assert.match(said(wide), /E40:.*"degradedDeliberation": true.*refused.*3 model families/);
+	const narrow = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'claude-sonnet-5-5')));
+	assert.equal(narrow.status, 0, `control: a deleted kit.config.json naming one family: ${said(narrow)}`);
+	const listless = sweepKit.sweepRepo();
+	fs.appendFileSync(path.join(listless, '.git', 'info', 'exclude'), 'kit.config.json\n');
+	fs.writeFileSync(path.join(listless, 'kit.config.json'), JSON.stringify({ models: {} }));
+	const noList = sweepKit.approveRun(declared, listless);
+	assert.equal(noList.status, FIX_EXIT, `a kit.config.json with no models.measured let the flag through: ${said(noList)}`);
+	assert.match(said(noList), /has no models\.measured list/);
+	// 4. The outcome compares models by whole id: a top role named claude-opus-5-5 that ran on gpt-opus is a mismatch, while a
+	// dated, hosted or context-suffixed copy of claude-opus-5-5 is the same model.
+	const TOPS = ['security', 'novel-lens'];
+	let seq = 0;
+	const marksFor = (ranOn) => {
+		const dir = sweepKit.sweepRepo();
+		const c = sweepKit.featureContract();
+		const approved = sweepKit.approveRun(c, dir);
+		assert.equal(approved.status, 0, said(approved));
+		const ids = c.roles.map(() => `f31-${++seq}`);
+		const models = Object.fromEntries(ids.map((id, i) => [id, TOPS.includes(c.roles[i].kind) ? ranOn : sweepKit.roleModel(c.roles[i])]));
+		const cfg = sweepKit.transcripts(Object.fromEntries(ids.map((id) => [id, [[0, 40000, 0, 0]]])), {}, undefined, undefined, models);
+		sweepKit.approveIn(dir, [approved.f, '--outcome', '--agents', ids.join(','), '--findings', '4', '--real', '3', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+		return sweepKit.approvalLog(dir).filter((e) => e.kind === 'warning' && e.mismatch === true);
+	};
+	const swapped = marksFor('gpt-opus');
+	assert.equal(swapped.length, 4, `each top role that ran on gpt-opus is a mismatch: ${JSON.stringify(swapped)}`);
+	for (const m of swapped) assert.ok(m.reason.includes('gpt-opus'), m.reason);
+	for (const same of ['anthropic/claude-opus-5-5-20261201', 'claude-opus-5-5[1m]']) assert.deepEqual(marksFor(same), [], `${same} is claude-opus-5-5`);
+});
+
+// why: catches F3.5 a high finding filed as low or as a spaced Nit, an Important left deferred or with no status after round 2, a round that is no number, or an outcome logged over a broken taxonomy
+test('F3.5 approve.mjs validateSweepTaxonomy trims labels, refuses low and nit downgrades, needs a whole round and a closed Important from round 2, and --outcome refuses a broken taxonomy', async () => {
+	const sweepKit = await import('./kit-helpers.mjs');
+	const MARK = '@@RESULT@@';
+	const CHILD = `
+const m = await import(process.env.APPROVE_URL);
+const f = (over) => ({ id: 'F1', severity: 'high', class: 'Important', status: 'fixed', ...over });
+const tax = (round, findings) => m.validateSweepTaxonomy({ round, findings }).exit;
+const out = {
+	spacedNit: tax(1, [f({ class: ' Nit ' })]),
+	lowClass: tax(1, [f({ class: 'LOW' })]),
+	lowDowngrade: tax(1, [f({ class: undefined, downgradedTo: ' low' })]),
+	lowByRight: tax(1, [f({ severity: ' Low ', class: ' nit ' })]),
+	wordRound: tax('round 2', [f({ status: 'open' })]),
+	noRound: tax(undefined, [f()]),
+	zeroRound: tax(0, [f()]),
+	halfRound: tax(1.5, [f()]),
+	deferred: tax(2, [f({ status: 'deferred' })]),
+	noStatus: tax(2, [f({ status: undefined })]),
+	openTrue: tax(2, [f({ status: 'fixed', open: true })]),
+	spacedFixed: tax(2, [f({ status: ' Fixed ' })]),
+	openFalse: tax(2, [f({ status: undefined, open: false })]),
+	resolved: tax(3, [f({ status: 'resolved' }), f({ id: 'F2', status: 'accepted' }), f({ id: 'F3', status: 'closed' })]),
+	roundOneDeferred: tax(1, [f({ status: 'deferred' })]),
+};
+process.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');
+`;
+	const dir = kitTemp.makeTemp('approve-f35-');
+	fs.writeFileSync(path.join(dir, 'child.mjs'), CHILD);
+	const ran = spawnSync(process.execPath, [path.join(dir, 'child.mjs')], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, APPROVE_URL: pathToFileURL(sweepKit.APPROVE).href } });
+	const line = ran.stdout.split('\n').find((l) => l.startsWith(MARK));
+	assert.ok(line, `the child printed no result line: ${ran.stdout}${ran.stderr}`);
+	assert.deepEqual(JSON.parse(line.slice(MARK.length)), { spacedNit: 3, lowClass: 3, lowDowngrade: 3, lowByRight: 0, wordRound: 3, noRound: 3, zeroRound: 3, halfRound: 3, deferred: 3, noStatus: 3, openTrue: 3, spacedFixed: 0, openFalse: 0, resolved: 0, roundOneDeferred: 0 });
+	// --outcome runs the reports' findings through the taxonomy (--round, 1 when not given) before it logs anything.
+	const outcomeOf = (severities, extra = []) => {
+		const repo = sweepKit.sweepRepo();
+		const r = sweepKit.approveRun(sweepKit.featureContract(), repo);
+		assert.equal(r.status, 0, r.stdout);
+		const ids = sweepKit.cheapRoles(5);
+		const own = ['P', 'ROLE: a role', ...severities.map((s, n) => `${s} | CONFIRMED | claim number ${n + 1} | src/import.ts:${n + 1} | ran it`), 'Not checked: nothing'].join('\n');
+		const clean = ['P', 'ROLE: reviewer', 'No findings', 'Not checked: nothing'].join('\n');
+		const cfg = sweepKit.transcripts(Object.fromEntries(ids.map((id, i) => [id, [[10000, 0, 0, 0], { handback: i === 0 ? own : clean }]])));
+		const n = String(severities.length);
+		const res = sweepKit.approveIn(repo, [r.f, '--outcome', '--agents', ids.join(','), '--findings', n, '--real', n, '--duplicates', '0', ...extra], { CLAUDE_CONFIG_DIR: cfg });
+		return { res, logged: sweepKit.approvalLog(repo).filter((e) => e.kind === 'outcome').length };
+	};
+	const six = outcomeOf(Array(6).fill('low'));
+	assert.equal(six.res.status, 1, six.res.stdout);
+	assert.match(six.res.stdout, /finding taxonomy[\s\S]*6 Nits, over the cap of 5[\s\S]*/);
+	assert.match(six.res.stdout, /Nothing logged/);
+	assert.equal(six.logged, 0, 'nothing logged over six Nits');
+	const five = outcomeOf(Array(5).fill('low'));
+	assert.equal(five.res.status, 0, `control: five Nits are the cap: ${five.res.stdout}`);
+	assert.equal(five.logged, 1);
+	const openAtTwo = outcomeOf(['high'], ['--round', '2']);
+	assert.equal(openAtTwo.res.status, 1, openAtTwo.res.stdout);
+	assert.match(openAtTwo.res.stdout, /still open at the end of round 2/);
+	assert.equal(openAtTwo.logged, 0);
+	const wordRound = outcomeOf(['high'], ['--round', 'two']);
+	assert.equal(wordRound.res.status, 1, wordRound.res.stdout);
+	assert.match(wordRound.res.stdout, /is not a whole number of 1 or more/);
+	assert.equal(wordRound.logged, 0);
+	const roundOne = outcomeOf(['high']);
+	assert.equal(roundOne.res.status, 0, `control: an open high finding in round 1 is the work still to do: ${roundOne.res.stdout}`);
+	assert.equal(roundOne.logged, 1);
+});

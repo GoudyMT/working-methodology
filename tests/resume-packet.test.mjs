@@ -457,3 +457,29 @@ test('the packet hashes _State.json when there is one, and the check names it wh
 	fs.rmSync(path.join(dir, '_State.json'));
 	assert.match(run(dir, 'check').stdout, /^missing _State\.json$/m);
 });
+
+// Build 4 (U4, NEW-8): the check hands a session a five-line orientation capsule and stamps it, with the head it was
+// made at, where the compact hold's own check and the use check can find it. The script runs on load, so it is run, not imported.
+// why: catches a resume check that leaves a compacted session with no short orientation, or stamps no capsule and head for the next reader
+test('resume-packet.mjs check emits 5-bullet capsuleOf, writes capsule and head to resume-check.json, and exits 0', () => {
+	assert.match(fs.readFileSync(SCRIPT, 'utf8'), /capsuleOf/, 'resume-packet.mjs builds its capsule in capsuleOf');
+	const dir = project();
+	run(dir, 'write');
+	const c = run(dir, 'check');
+	assert.equal(c.status, 0, c.stderr);
+	assert.equal(verdict(c.stdout).startsWith('VERDICT: read'), true, 'the one verdict line is still there');
+	const stamp = JSON.parse(fs.readFileSync(path.join(dir, '.kit', 'resume-check.json'), 'utf8'));
+	assert.equal(typeof stamp.checked, 'string', 'the stamp keeps the time the use check reads');
+	assert.equal(typeof stamp.capsule, 'string', 'the stamp holds the capsule');
+	const bullets = stamp.capsule.split('\n');
+	assert.equal(bullets.length, 5, `five lines, got ${JSON.stringify(stamp.capsule)}`);
+	for (const b of bullets) assert.match(b, /^- \S/, `a bullet starts "- ", got ${JSON.stringify(b)}`);
+	const shown = c.stdout.split('\n');
+	for (const b of bullets) assert.ok(shown.includes(b), `the check prints the bullet it stamps: ${b}`);
+	const head = git(dir, 'rev-parse', 'HEAD').stdout.trim();
+	assert.ok(typeof stamp.head === 'string' && stamp.head.length >= 12 && head.startsWith(stamp.head), `the stamp holds the head the capsule was made at, got ${JSON.stringify(stamp.head)} for ${head}`);
+	// With no packet the check is the full reading and still exits 0.
+	const bare = run(project(), 'check');
+	assert.equal(bare.status, 0, bare.stderr);
+	assert.match(verdict(bare.stdout), /^VERDICT: full reading/);
+});

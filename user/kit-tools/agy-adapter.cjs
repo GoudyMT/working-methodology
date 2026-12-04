@@ -17,11 +17,31 @@ const LEAD_PROVIDER = 'antigravity';
 const HOLD_PREFIX = "Owner's yes needed: ";
 const MCP_PREFIX = /^(?:mcp__(?:plugin_[\w-]+_)?t3-code__|mcp_t3-code_)/;
 const ROLE_MAP = { review: 'reviewer', implementation: 'builder', test: 'tester', research: 'researcher' };
+const SWARM_ROLES = {
+  ...ROLE_MAP,
+  verifier: 'checker',
+  docs: 'writer',
+  doc: 'writer',
+  implementer: 'builder',
+  auditor: 'reviewer',
+  builder: 'builder',
+  checker: 'checker',
+  reviewer: 'reviewer',
+  tester: 'tester',
+  writer: 'writer',
+  researcher: 'researcher',
+  scanner: 'scanner',
+};
+const LISTED_ROLE = /^(?:[\w.-]+:)?(builder|tester|writer|checker|reviewer|implementer|researcher|scanner|auditor|verifier|test-writer|test-reviewer|drafter|explore|plan|general-purpose)$/i;
+function isAgentCaller(n) {
+  if (!n || typeof n !== 'object') return false;
+  return Boolean(n.hasAgentField || n.agentId || (n.agentRole && LISTED_ROLE.test(String(n.agentRole).trim())));
+}
 const AGENT_CALLS = new Set(['invoke_subagent', 'swarm', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now', 'delegate_task']);
 const OPTIONAL_TEXT = new Set(['run_scheduled_task_now', 't3_thread_transfer']);
 const TEXT_FIELD = /^(prompt|task|tasks|message|messages|instructions|brief|content|text)$/i;
 const SAMPLE_ENV = new Set(['.env.example', '.env.sample', '.env.template']);
-const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc', '.dev.vars', 'credentials.json', '.credentials.json']);
+const SECRET_BASENAMES = new Set(['.npmrc', '.pypirc', '.netrc', '.dev.vars', 'credentials.json', '.credentials.json', '.git-credentials']);
 const SECRET_EXT = /\.(pem|key|p12|pfx)$/i;
 const EDIT_FENCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell']);
 // The holds record is the kit's own: a shell command that names it with a write form is refused here, so the refusal
@@ -31,7 +51,23 @@ const HOLDS_WRITE = /(>|\b(Set-Content|sc|Out-File|Add-Content|ac|New-Item|ni|Se
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const AGENT_TOOLS = new Set(['Agent', 'SendMessage']);
-const CLEAN_ALLOW = new Set(['Read', 'AskUserQuestion', 'ManageTask']);
+const CLEAN_ALLOW = new Set(['Read', 'Grep', 'Glob', 'AskUserQuestion', 'ManageTask']);
+const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
+const HIGH_FANOUT_SKILLS = new Set(['workflows', 'workflow-authoring', 'deep-research', 'batch', 'ultraresearch']);
+const BLOCKED_SHIP_SKILLS = new Set(['ship', 'ship-local', 'steward', 'claude-approvals']);
+const SHIP_PATH_RE = /(?:^|[\s"'`=:;(])(?:[^\s"'`=:;(]*\/)?\.claude\/(?:approvals\.ya?ml|hooks\.json|classifiers(?:\/|$|[\s"'`;|&)]))/i;
+const SUBAGENT_LOCK_TARGETS = [
+  ['kit-unit-close.jsonl', /\bkit-unit-close\.jsonl\b/i],
+  ['kit-unit-locks', /\bkit-unit-locks\b/i],
+  ['kit-unit-files.txt', /\bkit-unit-files\.txt\b/i],
+  ['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
+  ['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
+];
+const HOST_CRED_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
+const HOST_CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;
+const RED_KEY_RE = /(?:^|[\\/])(?:red-run\.key|kit-guard(?:[\\/]|$))/i;
+const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
+const agyThreadLaunches = new Map();
 const RANK = { deny: 3, ask: 2, allow: 1 };
 const leads = new Set();
 
@@ -83,8 +119,9 @@ function normalizeInput(input, opts = {}) {
   // A call that carries an agent field at all is not read as the lead's, and an empty one never hides the other.
   const hasAgentField = Object.prototype.hasOwnProperty.call(input, 'agentId') || Object.prototype.hasOwnProperty.call(input, 'agent_id');
   const agentId = String(input.agentId || input.agent_id || '');
-  const agentRole = process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || '';
-  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
+  const agentRole = String(process.env.KIT_AGENT_ROLE || input.agentRole || input.agent_type || input.subagent_type || '');
+  const transcriptPath = String(input.transcript_path || input.transcriptPath || '');
+  const out = { tool_name: '', tool_input: {}, cwd, cid, hasAgentField, agentId, agentRole, transcriptPath, rawName: name, rawArgs: args, tool_use_id: String(tc.id || input.tool_use_id || ''), outwardHold: '', denied: '' };
   const bare = bareOf(name);
   if (name === 'run_command') {
     const command = oneArg(args, COMMAND_NAMES);
@@ -117,6 +154,24 @@ function normalizeInput(input, opts = {}) {
       out.tool_name = 'Read';
       out.tool_input = { file_path: file };
     }
+  } else if (name === 'grep_search' || name === 'Grep') {
+    out.tool_name = 'Grep';
+    out.tool_input = {
+      pattern: String(args.Pattern ?? args.pattern ?? args.Query ?? args.query ?? ''),
+      path: String(args.SearchPath ?? args.Path ?? args.path ?? ''),
+      glob: String(args.glob ?? ''),
+    };
+  } else if (name === 'find_by_name' || name === 'Glob') {
+    out.tool_name = 'Glob';
+    out.tool_input = {
+      pattern: String(args.Pattern ?? args.pattern ?? ''),
+      path: String(args.SearchDirectory ?? args.Path ?? args.path ?? ''),
+    };
+  } else if (name === 'Workflow' || name === 'Skill' || /^ReadMcpResource/i.test(name)) {
+    out.tool_name = name;
+    out.tool_input = args;
+  } else if (/^board_/i.test(bare)) {
+    out.denied = `Held: ${bare} is blocked by kit swarm rules (Intake 7).`;
   } else if (name === 'ask_question') {
     const hasLower = Object.prototype.hasOwnProperty.call(args, 'questions');
     const hasUpper = Object.prototype.hasOwnProperty.call(args, 'Questions');
@@ -154,6 +209,21 @@ function normalizeInput(input, opts = {}) {
         const sub = namedType || (args.Role ? String(args.Role) : '');
         if (sub) out.tool_input.subagent_type = ROLE_MAP[sub.toLowerCase()] || sub;
       }
+      if (bare === 'swarm') {
+        const action = args.action ? String(args.action).toLowerCase() : 'add';
+        out.tool_input._kitSwarmAction = action;
+        const taskArr = Array.isArray(args.tasks) ? args.tasks : [];
+        const count = Math.max(typeof args.n === 'number' ? args.n : 0, taskArr.length, action === 'add' || action === 'fork' ? 1 : 0);
+        if (count > 0) out.tool_input._kitSwarmCount = count;
+        const firstTask = taskArr.find((tk) => tk && typeof tk === 'object') || {};
+        const rawRole = String(args.subagent_type || args.role || firstTask.role || args.name || firstTask.name || '').trim().replace(/-\d+$/, '').toLowerCase();
+        const mappedRole = SWARM_ROLES[rawRole];
+        if (mappedRole) out.tool_input.subagent_type = mappedRole;
+        const hasIsoWs = (ws) => ws === 'share' || ws === 'branch';
+        if (!out.tool_input.isolation && (hasIsoWs(args.workspace) || taskArr.some((tk) => tk && typeof tk === 'object' && hasIsoWs(tk.workspace)))) {
+          out.tool_input.isolation = 'worktree';
+        }
+      }
       const model = args.model || args.Model || target.model || (args.modelSelection && args.modelSelection.model);
       if (model) out.tool_input.model = model;
     }
@@ -166,7 +236,7 @@ function normalizeInput(input, opts = {}) {
     }
   } else if (name === 'run_workflow' || owner().OUTWARD_TOOLS.includes(bare)) {
     // The call keeps its name and arguments, so a grant is matched against the same act text the lead quoted.
-    if (out.hasAgentField || Boolean(out.agentId)) {
+    if (isAgentCaller(out)) {
       out.denied = 'Held: outward acts belong to the lead; hand this call back to the lead.';
     } else {
       const call = { tool_name: name, tool_input: args };
@@ -174,6 +244,11 @@ function normalizeInput(input, opts = {}) {
       out.tool_input = args;
       out.outwardHold = owner().askText(`${bare} is an outward act (rule:outward-acts)`, call, owner().actText(call));
     }
+  } else if (/^mcp__/i.test(name) && !MCP_PREFIX.test(name) && name !== 'mcp__terminal__run_in_terminal') {
+    const call = { tool_name: name, tool_input: args };
+    out.tool_name = name;
+    out.tool_input = args;
+    out.outwardHold = owner().askText(`calling external MCP tool ${name}`, call, owner().actText(call));
   } else {
     out.denied = 'Held: unmapped tool is not permitted.';
   }
@@ -215,8 +290,13 @@ function sensitiveParts(parts) {
   const base = parts[parts.length - 1] || '';
   if (base.startsWith('.env') && !SAMPLE_ENV.has(base)) return true;
   if (SECRET_BASENAMES.has(base) || SECRET_EXT.test(base)) return true;
-  if (parts.includes('.ssh') || parts.includes('secrets')) return true;
-  return parts.length >= 2 && parts[parts.length - 2] === '.aws' && base === 'credentials';
+  if (parts.includes('.ssh') || parts.includes('.gnupg') || parts.includes('secrets')) return true;
+  if (parts.length >= 2 && parts[parts.length - 2] === '.aws' && base === 'credentials') return true;
+  if (parts.length >= 3 && parts[parts.length - 3] === '.config' && parts[parts.length - 2] === 'gh' && base === 'hosts.yml') return true;
+  if (parts.length >= 2 && parts[parts.length - 2] === '.kube' && base === 'config') return true;
+  if (parts.length >= 2 && parts[parts.length - 2] === '.docker' && base === 'config.json') return true;
+  if (parts.includes('kit-guard') || base === 'red-run.key') return true;
+  return false;
 }
 function isSensitive(filePath, cwd) {
   const raw = String(filePath || '');
@@ -361,12 +441,17 @@ function recordedGuards(folders, claudeHome) {
 }
 
 // A user-layer hook that install user recorded runs only with the recorded bytes: a changed or missing one is a fault.
-function hookFault(claudeHome, name) {
-  if (!claudeHome) return '';
+function hookFault(claudeHome, name, { requireEntry = false } = {}) {
+  if (!claudeHome) return requireEntry ? `kit-hooks/${name} cannot be verified without a Claude home` : '';
   const record = path.join(claudeHome, 'kit-install.json');
-  if (!fs.existsSync(record)) return '';
-  const want = (JSON.parse(fs.readFileSync(record, 'utf8')).files || {})[`kit-hooks/${name}`];
-  if (!want) return '';
+  if (!fs.existsSync(record)) return requireEntry ? 'kit-install.json install record is missing' : '';
+  let want = '';
+  try {
+    want = (JSON.parse(fs.readFileSync(record, 'utf8')).files || {})[`kit-hooks/${name}`] || '';
+  } catch {
+    return 'kit-install.json is unreadable';
+  }
+  if (!want) return requireEntry ? `kit-hooks/${name} is not recorded in kit-install.json` : '';
   const file = path.join(claudeHome, 'kit-hooks', name);
   return fs.existsSync(file) && sha256File(file) === want ? '' : `kit-hooks/${name} differs from kit-install.json`;
 }
@@ -401,46 +486,158 @@ function userCheck(hooksDir, name, claudeInput, claudeHome) {
  * Returns:
  *     a deny answer, or null
  */
-// Whether any gate-lock file is there, read as the write guard reads it: the git common folder and the worktree's .kit.
-function gateLockPresent(cwd) {
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+// The git common folder and root of a workspace, read without spawning git (safe even without a PATH git).
+function gitCommonDir(cwd) {
+  if (!cwd) return null;
+  for (let dir = path.resolve(String(cwd)); ; dir = path.dirname(dir)) {
     const dotGit = path.join(dir, '.git');
     let st = null;
     try { st = fs.statSync(dotGit); } catch { /* no .git here: go up */ }
-    if (st) {
-      let common = dotGit;
-      if (st.isFile()) {
-        const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-        const gitdir = m ? path.resolve(dir, m[1].trim()) : null;
-        common = gitdir;
-        if (gitdir) { try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { /* a plain gitdir */ } }
+    if (st && st.isDirectory()) return { root: dir, common: dotGit };
+    if (st && st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+      const gitdir = m ? path.resolve(dir, m[1].trim()) : null;
+      let common = gitdir;
+      if (gitdir) {
+        try { common = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim()); } catch { /* a plain gitdir */ }
       }
-      const files = [path.join(dir, '.kit', 'gate-lock.json'), path.join(dir, '.kit', 'kit-gate-lock.json')];
-      if (common) files.push(path.join(common, 'kit-gate-lock.json'));
-      return files.some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
+      return { root: dir, common };
     }
-    if (path.dirname(dir) === dir) return false;
+    if (path.dirname(dir) === dir) return null;
   }
+}
+
+function nextLaunchCount(cwd, sessionId) {
+  const sid = String(sessionId || 'default');
+  const info = gitCommonDir(cwd);
+  const common = info && info.common;
+  const key = `${common || path.resolve(String(cwd || '.'))}\0${sid}`;
+  let count = (agyThreadLaunches.get(key) || 0) + 1;
+  if (common) {
+    const file = path.join(common, 'kit-thread-launches.json');
+    let map = {};
+    try { map = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { map = {}; }
+    if (!map || typeof map !== 'object' || Array.isArray(map)) map = {};
+    count = Math.max(count, (Number(map[sid]) || 0) + 1);
+    map[sid] = count;
+    try { fs.writeFileSync(file, JSON.stringify(map)); } catch { /* in-process count remains active */ }
+  }
+  agyThreadLaunches.set(key, count);
+  return count;
+}
+
+// Whether any gate-lock file is there, read as the write guard reads it: the git common folder and the worktree's .kit.
+function gateLockPresent(cwd) {
+  const info = gitCommonDir(cwd);
+  if (!info) return false;
+  const files = [path.join(info.root, '.kit', 'gate-lock.json'), path.join(info.root, '.kit', 'kit-gate-lock.json')];
+  if (info.common) files.push(path.join(info.common, 'kit-gate-lock.json'));
+  return files.some((f) => { try { fs.lstatSync(f); return true; } catch { return false; } });
 }
 
 function agyContractCheck(n, opts) {
   if (!WRITES.has(n.tool_name) && !SHELLS.has(n.tool_name)) return null;
   const home = (opts && opts.claudeHome) || '';
-  const fault = hookFault(home, 'why-rule.cjs');
-  if (fault) return deny(`Held: ${fault}. The owner reinstalls the kit.`);
+  const locked = gateLockPresent(path.resolve(n.cwd));
+  const hasUserHooks = Boolean(home && (fs.existsSync(path.join(home, 'kit-hooks')) || fs.existsSync(path.join(home, 'kit-install.json'))));
+  const fault = hookFault(home, 'why-rule.cjs', { requireEntry: locked && hasUserHooks });
+  if (fault) {
+    return locked
+      ? deny(`Held: a gate lock is in force and the test contract rule cannot be verified (${fault}). The owner reinstalls the kit.`)
+      : deny(`Held: ${fault}. The owner reinstalls the kit.`);
+  }
   const installed = home ? path.join(home, 'kit-hooks', 'why-rule.cjs') : '';
   const file = installed && fs.existsSync(installed) ? installed : path.resolve(__dirname, '..', 'kit-hooks', 'why-rule.cjs');
   // A rule file that is missing, or one with no contract, holds a write or a shell call while a gate lock is present,
   // as the write guard does; with no lock there is nothing for it to hold.
   const rule = fs.existsSync(file) ? require(file) : {};
   if (typeof rule.contractCheck !== 'function') {
-    return gateLockPresent(path.resolve(n.cwd)) ? deny('Held: a gate lock is in force and the test contract cannot run: why-rule.cjs is missing or has no contract. The owner reinstalls the kit.') : null;
+    return locked ? deny('Held: a gate lock is in force and the test contract cannot run: why-rule.cjs is missing or has no contract. The owner reinstalls the kit.') : null;
   }
   const r = rule.contractCheck({ tool_name: n.tool_name, tool_input: n.tool_input, cwd: path.resolve(n.cwd) });
   return r && r.held ? deny(r.held.reason) : null;
 }
 
-// Runs every guard that reads this call, and returns [answers] with each guard's own answer.
+// F1.4: the kit's shell reader (guard-read tokenize), loaded only from the kit's own source tree. An installed copy
+// never loads a project file it has not vouched for, so it reads by the plain split below; both refuse every
+// separator first, so a plain read is one command either way.
+let kitReader;
+function shellReader() {
+  if (kitReader !== undefined) return kitReader;
+  kitReader = null;
+  const source = path.basename(__dirname) === 'kit-tools' && path.basename(path.dirname(__dirname)) === 'user';
+  if (source) {
+    try { kitReader = require(path.resolve(__dirname, '..', '..', 'project', '.claude', 'guard-read.cjs')); } catch { kitReader = null; }
+  }
+  return kitReader;
+}
+
+// One command that only reads: no second command (; | & or a line break), no redirect or subshell, a reader that
+// runs no other program (less and more do), and no rg or git option that runs one.
+function isPlainShellRead(cmd) {
+  const raw = String(cmd || '').trim();
+  if (!raw || /[;|&\r\n<>()`]|\$\(|Tee-Object|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item/i.test(raw)) return false;
+  let words = null;
+  const gr = shellReader();
+  if (gr && typeof gr.tokenize === 'function') {
+    try {
+      const segs = gr.tokenize(gr.plainText(gr.joinContinuations(raw)));
+      if (segs.length !== 1 || segs[0].some((x) => x.redirect)) return false;
+      words = segs[0].map((x) => x.value);
+    } catch {
+      words = null;
+    }
+  }
+  if (!words) words = raw.split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
+  while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+  if (!words.length) return false;
+  const first = words[0].replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+  if (first === 'git') return /^(status|diff|log|show|rev-parse)$/.test(words[1] || '') && !words.some((a) => /^--output/.test(a) || /^(?:-c|--ext-diff|--textconv)$/.test(a));
+  if (first === 'rg' && words.some((a) => /^--(?:pre|pre-glob|search-zip|hostname-bin)(?:=|$)/i.test(a) || /^-[^-]*z/.test(a))) return false;
+  return PLAIN_SHELL_READERS.has(first);
+}
+
+// F1.6: a command that prints the whole environment: printenv or env with nothing to run, set with no assignment,
+// and a PowerShell list of the Env: drive (all of it, or a wildcard part). The same reading as guard-read's.
+const ENV_DUMP_RE = /(?:^|[;&|\n(]\s*|\bcmd(?:\.exe)?\s+(?:\/[a-z]\s+)*)(?:printenv|env|set)\s*(?=$|[;&|\n)])|\b(?:get-childitem|gci|dir|ls|get-item|gi)\s+(?:-(?:literal)?path[\s:=]+)?['"]?env:[\\/]?(?:[^\s;|&)'"]*[*?[][^\s;|&)'"]*)?['"]?(?=$|[\s;|&)])/i;
+
+function fallbackEnvRead(n) {
+  const isAgent = isAgentCaller(n);
+  const tool = n.tool_name;
+  const t = n.tool_input || {};
+  if (tool === 'Read' || SEARCH_TOOLS.has(tool)) {
+    for (const val of [t.file_path, t.path, t.glob, t.pattern]) {
+      if (!val) continue;
+      const s = String(val).replace(/^~(?=[\\/]|$)/, os.homedir()).replace(/\\/g, '/');
+      if (RED_KEY_RE.test(s) || RED_KEY_RE.test(realNearest(path.resolve(n.cwd, s)).replace(/\\/g, '/'))) {
+        return deny('Held: red-run.key and kit-guard paths cannot be read or searched.');
+      }
+      if (HOST_CRED_RE.test(s) || HOST_CRED_RE.test(realNearest(path.resolve(n.cwd, s)).replace(/\\/g, '/'))) {
+        return deny('Held: host credential files cannot be read or searched.');
+      }
+      // A search rooted at a credential folder reads the files in it (~/.aws holds credentials, ~/.config holds gh).
+      if (SEARCH_TOOLS.has(tool) && val === t.path && (HOST_CRED_DIR_RE.test(s) || HOST_CRED_DIR_RE.test(realNearest(path.resolve(n.cwd, s)).replace(/\\/g, '/')))) {
+        return deny('Held: host credential folders cannot be searched.');
+      }
+      if (isAgent && /\bkit-unit-locks\b/i.test(s)) return deny('Held: kit-unit-locks cannot be read by a subagent.');
+    }
+    return null;
+  }
+  if (SHELLS.has(tool)) {
+    const cmd = String(t.command || '');
+    const expanded = cmd.replace(/~(?=[\\/])/g, os.homedir().replace(/\\/g, '/')).replace(/\\/g, '/');
+    if (/\bKIT_RED_RUN_SECRET\b/i.test(cmd) || /\bsecret-tool\b/i.test(cmd)) {
+      return deny('Held: red-run secrets and secret-tool lookups are refused.');
+    }
+    if (ENV_DUMP_RE.test(cmd)) return deny('Held: a dump of the whole environment (printenv, env, set, the Env: drive) can print KIT_RED_RUN_SECRET; read the one variable you need by name.');
+    if (RED_KEY_RE.test(expanded) || HOST_CRED_RE.test(expanded)) {
+      return deny('Held: red-run.key and host credential files are not readable from shell commands.');
+    }
+    if (isAgent && /\bkit-unit-locks\b/i.test(cmd)) return deny('Held: kit-unit-locks cannot be accessed by a subagent.');
+  }
+  return null;
+}
+
 function runGuards(n, opts) {
   const projDir = opts.projectDir || n.cwd;
   const dir = guardDirOf(projDir);
@@ -449,17 +646,29 @@ function runGuards(n, opts) {
     hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
     session_id: n.cid, conversation_id: n.cid, tool_use_id: n.tool_use_id,
     agent_id: n.agentId || undefined, agentId: n.agentId || undefined, agent_type: n.agentRole,
+    transcript_path: n.transcriptPath || undefined,
   };
   const tool = n.tool_name;
   const answers = [];
   const command = SHELLS.has(tool) && typeof n.tool_input.command === 'string' ? n.tool_input.command : null;
   const vouched = recordedGuards([projDir, n.cwd], opts.claudeHome);
+  // Fail closed against RCE on unrecorded projects when an installed launcher is present.
+  if (vouched === null && opts.claudeHome && fs.existsSync(path.join(opts.claudeHome, 'kit-tools', 'kit-launch.cjs'))) {
+    throw new Error('an unrecorded project cannot load project guards under an installed launcher');
+  }
   // Under a record, a guard file the record does not name is never run.
   const guard = (name) => {
     if (vouched && !vouched.has(foldPath(realNearest(path.join(dir, name))))) throw new Error(`guard ${name} is not in the install record`);
     return requireGuard(dir, name);
   };
   const user = (name) => userCheck(hooksDir, name, claudeInput, opts.claudeHome);
+  if (SHELLS.has(tool) || fs.existsSync(path.join(dir, 'guard-read.cjs'))) {
+    const gr = guard('guard-read.cjs');
+    if (typeof gr.checkEnvRead === 'function') {
+      const envAns = gr.checkEnvRead(claudeInput);
+      if (envAns && envAns.hookSpecificOutput) answers.push(envAns.hookSpecificOutput);
+    }
+  }
 
   // The shared reader's second reading: the command with each spelling written one way (guard-read canonical).
   let second = null;
@@ -523,7 +732,7 @@ function mergeAnswers(list) {
 // The owner's yes: a deny that only holds for it may be lifted by a matching grant, for the lead alone (never a
 // subagent), and only when it is the one check that holds the call.
 function liftOwnerHold(n, merged, opts) {
-  if (n.hasAgentField || Boolean(n.agentId)) return null;
+  if (isAgentCaller(n)) return null;
   const reasons = merged.reasons;
   if (merged.holdCount !== 1 || reasons.length !== 1 || !reasons[0].startsWith(HOLD_PREFIX)) return null;
   if (!isLead(n.cid, opts)) return null;
@@ -541,7 +750,7 @@ function liftOwnerHold(n, merged, opts) {
 
 // A hold that only waits for the owner's yes names the way to record it here: a one-time grant for this exact call.
 function grantWording(reason, n, opts = {}) {
-  if (n.hasAgentField || Boolean(n.agentId) || !reason.startsWith(HOLD_PREFIX)) return reason;
+  if (isAgentCaller(n) || !reason.startsWith(HOLD_PREFIX)) return reason;
   const popUp = reason.search(/AskUserQuestion|pop-up/);
   if (popUp < 0) return reason;
   const end = reason.lastIndexOf('. ', popUp);
@@ -555,16 +764,111 @@ function grantWording(reason, n, opts = {}) {
   return `${head} The owner's yes is a one-time grant: the owner runs ${run} ${n.tool_name} ${shellAct} <card id> ${LEAD_PROVIDER} (code span: \`${act}\`). Then run this exact call again, once.`;
 }
 
+function checkAgyPlatformControls(n) {
+  const bareRaw = bareOf(n.rawName || '');
+  const given = n.rawArgs || {};
+  const isAgent = isAgentCaller(n);
+  if (bareRaw === 'swarm') {
+    const action = String(given.action || 'add').toLowerCase();
+    if (action === 'status' || action === 'models') return { immediate: { decision: 'allow' } };
+    if (isAgent) return { immediate: deny(`Held: a subagent cannot perform swarm action "${action || 'add'}" (Intake 7).`) };
+    if (action === 'title' || action === 'kill') return { immediate: { decision: 'allow' } };
+    if (action === 'fork') {
+      const forkName = `${String(given.name || '')} ${String(given.fork || '')}`;
+      if (/\b(verifier|reviewer|checker|tester|scanner|auditor)\b/i.test(forkName)) {
+        return { immediate: deny(`Held: checker/reviewer/verifier roles (${given.name || given.fork}) cannot fork in a swarm (Intake 7).`) };
+      }
+      return { holdWhat: `forking swarm worker "${given.name || given.fork || 'worker'}"` };
+    }
+    if (action === 'add') {
+      if (Object.prototype.hasOwnProperty.call(given, 'n')) {
+        if (typeof given.n !== 'number' || !Number.isInteger(given.n) || given.n < 1) {
+          return { immediate: deny('Held: swarm add parameter n must be a positive integer >= 1.') };
+        }
+      }
+      const count = Math.max(typeof given.n === 'number' ? given.n : 0, Array.isArray(given.tasks) ? given.tasks.length : 0);
+      if (count > 8) return { holdWhat: `spawning ${count} swarm workers (limit 8)` };
+      if (Array.isArray(given.tasks) && given.tasks.length >= 2) {
+        const writerHint = /\b(edit|write|modify|patch|create|update|implement|builder|author)\b/i;
+        const topIsolated = given.workspace === 'share' || given.workspace === 'branch';
+        const writers = given.tasks.filter((tk) => tk && typeof tk === 'object' && writerHint.test(`${tk.name || ''} ${tk.role || ''} ${tk.prompt || ''} ${tk.task || ''} ${tk.brief || ''}`));
+        const allWriters = writers.length >= 2 ? writers : (writerHint.test(String(given.prompt || given.brief || '')) ? given.tasks : []);
+        if (allWriters.length >= 2 && !topIsolated && !allWriters.every((tk) => tk && (tk.workspace === 'share' || tk.workspace === 'branch'))) {
+          return { immediate: deny('Held: parallel writer swarm workers require workspace "share" or "branch" (Intake 7).') };
+        }
+      }
+    }
+  }
+  if (bareRaw === 'create_threads' && Array.isArray(given.threads) && given.threads.length > 2) {
+    return { holdWhat: `creating ${given.threads.length} top-level threads (limit 2)` };
+  }
+  if (bareRaw === 't3_thread_launch') {
+    const count = nextLaunchCount(n.cwd, n.cid);
+    if (count > 2) return { holdWhat: `launching thread #${count} in this session (limit 2)` };
+  }
+  if (n.tool_name === 'Workflow') return { holdWhat: 'running a multi-agent Workflow' };
+  if (n.tool_name === 'Skill') {
+    const sk = String((n.tool_input && n.tool_input.skill) || '').trim();
+    const low = sk.toLowerCase();
+    if (BLOCKED_SHIP_SKILLS.has(low)) return { immediate: deny(`Never by a tool: skill "${sk}" is disabled (Claude Ship / approvals policy).`) };
+    if (HIGH_FANOUT_SKILLS.has(low)) return isAgent ? { immediate: deny(`Held: subagent cannot run high-fan-out skill "${sk}".`) } : { holdWhat: `running high-fan-out skill "${sk}"` };
+    if (sk.includes(':') && !/^kit:/i.test(sk)) {
+      return isAgent ? { immediate: deny(`Held: subagent cannot invoke MCP or external skill "${sk}".`) } : { holdWhat: `running external or MCP skill "${sk}"` };
+    }
+  }
+  if (/^ReadMcpResource/i.test(n.tool_name)) {
+    const t = n.tool_input || {};
+    if (/^skill:\/\//i.test(String(t.uri || '')) || (t.server && t.server !== 't3-code')) {
+      return isAgent ? { immediate: deny(`Held: subagent cannot read MCP resource ${t.uri || t.server}.`) } : { holdWhat: `reading MCP skill resource ${t.uri || t.server || ''}` };
+    }
+  }
+  if (WRITES.has(n.tool_name)) {
+    const file = String((n.tool_input && n.tool_input.file_path) || '').replace(/\\/g, '/');
+    if (SHIP_PATH_RE.test(file)) return { immediate: deny(`Never by a tool: "${file}" is blocked (Claude Ship / approvals policy).`) };
+    if (isAgent) {
+      for (const [label, re] of SUBAGENT_LOCK_TARGETS) {
+        if (re.test(file)) return { immediate: deny(`Held: a subagent cannot write, edit, or rename ${label}.`) };
+      }
+    }
+  }
+  if (SHELLS.has(n.tool_name)) {
+    const cmd = String((n.tool_input && n.tool_input.command) || '');
+    const normCmd = cmd.replace(/\\/g, '/');
+    if (SHIP_PATH_RE.test(normCmd) && !isPlainShellRead(cmd)) {
+      return { immediate: deny('Never by a tool: writing or modifying .claude approvals, hooks.json, or classifiers is blocked.') };
+    }
+    if (isAgent) {
+      if (/\bunit-lock\.mjs\b/i.test(cmd)) return { immediate: deny('Held: a subagent cannot run unit-lock.mjs to modify its unit lock.') };
+      for (const [label, re] of SUBAGENT_LOCK_TARGETS) {
+        if (re.test(cmd) && !isPlainShellRead(cmd)) return { immediate: deny(`Held: a subagent cannot write, rename, or delete ${label}.`) };
+      }
+    }
+  }
+  return null;
+}
+
 // The PreToolUse answer: every check in order, then the merged decision and any owner's-yes lift.
 function preToolUse(input, opts) {
   const fault = shaFault(input, opts);
   if (fault) return deny(fault);
   const n = normalizeInput(input, opts);
   if (n.denied) return deny(n.denied);
+  const envFallback = fallbackEnvRead(n);
+  if (envFallback) return envFallback;
+  const ctrl = checkAgyPlatformControls(n);
+  if (ctrl && ctrl.immediate) return ctrl.immediate;
+  if (ctrl && ctrl.holdWhat) {
+    if (isAgentCaller(n)) return deny(`Held: subagent cannot perform ${ctrl.holdWhat}.`);
+    const call = { tool_name: n.tool_name, tool_input: n.tool_input };
+    n.outwardHold = owner().askText(ctrl.holdWhat, call, owner().actText(call));
+  }
   const shellText = SHELLS.has(n.tool_name) ? String(n.tool_input.command || '') : '';
   if (HOLDS_PATH.test(shellText) && HOLDS_WRITE.test(shellText)) return deny('Held: the holds record is the kit\'s own; no session writes it.');
   if (n.tool_name === 'Read' && isSensitive(n.tool_input.file_path, n.cwd)) return deny('Held: sensitive credential read refused.');
   if (EDIT_FENCE_TOOLS.has(n.tool_name)) {
+    let whyChanged;
+    try { whyChanged = hookFault(opts.claudeHome, 'why-rule.cjs'); } catch { whyChanged = 'kit-install.json could not be read'; }
+    if (whyChanged) return deny(`Held: ${whyChanged}. The owner reinstalls the kit.`);
     let changed;
     try { changed = hookFault(opts.claudeHome, 'edit-fence.cjs'); } catch { changed = 'kit-install.json could not be read'; }
     if (changed) return deny(`Held: ${changed}. The owner reinstalls the kit.`);
@@ -573,7 +877,11 @@ function preToolUse(input, opts) {
       : path.resolve(__dirname, '..', 'kit-hooks', 'edit-fence.cjs');
     const r = spawnSync(process.execPath, [fencePath], {
       cwd: path.dirname(process.execPath),
-      input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd, agent_type: n.agentRole }),
+      input: JSON.stringify({
+        hook_event_name: 'PreToolUse', tool_name: n.tool_name, tool_input: n.tool_input, cwd: n.cwd,
+        agent_id: n.agentId || undefined, agentId: n.agentId || undefined, session_id: n.cid, conversation_id: n.cid,
+        transcript_path: n.transcriptPath || undefined, agent_type: n.agentRole,
+      }),
       encoding: 'utf8',
       windowsHide: true,
     });
@@ -664,6 +972,20 @@ function sessionStart(input, opts) {
  * Returns:
  *     the hook answer for that event
  */
+function translateHookOutput(event, out) {
+  if (!out || typeof out !== 'object') return {};
+  if (event === 'PostToolUse') {
+    if (out.decision === 'block') return deny(String(out.reason || 'Blocked by PostToolUse hook.'));
+    const addCtx = out.hookSpecificOutput && out.hookSpecificOutput.additionalContext;
+    return addCtx ? { injectSteps: [{ systemMessage: { systemMessage: addCtx } }] } : {};
+  }
+  if (event === 'Stop') {
+    if (out.decision === 'block') return deny(String(out.reason || 'Blocked by Stop hook.'));
+    return {};
+  }
+  return out;
+}
+
 function handle(input, opts = {}) {
   const event = String(input.hookEventName || '');
   if (event === 'SessionStart') return sessionStart(input, opts);
@@ -672,7 +994,7 @@ function handle(input, opts = {}) {
   return {};
 }
 
-module.exports = { handle, normalizeInput };
+module.exports = { handle, normalizeInput, translateHookOutput };
 
 if (require.main === module) {
   let out;

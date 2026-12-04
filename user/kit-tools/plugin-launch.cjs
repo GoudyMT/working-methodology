@@ -266,6 +266,7 @@ function liftOwnerHold(answer, input, root = ROOT) {
 const childEnv = (root) => {
 	const env = { ...process.env, KIT_CLAUDE_HOME: root, CLAUDE_PLUGIN_ROOT: root };
 	delete env.NODE_OPTIONS;
+	delete env.KIT_RED_RUN_SECRET;
 	return env;
 };
 const projectOf = (input) => {
@@ -584,6 +585,16 @@ function configChange(input, root = ROOT) {
 	}
 }
 
+function kitLaunch(root = ROOT) {
+	const sibling = path.join(__dirname, 'kit-launch.cjs');
+	if (fs.existsSync(sibling)) return require(sibling);
+	return require(path.join(root, 'kit-tools', 'kit-launch.cjs'));
+}
+
+function validateHookOnFailure(s) {
+	return kitLaunch(ROOT).validateHookOnFailure(s);
+}
+
 if (require.main === module) {
 	const mode = process.argv[2] || 'pre-tool';
 	let raw = '';
@@ -596,18 +607,25 @@ if (require.main === module) {
 		if (r.stderr) process.stderr.write(`${r.stderr}\n`);
 		process.exit(r.code);
 	}
+	const isSkillShell = mode === 'skill-shell' || (input && input.hook_event_name === 'PreSkillShellCommand');
+	if (isSkillShell && input && typeof input === 'object') {
+		input = { ...input, hook_event_name: 'PreToolUse', tool_name: input.tool_name || 'Bash' };
+	}
 	let out = '';
+	let heldOrObj = null;
 	try {
-		if (mode === 'pre-tool') { const o = preTool(input); out = o ? JSON.stringify(o) : ''; }
-		else if (mode === 'config-change') { const o = configChange(input); out = o ? JSON.stringify(o) : ''; }
+		if (mode === 'pre-tool' || isSkillShell) { heldOrObj = preTool(input); out = heldOrObj ? JSON.stringify(heldOrObj) : ''; }
+		else if (mode === 'config-change') { heldOrObj = configChange(input); out = heldOrObj ? JSON.stringify(heldOrObj) : ''; }
 		else if (mode === 'session-start') out = sessionStart(input, raw);
 		else if (mode === 'prompt') out = prompt(input, raw);
 	} catch (e) {
 		// A broken launcher never lets a call or a settings change through; the start-up and prompt hooks say nothing.
-		if (mode === 'pre-tool') out = JSON.stringify(deny(`Held: the kit plugin launcher could not run (${String(e && e.message).slice(0, 160)}).`));
-		if (mode === 'config-change') out = JSON.stringify({ decision: 'block', reason: 'Kit: the settings change was not applied: the kit plugin launcher could not run.' });
+		if (mode === 'pre-tool' || isSkillShell) { heldOrObj = deny(`Held: the kit plugin launcher could not run (${String(e && e.message).slice(0, 160)}).`); out = JSON.stringify(heldOrObj); }
+		if (mode === 'config-change') { heldOrObj = { decision: 'block', reason: 'Kit: the settings change was not applied: the kit plugin launcher could not run.' }; out = JSON.stringify(heldOrObj); }
 	}
+	const ackEligible = (mode === 'pre-tool' || isSkillShell || mode === 'config-change') && process.env.KIT_START_PROTOCOL === '1';
 	if (out) process.stdout.write(out);
+	else if (ackEligible && !heldOrObj) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { checkManifest, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange };
+module.exports = { checkManifest, writesPlugin, roleHooks, liftOwnerHold, preTool, sessionStart, prompt, subagentStop, configChange, pluginConfigChange, validateHookOnFailure };

@@ -2739,3 +2739,384 @@ test('fail-closed: guard given an unreadable gate-lock file blocks the write and
 	}
 	assert.deepEqual(agyFaults, [], `the adapter with no usable rule let a call through:\n${agyFaults.join('\n')}`);
 });
+
+// why: catches NEW-3 agent-model.cjs expands AGENT_TOOL_NAMES, blocks checkerWhy bypass, blocks recursion depth >= 2, and routes swarm model switches (U2 B4-5)
+test('NEW-3 agent-model.cjs expands AGENT_TOOL_NAMES, blocks checkerWhy bypass, blocks recursion depth >= 2, and routes swarm model switches', async () => {
+	const crypto = (await import('node:crypto')).default;
+	const AT = '2026-12-02T00:00:00.000Z';
+	const g = (cwd, ...a) => { const r = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+	const PLAN = ['# Plan', '', '## Units', '', '| Id | Title | Files | Runs |', '|---|---|---|---|', '| U1 | one | `user/kit-hooks/a.cjs` | alone |', '| U2 | two | `user/kit-hooks/b.cjs` | after U1 |', '| U3 | three | `docs/readme.md` | alone |', '| U4 | four | `docs/more.md` | alone |', '| U5 | five | `docs/last.md` | alone |', '| U6 | six | `user/kit-hooks/c.cjs` | alone |', ''].join('\n');
+	// A repo and a Claude folder laid out as install leaves it; no holds.json beside the hook, so every hold reads enforce.
+	const fixture = (roles) => {
+		const home = fs.realpathSync.native(kitTemp.makeTemp('u2-home-'));
+		for (const d of ['kit-hooks', 'kit-tools']) fs.cpSync(path.resolve('user', d), path.join(home, d), { recursive: true });
+		fs.rmSync(path.join(home, 'kit-hooks', 'holds.json'), { force: true });
+		fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
+		for (const [name, model] of Object.entries(roles)) fs.writeFileSync(path.join(home, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+		const repo = fs.realpathSync.native(kitTemp.makeTemp('u2-repo-'));
+		g(repo, 'init', '-q', '-b', 'main');
+		fs.mkdirSync(path.join(repo, 'docs'));
+		fs.writeFileSync(path.join(repo, 'docs', 'plan.md'), PLAN);
+		g(repo, 'add', '-A');
+		g(repo, 'commit', '-qm', 'base');
+		const common = path.join(repo, '.git');
+		fs.writeFileSync(g(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'), 'tests/x.test.mjs\n');
+		const run = (calls) => {
+			const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.home, 'kit-hooks', 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: c.tool || 'Agent', cwd: a.repo, session_id: 's1', ...(c.extra || {}), tool_input: c.input }))));";
+			const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, KIT_TEST_ARGS: JSON.stringify({ home, repo, calls }) }, encoding: 'utf8' });
+			assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+			return JSON.parse(r.stdout);
+		};
+		return { home, repo, common, run };
+	};
+	const denied = (d) => !!d && !!d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny';
+	const faults = [];
+	const want = (label, d, expectDeny) => { if (denied(d) !== expectDeny) faults.push(`${label}: ${JSON.stringify(d)}, wanted ${expectDeny ? 'a deny' : 'a pass'}`); };
+	const roles = { checker: 'opus', builder: 'haiku', tester: 'sonnet', writer: 'sonnet', reviewer: 'sonnet', 'general-purpose': 'sonnet' };
+
+	// The agent tool names: every spelling of the spawn tool is a spawn, so a reviewer started through any of them after the
+	// sweep is refused as an Agent call is. A Read call with the same input is no spawn.
+	const swept = fixture(roles);
+	fs.writeFileSync(path.join(swept.repo, 'VERSION'), '1.0.0\n');
+	g(swept.repo, 'add', '-A');
+	g(swept.repo, 'commit', '-qm', 'version');
+	const sweepHead = g(swept.repo, 'rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(swept.common, 'kit-sweep-approvals.jsonl'), `${[{ kind: 'decision', contract: 'c.json', branch: 'main', head: sweepHead, time: AT }, { kind: 'outcome', contract: 'c.json', findings: 1, real: 1, duplicates: 0, tokens: 1, budget: 10 }].map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const names = ['Agent', 'Task', 'invoke_subagent', 'delegate_task', 'mcp_t3-code_delegate_task', 'mcp__t3-code__delegate_task'];
+	const reviewer = { subagent_type: 'reviewer', prompt: 'Review the sweep fixes.' };
+	const swept1 = swept.run([...names.map((tool) => ({ tool, input: reviewer })), { tool: 'Read', input: reviewer }]);
+	names.forEach((tool, i) => want(`a reviewer spawn through ${tool} after the sweep`, swept1[i], true));
+	want('control: a Read call carrying the same input', swept1[names.length], false);
+
+	// checkerWhy under enforce: a checker with no plan named, or on a unit whose files hit no guard path, is refused whichever
+	// way the call spells the checker: the checker type, the plugin type, or a general agent whose brief says Role: checker.
+	const fx = fixture(roles);
+	const spellings = [['checker', 'Role: checker\n'], ['kit:checker', 'Role: checker\n'], ['general-purpose', 'Role: checker\n']];
+	const noPlan = fx.run(spellings.map(([type, role]) => ({ input: { subagent_type: type, prompt: `${role}Check the unit.` } })));
+	spellings.forEach(([type], i) => want(`a ${type} spawn briefed as a checker with no Plan: line`, noPlan[i], true));
+	const soft = fx.run(spellings.map(([type, role], i) => ({ input: { subagent_type: type, prompt: `${role}Plan: docs/plan.md\nUnit: U${3 + i}\nCheck the unit.` } })));
+	spellings.forEach(([type], i) => want(`a ${type} spawn briefed as a checker on a unit with no guard path`, soft[i], true));
+	const hard = fx.run(spellings.map(([type, role], i) => ({ input: { subagent_type: type, prompt: `${role}Plan: docs/plan.md\nUnit: U${i === 2 ? 6 : i + 1}\nCheck the unit.` } })));
+	spellings.forEach(([type], i) => want(`control: a ${type} spawn briefed as a checker on a unit whose files hit a guard path`, hard[i], false));
+
+	// Recursion: a subagent started by a subagent (a transcript two levels down) is refused; one started by the lead's own
+	// subagent (one level) and the lead's own spawn are not.
+	const nest = fixture(roles);
+	const builder = { subagent_type: 'builder', prompt: 'Role: builder\nBuild the unit.' };
+	const one = path.join(nest.home, 'sess', 'subagents', 'agent-a.jsonl');
+	const two = path.join(nest.home, 'sess', 'subagents', 'agent-a', 'subagents', 'agent-b.jsonl');
+	const deep = nest.run([{ input: builder }, { input: builder, extra: { agent_id: 'a', transcript_path: one } }, { input: builder, extra: { agent_id: 'b', transcript_path: two } }]);
+	want('control: the lead spawns a builder', deep[0], false);
+	want('control: a depth 1 subagent spawns a builder', deep[1], false);
+	want('a depth 2 subagent spawns a builder', deep[2], true);
+
+	// A swarm model switch (tagged by the guard as _kitSwarmAction model) is read as the role's spawn: a tier-4 model for a
+	// builder is refused, and a status call is no spawn at all. The builder's role file names the same model, so only the
+	// tier rule can refuse it.
+	const sw = fixture({ ...roles, builder: 'claude-fable-5-2' });
+	const model = { action: 'model', name: 'builder-1', subagent_type: 'builder', model: 'claude-fable-5-2', _kitSwarmAction: 'model', prompt: 'Role: builder\nBuild the unit.' };
+	const swarmed = sw.run([{ tool: 'swarm', input: model }, { tool: 'swarm', input: { ...model, action: 'status', _kitSwarmAction: 'status', model: undefined } }]);
+	want('a swarm model switch of a builder to a tier-4 model', swarmed[0], true);
+	want('control: a swarm status call', swarmed[1], false);
+	assert.deepEqual(faults, [], `agent-model.cjs:\n${faults.join('\n')}`);
+});
+
+// why: catches K478 K510 agent-model.cjs allows tier-4 for plan-verifier only, enforces Door 1 plan-lock and preflight-lock ancestor baseSha, and updates headAncestor samePatches parity (U2 B4-5)
+test('K478 K510 agent-model.cjs allows tier-4 for plan-verifier only, enforces Door 1 plan-lock and preflight-lock ancestor baseSha, and updates headAncestor samePatches parity', async () => {
+	const crypto = (await import('node:crypto')).default;
+	const AT = '2026-12-02T00:00:00.000Z';
+	const g = (cwd, ...a) => { const r = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+	const PLAN = ['# Plan', '', '## Units', '', '| Id | Title | Files | Runs |', '|---|---|---|---|', '| U1 | one | `user/kit-hooks/a.cjs` | alone |', '| U2 | two | `user/kit-hooks/b.cjs` | after U1 |', ''].join('\n');
+	const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+	// A repo with a base commit and one later commit, and a Claude folder laid out as install leaves it; no holds.json beside
+	// the hook, so every hold reads enforce. With locks, the gate lock, the plan lock and the preflight lock are valid.
+	const fixture = (roles, locks) => {
+		const home = fs.realpathSync.native(kitTemp.makeTemp('u2-home-'));
+		for (const d of ['kit-hooks', 'kit-tools']) fs.cpSync(path.resolve('user', d), path.join(home, d), { recursive: true });
+		fs.rmSync(path.join(home, 'kit-hooks', 'holds.json'), { force: true });
+		fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
+		for (const [name, model] of Object.entries(roles)) fs.writeFileSync(path.join(home, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+		const repo = fs.realpathSync.native(kitTemp.makeTemp('u2-repo-'));
+		g(repo, 'init', '-q', '-b', 'main');
+		fs.mkdirSync(path.join(repo, 'docs'));
+		fs.writeFileSync(path.join(repo, 'docs', 'plan.md'), PLAN);
+		g(repo, 'add', '-A');
+		g(repo, 'commit', '-qm', 'base');
+		const base = g(repo, 'rev-parse', 'HEAD');
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+		g(repo, 'add', '-A');
+		g(repo, 'commit', '-qm', 'work');
+		const common = path.join(repo, '.git');
+		fs.writeFileSync(g(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'), 'tests/x.test.mjs\n');
+		const planSha = sha256(PLAN);
+		const put = (name, doc) => fs.writeFileSync(path.join(common, name), JSON.stringify(doc));
+		const plan = { baseSha: base, planSha256: planSha, seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }], peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }], deliberator: { tier: 3, model: 'grok-4.7' }, openEscalations: 0, degradedDeliberation: false, lockedAt: AT };
+		const pre = { ok: true, baseSha: base, planSha256: planSha, baselineHeadSha: base, checkedAt: AT };
+		if (locks) {
+			put('kit-gate-lock.json', { plan: 'docs/plan.md', branch: 'main', startedCommit: base, lock: planSha });
+			put('kit-plan-lock.json', plan);
+			put('kit-preflight-lock.json', pre);
+		}
+		const run = (calls) => {
+			const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.home, 'kit-hooks', 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: c.tool || 'Agent', cwd: a.repo, session_id: 's1', tool_input: c.input }))));";
+			const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, KIT_TEST_ARGS: JSON.stringify({ home, repo, calls }) }, encoding: 'utf8' });
+			assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+			return JSON.parse(r.stdout);
+		};
+		return { home, repo, common, base, planSha, plan, pre, put, run };
+	};
+	const denied = (d) => !!d && !!d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny';
+	const faults = [];
+	const want = (label, d, expectDeny) => { if (denied(d) !== expectDeny) faults.push(`${label}: ${JSON.stringify(d)}, wanted ${expectDeny ? 'a deny' : 'a pass'}`); };
+	const TIER4 = 'claude-fable-5-2';
+
+	// Tier 4 is for plan verification and the owner's advice: a plan-verifier spawn may run on it, and no builder, tester,
+	// scanner or reviewer spawn may. Every role file names the tier-4 model, so only the tier rule can refuse a spawn.
+	const t4 = fixture({ 'plan-verifier': TIER4, builder: TIER4, tester: TIER4, scanner: TIER4, reviewer: TIER4 }, false);
+	const roleNames = ['builder', 'tester', 'scanner', 'reviewer'];
+	const t4Calls = [{ input: { subagent_type: 'plan-verifier', model: TIER4, prompt: 'Role: plan-verifier\nVerify the plan.' } }, ...roleNames.map((r) => ({ input: { subagent_type: r, model: TIER4, prompt: `Role: ${r}\nDo the work.` } }))];
+	const t4Out = t4.run(t4Calls);
+	want('a plan-verifier spawn on a tier-4 model', t4Out[0], false);
+	roleNames.forEach((r, i) => want(`a ${r} spawn on a tier-4 model`, t4Out[i + 1], true));
+
+	// Door 1: with an active batch plan, a builder, tester or writer spawn waits for a plan lock and a preflight lock that name
+	// the live plan, and whose baseSha is an ancestor of HEAD. HEAD is a commit past the base, so an ancestor check, not an
+	// equality check, is what lets the valid locks through.
+	const spawnOf = (role) => ({ input: { subagent_type: role, prompt: `Role: ${role}\nPlan: docs/plan.md\nUnit: U1\nBuild it.` } });
+	const okLocks = fixture({ builder: 'haiku', tester: 'sonnet', writer: 'sonnet' }, true);
+	const okOut = okLocks.run(['builder', 'tester', 'writer'].map(spawnOf));
+	['builder', 'tester', 'writer'].forEach((r, i) => want(`control: a ${r} spawn under valid locks, HEAD past the base`, okOut[i], false));
+	const door = (label, mutate) => {
+		const d = fixture({ builder: 'haiku' }, true);
+		mutate(d);
+		want(label, d.run([spawnOf('builder')])[0], true);
+	};
+	door('a builder spawn with no plan lock', (d) => fs.rmSync(path.join(d.common, 'kit-plan-lock.json')));
+	door('a builder spawn with no preflight lock', (d) => fs.rmSync(path.join(d.common, 'kit-preflight-lock.json')));
+	door('a builder spawn under a preflight lock for another plan', (d) => d.put('kit-preflight-lock.json', { ...d.pre, planSha256: '0'.repeat(64) }));
+	door('a builder spawn under a plan lock for another plan', (d) => d.put('kit-plan-lock.json', { ...d.plan, planSha256: '0'.repeat(64) }));
+	door('a builder spawn under a preflight lock whose baseSha is no ancestor of HEAD', (d) => d.put('kit-preflight-lock.json', { ...d.pre, baseSha: g(d.repo, 'commit-tree', 'HEAD^{tree}', '-m', 'elsewhere') }));
+	door('a builder spawn under a plan lock with an open escalation', (d) => d.put('kit-plan-lock.json', { ...d.plan, openEscalations: 1 }));
+	door('a builder spawn after the plan changed since the locks', (d) => fs.writeFileSync(path.join(d.repo, 'docs', 'plan.md'), `${PLAN}\nA late edit.\n`));
+	const quiet = fixture({ builder: 'haiku' }, false);
+	want('control: a builder spawn with no batch plan named and no gate lock', quiet.run([{ input: { subagent_type: 'builder', prompt: 'Role: builder\nBuild the unit.' } }])[0], false);
+
+	// headAncestor: a swept head that a rebase left behind is a known commit that is no ancestor of HEAD (merge-base status 1).
+	// The branch name differs too, so only the same patches (approve.mjs's samePatches rule) keep the lock.
+	const sw = fixture({ reviewer: 'sonnet' }, false);
+	fs.writeFileSync(path.join(sw.repo, 'VERSION'), '1.0.0\n');
+	g(sw.repo, 'add', '-A');
+	g(sw.repo, 'commit', '-qm', 'version');
+	g(sw.repo, 'switch', '-qc', 'feat/a');
+	fs.writeFileSync(path.join(sw.repo, 'change.txt'), 'the swept change\n');
+	g(sw.repo, 'add', '-A');
+	g(sw.repo, 'commit', '-qm', 'swept');
+	const swept = g(sw.repo, 'rev-parse', 'HEAD');
+	g(sw.repo, 'switch', '-q', 'main');
+	// Main moves on, so the copy has another parent and so another commit id than the swept commit.
+	fs.writeFileSync(path.join(sw.repo, 'moved.txt'), 'main moved\n');
+	g(sw.repo, 'add', '-A');
+	g(sw.repo, 'commit', '-qm', 'moved');
+	g(sw.repo, 'switch', '-qc', 'feat/b');
+	g(sw.repo, 'cherry-pick', swept);
+	const idOf = spawnSync('git', ['patch-id', '--stable'], { input: g(sw.repo, 'log', '-p', '-1', '--format=commit %H', swept), encoding: 'utf8' });
+	assert.equal(idOf.status, 0, `git patch-id: ${idOf.stderr}`);
+	const patch = idOf.stdout.split(' ')[0];
+	assert.match(patch, /^[0-9a-f]{40}/, 'the swept commit has a patch id');
+	const record = (patches) => fs.writeFileSync(path.join(sw.common, 'kit-sweep-approvals.jsonl'), `${[{ kind: 'decision', contract: 'c.json', branch: 'feat/a', head: swept, time: AT, patches }, { kind: 'outcome', contract: 'c.json', findings: 1, real: 1, duplicates: 0, tokens: 1, budget: 10 }].map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const reviewer = { input: { subagent_type: 'reviewer', prompt: 'Review the sweep fixes.' } };
+	record([patch]);
+	want('a reviewer spawn on a rebased branch whose commits carry the swept patch', sw.run([reviewer])[0], true);
+	record(['f'.repeat(40)]);
+	want('control: a reviewer spawn on a branch whose commits carry no swept patch', sw.run([reviewer])[0], false);
+	assert.deepEqual(faults, [], `agent-model.cjs:\n${faults.join('\n')}`);
+});
+
+// why: catches agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails (U2 B4-5)
+test('agent-model.cjs verifies HMAC gateRunnerAuthorized before roundGate and denies unit N spawn while signed flow-check next fails', async () => {
+	const crypto = (await import('node:crypto')).default;
+	const { createRequire } = await import('node:module');
+	const AT = '2026-12-02T00:00:00.000Z';
+	const g = (cwd, ...a) => { const r = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' }); assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+	// U1 is a real unit: a source file and its test, built as a test: commit then a feat: commit, so the signed flow-check next
+	// can re-run the kit's recorded checks on it. U2 follows U1.
+	const PLAN = ['# Plan', '', '## Units', '', '| Id | Title | Files | Runs |', '|---|---|---|---|', '| U1 | one | `src/add.mjs`, `tests/add.test.mjs` | alone |', '| U2 | two | `src/b.mjs` | after U1 |', ''].join('\n');
+	const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+	// A repo with a base commit and one later commit, valid gate, plan and preflight locks, and a Claude folder laid out as
+	// install leaves it (no holds.json beside the hook, so every hold reads enforce), with the proof key out of the repo.
+	const home = fs.realpathSync.native(kitTemp.makeTemp('u2-home-'));
+	for (const d of ['kit-hooks', 'kit-tools']) fs.cpSync(path.resolve('user', d), path.join(home, d), { recursive: true });
+	fs.mkdirSync(path.join(home, 'scripts'), { recursive: true });
+	for (const f of ['test-integrity.mjs', 'spawn-check.mjs']) fs.copyFileSync(path.resolve('scripts', f), path.join(home, 'scripts', f));
+	fs.rmSync(path.join(home, 'kit-hooks', 'holds.json'), { force: true });
+	fs.mkdirSync(path.join(home, 'agents'), { recursive: true });
+	for (const [name, model] of Object.entries({ checker: 'opus', builder: 'haiku', tester: 'sonnet' })) fs.writeFileSync(path.join(home, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\n---\nrole\n`);
+	const repo = fs.realpathSync.native(kitTemp.makeTemp('u2-repo-'));
+	g(repo, 'init', '-q', '-b', 'main');
+	fs.mkdirSync(path.join(repo, 'docs'));
+	fs.mkdirSync(path.join(repo, 'src'));
+	fs.mkdirSync(path.join(repo, 'tests'));
+	fs.writeFileSync(path.join(repo, 'docs', 'plan.md'), PLAN);
+	fs.writeFileSync(path.join(repo, 'src', 'add.mjs'), 'export function add(a, b) { return a; }\n');
+	fs.writeFileSync(path.join(repo, 'tests', 'add.test.mjs'), "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n\ntest('add case one', () => { assert.equal(add(1, 0), 1); });\n");
+	g(repo, 'add', '-A');
+	g(repo, 'commit', '-qm', 'chore: base');
+	const base = g(repo, 'rev-parse', 'HEAD');
+	fs.appendFileSync(path.join(repo, 'tests', 'add.test.mjs'), "// why: catches add sum\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n");
+	g(repo, 'add', '-A');
+	g(repo, 'commit', '-qm', 'test: add sum case');
+	fs.writeFileSync(path.join(repo, 'src', 'add.mjs'), 'export function add(a, b) { return a + b; }\n');
+	g(repo, 'add', '-A');
+	g(repo, 'commit', '-qm', 'feat: add two numbers');
+	const head = g(repo, 'rev-parse', 'HEAD');
+	const orphan = g(repo, 'commit-tree', 'HEAD^{tree}', '-m', 'elsewhere');
+	const common = path.join(repo, '.git');
+	fs.writeFileSync(g(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'), 'tests/x.test.mjs\n');
+	const planSha = sha256(PLAN);
+	const put = (name, doc) => fs.writeFileSync(path.join(common, name), JSON.stringify(doc));
+	put('kit-gate-lock.json', { plan: 'docs/plan.md', branch: 'main', startedCommit: base, lock: planSha });
+	put('kit-plan-lock.json', { baseSha: base, planSha256: planSha, seats: [{ tier: 4, model: 'claude-fable-5-2' }, { tier: 4, model: 'gemini-pro-orchestrator' }], peerCrossCheck: [{ from: 'A', to: 'B', verdict: 'agree' }, { from: 'B', to: 'A', verdict: 'agree' }], deliberator: { tier: 3, model: 'grok-4.7' }, openEscalations: 0, degradedDeliberation: false, lockedAt: AT });
+	put('kit-preflight-lock.json', { ok: true, baseSha: base, planSha256: planSha, baselineHeadSha: base, checkedAt: AT });
+	const key = crypto.randomBytes(32);
+	const keyDir = path.join(home, 'kit-guard', createRequire(import.meta.url)(path.resolve('user/kit-tools/kit-launch.cjs')).recordName(repo));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+	const run = (calls, extraEnv = {}) => {
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.home, 'kit-hooks', 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', cwd: a.repo, session_id: c.session || 's1', tool_input: c.input }))));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, KIT_TEST_ARGS: JSON.stringify({ home, repo, calls }), ...extraEnv }, encoding: 'utf8' });
+		assert.equal(r.status, 0, `agent-model.cjs check ran: ${r.stderr}`);
+		return JSON.parse(r.stdout);
+	};
+	const denied = (d) => !!d && !!d.hookSpecificOutput && d.hookSpecificOutput.permissionDecision === 'deny';
+	const faults = [];
+	const want = (label, d, expectDeny) => { if (denied(d) !== expectDeny) faults.push(`${label}: ${JSON.stringify(d)}, wanted ${expectDeny ? 'a deny' : 'a pass'}`); };
+	const canon = (row) => JSON.stringify(Object.fromEntries(Object.keys(row).filter((k) => k !== 'hmac').sort().map((k) => [k, row[k]])));
+	const sign = (row, k) => ({ ...row, hmac: crypto.createHmac('sha256', k).update(canon(row), 'utf8').digest('hex') });
+
+	// The gate runner: a checker spawn carrying Gate-Runner-Token is authorized only by <common>/kit-gate-runner.json whose
+	// hmac (HMAC-SHA256 of runId|session|head|expiresAt under KIT_GATE_RUNNER_SECRET) verifies, whose token, session and head
+	// match, and which has not expired. Any other gate-runner spawn is refused outright, before the round cap counts it.
+	const RUNNER_VALUE = 'gate-runner-test-value';
+	const FAR = '2099-01-01T00:00:00.000Z';
+	const runnerDoc = (over = {}) => { const d = { runId: 'run-77', session: 's1', head, expiresAt: FAR, ...over }; return { ...d, hmac: crypto.createHmac('sha256', RUNNER_VALUE).update([d.runId, d.session, d.head, d.expiresAt].join('|'), 'utf8').digest('hex') }; };
+	const roundsLog = path.join(common, 'kit-check-rounds.log');
+	const rounds = () => (fs.existsSync(roundsLog) ? fs.readFileSync(roundsLog, 'utf8').split('\n').filter(Boolean).length : 0);
+	// Each refused case names its own unit, so the two-round cap on one unit is never what refuses it.
+	let nextUnit = 10;
+	// U10 is no row of the plan, so the checker rule for a unit with no guard path never speaks for these spawns.
+	const checker = (token, unitId = 'U10') => ({ input: { subagent_type: 'checker', prompt: `Role: checker\nPlan: docs/plan.md\nUnit: ${unitId}\nGate-Runner-Token: ${token}\nCheck the unit.` } });
+	const env = { KIT_GATE_RUNNER_SECRET: RUNNER_VALUE };
+	put('kit-gate-runner.json', runnerDoc());
+	want('control: a gate-runner checker spawn with a valid doc', run([checker('run-77')], env)[0], false);
+	const before = rounds();
+	const bad = (label, doc, token = 'run-77', e = env, extra = {}) => {
+		if (doc === null) fs.rmSync(path.join(common, 'kit-gate-runner.json'), { force: true }); else put('kit-gate-runner.json', doc);
+		nextUnit += 1;
+		want(label, run([{ ...checker(token, `U${nextUnit}`), ...extra }], e)[0], true);
+	};
+	bad('a token that is not the doc runId', runnerDoc(), 'run-78');
+	bad('a secret that is not the one the doc was signed with', runnerDoc(), 'run-77', { KIT_GATE_RUNNER_SECRET: 'another-value' });
+	bad('an empty secret', runnerDoc(), 'run-77', { KIT_GATE_RUNNER_SECRET: '' });
+	bad('an expired doc', runnerDoc({ expiresAt: '2001-01-01T00:00:00.000Z' }));
+	bad('a doc for another session', runnerDoc(), 'run-77', env, { session: 's2' });
+	bad('a doc for another HEAD', runnerDoc({ head: base }));
+	bad('a doc with a tampered hmac', { ...runnerDoc(), hmac: `${runnerDoc().hmac[0] === 'a' ? 'b' : 'a'}${runnerDoc().hmac.slice(1)}` });
+	bad('a token with no doc at all', null);
+	if (rounds() !== before) faults.push(`a refused gate-runner spawn reached the round cap: ${rounds() - before} check row(s) written`);
+
+	// Unit N: a builder or tester spawn for U2 (after U1) is refused while the signed flow-check next for U2 fails, that is
+	// with no close receipt for U1 in <common>/kit-unit-close.jsonl, or one that is unsigned, edited, signed with another key,
+	// or for a head that is no ancestor of HEAD. U1 has no predecessor and is not held.
+	const receipt = { unit: 'U1', base, head, testIntegrity: 0, unitCheck: 0, at: AT, alg: 'hmac-sha256' };
+	const rows = (list) => fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${list.map((r) => JSON.stringify(r)).join('\n')}\n`);
+	const unit = (role, u) => ({ input: { subagent_type: role, prompt: `Role: ${role}\nPlan: docs/plan.md\nUnit: ${u}\nBuild it.` } });
+	fs.rmSync(path.join(common, 'kit-unit-close.jsonl'), { force: true });
+	want('control: a builder spawn for U1, which has no predecessor', run([unit('builder', 'U1')])[0], false);
+	want('a builder spawn for U2 with no close receipt for U1', run([unit('builder', 'U2')])[0], true);
+	want('a tester spawn for U2 with no close receipt for U1', run([unit('tester', 'U2')])[0], true);
+	rows([receipt]);
+	want('a builder spawn for U2 under an unsigned receipt', run([unit('builder', 'U2')])[0], true);
+	rows([{ ...sign(receipt, key), at: '2026-12-03T00:00:00.000Z' }]);
+	want('a builder spawn for U2 under a receipt edited after signing', run([unit('builder', 'U2')])[0], true);
+	rows([sign(receipt, crypto.randomBytes(32))]);
+	want('a builder spawn for U2 under a receipt signed with another key', run([unit('builder', 'U2')])[0], true);
+	rows([sign({ ...receipt, head: orphan }, key)]);
+	want('a builder spawn for U2 under a signed receipt whose head is no ancestor of HEAD', run([unit('builder', 'U2')])[0], true);
+	rows([sign(receipt, key)]);
+	want('control: a builder spawn for U2 with a valid signed close receipt for U1', run([unit('builder', 'U2')])[0], false);
+	want('control: a tester spawn for U2 with a valid signed close receipt for U1', run([unit('tester', 'U2')])[0], false);
+	assert.deepEqual(faults, [], `agent-model.cjs:\n${faults.join('\n')}`);
+});
+
+// why: catches F1.1 plan-check --unlock-gate passing every guard when spelled as an ANSI-C quote, a glob or a variable
+test('F1.1 plan-check --unlock-gate is held in its ANSI-C quote, glob and variable spellings, for the lead and a subagent', () => {
+	const ask = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const sub = { agent_id: 'a1b2c3', agent_type: 'builder' };
+	const faults = [];
+	const held = [
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md --unlock-gate',
+		"node user/kit-tools/plan-check.mjs docs/plans/x.md $'--unlock-gate'",
+		"node user/kit-tools/plan-check.mjs docs/plans/x.md $'\\x2d-unlock-gate'",
+		'node user/kit-tools/plan-ch?ck.mjs docs/plans/x.md --unlock-gate',
+		'node user/kit-tools/plan-c*k.mjs docs/plans/x.md --unlock-gate',
+		'node user/kit-tools/plan-c[h]eck.mjs docs/plans/x.md --unlock-gate',
+		'F=--unlock-gate; node user/kit-tools/plan-check.mjs docs/plans/x.md $F',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md ${F}',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md $(echo --unlock-gate)',
+		'node user/kit-tools/plan-check.mjs docs/plans/x.md `echo --unlock-gate`',
+	];
+	for (const command of held) {
+		// The lead's unlock waits for the owner's yes; a subagent's is refused outright. Both name the unlock.
+		const lead = ask(command);
+		if (lead.decision !== 'deny' || !/Owner's yes needed: running plan-check --unlock-gate/.test(lead.reason)) faults.push(`lead ${command}: ${lead.decision} (${lead.reason.slice(0, 90)})`);
+		const agent = ask(command, sub);
+		if (agent.decision !== 'deny' || !/Never by a subagent: plan-check --unlock-gate/.test(agent.reason)) faults.push(`subagent ${command}: ${agent.decision} (${agent.reason.slice(0, 90)})`);
+	}
+	// Controls: plan-check without the flag, and a glob or a variable with no plan-check beside it, still pass.
+	for (const command of ['node user/kit-tools/plan-check.mjs docs/plans/x.md --lock-rows', 'node user/kit-tools/plan-check.mjs docs/plans/x.md', 'ls *.mjs', 'echo $HOME']) {
+		for (const extra of [{}, sub]) {
+			const r = ask(command, extra);
+			if (r.decision !== 'allow') faults.push(`control ${extra.agent_id ? 'subagent' : 'lead'} ${command}: ${r.decision} (${r.reason.slice(0, 90)})`);
+		}
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches F1.5 less, more, rg --pre or -z, and git -c passing as plain reads of lock or ship files
+test('F1.5 less, more, rg --pre or -z and git -c, --ext-diff or --textconv are no plain reads of a lock or ship file', () => {
+	const ask = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const sub = { agent_id: 'a1b2c3', agent_type: 'builder' };
+	const faults = [];
+	const want = (label, r, decision, words) => {
+		if (r.decision !== decision) faults.push(`${label}: ${r.decision}, not ${decision} (${r.reason.slice(0, 90)})`);
+		else if (words && !words.test(r.reason)) faults.push(`${label}: refused with the wrong words (${r.reason.slice(0, 90)})`);
+	};
+	// A subagent's lock files: each of these runs a program of its own beside the read, so it is held as a write.
+	for (const command of [
+		'less kit-unit-close.jsonl',
+		'more kit-red-runs.jsonl',
+		'rg -z KEY kit-unit-close.jsonl',
+		'rg -iz KEY kit-handback-reds.jsonl',
+		'rg --search-zip KEY kit-unit-close.jsonl',
+		'rg --pre-glob x KEY kit-unit-close.jsonl',
+		'git log -c kit-unit-close.jsonl',
+	]) want(`subagent ${command}`, ask(command, sub), 'deny', /Held: a subagent cannot write, rename, or delete kit-(unit-close|red-runs|handback-reds)\.jsonl/);
+	// The ship files, for the lead.
+	for (const command of ['less .claude/hooks.json', 'more .claude/approvals.yml', 'git log -c .claude/hooks.json']) {
+		want(`lead ${command}`, ask(command), 'deny', /Never by a tool: writing or modifying \.claude approvals, hooks\.json, or classifiers/);
+	}
+	// Controls: the plain reads stay plain.
+	for (const command of ['cat kit-unit-close.jsonl', 'rg KEY kit-unit-close.jsonl', 'rg -i KEY kit-unit-close.jsonl', 'git log kit-unit-close.jsonl', 'head -n 5 kit-red-runs.jsonl']) want(`control subagent ${command}`, ask(command, sub), 'allow');
+	for (const command of ['cat .claude/hooks.json', 'git diff .claude/hooks.json', 'grep -n x .claude/approvals.yml']) want(`control lead ${command}`, ask(command), 'allow');
+	assert.deepEqual(faults, []);
+});

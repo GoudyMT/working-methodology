@@ -87,22 +87,22 @@ test('a reviewer whose spend plus twice its dearest call plus the report reaches
 
 // why: catches a call on an unknown model is priced at the dearest model, so the reserve only grows, logged (K357 S3)
 test('a call on an unknown model is priced at the dearest model, so the reserve only grows, logged', () => {
-	// The dearest model's output is $25 per million: the dear call is $0.35, spend $0.49, reserve 2 x 0.35 + 0.125 = 0.825.
+	// The dearest model's output is $40 per million (fable-5-2 MAX_PRICE): the dear call is $0.56, spend $0.70, reserve 2 x 0.56 + 0.20 = 1.32 ($2.02 total).
 	const unknown = [...CHEAP, { output: DEAR, model: 'claude-mystery-9' }];
 	const repo = gitTree();
 	const logRows = () => {
 		const f = path.join(repo, '.git', 'kit-guard-open.log');
 		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 	};
-	const stopped = verdict('Dollar ceiling: $1.30', unknown, repo);
+	const stopped = verdict('Dollar ceiling: $2.00', unknown, repo);
 	assert.equal(stopped.permissionDecision, 'deny', 'priced at the dearest model');
-	assert.match(stopped.permissionDecisionReason, /Dollar ceiling reached \(\$0\.49 of \$1\.30\)/);
+	assert.match(stopped.permissionDecisionReason, /Dollar ceiling reached \(\$0\.70 of \$2\.00\)/);
 	// Logged: one row in the git folder's log, naming the model and the pricing.
 	const rows = logRows();
 	assert.equal(rows.length, 1, 'one row for the unknown model');
 	assert.match(rows[0].cause, /claude-mystery-9/);
 	assert.match(rows[0].cause, /priced at the dearest/);
-	const room = verdict('Dollar ceiling: $1.34', unknown, repo);
+	const room = verdict('Dollar ceiling: $2.05', unknown, repo);
 	assert.equal(room.permissionDecision, 'allow', room.permissionDecisionReason);
 	// The same calls on a known model reserve less and log nothing more.
 	const known = verdict('Dollar ceiling: $1.30', [...CHEAP, DEAR], repo);

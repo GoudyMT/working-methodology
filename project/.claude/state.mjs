@@ -36,6 +36,9 @@
 //   node .claude/state.mjs item add --from <file.json>        a new row, every label it owes included
 //   node .claude/state.mjs item set <id> <field> <value>      tag ("done 1.35.0"), caught-by, escaped, measured, origin ...
 //                                                             verify <file>: the result done needs (its RELEASE COMPLETE line)
+//   node .claude/state.mjs park add <text> | triage <id> now|next|drop --why <reason> | list | check
+//                                                             the parking lot, .kit/parking-lot.jsonl; item set also logs
+//                                                             each change to .kit/list-moves.jsonl
 //   node .claude/state.mjs step set <step> release|carries|state <text>
 //   node .claude/state.mjs step rename <step or release> <new name>
 // render also writes the roadmap, counts and rows blocks (list:begin markers) in any of the project's markdown files.
@@ -612,7 +615,7 @@ function decide(fromFile, unchecked) {
 function main(argv) {
 	const [cmd, ...rest] = argv;
 	const fail = (m) => { console.log(m); process.exitCode = 1; };
-	const usage = () => { console.log('Usage: node .claude/state.mjs show [--json] | set next|then|phase|last-session|kit <text> | add blocking|waiting|carry <text> | done <id> | decide --from <file.json> [--unchecked] | decisions [text] | render [--overwrite] | check | init | list [text|--all|--agent|--full|--step <step>|caught|audit|shorten|import <file.md>] | item <id> [--json] | item add --from <file.json> | item set <id> <field> <value> | step set <step> release|carries|state <text> | step rename <step> <new name> | step move <step> before|after <step>'); process.exitCode = 2; };
+	const usage = () => { console.log('Usage: node .claude/state.mjs show [--json] | set next|then|phase|last-session|kit <text> | add blocking|waiting|carry <text> | done <id> | decide --from <file.json> [--unchecked] | decisions [text] | render [--overwrite] | check | init | list [text|--all|--agent|--full|--step <step>|caught|audit|shorten|import <file.md>] | item <id> [--json] | item add --from <file.json> | item set <id> <field> <value> | park add <text> | park triage <id> now|next|drop --why <reason> | park list | park check | step set <step> release|carries|state <text> | step rename <step> <new name> | step move <step> before|after <step>'); process.exitCode = 2; };
 	if (cmd === 'init') {
 		const { faults, said = [] } = init();
 		for (const f of [...faults, ...said]) console.log(f);
@@ -645,6 +648,7 @@ function main(argv) {
 		return;
 	}
 	if (cmd === 'list' || cmd === 'item') return listCommand(cmd, rest, { fail, usage });
+	if (cmd === 'park') return parkCommand(rest, { fail });
 	// TC2 (build 20): the status board, one page written from the list data; a page in the project's own folder only.
 	if (cmd === 'board') {
 		const out = String(rest[0] || '');
@@ -787,11 +791,145 @@ function doneProof(row, was, named) {
 	let logged = '';
 	try {
 		const own = path.join(ROOT, '.git');
-		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(ROOT);
+		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(ROOT, ROOT);
 		if (home) logged = fs.readFileSync(path.join(home, 'kit-release-checks.jsonl'), 'utf8');
 	} catch { /* named below */ }
 	const ran = logged.split('\n').some((l) => { try { return JSON.parse(l).version === m[1]; } catch { return false; } });
 	return ran ? null : `${id}: no complete release check of ${m[1]} is logged in this project's .git folder: run the release check here, from the main checkout or a proven linked worktree`;
+}
+
+// K395: every change item set makes to a row is one line in .kit/list-moves.jsonl, so a later reader sees what moved, from
+// what, to what, and where the row said it came from. A line stays within MOVE_MAX bytes: long old or new text is clipped.
+const MOVES = '.kit/list-moves.jsonl';
+const MOVE_MAX = 512;
+const SOURCE_MAX = 64;
+
+/** The reason the moves log cannot be written (.kit or the log is a link, or .kit is not a folder), or null. */
+function movesFault() {
+	try {
+		const kit = fs.lstatSync(file('.kit'));
+		if (kit.isSymbolicLink() || !kit.isDirectory()) return '.kit is a link or not a folder, so the change cannot be logged; nothing written';
+	} catch { /* no .kit yet: logMove makes it */ }
+	try {
+		const st = fs.lstatSync(file(MOVES));
+		if (st.isSymbolicLink() || !st.isFile()) return `${MOVES} is a link or not a plain file, which state.mjs never writes through; nothing written`;
+	} catch { /* no log yet */ }
+	return null;
+}
+
+// At most n characters, the "..." included, so a clipped value never runs past the width its caller budgeted.
+const clip = (v, n) => { const a = Array.from(String(v ?? '')); return a.length > n ? `${a.slice(0, Math.max(0, n - 3)).join('')}...` : a.join(''); };
+
+/** One line of the moves log for a changed field, in at most MOVE_MAX bytes. */
+function logMove(was, now, field) {
+	const key = field.replace(/-/g, '_');
+	const source = clip(clean(now.source || 'state.mjs item set') || 'state.mjs item set', SOURCE_MAX);
+	const entry = (n) => ({ row: now.id, field: key, old: clip(clean(was[key]), n), new: clip(clean(now[key]), n), origin: clip(clean(now.origin || 'none'), 16), source, time: new Date().toISOString() });
+	let n = 200;
+	let line = JSON.stringify(entry(n));
+	while (Buffer.byteLength(line) > MOVE_MAX && n > 0) { n = Math.floor(n / 2); line = JSON.stringify(entry(n)); }
+	fs.mkdirSync(file('.kit'), { recursive: true });
+	fs.appendFileSync(file(MOVES), `${line}\n`);
+}
+
+// NEW-9: ideas parked mid-build are rows of .kit/parking-lot.jsonl, { id: "P-<n>", text, status: "open" | "triaged", at,
+// disp?: "now" | "next" | "drop", why?, triagedAt? }, so the sweep reads them by script instead of by eye. The file is
+// written whole through a temporary file and a rename; a line that cannot be read stops every command, and nothing is
+// written past it.
+const LOT = '.kit/parking-lot.jsonl';
+const DISPOSITIONS = ['now', 'next', 'drop'];
+
+/** The parked rows, or a reason the lot cannot be read. */
+function loadLot() {
+	// Only a missing .kit folder or lot file is an empty lot. A link or a non-folder .kit, or a lot that is a link, a folder
+	// or unreadable, stops every park command, since reading through it could show a lot that is not this project's.
+	let text;
+	try {
+		const kit = fs.lstatSync(file('.kit'));
+		if (kit.isSymbolicLink() || !kit.isDirectory()) return { why: '.kit is a link or not a folder: state.mjs never reads the parking lot through it' };
+	} catch (e) {
+		if (e.code === 'ENOENT') return { rows: [] };
+		return { why: `.kit cannot be read (${e.code || 'error'}), so the parking lot cannot be read` };
+	}
+	try {
+		const st = fs.lstatSync(file(LOT));
+		if (st.isSymbolicLink() || !st.isFile()) return { why: `${LOT} is a link or not a plain file: state.mjs never reads the parking lot through it` };
+		text = fs.readFileSync(file(LOT), 'utf8');
+	} catch (e) {
+		if (e.code === 'ENOENT') return { rows: [] };
+		return { why: `${LOT} cannot be read (${e.code || 'error'})` };
+	}
+	const rows = [];
+	const lines = text.split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (!lines[i].trim()) continue;
+		const bad = (why) => ({ why: `${LOT} line ${i + 1} ${why}: fix or remove it` });
+		let r;
+		try { r = JSON.parse(lines[i]); } catch { return bad('is not JSON'); }
+		if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('is not an object');
+		if (!/^P-[1-9]\d{0,8}$/.test(String(r.id)) || rows.some((x) => x.id === r.id)) return bad('has an id that is not P-<n> or is given twice');
+		if (typeof r.text !== 'string' || !r.text.trim()) return bad('has no text');
+		if (typeof r.at !== 'string' || !r.at) return bad('has no time');
+		if (!['open', 'triaged'].includes(r.status)) return bad('has a status that is not open or triaged');
+		if (r.status === 'triaged' && (!DISPOSITIONS.includes(r.disp) || typeof r.why !== 'string' || !r.why.trim() || typeof r.triagedAt !== 'string')) return bad('is triaged without a disposition (now, next or drop), a reason and a time');
+		rows.push(r);
+	}
+	return { rows };
+}
+
+/** Writes the lot whole, atomically; a .kit that is a link or not a folder is refused. */
+function saveLot(rows) {
+	try {
+		const kit = fs.lstatSync(file('.kit'));
+		if (kit.isSymbolicLink() || !kit.isDirectory()) throw new Error('.kit is a link or not a folder');
+	} catch (e) {
+		if (e.code !== 'ENOENT') throw e;
+		fs.mkdirSync(file('.kit'));
+	}
+	write(LOT, rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
+}
+
+/** park add <text> | park triage <id> now|next|drop --why <reason> | park list | park check */
+function parkCommand(rest, { fail }) {
+	const lot = loadLot();
+	if (lot.why) return fail(lot.why);
+	const rows = lot.rows;
+	const [verb, ...args] = rest;
+	try {
+		if (verb === 'add') {
+			const text = clean(args.join(' '));
+			if (!text) return fail('park add needs the idea in words: node .claude/state.mjs park add <text>');
+			const id = `P-${rows.reduce((m, r) => Math.max(m, Number(r.id.slice(2))), 0) + 1}`;
+			saveLot([...rows, { id, text, status: 'open', at: new Date().toISOString() }]);
+			return console.log(`${id} parked`);
+		}
+		if (verb === 'triage') {
+			const [id, disp] = args;
+			const w = args.indexOf('--why');
+			const why = w >= 0 ? clean(args.slice(w + 1).join(' ')) : '';
+			const at = rows.findIndex((r) => r.id === id);
+			if (at < 0) return fail(`${clean(id)} is not a parked idea (park list)`);
+			if (!DISPOSITIONS.includes(disp)) return fail(`triage takes now, next or drop, not ${clean(disp)}`);
+			if (!why) return fail('a triage needs its reason: --why <reason>');
+			const next = [...rows];
+			next[at] = { ...rows[at], status: 'triaged', disp, why, triagedAt: new Date().toISOString() };
+			saveLot(next);
+			return console.log(`${id} triaged ${disp}`);
+		}
+		if (verb === 'list') {
+			for (const r of rows) console.log(`${r.id} [${r.status}${r.disp ? ` ${r.disp}` : ''}] ${clean(r.text)}${r.why ? ` (${clean(r.why)})` : ''}`);
+			return console.log(`${rows.length} idea(s), ${rows.filter((r) => r.status === 'open').length} open`);
+		}
+		if (verb === 'check') {
+			const open = rows.filter((r) => r.status === 'open');
+			for (const r of open) console.log(`${r.id} is still open: triage it now, next or drop before the sweep`);
+			if (open.length) { process.exitCode = 1; return undefined; }
+			return console.log(`PASS parking lot: ${rows.length} idea(s), each triaged`);
+		}
+	} catch (e) {
+		return fail(clean(e.message));
+	}
+	return fail('Usage: node .claude/state.mjs park add <text> | park triage <id> now|next|drop --why <reason> | park list | park check');
 }
 
 /** list [text] [--all] | list caught | list audit | list import <file.md> | item add --from <file.json> | item set <id> <field> <value> */
@@ -916,7 +1054,12 @@ function listCommand(cmd, rest, { fail, usage }) {
 		if (!src) return fail(`${clean(rest[i + 1])} is not a plain file inside this project`);
 		let r;
 		try { r = JSON.parse(fs.readFileSync(src, 'utf8')); } catch { return fail(`${clean(rest[i + 1])} is not a JSON file`); }
-		if (r && typeof r === 'object' && !Array.isArray(r) && r.severity === undefined) r.severity = 'to set';
+		if (r && typeof r === 'object' && !Array.isArray(r)) {
+			if (r.severity === undefined) r.severity = 'to set';
+			// Bridge until Build 5 updates GRADED scripts/kit.mjs addModelRows() to pass origin: 'self'.
+			const relSrc = path.relative(ROOT, src).replace(/\\/g, '/');
+			if (r.origin === undefined && r.tag === 'owner' && typeof r.id === 'string' && /^model-[A-Za-z0-9-]{1,20}-[0-9a-f]{8}$/.test(r.id) && /^\.kit\/model-row-[0-9a-f]{12}\.json$/.test(relSrc)) r.origin = 'self';
+		}
 		const { state: s, why } = loadState();
 		if (why) return fail(why);
 		// A new row owes its labels now, even where an imported row of the same id once did not.
@@ -941,9 +1084,13 @@ function listCommand(cmd, rest, { fail, usage }) {
 		if (bad) return fail(clean(bad));
 		const proof = doneProof(ch.row, l.rows[at], field === 'verify');
 		if (proof) return fail(proof);
+		// K395: what moved is logged beside the list; a log that cannot be written safely stops the change first.
+		const held = movesFault();
+		if (held) return fail(held);
 		const rows = [...l.rows];
 		rows[at] = ch.row;
 		write(list.LIST, list.serialize(rows));
+		logMove(l.rows[at], ch.row, field);
 		return console.log(`${id} ${field} set${refreshLists()}`);
 	}
 	return usage();

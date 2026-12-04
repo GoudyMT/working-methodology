@@ -188,7 +188,10 @@ function logRow(common, cause) {
 function ciFor(ctx, repo, head) {
 	const state = readState(repo.common);
 	const own = state && state.sha === head ? state : null;
-	if (own && !own.provisional && own.settled !== false) return own;
+	if (own && !own.provisional && own.settled !== false) {
+		if (own.verdict === 'green') resetOnGreen(repo, own);
+		return own;
+	}
 	const name = originOf(repo);
 	const throttle = readJson(path.join(repo.common, THROTTLE));
 	const fresh = !!throttle && throttle.sha === head && Date.now() - throttle.at < GH_EVERY_MS;
@@ -212,6 +215,7 @@ function ciFor(ctx, repo, head) {
 	if (!red) {
 		const green = { sha: head, run: runs[0].databaseId, verdict: 'green', settled: true, failed: [], at };
 		writeState(repo.common, green);
+		resetOnGreen(repo, green);
 		return green;
 	}
 	return fillRed(ctx, repo, name, head, red.databaseId);
@@ -295,6 +299,94 @@ function ticketed(common, input, since) {
 			&& r.noTicket !== true && r.role === 'tester' && r.reason === undefined && Date.parse(String(r.at)) >= since);
 }
 
+// NEW-4: the retry ledger <git common>/kit-fix-rounds.jsonl, shared with ci-fix.mjs and loop.mjs (twin of readLedger in
+// ci-fix.mjs, which this file cannot import without loading an ES module on every edit). One row per round; every non-blank
+// line is one JSON object of exactly the seven keys, in 512 bytes, with a known kind, the limit that kind carries, a whole
+// attempt from 1 and names. Returns { rounds } (the runs ci-fix.mjs recorded as ciFix rounds since the last reset) or
+// { fault } naming the first line it cannot trust.
+const LEDGER = 'kit-fix-rounds.jsonl';
+const LEDGER_KINDS = ['fixRound', 'ciFix', 'debugTries', 'bakeoff', 'reset'];
+const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'source'];
+const LEDGER_MAX_BYTES = 512;
+const CI_FIX_CAP = 2;
+// The CI-fix cap: limits.ciFix of the main checkout's .claude/bounds.json (beside the shared ledger) when that is a plain file
+// holding a whole number from 1, else 2 (twin of ciCapOf in ci-fix.mjs). The rows keep their fixed limit of 2.
+function ciCapOf(common) {
+	try {
+		const file = path.join(path.dirname(common), '.claude', 'bounds.json');
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) return CI_FIX_CAP;
+		const n = JSON.parse(fs.readFileSync(file, 'utf8'))?.limits?.ciFix;
+		return Number.isInteger(n) && n >= 1 ? n : CI_FIX_CAP;
+	} catch {
+		return CI_FIX_CAP;
+	}
+}
+function readLedger(common) {
+	let text;
+	try {
+		const st = fs.lstatSync(path.join(common, LEDGER));
+		if (st.isSymbolicLink() || !st.isFile()) return { fault: `${LEDGER} is a link or not a plain file` };
+		text = fs.readFileSync(path.join(common, LEDGER), 'utf8');
+	} catch (e) {
+		// Only a missing file is an empty ledger; a folder, a link or a read that failed is a fault, so the edit is held.
+		return e.code === 'ENOENT' ? { rounds: new Set() } : { fault: `${LEDGER} cannot be read (${e.code || e.message})` };
+	}
+	let rounds = new Set();
+	const lines = text.split(/\r?\n/);
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].trim() === '') continue;
+		const bad = (why) => ({ fault: `${LEDGER} line ${i + 1} ${why}` });
+		let r;
+		try { r = JSON.parse(lines[i]); } catch { return bad('is not JSON'); }
+		if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('is not an object');
+		if (Buffer.byteLength(lines[i]) > LEDGER_MAX_BYTES) return bad(`is over ${LEDGER_MAX_BYTES} bytes`);
+		const keys = Object.keys(r);
+		if (keys.length !== LEDGER_KEYS.length || !LEDGER_KEYS.every((k) => keys.includes(k))) return bad(`does not hold exactly ${LEDGER_KEYS.join(', ')}`);
+		if (!LEDGER_KINDS.includes(r.kind)) return bad('has an unknown kind');
+		if (r.limit !== (r.kind === 'bakeoff' ? 1 : 2)) return bad('has a limit its kind does not carry');
+		if (!Number.isInteger(r.attempt) || r.attempt < 1) return bad('has no whole attempt from 1');
+		for (const k of ['at', 'runId', 'logicalId', 'source']) if (typeof r[k] !== 'string' || r[k].trim() === '') return bad(`has an empty ${k}`);
+		if (r.kind === 'reset' && r.logicalId === 'ciFix') rounds = new Set();
+		else if (r.kind === 'ciFix' && r.source === 'ci-fix') rounds.add(r.runId);
+	}
+	return { rounds };
+}
+
+// A settled green run on HEAD ends the CI-fix streak in the shared ledger: one reset row, written only where rounds are
+// still counted, so a green state read on every edit adds nothing after the first. The ledger must be a plain file the
+// readers trust (a link, a folder or a line they cannot read is left alone, and the hold on it stays).
+function resetOnGreen(repo, green) {
+	try {
+		const file = path.join(repo.common, LEDGER);
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (!st || st.isSymbolicLink() || !st.isFile()) return;
+		const read = readLedger(repo.common);
+		if (read.fault || read.rounds.size === 0) return;
+		const row = { at: new Date().toISOString(), runId: String(green.run || '0'), logicalId: 'ciFix', kind: 'reset', attempt: 1, limit: CI_FIX_CAP, source: 'ci-fix' };
+		fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+	} catch (e) {
+		logRow(repo.common, `${LEDGER}: the green reset was not written (${e.code || e.message})`);
+	}
+}
+
+// The ledger's hold on an edit in a red repo, or null: an unreadable ledger, or two earlier CI-fix rounds with this run a
+// third, is the owner's. Each hold is logged with the ledger or the cap named.
+function ledgerHold(info) {
+	if (!info.red) return null;
+	if (info.ledger.fault) {
+		logRow(info.repo.common, `${LEDGER}: ${info.ledger.fault}; the edit is held until the owner looks`);
+		return `Held for the owner: ${info.ledger.fault}, so the retry count cannot be trusted. Stop and ask the owner to look at ${LEDGER}.`;
+	}
+	const earlierRuns = [...info.ledger.rounds].filter((r) => r !== String(info.red.run));
+	const cap = ciCapOf(info.repo.common);
+	if (earlierRuns.length >= cap) {
+		logRow(info.repo.common, `ci-fix cap: ${earlierRuns.length} rounds are used (the cap is ${cap} rounds) and run ${info.red.run} is a third; the owner's call`);
+		return `Held for the owner: the CI-fix cap is ${cap} rounds and ${earlierRuns.length} are used, so run ${info.red.run} is a third round. Stop and ask the owner.`;
+	}
+	return null;
+}
+
 // The repo state of one repo for this call, read once.
 function infoOf(ctx, repo) {
 	const cached = ctx.infos.get(repo.root);
@@ -322,6 +414,7 @@ function infoOf(ctx, repo) {
 		named: new Set(lines.filter((l) => l.run === runNo).flatMap((l) => (Array.isArray(l.files) ? l.files : [])).map((f) => String(f).toLowerCase())),
 		version: cifix.version,
 		sweep: sweepOf(repo, head.branch),
+		ledger: red ? readLedger(repo.common) : { rounds: new Set() },
 	};
 	ctx.infos.set(repo.root, info);
 	return info;
@@ -736,6 +829,11 @@ function judge(ctx, w) {
 	const info = infoOf(ctx, w.repo);
 	const k = w.key;
 	if (CIFIX_RECORD.test(k)) return `docs/builds/${path.basename(k)} is written only by ci-fix.mjs (diagnose or fix), for every caller`;
+	// The retry ledger: a free write (the changelog) still goes through; every other edit of a red repo waits when it is unreadable or capped.
+	if (!FREE.some((re) => re.test(k))) {
+		const capped = ledgerHold(info);
+		if (capped) return capped;
+	}
 	// (d)
 	const held = info.red && info.twice.find((it) => k === String(it.file || '').toLowerCase()
 		|| info.earlier(it).some((l) => (Array.isArray(l.files) ? l.files : []).some((f) => String(f).toLowerCase() === k)));

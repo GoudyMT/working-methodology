@@ -16,9 +16,7 @@
 // Exit 0 reported, 2 it could not run.
 import fs from 'node:fs';
 import path from 'node:path';
-
-const dir = process.cwd();
-const FOLDER = path.join(dir, '.github', 'workflows');
+import { fileURLToPath } from 'node:url';
 
 /** A top-level block's lines (its key at column 0 or under on:), as written. */
 function block(lines, key, indent) {
@@ -58,10 +56,108 @@ export function shapeOf(source) {
 	return { gaps, levers };
 }
 
+/**
+ * Policy-only checks for one workflow: 40-char non-zero commit SHA pin on kit-policy.yml and multiline shell swallows.
+ *
+ * Args:
+ *     source: raw workflow YAML text
+ *
+ * Returns:
+ *     { gaps } containing only policy pin and policy swallow gap descriptions
+ */
+export function policyShapeOf(source) {
+	const kept = String(source || '').replace(/\r\n?/g, '\n').split('\n').filter((l) => !l.trimStart().startsWith('#'));
+	// A uses: whose value sits on the next line is the same reference as one on a single line.
+	const text = kept.join('\n').replace(/uses:[ \t]*\n[ \t]+/g, 'uses: ');
+	const lines = text.split('\n');
+	const gaps = [];
+	const SHA40 = /^[0-9a-f]{40}$/i;
+	const seenPin = new Set();
+	for (const m of text.matchAll(/kit-policy\.yml@([^\s'"#]+)/g)) {
+		const ref = m[1];
+		if ((!SHA40.test(ref) || /^0{40}$/.test(ref)) && !seenPin.has(ref)) {
+			seenPin.add(ref);
+			gaps.push(`policy pin: kit-policy.yml@${ref} must pin a 40-char non-zero commit SHA`);
+		}
+	}
+	for (const line of lines) {
+		if (/\buses:\s*['"]?[^\s'"]*kit-policy\.yml(?:@(?:\s|$|['"#]))?/.test(line) && !/kit-policy\.yml@[^\s'"#]+/.test(line) && !seenPin.has('(unpinned)')) {
+			seenPin.add('(unpinned)');
+			gaps.push('policy pin: kit-policy.yml must pin a 40-char non-zero commit SHA');
+		}
+	}
+	// An exit counts as a failure only as a literal 1 to 255 (the shell reads 256 as 0; a variable or a sum may be 0).
+	const failsOut = (arg) => {
+		const raw = String(arg || '').replace(/^(['"])(.*)\1$/, '$2');
+		return /^[1-9]\d{0,2}$/.test(raw) && Number(raw) <= 255;
+	};
+	const joined = text.replace(/\\\n\s*/g, ' ').replace(/(\|\||&&|\|)[ \t]*\n\s*/g, '$1 ');
+	for (const line of joined.split('\n')) {
+		let swallow = /\|\|\s*(?:true\b|:(?=\s|$|;|&&|\|\||#))/.test(line)
+			|| /^\s*(?:-\s*)?continue-on-error:\s*['"]?true['"]?\s*(?:#.*)?$/i.test(line)
+			|| /\bset\s+(?:[^#\n]*\s)?\+[a-zA-Z]*e[a-zA-Z]*(?![\w-])/.test(line)
+			|| /\bset\s+(?:[^#\n]*\s)?\+o\s+errexit\b/.test(line);
+		if (!swallow) {
+			for (const m of line.matchAll(/\|\|\s*exit(?=[ \t]*(?:$|[\s;|&)#]))(?:[ \t]+([^\s;|&)#]+))?/g)) {
+				if (!failsOut(m[1])) {
+					swallow = true;
+					break;
+				}
+			}
+		}
+		if (!swallow) {
+			// || { ...; } and || ( ... ): a true, a colon or an exit that is not a literal failure inside it ends the run quietly.
+			for (const g of line.matchAll(/\|\|\s*[({]([^})\n]*)[})]/g)) {
+				const inner = g[1];
+				const exits = [...inner.matchAll(/(?:^|[;&|(])[ \t]*exit(?=[\s;&|)]|$)(?:[ \t]+([^\s;&|)]+))?/g)];
+				if (/(?:^|[;&|(])[ \t]*(?:true|:)(?=[\s;&|)]|$)/.test(inner) || exits.some((x) => !failsOut(x[1]))) {
+					swallow = true;
+					break;
+				}
+			}
+		}
+		if (swallow) {
+			gaps.push(`policy swallow: ${line.trim()}`);
+		}
+	}
+	return { gaps };
+}
+
+/**
+ * Verify branch ruleset settings fail closed for required checks, workflow protection, admin bypass, and owner arming.
+ *
+ * Args:
+ *     ruleset: { strict, workflowProtected, nonAdminBypass, ownerArmRequired, ownerArmed }
+ *
+ * Returns:
+ *     { ok, problems } naming each failing field
+ */
+export function verifyRulesets(ruleset) {
+	if (!ruleset || typeof ruleset !== 'object') {
+		return { ok: false, problems: ['ruleset must be an object (strict, workflowProtected, nonAdminBypass, ownerArmed)'] };
+	}
+	const { strict, workflowProtected, nonAdminBypass, ownerArmRequired, ownerArmed } = ruleset;
+	const problems = [];
+	if (strict !== true) problems.push('strict must be true');
+	if (workflowProtected !== true) problems.push('workflowProtected must be true');
+	if (nonAdminBypass !== false) problems.push('nonAdminBypass must be false');
+	if (ownerArmRequired !== false && ownerArmed !== true) {
+		problems.push(ownerArmRequired === true
+			? 'ownerArmed must be true when ownerArmRequired is true'
+			: 'ownerArmRequired must be explicitly false when ownerArmed is not true');
+	}
+	return { ok: problems.length === 0, problems };
+}
+
 function main() {
+	const folder = path.join(process.cwd(), '.github', 'workflows');
 	let files = [];
-	try { files = fs.readdirSync(FOLDER).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { /* none */ }
-	const workflows = files.map((f) => ({ file: f, ...shapeOf(fs.readFileSync(path.join(FOLDER, f), 'utf8')) }));
+	try { files = fs.readdirSync(folder).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { /* none */ }
+	const workflows = files.map((f) => {
+		const src = fs.readFileSync(path.join(folder, f), 'utf8');
+		const shape = shapeOf(src);
+		return { file: f, ...shape, gaps: [...shape.gaps, ...policyShapeOf(src).gaps] };
+	});
 	const gaps = workflows.reduce((n, w) => n + w.gaps.length, 0);
 	if (process.argv.includes('--json')) return console.log(JSON.stringify({ workflows, gaps }, null, 2));
 	if (!workflows.length) return console.log('CI shape: no workflow in .github/workflows: start from _Templates/ci-<stack>.yml (node or python).');
@@ -73,4 +169,15 @@ function main() {
 	return undefined;
 }
 
-try { main(); } catch (e) { console.error(`ci shape: ${e.message}`); process.exitCode = 2; }
+function isMain() {
+	try {
+		if (!process.argv[1]) return false;
+		return fs.realpathSync.native(fileURLToPath(import.meta.url)) === fs.realpathSync.native(path.resolve(process.argv[1]));
+	} catch {
+		return false;
+	}
+}
+
+if (isMain()) {
+	try { main(); } catch (e) { console.error(`ci shape: ${e.message}`); process.exitCode = 2; }
+}

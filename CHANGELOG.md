@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.55.0 - 2026-12-03
+
+Pure-FS contracts, 3-provider context meters, Tier 1-4 pricing, unified retry limits, and hardened guard and CI policy gates ship.
+
+### Added
+- The Tier 1-4 multi-provider model catalog, 1h 2.0x cache-write pricing across both price tables, cross-family pairing checks, `scrubbed-contract` diff checks, and `vendor-prose.test.mjs` ship together.
+- The 3-provider context meter tracks token growth across transcripts, applies an 85% warn and 100% mutating knee fence, scales role dollar ceilings, and holds mutating calls after compact until a verified resume check.
+- `horizon-trigger.mjs`, unified 2-round `kit-fix-rounds.jsonl` ledgers, strict sweep taxonomy, atomic `.kit/parking-lot.jsonl`, invisible-Unicode state guards, and `plan-check.mjs` preflight, lock-rows, wave, and coverage gates arrive.
+
+### Changed
+- Existing tests across 8 suites retest unified loop bounds, writer spawn prompts, drift-triggered cleanCount resets, $40/M unknown-model reserve ceilings, feature-branch pre-push rules, flow locks, hold modes, and list origins.
+
+### Security
+- Settings, env and credential fencing, and the 3-tier test-scope gate harden guard-read, guard, owner-proof, kit-launch, plugin-launch, and the Antigravity adapter with canonical HMAC unit close proofs.
+- Pure-FS `contracts.mjs` and `event-log.mjs` enforce 512-byte event schemas, lease caps, $35 spend ceilings, Door 1 plan/preflight locks, HMAC gate proofs, and sharded unit-check and baseline break gates.
+- CI workflow templates add staged `policy` and `test-integrity` checks, `ci-shape.mjs` catches multiline exit swallows and ruleset gaps, POSIX `pre-push` hooks validate refs safely, and `closeout.mjs` exports `checkResult`.
+
 ## 1.54.2 - 2026-12-03
 
 Model table rank recognizes the 16 post-December measured model ids so base-copy table checks accept updated configs.

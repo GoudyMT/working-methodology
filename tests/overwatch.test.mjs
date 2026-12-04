@@ -45,7 +45,7 @@ const out = (res) => res.stdout + res.stderr;
 const CLEAN = [['U1', '`src/a.mjs`'], ['U2', '`src/b.mjs`']];
 // The file a risky unit touches, built from each GUARD_PATHS entry: a folder, a glob or a plain file name.
 const fileFor = (entry) => {
-	if (entry.endsWith('/')) return `user/${entry}guard.cjs`;
+	if (entry.endsWith('/')) return `user/${entry}plain.mjs`;
 	if (entry.includes('*')) return `user/${entry.replaceAll('*', 'one')}`;
 	return `user/${entry}`;
 };
@@ -328,4 +328,197 @@ test('C24 spec 1: a unit with Category guard and no guard file is an error when 
 	// Control: the same unit with a check step before merged is ok.
 	const ok = cellChecklist('low', 'guard', MERGED_AFTER_CHECK);
 	assert.equal(ok.status, 0, out(ok));
+});
+
+// why: catches flow-check.mjs red, close --reexec, next --order --build-base, checklist requireClose, and legacy KIT_MANUAL enforce exact 8-key HMAC proofs (U2 B4-5)
+test('flow-check.mjs red, close --reexec, next --order --build-base, checklist requireClose, and legacy KIT_MANUAL enforce exact 8-key HMAC proofs', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	assert.equal(typeof recordName, 'function', 'recordName exists');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const SRC_BAD = 'export function add(a, b) {\n\treturn a;\n}\n';
+	const SRC_GOOD = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const CASE_ONE = "test('add case one', () => { assert.equal(add(4, 0), 4); });\n";
+	const CASE_SUM = "test('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n";
+	const home = path.join(kitTemp.makeTemp('overwatch-home-'), '.claude');
+	const key = crypto.randomBytes(32);
+	// A repo with a base commit, a test: commit and a feat: commit. A green base starts with the code already right, so the
+	// test: commit's test passes before the code and is no red claim.
+	const build = (greenBase) => {
+		const dir = kitTemp.makeTemp('overwatch-close-');
+		git(dir, 'init', '-q', '-b', 'main');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), body);
+			}
+			git(dir, 'add', '-A');
+			git(dir, 'commit', '-q', '-m', msg);
+			return git(dir, 'rev-parse', 'HEAD');
+		};
+		const base = save('chore: base', { 'src/add.mjs': greenBase ? SRC_GOOD : SRC_BAD, 'tests/add.test.mjs': head + CASE_ONE });
+		const red = save('test: add the sum case', { 'tests/add.test.mjs': head + CASE_ONE + CASE_SUM });
+		const feat = save('feat: add two numbers', { 'src/add.mjs': greenBase ? `${SRC_GOOD}// noop\n` : SRC_GOOD });
+		const keyDir = path.join(home, 'kit-guard', recordName(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		return { dir, base, red, feat, common: path.join(dir, '.git') };
+	};
+	const run = (fx, args, env = {}) => spawnSync(process.execPath, [FLOW, ...args], { cwd: fx.dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, ...env } });
+	const rowsOf = (fx, name) => {
+		const file = path.join(fx.common, name);
+		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	const sign = (row, k) => {
+		const body = {};
+		for (const f of Object.keys(row).filter((x) => x !== 'hmac').sort()) body[f] = row[f];
+		return { ...row, hmac: crypto.createHmac('sha256', k).update(JSON.stringify(body)).digest('hex') };
+	};
+	const fx = build(false);
+	// red: runs the red commit's tests and appends signed rows to kit-red-runs.jsonl and kit-handback-reds.jsonl.
+	const red = run(fx, ['red', fx.red]);
+	assert.equal(red.status, 0, `flow-check red: ${red.stdout}${red.stderr}`);
+	const redRows = rowsOf(fx, 'kit-red-runs.jsonl');
+	assert.equal(redRows.length, 1, 'one red-run row');
+	assert.deepEqual(Object.keys(redRows[0]).sort(), ['alg', 'at', 'commit', 'hmac', 'short', 'source', 'tests']);
+	assert.equal(redRows[0].alg, 'hmac-sha256');
+	assert.match(redRows[0].hmac, /^[0-9a-f]{64}$/);
+	assert.ok(fx.red.startsWith(redRows[0].commit) && redRows[0].commit.length >= 7, 'the row names the red commit');
+	assert.deepEqual(redRows[0].tests.map((t) => [t.name, t.redState]), [['adds two numbers', 'assertion-fail']]);
+	assert.equal(rowsOf(fx, 'kit-handback-reds.jsonl').length, 1, 'one handback-red row');
+	// close --reexec: the base re-run shows the red claim red, so the unit closes with one signed row of exactly 8 keys.
+	const close = run(fx, ['close', 'U1', '--base', fx.base, '--reexec']);
+	assert.equal(close.status, 0, `flow-check close --reexec: ${close.stdout}${close.stderr}`);
+	const closeRows = rowsOf(fx, 'kit-unit-close.jsonl');
+	assert.equal(closeRows.length, 1, 'one close row');
+	assert.deepEqual(Object.keys(closeRows[0]).sort(), ['alg', 'at', 'base', 'head', 'hmac', 'testIntegrity', 'unit', 'unitCheck']);
+	assert.deepEqual(closeRows[0], sign({ ...closeRows[0], hmac: undefined }, key), 'the row carries the canonical sorted-key HMAC-SHA256');
+	assert.deepEqual([closeRows[0].unit, closeRows[0].base, closeRows[0].head, closeRows[0].testIntegrity, closeRows[0].unitCheck], ['U1', fx.base, fx.feat, 0, 0]);
+	// close --reexec on a claim that is green at the base is rejected and writes no row.
+	const green = build(true);
+	const rejected = run(green, ['close', 'U1', '--base', green.base, '--reexec']);
+	assert.equal(rejected.status, 1, `a green red claim is rejected: ${rejected.stdout}${rejected.stderr}`);
+	assert.match(rejected.stdout + rejected.stderr, /reject/i);
+	assert.equal(rowsOf(green, 'kit-unit-close.jsonl').length, 0, 'a rejected close writes no row');
+	// next --order --build-base: the genuine row passes; unsigned, tampered, wrong-key and extra-key rows are refused,
+	// also with the legacy KIT_MANUAL stamp set, which is no way round the proof.
+	const next = (env) => run(fx, ['next', 'U1', '--order', '--build-base', fx.base], env);
+	const genuine = closeRows[0];
+	const put = (r) => fs.writeFileSync(path.join(fx.common, 'kit-unit-close.jsonl'), `${JSON.stringify(r)}\n`);
+	const accepted = next({});
+	assert.equal(accepted.status, 0, `next accepts the genuine row: ${accepted.stdout}${accepted.stderr}`);
+	const unsigned = { ...genuine };
+	delete unsigned.hmac;
+	const forged = {
+		tampered: { ...genuine, at: '2026-12-03T00:00:00.000Z' },
+		unsigned,
+		'wrong key': sign({ ...unsigned }, crypto.randomBytes(32)),
+		'extra key': sign({ ...unsigned, note: 'x' }, key),
+	};
+	for (const [name, r] of Object.entries(forged)) {
+		for (const env of [{}, { KIT_MANUAL: '1' }]) {
+			put(r);
+			const res = next(env);
+			assert.equal(res.status, 1, `next refuses a ${name} row${env.KIT_MANUAL ? ' under KIT_MANUAL' : ''}: ${res.stdout}${res.stderr}`);
+		}
+	}
+	// checklist takes --require-close; in this release it is passed on and changes no verdict.
+	const dir = kitTemp.makeTemp('overwatch-require-');
+	const plan = path.join(dir, 'plan.md');
+	const log = path.join(dir, 'checklist.jsonl');
+	fs.writeFileSync(plan, planText(CLEAN));
+	fs.writeFileSync(log, [step(T(1), 'U1', 'tests'), step(T(2), 'U1', 'review'), step(T(3), 'U1', 'build'), step(T(4), 'U1', 'merged'), step(T(5), 'U2', 'build')].join('\n') + '\n');
+	const required = spawnSync(process.execPath, [FLOW, 'checklist', log, '--plan', plan, '--require-close'], { cwd: dir, encoding: 'utf8' });
+	assert.equal(required.status, 0, `checklist --require-close: ${out(required)}`);
+	// The legacy manual subcommands keep their KIT_MANUAL stamp.
+	assert.match(fs.readFileSync(FLOW, 'utf8'), /KIT_MANUAL/);
+});
+
+// why: catches H4 flow-check.mjs break runs clean baseline pre-flight exiting 2 on BASELINE_FAILED and strips NODE_TEST_CONTEXT from child TAP runs (U2 B4-5)
+test('H4 flow-check.mjs break runs clean baseline pre-flight exiting 2 on BASELINE_FAILED and strips NODE_TEST_CONTEXT from child TAP runs', () => {
+	const SUITE = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\ntest('adds five and five', () => { assert.equal(add(5, 5), 10); });\n";
+	const srcWith = (op) => `export function add(a, b) {\n\treturn a ${op} b;\n}\n`;
+	const fixture = (op) => {
+		const dir = kitTemp.makeTemp('overwatch-break-');
+		fs.mkdirSync(path.join(dir, 'src'));
+		fs.mkdirSync(path.join(dir, 'tests'));
+		fs.writeFileSync(path.join(dir, 'src/add.mjs'), srcWith(op));
+		fs.writeFileSync(path.join(dir, 'tests/add.test.mjs'), SUITE);
+		return dir;
+	};
+	const parse = (s) => {
+		try { return JSON.parse(s); } catch { return null; }
+	};
+	// The child runs inherit a leaked NODE_TEST_CONTEXT unless break strips it, so the run sets one on purpose.
+	const run = (dir, faults) => {
+		const file = path.join(kitTemp.makeTemp('overwatch-faults-'), 'faults.json');
+		fs.writeFileSync(file, JSON.stringify(faults));
+		return spawnSync(process.execPath, [FLOW, 'break', file, '--repo', dir, '--json'], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8' } });
+	};
+	const fault = { id: 'F1', file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;', testFile: 'tests/add.test.mjs' };
+	const good = fixture('+');
+	const caught = run(good, [fault]);
+	assert.equal(caught.status, 0, `break on a clean baseline: ${caught.stdout}${caught.stderr}`);
+	const json = parse(caught.stdout);
+	assert.ok(json, `break --json prints JSON: ${caught.stdout}`);
+	assert.equal(json.ok, true);
+	assert.deepEqual(json.results.map((r) => [r.id, r.status]), [['F1', 'CAUGHT']], 'the planted fault fails an assertion even with NODE_TEST_CONTEXT leaked into the parent');
+	assert.equal(fs.readFileSync(path.join(good, 'src/add.mjs'), 'utf8'), srcWith('+'), 'the live checkout is never edited');
+	// A baseline that already fails stops before any mutation: exit 2, BASELINE_FAILED, nothing classified.
+	const broken = fixture('-');
+	const stopped = run(broken, [{ ...fault, was: 'return a - b;', to: 'return a * b;' }]);
+	assert.equal(stopped.status, 2, `break on a failing baseline: ${stopped.stdout}${stopped.stderr}`);
+	assert.match(stopped.stderr, /BASELINE_FAILED/);
+	const stoppedJson = parse(stopped.stdout);
+	assert.ok(stoppedJson, `the failing baseline prints JSON: ${stopped.stdout}`);
+	assert.equal(stoppedJson.ok, false);
+	assert.equal(stoppedJson.status, 'BASELINE_FAILED');
+});
+
+// why: catches flow-check.mjs break validates --concurrency, isolates TAP CRASHED from CAUGHT with exit 1, and reports rmSafe tempLeaks (U2 B4-5)
+test('flow-check.mjs break validates --concurrency, isolates TAP CRASHED from CAUGHT with exit 1, and reports rmSafe tempLeaks', () => {
+	const SUITE = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n";
+	const dir = kitTemp.makeTemp('overwatch-break-');
+	fs.mkdirSync(path.join(dir, 'src'));
+	fs.mkdirSync(path.join(dir, 'tests'));
+	fs.writeFileSync(path.join(dir, 'src/add.mjs'), 'export function add(a, b) {\n\treturn a + b;\n}\n');
+	fs.writeFileSync(path.join(dir, 'tests/add.test.mjs'), SUITE);
+	const parse = (s) => {
+		try { return JSON.parse(s); } catch { return null; }
+	};
+	const run = (faults, ...extra) => {
+		const file = path.join(kitTemp.makeTemp('overwatch-faults-'), 'faults.json');
+		fs.writeFileSync(file, JSON.stringify(faults));
+		return spawnSync(process.execPath, [FLOW, 'break', file, '--repo', dir, '--json', ...extra], { encoding: 'utf8' });
+	};
+	const CAUGHT = { id: 'F1', file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;', testFile: 'tests/add.test.mjs' };
+	const CRASH = { id: 'F2', file: 'src/add.mjs', was: 'return a + b;', to: 'return a + ;', testFile: 'tests/add.test.mjs' };
+	// A valid --concurrency is echoed back, and a clean run reports no temp leaks.
+	const two = run([CAUGHT], '--concurrency', '2');
+	assert.equal(two.status, 0, `--concurrency 2 on a caught fault: ${two.stdout}${two.stderr}`);
+	const twoJson = parse(two.stdout);
+	assert.ok(twoJson, `--json prints JSON: ${two.stdout}`);
+	assert.equal(twoJson.concurrency, 2);
+	assert.deepEqual(twoJson.tempLeaks, [], 'every temp copy was removed');
+	// Only a whole number from 1 to min(cpus, 8) is taken; anything else is bad use before any run starts.
+	for (const bad of ['0', 'abc', '1.5', '-1', '99']) {
+		const r = run([CAUGHT], '--concurrency', bad);
+		assert.equal(r.status, 2, `--concurrency ${bad} is bad use: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /concurrency/i);
+		assert.doesNotMatch(r.stdout, /CAUGHT/, `--concurrency ${bad} ran nothing`);
+	}
+	// A planted bug that breaks the file's syntax is a crash, never a catch: it is named CRASHED and exits 1.
+	const mixed = run([CAUGHT, CRASH]);
+	assert.equal(mixed.status, 1, `a CRASHED fault exits 1: ${mixed.stdout}${mixed.stderr}`);
+	const mixedJson = parse(mixed.stdout);
+	assert.ok(mixedJson, `--json prints JSON: ${mixed.stdout}`);
+	assert.equal(mixedJson.ok, false);
+	assert.deepEqual(Object.fromEntries(mixedJson.results.map((r) => [r.id, r.status])), { F1: 'CAUGHT', F2: 'CRASHED' });
+	assert.ok(Array.isArray(mixedJson.tempLeaks), 'tempLeaks is always reported');
 });

@@ -357,11 +357,11 @@ const hookText = () => {
 function planWith(files) {
 	return put(tmp('flow-plan-'), 'plan.md', `# plan\n\n## Units\n\n| Id | Files | Runs |\n|---|---|---|\n| U1 | ${files.map((f) => `\`${f}\``).join(', ')} | parallel |\n`);
 }
-function runHook(prompt, { type = 'checker' } = {}) {
+function runHookRaw(prompt, { type = 'checker', mode = 'log' } = {}) {
 	assert.ok(fs.existsSync(AGENT_MODEL), 'agent-model.cjs exists');
 	const hookDir = tmp('flow-hook-');
 	fs.copyFileSync(AGENT_MODEL, path.join(hookDir, 'agent-model.cjs'));
-	fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), `'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n`);
+	fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), `'use strict';\nmodule.exports = { mode() { return ${JSON.stringify(mode)}; } };\n`);
 	const config = tmp('flow-config-');
 	for (const t of ['checker', 'builder']) put(config, `agents/${t}.md`, `---\nname: ${t}\nmodel: opus\n---\nrole\n`);
 	const dir = repo();
@@ -370,14 +370,17 @@ function runHook(prompt, { type = 'checker' } = {}) {
 	const script = `const m = require(${JSON.stringify(path.join(hookDir, 'agent-model.cjs'))}); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', tool_input: { subagent_type: ${JSON.stringify(type)}, prompt: ${JSON.stringify(prompt)} }, cwd: ${JSON.stringify(dir)} })));`;
 	const r = spawnSync(process.execPath, ['-e', script], { env: env({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config }), encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);
-	assert.equal(r.stdout, 'null', 'the hook never refuses');
 	const log = path.join(dir, '.git', 'kit-agent-model.log');
-	return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	return { decision: JSON.parse(r.stdout), rows };
 }
+function runHook(prompt, opts = {}) {
+	const { decision, rows } = runHookRaw(prompt, { ...opts, mode: 'log' });
+	assert.equal(decision, null, 'the hook never refuses under log');
+	return rows;
+}
+const runHookEnforce = (prompt, opts = {}) => runHookRaw(prompt, { ...opts, mode: 'enforce' }).decision;
 const whys = (rows) => rows.map((r) => r.why);
-
-
-
 
 // why: guards rule:agent-team-adapter (the non-risky row fires only for a checker on a non-risky unit, never for a builder or a Risk high unit)
 test('L9: on one non-risky unit the checker call logs the row; a builder call and a Risk high unit log nothing', () => {
@@ -386,15 +389,19 @@ test('L9: on one non-risky unit the checker call logs the row; a builder call an
 	const prompt = `Unit: U1\nPlan: ${plan}\n`;
 	assert.ok(whys(runHook(prompt, { type: 'checker' })).includes('checker on a non-risky unit'));
 	assert.ok(!whys(runHook(prompt, { type: 'builder' })).includes('checker on a non-risky unit'));
+	assert.equal(runHookEnforce(prompt, { type: 'checker' })?.hookSpecificOutput?.permissionDecision, 'deny');
+	assert.equal(runHookEnforce(prompt, { type: 'builder' }), null);
 	// Risk high unit: its Files cell names a guard path, so the checker call logs no non-risky row and no other row.
 	const risky = put(tmp('flow-plan-'), 'plan.md', '# plan\n\n## Units\n\n| Id | Files | Risk | Runs |\n|---|---|---|---|\n| U1 | `user/kit-hooks/agent-model.cjs` | high | parallel |\n');
 	assert.deepEqual(whys(runHook(`Unit: U1\nPlan: ${risky}\n`, { type: 'checker' })), [], 'a risky checker call logs nothing');
+	assert.equal(runHookEnforce(`Unit: U1\nPlan: ${risky}\n`, { type: 'checker' }), null);
 });
 
-// why: guards rule:agent-team-adapter (checker call with no plan passes unseen)
+// why: guards rule:agent-team-adapter (checker call with no plan passes under log and denies under enforce)
 test('L9: a checker call with no Plan line logs "checker with no plan named" and is not refused', () => {
 	assert.match(hookText(), /checker with no plan named/, 'agent-model.cjs holds the no-plan checker row');
 	assert.ok(whys(runHook('Review this.\nUnit: U1\n')).includes('checker with no plan named'));
+	assert.equal(runHookEnforce('Review this.\nUnit: U1\n')?.hookSpecificOutput?.permissionDecision, 'deny');
 });
 
 // FIX rounds: <unit>.checker*.jsonl, each a whole hand-back; a FIX record holds a line /^VERDICT:\s*FIX\b/m.
