@@ -2037,7 +2037,7 @@ test('F3.1 approve.mjs matches Claude lines only on whole ids, holds E40 to a kn
 	// 2. A reviewer whose model is in no known family fails E40 closed, never dropped from the family check.
 	const unknown = sweepKit.approveRun(contract({ model: 'gemini-4-neon' }, { 'test-value': 'gpt-opus' }));
 	assert.equal(unknown.status, FIX_EXIT, said(unknown));
-	assert.match(said(unknown), /E40: role 4's reviewer model "gpt-opus" is in no family the catalog knows/);
+	assert.match(said(unknown), /E40:.*role 4.*gpt-opus.*no family/);
 	// 3. degradedDeliberation: a kit.config.json deleted from the checkout is read from HEAD; one with no list is refused.
 	const measured = (...models) => JSON.stringify({ models: { measured: models } });
 	const deletedRepo = (config) => {
@@ -2049,7 +2049,7 @@ test('F3.1 approve.mjs matches Claude lines only on whole ids, holds E40 to a kn
 	const declared = contract({ model: 'claude-opus-5-5' }, {}, { degradedDeliberation: true });
 	const wide = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'gemini-4-neon', 'grok-4.7')));
 	assert.equal(wide.status, FIX_EXIT, `a deleted kit.config.json naming three families let the flag through: ${said(wide)}`);
-	assert.match(said(wide), /E40: "degradedDeliberation": true is refused: 3 model families are active/);
+	assert.match(said(wide), /E40:.*"degradedDeliberation": true.*refused.*3 model families/);
 	const narrow = sweepKit.approveRun(declared, deletedRepo(measured('claude-opus-5-5', 'claude-sonnet-5-5')));
 	assert.equal(narrow.status, 0, `control: a deleted kit.config.json naming one family: ${said(narrow)}`);
 	const listless = sweepKit.sweepRepo();

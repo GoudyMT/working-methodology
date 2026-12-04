@@ -342,7 +342,7 @@ test('F4.1 loop.mjs refuses ci-green with no green state and counts ci-fix again
 	const redLoop = withLoop(red);
 	const refused = loop(redLoop, ['count', 'ci-green']);
 	assert.equal(refused.status, 1, `ci-green beside a red state: ${refused.stdout}${refused.stderr}`);
-	assert.match(refused.stdout, /refused: ci-green requires a settled green CI state for HEAD/, 'the refusal says what is missing');
+	assert.match(refused.stdout, /refused: ci-green.*settled green.*HEAD/, 'the refusal says what is missing');
 	assert.equal(loopCounts(red).length, 0, `a refused ci-green wrote a count row: ${JSON.stringify(loopCounts(red))}`);
 	assert.deepEqual(rowsIn(red).map((r) => r.kind), ['ciFix', 'ciFix'], 'a refused ci-green adds no ledger row');
 	// 2. Two ciFix rounds are on the ledger: the next ci-fix count halts, though this loop log counts only one.

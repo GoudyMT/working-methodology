@@ -208,7 +208,7 @@ test('ci-shape policyShapeOf catches trailing operator newline swallows and exit
 	assert.equal(mod.verifyRulesets({ ...BASE, ownerArmRequired: false }).ok, true, 'control: an explicit false waives the owner arm');
 });
 
-// why: F5.2 the CI shape report must show policy gaps for a workflow (not only policyShapeOf alone) and catch the swallows a step can hide: continue-on-error, set +e, an or-group, a non-literal exit, a split uses:
+// why: catches F5.2 CI shape report dropping policy gaps or missing continue-on-error, set +e, or-group, non-literal exit, and split uses swallows
 test('F5.2 ci-shape report merges policy gaps and catches continue-on-error, set +e, or-groups, non-literal exits and a split uses line', async () => {
 	const mod = await import(new URL('../project/.claude/ci-shape.mjs', import.meta.url).href);
 	const SHA = '0123456789abcdef0123456789abcdef01234567';

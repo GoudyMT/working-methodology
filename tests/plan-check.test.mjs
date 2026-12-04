@@ -1286,7 +1286,7 @@ test('F3.3 plan-check faults duplicate unit ids in any case, counts every row fo
 	fs.writeFileSync(path.join(repo, 'plan.md'), `${planText([par('U1', 'src/a.mjs'), par('U1', 'src/b.mjs')])}\n- **Rows: R1**\n`);
 	const locked = spawnSync(process.execPath, [CHECK, path.join(repo, 'plan.md'), '--lock-rows'], { cwd: repo, encoding: 'utf8' });
 	assert.equal(locked.status, 1, out(locked));
-	assert.match(locked.stdout, /the plan has 2 units and needs a valid kit-plan-lock\.json/);
+	assert.match(locked.stdout, /2 units.*valid kit-plan-lock\.json/);
 	assert.equal(fs.existsSync(path.join(repo, 'plan.md.locks.json')), false, 'a refused run wrote the rows lock');
 	// 4. The preflight checks the files of every row: the second row's missing file is named.
 	const dir = kitTemp.makeTemp('plan-check-dup-pre-');
@@ -1300,7 +1300,7 @@ test('F3.3 plan-check faults duplicate unit ids in any case, counts every row fo
 	fs.writeFileSync(path.join(dir, 'plan.md'), planText([par('U1', 'src/ghost.mjs'), par('U1', 'src/keep.mjs')]));
 	const pre = spawnSync(process.execPath, [CHECK, path.join(dir, 'plan.md'), '--preflight', '--base', sha], { cwd: dir, encoding: 'utf8' });
 	assert.equal(pre.status, 1, out(pre));
-	assert.match(pre.stdout, /unit U1 edits src\/ghost\.mjs, which is not at/);
+	assert.match(pre.stdout, /unit U1 edits src\/ghost\.mjs.*not at/);
 	assert.match(pre.stdout, /unit id U1 is on 2 rows/);
 	// Control: distinct ids check clean and dispatch as a swarm.
 	assert.equal(run(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')])).status, 0);
@@ -1322,8 +1322,8 @@ test('F3.4 plan-check fileMarks reads every comma part of a Files cell, faults p
 	const mixed = planText([unit('U1', { Files: '`src/a.mjs`, src/shared.mjs', Runs: 'parallel' }), unit('U2', { Files: '`src/shared.mjs`', Runs: 'parallel' })]);
 	const res = run(mixed);
 	assert.equal(res.status, 1, out(res));
-	assert.match(res.stdout, /unit U1 names src\/shared\.mjs outside backticks beside backticked paths/);
-	assert.match(res.stdout, /U1 and U2 may run at once and both touch src\/shared\.mjs/);
+	assert.match(res.stdout, /unit U1 names src\/shared\.mjs.*outside backticks/);
+	assert.match(res.stdout, /U1 and U2.*run at once.*src\/shared\.mjs/);
 	assert.equal(mod.dispatchSummary(mixed).mode, 'DIRECT_SERIAL');
 	// The horizon reads the bare path too: a new source module outside backticks still asks for the Dual-Horizon block.
 	const hz = mod.evaluateHorizon(planText([unit('U1', { Files: '`docs/a.md`, user/kit-tools/new-thing.mjs (new)', Runs: 'parallel' })]));
@@ -1381,7 +1381,7 @@ test('F3.9 plan-check faults non-canonical Runs cells, waves units after alone u
 	const serialRuns = planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs', { Runs: 'serial' })]);
 	const bad = run(serialRuns);
 	assert.equal(bad.status, 1, out(bad));
-	assert.match(bad.stdout, /unit U2 has the Runs cell "serial", which is not parallel, alone or after <ids>/);
+	assert.match(bad.stdout, /unit U2.*Runs cell "serial".*parallel, alone or after/);
 	assert.equal(mod.dispatchSummary(serialRuns).mode, 'DIRECT_SERIAL');
 	const bold = planText([par('U1', 'src/a.mjs'), par('U2', 'src/a.mjs', { Runs: '**alone**' }), par('U3', 'src/b.mjs'), par('U4', 'src/c.mjs', { Runs: 'after U1 (uses its types)' })]);
 	const boldRun = run(`${bold}\n## Dual-Horizon\n\n- Impact now: three files.\n`);

@@ -746,7 +746,7 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: example-org/kit/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
 });
 
-// why: F5.1 both pre-push hooks must refuse a ref line whose remote ref is not under refs/ or that starts with a dash, and must hold an armed head given in upper-case hex
+// why: catches F5.1 pre-push hooks allowing a non-refs or dash-led ref line or missing an upper-case armed head
 test('F5.1 pre-push hooks refuse a non-refs or dash-led ref and hold an upper-case armed head', () => {
 	const bash = process.platform === 'win32' ? (() => {
 		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();

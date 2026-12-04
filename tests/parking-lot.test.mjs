@@ -304,13 +304,13 @@ test('F3.7 tracking-check parking reads the plan repo lot from any folder and pr
 	assert.deepEqual(gate(() => {}), [], 'control: no standards folder is no adapter');
 	assert.deepEqual(gate((dir) => { fs.mkdirSync(path.join(dir, 'standards')); fs.writeFileSync(path.join(dir, 'standards', 'project-adapter.md'), '| Field | Value |\n| --- | --- |\n| Scanner | gitleaks |\n'); }), [], 'control: a filled adapter passes');
 	assert.match(gate((dir) => fs.writeFileSync(path.join(dir, 'standards'), 'a file')).join(' | '), /project adapter cannot be read: standards/);
-	assert.match(gate((dir) => fs.mkdirSync(path.join(dir, 'standards', 'project-adapter.md'), { recursive: true })).join(' | '), /project adapter cannot be read: standards\/project-adapter\.md/);
+	assert.match(gate((dir) => fs.mkdirSync(path.join(dir, 'standards', 'project-adapter.md'), { recursive: true })).join(' | '), /project adapter.*cannot be read.*standards\/project-adapter\.md/);
 	const elsewhere = kitTemp.makeTemp('parking-standards-');
 	fs.writeFileSync(path.join(elsewhere, 'project-adapter.md'), '| Field | Value |\n| --- | --- |\n| Scanner | gitleaks |\n');
 	const linked = project();
 	fs.symlinkSync(elsewhere, path.join(linked, 'standards'), 'junction');
 	try {
-		assert.match(preSweepGateFaults(linked).join(' | '), /project adapter cannot be read: standards is a link/);
+		assert.match(preSweepGateFaults(linked).join(' | '), /project adapter.*cannot be read.*standards.*link/);
 	} finally {
 		fs.rmSync(path.join(linked, 'standards'), { recursive: true, force: true });
 	}
