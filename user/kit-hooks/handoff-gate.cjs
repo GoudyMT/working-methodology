@@ -101,6 +101,36 @@ const HEX7 = /^[0-9a-f]{7,40}$/;
  *     { corrupt: true } for a file with a line that is not a JSON object; { rows: null } when there is no file;
  *     else { rows } with the matching rows
  */
+// Candidate red-run keys: this folder, the main checkout (the common dir's parent), and every linked worktree.
+// The first key readRedRunKey returns is the one a row is signed and checked with. No key is the fail-open.
+function candidateDirs(cwd) {
+	const dirs = [];
+	const add = (d) => { if (d && !dirs.includes(d)) dirs.push(d); };
+	add(cwd);
+	const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+	if (common.status === 0) add(path.dirname(common.stdout.trim()));
+	const listed = git(cwd, 'worktree', 'list', '--porcelain');
+	if (listed.status === 0) {
+		for (const line of String(listed.stdout || '').split('\n')) {
+			const m = /^worktree (.+)$/.exec(line);
+			if (m) add(m[1].trim());
+		}
+	}
+	return dirs;
+}
+function proofApi() {
+	try { return require('../kit-tools/contracts.mjs'); } catch { return null; }
+}
+function proofKey(cwd, api) {
+	if (!api || typeof api.readRedRunKey !== 'function') return null;
+	try { return api.readRedRunKey(candidateDirs(cwd)); } catch { return null; }
+}
+// With a key, a row that does not verify (unsigned, another key, no alg, or edited after signing) is not a run.
+function dropUnsigned(runs, api, key) {
+	if (!runs || !runs.rows || !key || !api || typeof api.verifyProofRow !== 'function') return runs;
+	return { rows: runs.rows.filter((r) => api.verifyProofRow(r, key)) };
+}
+
 function recordedRuns(common, commit, name = 'kit-red-runs.jsonl') {
 	const file = path.join(common, name);
 	let text;
@@ -299,10 +329,13 @@ function run(input) {
 	// A gate lock is read from the files alone (never written): under it a hand-back's own word is no proof.
 	const lockFiles = gateLockFiles(commonDir, cwd);
 	const locked = lockFiles.some((f) => fs.existsSync(f));
+	// HMAC is checked only when a candidate key exists. No key (or no contracts module) keeps the unsigned row (fail-open).
+	const api = proofApi();
+	const key = proofKey(cwd, api);
 	// The agent's own type counts beside the record's role, so a tester cannot step around the rule by naming another role.
 	const tester = [role.role, input.agent_type].some((r) => typeof r === 'string' && TESTER_ROLE.test(r.trim()));
 	if (tester) {
-		const runs = recordedRuns(commonDir, role.commit);
+		const runs = dropUnsigned(recordedRuns(commonDir, role.commit), api, key);
 		if (redRequired(role, runs, commonDir, cwd, locked)) {
 			if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
 			else {
@@ -318,7 +351,7 @@ function run(input) {
 	// Under a gate lock a builder's hand-back needs a disk planted run for each planted test the unit's test: commits added. The
 	// gate only reads kit-planted-runs.jsonl; flow-check planted is what writes it. A file it cannot read is a fault, never a pass.
 	if (locked && [role.role, input.agent_type].some((r) => typeof r === 'string' && BUILDER_ROLE.test(r.trim()))) {
-		const planted = recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl');
+		const planted = dropUnsigned(recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl'), api, key);
 		const commit = typeof role.commit === 'string' ? role.commit.trim() : '';
 		if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
 		else if (!commit) errors.push('planted-run proof invalid: the role line names no commit, so its planted tests cannot be checked');
@@ -349,7 +382,11 @@ function run(input) {
 	}
 	// A hand-back that passes with a red run the disk record backs is kept beside that record; a self-reported one only
 	// gets an open-log row that says so.
-	if (verified) logRow(path.join(common.stdout.trim(), 'kit-handback-reds.jsonl'), { at: row.at, commit: role.commit, source: 'disk', tests: verified });
+	if (verified) {
+		let kept = { at: row.at, commit: role.commit, source: 'disk', tests: verified };
+		if (key && api && typeof api.signProofRow === 'function') kept = api.signProofRow(kept, key);
+		logRow(path.join(common.stdout.trim(), 'kit-handback-reds.jsonl'), kept);
+	}
 	else if (selfReported) logRow(log, { ...row, selfReported: true, commit: role.commit, tests: selfReported });
 	return null;
 }

@@ -67,4 +67,24 @@ function onError(id, error, where, payload) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `hook error: lead review: ${hook}` } };
 }
 
-module.exports = { onError };
+// A hook-error row older than one day (strictly more than 86400000 ms) is stale. Other kinds, a missing log and a
+// folder in no repo are never stale. The day is measured from nowMs, so a caller can judge a log as of one moment.
+const DAY_MS = 86400000;
+function checkHookErrorStaleness(where, nowMs) {
+  const stale = [];
+  const dir = commonDir(where);
+  if (!dir) return { ok: true, stale };
+  let text = '';
+  try { text = fs.readFileSync(path.join(dir, OPEN), 'utf8'); } catch { return { ok: true, stale }; }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (!row || row.kind !== 'hook-error') continue;
+    const at = Date.parse(row.at);
+    if (Number.isFinite(at) && Number(nowMs) - at > DAY_MS) stale.push(row);
+  }
+  return { ok: stale.length === 0, stale };
+}
+
+module.exports = { onError, checkHookErrorStaleness };

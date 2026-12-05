@@ -594,8 +594,8 @@ function heldKind(rel, abs) {
 }
 
 // The red-run records a tester's hand-back is judged against: only the kit's runner writes them, never a tool call.
-const RED_RECORDS = /(?:^|[\\/])kit-(?:red-runs|handback-reds)\.jsonl$/i;
-const RED_NAMES = ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl'];
+const RED_RECORDS = /(?:^|[\\/])kit-(?:red-runs|handback-reds|planted-runs)\.jsonl$/i;
+const RED_NAMES = ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-planted-runs.jsonl'];
 
 /**
  * Why a write to one absolute path is held, or null: a red-run record always; under an active or corrupt gate lock a

@@ -62,6 +62,7 @@ const SUBAGENT_LOCK_TARGETS = [
   ['kit-unit-files.txt', /\bkit-unit-files\.txt\b/i],
   ['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
   ['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
+  ['kit-planted-runs.jsonl', /\bkit-planted-runs\.jsonl\b/i],
 ];
 const HOST_CRED_RE = /(?:^|[\\/])(?:\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws[\\/]credentials(?:[\\/]?$)|\.config[\\/]gh[\\/]hosts\.yml(?:[\\/]?$)|\.git-credentials(?:[\\/]?$)|\.kube[\\/]config(?:[\\/]?$)|\.docker[\\/]config\.json(?:[\\/]?$))/i;
 const HOST_CRED_DIR_RE = /(?:^|[\\/])(?:\.aws|\.kube|\.docker|\.config(?:[\\/]gh)?)[\\/]?$/i;

@@ -35,6 +35,16 @@ export function homeSpelling(home, userHome = os.homedir()) {
 }
 
 // The lines are the same on every platform; mergeOnGreen decides which ones a POSIX install asks for.
+// The tests each ready unit needs: the map's tests for that unit's own files, sorted and de-duplicated. A file the
+// map does not name, or names with an empty list, adds nothing, so the unit never runs the whole suite.
+export function readyMergePlan(ready, map) {
+	return (Array.isArray(ready) ? ready : []).map((unit) => {
+		const tests = new Set();
+		for (const file of (unit && unit.files) || []) for (const t of (map && map[file]) || []) if (t) tests.add(t);
+		return { unit: unit && unit.id, tests: [...tests].sort() };
+	});
+}
+
 export function allowLines(home, userHome = os.homedir(), platform = process.platform) {
 	const { full, tilde } = homeSpelling(home, userHome);
 	return {

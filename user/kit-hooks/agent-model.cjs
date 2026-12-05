@@ -32,6 +32,11 @@ const listCommand = (role) => `${LOCK_TOOL} ${role === 'writer' ? '--writer' : '
 const OPEN = 'kit-guard-open.log';
 // Every spelling of the spawn tool: a spawn made through any of them is read as an Agent call is.
 const AGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'invoke_subagent', 'delegate_task', 'mcp_t3-code_delegate_task', 'mcp__t3-code__delegate_task']);
+for (const n of ['create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now']) {
+	AGENT_TOOL_NAMES.add(n);
+	AGENT_TOOL_NAMES.add(`mcp_t3-code_${n}`);
+	AGENT_TOOL_NAMES.add(`mcp__t3-code__${n}`);
+}
 const isSpawnTool = (name) => AGENT_TOOL_NAMES.has(name);
 // A general agent takes its role from its brief's Role: line; a typed one keeps its type, whatever the brief says.
 const GENERAL_TYPES = new Set(['general-purpose', 'general', 'self', '']);
@@ -1110,6 +1115,9 @@ function check(input) {
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
 		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
 		const role = listRole(type, prompt, ['tester', 'writer', 'builder']);
+		if (role && call.isolation === 'worktree' && isShare(prompt)) {
+			openRow(cwd, `the Worktree: path ${lineValue(prompt, 'worktree')} is a network share: git is not run on it, so its list is not checked and the spawn passes`);
+		}
 		if (role && call.isolation !== 'worktree') {
 			const wt = worktreeOf(prompt, cwd);
 			const gate = holdMode('spawn-list');
@@ -1145,6 +1153,9 @@ function check(input) {
 			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : 1;
 			if (!refuse && (swarmSpawn || input.session_id)) refuse = spendGate(cwd, input, count);
 		}
+		if (!refuse && spawnTool && call.isolation === 'worktree') {
+			try { stageIsolatedUnitLock(input); } catch (err) { openRow(cwd, `unit lock staging failed: ${String((err && err.message) || err)}`); }
+		}
 		// The sweep's ticket row is written only when the whole check lets the spawn through.
 		if (!refuse && pending.row) {
 			try {
@@ -1175,4 +1186,91 @@ function lifted(input) {
 	if (pending.row) pending.row();
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf };
+const UNIT_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const DAY_MS = 86400000;
+function promptOf(input) {
+	const t = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+	const p = t.prompt ?? t.task ?? t.Prompt ?? t.brief;
+	return typeof p === 'string' ? p : '';
+}
+function effectiveWorktree(prompt, cwd) {
+	const named = lineValue(prompt, 'worktree');
+	if (!named || /^<[^>\n]*>$/.test(named) || /your own worktree/i.test(named)) return cwd;
+	return named;
+}
+function candidateDirs(cwd) {
+	const dirs = [];
+	const add = (d) => { if (d && !dirs.includes(d)) dirs.push(d); };
+	add(cwd);
+	const common = gitLine(cwd, ['--path-format=absolute', '--git-common-dir']);
+	if (common) add(path.dirname(common));
+	const listed = spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', 'worktree', 'list', '--porcelain'], {
+		encoding: 'utf8', timeout: 3000, windowsHide: true, cwd: path.dirname(process.execPath),
+		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+	});
+	if (listed.status === 0) {
+		for (const line of String(listed.stdout || '').split('\n')) {
+			const m = /^worktree (.+)$/.exec(line);
+			if (m) add(m[1].trim());
+		}
+	}
+	return dirs;
+}
+function linkish(p) {
+	try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+// Stage a signed unit lock from the link-free staged list. A network share returns before any fs or spawnSync call.
+function stageIsolatedUnitLock(input) {
+	const prompt = promptOf(input);
+	if (isShare(prompt)) return { skipped: 'share' };
+	const cwd = String((input && input.cwd) || process.cwd());
+	const t = (input && input.tool_input) || {};
+	const role = String(t.subagent_type || lineValue(prompt, 'role') || '').split(':').pop().toLowerCase();
+	const unit = lineValue(prompt, 'unit') || '';
+	if (!UNIT_RE.test(unit)) return { skipped: 'unit' };
+	const wt = effectiveWorktree(prompt, cwd);
+	const common = commonDir(wt) || commonDir(cwd);
+	if (!common) return { skipped: 'norepo' };
+	const locks = path.join(common, 'kit-unit-locks');
+	const staged = path.join(locks, `staged-${role}-${unit}.txt`);
+	if (linkish(staged) || linkish(locks)) {
+		openRow(cwd, 'the staged unit list is a symlink or junction, so staging is refused');
+		return { skipped: 'link' };
+	}
+	let listText = '';
+	try {
+		const st = fs.lstatSync(staged);
+		if (!st.isFile() || st.isSymbolicLink()) return { skipped: 'nolist' };
+		listText = fs.readFileSync(staged, 'utf8');
+	} catch { return { skipped: 'nolist' }; }
+	try {
+		const now = Date.now();
+		for (const name of fs.readdirSync(locks)) {
+			if (!name.endsWith('.json')) continue;
+			const fp = path.join(locks, name);
+			try {
+				if (fs.lstatSync(fp).isSymbolicLink()) continue;
+				if (now - fs.statSync(fp).mtimeMs > DAY_MS) fs.rmSync(fp, { force: true });
+			} catch { /* a lock that cannot be read stays */ }
+		}
+	} catch { /* no locks dir yet */ }
+	let api = null;
+	try { api = require('../kit-tools/contracts.mjs'); } catch { api = null; }
+	let key = null;
+	if (api && typeof api.readRedRunKey === 'function') {
+		try { key = api.readRedRunKey(candidateDirs(cwd)); } catch { key = null; }
+	}
+	if (!key) { openRow(cwd, 'no red-run key: unit lock not signed'); return { skipped: 'nokey' }; }
+	const promptSha256 = require('crypto').createHash('sha256').update(prompt).digest('hex');
+	const signed = api.signProofRow({
+		session: String(input.session_id || ''), crossSession: false, role, unit, promptSha256, listText, createdAtMs: Date.now(),
+	}, key);
+	const dest = path.join(locks, `${promptSha256}.json`);
+	const tmp = path.join(locks, `.${promptSha256}.json.tmp`);
+	fs.writeFileSync(tmp, `${JSON.stringify(signed)}\n`);
+	fs.renameSync(tmp, dest);
+	try { fs.unlinkSync(staged); } catch { /* already gone */ }
+	return { ok: true, file: dest };
+}
+
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock };

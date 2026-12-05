@@ -337,7 +337,9 @@ function check(input) {
 		}
 	}
 	let want = [];
-	if (input.tool_name === 'Agent' || input.tool_name === 'Task') want = [[TEAMS, 'an agent fan-out']];
+	const fanBare = String(input.tool_name || '').replace(/^mcp__t3-code__/, '').replace(/^mcp_t3-code_/, '');
+	const FANOUT = new Set(['Agent', 'Task', 'create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now']);
+	if (FANOUT.has(fanBare)) want = [[TEAMS, 'an agent fan-out']];
 	else if (SHELL_TOOLS.has(input.tool_name)) want = needs(t.command, input.tool_name);
 	// A project without the module (the kit not installed here) has nothing to read: the step goes on.
 	want = want.filter(([file]) => fs.existsSync(path.join(root, file)));

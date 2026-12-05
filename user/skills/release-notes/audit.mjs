@@ -61,13 +61,29 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
 // git reads the folder this runs in, from node's own folder (build 23).
 const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
 if (common.status === 0) {
-  const root = path.dirname(common.stdout.trim());
+  const commonDir = common.stdout.trim();
+  const root = path.dirname(commonDir);
   const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
-  const index = path.join(root, 'standards', 'INDEX.md');
-  const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
-  const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
-  const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
-  if (m && words(m[1]).trim() && words(text).includes(words(m[1]))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
+  let phrase = null;
+  try {
+    const rec = JSON.parse(fs.readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
+    const head = safeSpawn.gitRead(process.cwd(), ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+    if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
+      if (typeof rec.phrase === 'string' && words(rec.phrase).trim()) phrase = rec.phrase;
+      else if (typeof rec.file === 'string') {
+        const hit = fs.readFileSync(rec.file, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+        if (hit && words(hit[1]).trim()) phrase = hit[1];
+      }
+    }
+  } catch { /* no sweep record: read the main checkout */ }
+  if (!phrase) {
+    const index = path.join(root, 'standards', 'INDEX.md');
+    const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+    const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
+    const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+    if (m && words(m[1]).trim()) phrase = m[1];
+  }
+  if (phrase && words(text).includes(words(phrase))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
 }
 
 // No attribution block in public notes (rule:pr-body). This skill is user level, so it keeps its own copy of the

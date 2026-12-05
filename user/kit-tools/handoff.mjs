@@ -6,6 +6,7 @@
 //
 // Usage: node handoff.mjs check <file|-> [--role <r>] [--commit <c>]     (exit 0 valid, 1 invalid with errors on stderr, 2 unreadable input)
 //        node handoff.mjs check --review <unit> [--dir <folder>]          (exit 0 every review finding has a fixed line, 1 not, 2 unreadable)
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -246,8 +247,76 @@ function reviewGate(unit, dirArg) {
 	return 0;
 }
 
+function gitOut(args) {
+	const r = spawnSync('git', ['-C', process.cwd(), '-c', 'core.fsmonitor=false', ...args], {
+		encoding: 'utf8', timeout: 60000, windowsHide: true, cwd: path.dirname(process.execPath),
+		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+	});
+	return r.status === 0 ? r.stdout.trim() : null;
+}
+
+function optMap(rest) {
+	const opt = {};
+	for (let i = 0; i < rest.length; i++) {
+		const flag = rest[i];
+		if (flag.startsWith('--')) {
+			const v = rest[++i];
+			if (v === undefined) return { error: `${flag} needs a value` };
+			opt[flag.slice(2)] = v;
+		}
+	}
+	return { opt };
+}
+
+function readEvents(file) {
+	if (!fs.existsSync(file)) return [];
+	return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+// phase-write appends a handoff. phase-ack appends only when a newer handoff is waiting and the stored hash matches.
+function phaseMain(cmd, rest) {
+	const parsed = optMap(rest);
+	if (parsed.error) { console.error(parsed.error); return 2; }
+	const { opt } = parsed;
+	const unit = opt.unit;
+	if (!unit) { console.error('phase-write and phase-ack need --unit'); return 2; }
+	const common = gitOut(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+	if (!common) { console.error('not inside a git repository'); return 2; }
+	const file = path.join(common, 'kit-events.jsonl');
+	const events = readEvents(file);
+	const lastHandoff = events.reduce((n, e, i) => (e.kind === 'phase-handoff' && e.unit === unit ? i : n), -1);
+	const lastAck = events.reduce((n, e, i) => (e.kind === 'phase-ack' && e.unit === unit ? i : n), -1);
+	if (cmd === 'phase-write') {
+		const hash = opt['canary-hash'];
+		if (!/^[0-9a-f]{64}$/i.test(hash || '')) { console.error('--canary-hash needs 64 hex characters'); return 2; }
+		fs.appendFileSync(file, `${JSON.stringify({ kind: 'phase-handoff', unit, canaryHash: hash, at: new Date().toISOString(), msg: 'phase-write' })}\n`);
+		return 0;
+	}
+	if (!(lastHandoff > lastAck)) { console.error('phase-ack refused: no phase-write handoff is waiting'); return 1; }
+	const stored = events[lastHandoff].canaryHash;
+	let given = opt['canary-hash'];
+	if (opt.phrase !== undefined) given = crypto.createHash('sha256').update(opt.phrase).digest('hex');
+	if (!given) { console.error('phase-ack refused: a stored canaryHash must be checked with --phrase or --canary-hash'); return 1; }
+	if (given !== stored) { console.error('phase-ack refused: canaryHash does not match the phase-write handoff'); return 1; }
+	fs.appendFileSync(file, `${JSON.stringify({ kind: 'phase-ack', unit, at: new Date().toISOString(), msg: 'ok' })}\n`);
+	return 0;
+}
+
+function roleLine(text) {
+	const lines = String(text).split(/\r?\n/);
+	let at = -1;
+	lines.forEach((l, i) => { if (l.trim() === 'RECORD:') at = i; });
+	if (at < 0) return null;
+	const first = lines.slice(at + 1).find((l) => l.trim() !== '');
+	try {
+		const o = JSON.parse(first);
+		return o !== null && typeof o === 'object' && !Array.isArray(o) ? o : null;
+	} catch { return null; }
+}
+
 function main(argv) {
 	const [cmd, ...rest] = argv;
+	if (cmd === 'phase-write' || cmd === 'phase-ack') return phaseMain(cmd, rest);
 	const expect = {};
 	let file;
 	let review;
@@ -284,7 +353,16 @@ function main(argv) {
 		console.error(r.errors.join('\n'));
 		return 1;
 	}
-	console.log(`ok: ${r.findings.length} findings, ${r.notChecked} notChecked, ${r.notes} notes`);
+	const role = roleLine(text);
+	if (role && role.collisionAttest !== undefined) {
+		const head = gitOut(['rev-parse', 'HEAD']);
+		if (role.collisionAttest !== head) {
+			console.error(`collisionAttest ${role.collisionAttest} is not HEAD`);
+			return 1;
+		}
+	}
+	// A file check stays quiet (0 B). Stdin is what record-counts reads, so that path still prints the counts.
+	if (file === '-') console.log(`ok: ${r.findings.length} findings, ${r.notChecked} notChecked, ${r.notes} notes`);
 	return 0;
 }
 

@@ -392,6 +392,39 @@ function planGraph(text) {
 	return list;
 }
 
+// Units that may start now: no unmerged after-unit, longest remaining chain first, plan order among equals, at most 5.
+// Two ready units that share a file: the one first in that order takes the file and the other waits, and takes no slot.
+export function readyQueue(text) {
+	const graph = planGraph(text);
+	if (!graph) return [];
+	const index = new Map(graph.map((u, i) => [u.id.toUpperCase(), i]));
+	const chain = new Map();
+	const chainOf = (id) => {
+		const key = String(id).toUpperCase();
+		if (chain.has(key)) return chain.get(key);
+		chain.set(key, 1);
+		let best = 1;
+		for (const v of graph) {
+			if ((v.after || []).some((a) => String(a).toUpperCase() === key)) best = Math.max(best, 1 + chainOf(v.id));
+		}
+		chain.set(key, best);
+		return best;
+	};
+	for (const u of graph) chainOf(u.id);
+	const startable = graph.filter((u) => !(u.after && u.after.length));
+	startable.sort((a, b) => chain.get(b.id.toUpperCase()) - chain.get(a.id.toUpperCase()) || index.get(a.id.toUpperCase()) - index.get(b.id.toUpperCase()));
+	const taken = new Set();
+	const out = [];
+	for (const u of startable) {
+		const files = [...(u.files || [])];
+		if (files.some((f) => taken.has(f))) continue;
+		if (out.length >= 5) break;
+		for (const f of files) if (f) taken.add(f);
+		out.push(u.id);
+	}
+	return out;
+}
+
 // The faults of the plan graph: plan-graph.mjs's own over the full file sets, a unit id on two rows (F3.3: ids are one case),
 // a Runs cell that is no way to run (F3.9), and a Files cell that mixes paths in and outside backticks (F3.4).
 function graphFaults(text, graph) {
@@ -480,6 +513,11 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 			for (const f of filesOf(row[at.Files] || '')) {
 				if (!TEST_FOLDER.test(f.replace(/\\/g, '/'))) found.push(`unit ${id} is a retest unit (a Tests line starts "retest:") and its Files hold ${f}: a retest changes tests only, so list test files alone`);
 			}
+		}
+		const prodFiles = filesOf(row[at.Files] || '').filter((f) => !TEST_FOLDER.test(String(f).replace(/\\/g, '/')));
+		const stepRow = `${table.raws[n] || ''} ${doneAt >= 0 ? row[doneAt] || '' : ''}`;
+		if (prodFiles.length > 8 && !/\bstepUp:\s*true\b/i.test(stepRow)) {
+			found.push(`unit ${id} has ${prodFiles.length} prod files: set stepUp: true or split the unit, then run plan-check.mjs`);
 		}
 		// Raw cells are read whole, since a local map run and a split measure span a line break (F10, F11); each clause is read alone.
 		const rawCells = [row[at.Tests] || '', doneAt >= 0 ? row[doneAt] || '' : ''];
@@ -701,6 +739,7 @@ function checkRecords(dir, ids) {
 			continue;
 		}
 		const role = roleLineOf(text);
+		if (role && Number(role.escapedFindings) > 0) found.push(`HOLD V2.1: record ${name} has escaped findings: run plan-check.mjs --records`);
 		const raw = role.unit;
 		if (raw === undefined || raw === null) {
 			warnings.push(`record without unit: ${name}`);
@@ -884,7 +923,7 @@ function planLockFaults(plan, text, unitCount, degradedFlag) {
 	if (common === null) return { found: [...found, `the plan has ${unitCount} units and needs ${PLAN_LOCK}, but it is not in a git repo`], notice };
 	const file = path.join(common, PLAN_LOCK);
 	const got = readJsonObject(file);
-	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${file} is ${got.why})`], notice };
+	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${got.why}): run plan-check.mjs --preflight`], notice };
 	const verdict = validatePlanLockReceipt(got.doc);
 	for (const e of verdict.errors) found.push(`${PLAN_LOCK}: ${e}`);
 	if (verdict.ok) {
@@ -1060,6 +1099,7 @@ function parseArgs(argv) {
 	let preflight = false;
 	let checkCoverage = false;
 	let degraded = false;
+	let readyQueueFlag = false;
 	for (let i = 0; i < argv.length; i++) {
 		if (['--records', '--lock', '--brief', '--role', '--list', '--base'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
@@ -1078,6 +1118,8 @@ function parseArgs(argv) {
 			checkCoverage = true;
 		} else if (argv[i] === '--degraded-deliberation') {
 			degraded = true;
+		} else if (argv[i] === '--ready-queue') {
+			readyQueueFlag = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -1094,15 +1136,15 @@ function parseArgs(argv) {
 	if (lockRows && lock !== null) return null;
 	if ((opt.role !== undefined) !== (brief !== null)) return null;
 	// --unlock-gate and --predict-retests each print and stop, and take no other flag.
-	const alone = [whys, brief !== null, unlockGate, predictRetests].filter(Boolean).length;
-	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
+	const alone = [whys, brief !== null, unlockGate, predictRetests, readyQueueFlag].filter(Boolean).length;
+	if ((unlockGate || predictRetests || readyQueueFlag) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
 	// --preflight (with its --base) and --check-coverage print and stop, alone. The degraded flag belongs to --lock-rows.
 	const base = opt.base ?? null;
-	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
+	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || readyQueueFlag || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
 	if (preflight && base !== null && (base === '' || base.startsWith('-'))) return null;
 	if (base !== null && !preflight) return null;
 	if (degraded && !lockRows) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base };
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag };
 }
 
 function main(argv) {
@@ -1117,6 +1159,11 @@ function main(argv) {
 			text = fs.readFileSync(args.plan, 'utf8');
 		} catch (e) {
 			throw new Unreadable(`cannot read plan ${args.plan}: ${e.code || e.message}`);
+		}
+		if (args.readyQueue) {
+			const ids = readyQueue(text);
+			if (ids.length) process.stdout.write(`${ids.join('\n')}\n`);
+			return 0;
 		}
 		if (args.whys) {
 			const all = planUnits(text);

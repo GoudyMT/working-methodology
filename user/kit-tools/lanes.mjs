@@ -12,6 +12,7 @@
 // goes to stderr and stdout stays empty.
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 const DONE = new Set(['fixed', 'dropped']);
@@ -121,20 +122,95 @@ function lanesOf(all, extra) {
 	});
 }
 
+// One spelling of a lane file: drop a leading ./, backslash to slash, case folded. Empty is no file.
+const normLaneFile = (f) => {
+	let s = String(f || '').trim().replace(/\\/g, '/');
+	if (s.startsWith('./')) s = s.slice(2);
+	return s.toLowerCase();
+};
+
+// File lanes after union-find on the normalized paths. A lane with no file is not a worker. At most 4 workers; the
+// hard cap field stays 8. One file lane, or none, is serial.
+export function dispatchForLanes(lanes) {
+	const list = Array.isArray(lanes) ? lanes : [];
+	const parent = list.map((_, i) => i);
+	const root = (k) => (parent[k] === k ? k : (parent[k] = root(parent[k])));
+	const holder = new Map();
+	list.forEach((lane, k) => {
+		for (const file of lane && lane.files || []) {
+			const n = normLaneFile(file);
+			if (!n) continue;
+			if (holder.has(n)) parent[root(k)] = root(holder.get(n));
+			else holder.set(n, k);
+		}
+	});
+	const seen = new Set();
+	let fileLanes = 0;
+	for (let k = 0; k < list.length; k++) {
+		const r = root(k);
+		if (seen.has(r)) continue;
+		seen.add(r);
+		const files = list.filter((_, i) => root(i) === r).flatMap((l) => (l && l.files) || []).map(normLaneFile).filter(Boolean);
+		if (files.length) fileLanes++;
+	}
+	if (fileLanes <= 1) return { mode: 'DIRECT_SERIAL', workers: 1, hardCap: 8, isolation: 'none', fileLanes, line: 'DISPATCH_MODE: DIRECT_SERIAL' };
+	const workers = Math.min(fileLanes, 4);
+	return { mode: 'PARALLEL_SWARM', workers, hardCap: 8, isolation: 'worktree', fileLanes, line: `DISPATCH_MODE: PARALLEL_SWARM (workers=${workers}, hardCap=8, isolation=worktree)` };
+}
+
+// Pack disjoint file groups in the order lanesOf already gave them. A group over either cap rides alone and is not split.
+function packLanes(lanes, maxFindings, maxProd) {
+	const out = [];
+	let cur = null;
+	const flush = () => { if (cur) { out.push(cur); cur = null; } };
+	for (const lane of lanes) {
+		const nF = lane.findings.length;
+		const nP = lane.files.length;
+		if (nF > maxFindings || nP > maxProd) {
+			flush();
+			out.push({ findings: [...lane.findings], files: [...lane.files] });
+			continue;
+		}
+		if (cur && cur.findings.length + nF <= maxFindings && cur.files.length + nP <= maxProd) {
+			cur.findings.push(...lane.findings);
+			cur.files.push(...lane.files);
+		} else {
+			flush();
+			cur = { findings: [...lane.findings], files: [...lane.files] };
+		}
+	}
+	flush();
+	return out.map((l, n) => {
+		const row = { lane: `L${n + 1}`, findings: l.findings, files: l.files };
+		if (l.files.length === 0) row.nofile = true;
+		return row;
+	});
+}
+
 function parseArgs(argv) {
 	const pos = [];
 	let files = null;
+	let dispatch = false;
+	let maxFindings = null;
+	let maxProd = null;
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--files') {
 			if (i + 1 >= argv.length) return null;
 			files = argv[++i];
+		} else if (argv[i] === '--dispatch') {
+			dispatch = true;
+		} else if (argv[i] === '--max-findings' || argv[i] === '--max-prod') {
+			const n = Number(argv[++i]);
+			if (!Number.isInteger(n) || n < 1) return null;
+			if (argv[i - 1] === '--max-findings') maxFindings = n;
+			else maxProd = n;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
 			pos.push(argv[i]);
 		}
 	}
-	return pos.length === 1 ? { findings: pos[0], files } : null;
+	return pos.length === 1 ? { findings: pos[0], files, dispatch, maxFindings, maxProd } : null;
 }
 
 const fail = (msg) => {
@@ -154,8 +230,10 @@ function main(argv) {
 		}
 		const all = findingsIn(text).map(checked);
 		const extra = args.files === null ? {} : filesMap(args.files);
-		const lanes = lanesOf(all, extra);
+		let lanes = lanesOf(all, extra);
+		if (args.maxFindings !== null && args.maxProd !== null) lanes = packLanes(lanes, args.maxFindings, args.maxProd);
 		process.stdout.write(lanes.map((l) => `${JSON.stringify(l)}\n`).join(''));
+		if (args.dispatch) process.stdout.write(`${dispatchForLanes(lanes).line}\n`);
 		return 0;
 	} catch (e) {
 		if (!(e instanceof BadInput)) throw e;
@@ -163,4 +241,4 @@ function main(argv) {
 	}
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = main(process.argv.slice(2));

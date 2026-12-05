@@ -54,10 +54,26 @@ const sumUsage = (u, fields) => fields.reduce((t, k) => t + count(u && u[k]), 0)
 function geminiRowTokens(row) {
 	if (!row || row.type !== 'PLANNER_RESPONSE') return 0;
 	const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
-	const inp = count(row.input_tokens ?? (u && (u.input_tokens ?? u.promptTokenCount)));
-	const cache = count(row.cache_read_tokens ?? (u && (u.cache_read_tokens ?? u.cachedContentTokenCount)));
-	const out = count(row.output_tokens ?? (u && (u.output_tokens ?? u.candidatesTokenCount)));
-	return inp + cache + out;
+	// promptTokenCount already holds the cached tokens when it is at least that large. A negative prompt
+	// clamps to zero and does not hold them, so the cached count is added only then.
+	if (u && (u.promptTokenCount != null || u.candidatesTokenCount != null || u.thoughtsTokenCount != null)) {
+		const prompt = count(u.promptTokenCount);
+		const cached = count(u.cachedContentTokenCount);
+		return prompt + (prompt >= cached ? 0 : cached) + count(u.candidatesTokenCount) + count(u.thoughtsTokenCount);
+	}
+	return count(row.input_tokens) + count(row.cache_read_tokens) + count(row.output_tokens);
+}
+
+// Visible text of a Gemini planner row, or null when the row is a tool call or thought-only. Undefined when the
+// row is not a planner response, so a Claude transcript keeps its own reading.
+export function geminiReport(entry) {
+	if (!entry || entry.type !== 'PLANNER_RESPONSE') return undefined;
+	const cand = entry.candidates && entry.candidates[0];
+	const parts = cand && cand.content && cand.content.parts;
+	if (!Array.isArray(parts)) return null;
+	if (parts.some((p) => p && p.functionCall)) return null;
+	const text = parts.filter((p) => p && p.thought !== true && typeof p.text === 'string').map((p) => p.text).join('\n').trim();
+	return text || null;
 }
 
 function grokUsageTokens(doc) {
@@ -187,6 +203,7 @@ export function summarizeTurnGrowth(file) {
 	const raw = fs.readFileSync(file, 'utf8');
 	let turns = 0;
 	const calls = new Map();
+	const gSizes = [];
 	const toolNames = new Map();
 	let anonCount = 0;
 	let shChars = 0;
@@ -196,6 +213,7 @@ export function summarizeTurnGrowth(file) {
 		try { row = JSON.parse(line); } catch { continue; }
 		if (!row || typeof row !== 'object') continue;
 		if (row.type === 'USER_INPUT') { turns++; continue; }
+		if (row.type === 'PLANNER_RESPONSE') { gSizes.push(geminiRowTokens(row)); continue; }
 		const m = row.message;
 		if (!m) continue;
 		if (m.role === 'user') {
@@ -225,7 +243,7 @@ export function summarizeTurnGrowth(file) {
 		}
 	}
 	if (turns === 0) return { turns: 0, tokTurn: 0, callTurn: 0, shChars: 0 };
-	const sizes = [...calls.values()];
+	const sizes = gSizes.length ? gSizes : [...calls.values()];
 	const firstTokens = sizes.length ? sizes[0] : 0;
 	const lastTokens = sizes.length ? sizes[sizes.length - 1] : 0;
 	return {
@@ -234,6 +252,37 @@ export function summarizeTurnGrowth(file) {
 		callTurn: sizes.length / turns,
 		shChars,
 	};
+}
+
+const unitNum = (id) => { const m = /^U(\d+)$/i.exec(String(id || '').trim()); return m ? Number(m[1]) : null; };
+
+// Whether an open warm agent may take the next unit. A miss names the rule that held it.
+export function warmContinue(agent, next, state) {
+	const a = agent || {};
+	const n = next || {};
+	const s = state || {};
+	if (String(a.role || '').toLowerCase() !== String(n.role || '').toLowerCase()) return { ok: false, reason: 'role differs' };
+	if (String(a.lane || '') !== String(n.lane || '')) return { ok: false, reason: 'lane differs' };
+	if (Number(a.tokens) >= CONTEXT_LIMITS.warm) return { ok: false, reason: 'tokens at the warm limit' };
+	if (a.head !== s.head) return { ok: false, reason: 'stale head' };
+	if (String(a.role || '').toLowerCase() === 'tester') {
+		const ahead = unitNum(n.unit);
+		const builder = unitNum(s.builderUnit);
+		if (ahead !== null && builder !== null && ahead > builder + 1) return { ok: false, reason: 'more than one unit ahead of the builder' };
+	}
+	return { ok: true };
+}
+
+// A live context may roll once into the next unit of the same role and lane. A cold test-reviewer or checker never does.
+export function rolloverEligible(o) {
+	const x = o || {};
+	const role = String(x.role || '');
+	if (/^(?:test-reviewer|checker)$/i.test(role)) return false;
+	if (!(Number(x.tokens) < 75000)) return false;
+	if (Number(x.compactions) !== 0 || Number(x.retries) !== 0 || Number(x.rollovers) !== 0) return false;
+	if (role.toLowerCase() !== String(x.nextRole || '').toLowerCase()) return false;
+	if (String(x.lane) !== String(x.nextLane)) return false;
+	return true;
 }
 
 const READ_TOOLS = new Set(['Read', 'View', 'read_file', 'view_file', 'Grep', 'Glob', 'grep_search', 'find_by_name', 'SubagentHandback']);

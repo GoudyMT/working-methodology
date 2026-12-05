@@ -19,7 +19,22 @@ const GIT_ENV = { ...process.env, GIT_NO_LAZY_FETCH: '1' };
 export function canaryPhrase(cwd = process.cwd(), base = process.env.PR_BASE) {
 	const common = safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', env: GIT_ENV });
 	if (common.status !== 0) return null;
-	const root = path.dirname(common.stdout.trim());
+	const commonDir = common.stdout.trim();
+	const root = path.dirname(commonDir);
+	// Steps 1 and 2: a sweep record for this HEAD. A record of another HEAD is ignored. A PR base skips the record.
+	if (!base) {
+		try {
+			const rec = JSON.parse(readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
+			const head = safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: GIT_ENV });
+			if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
+				if (typeof rec.phrase === 'string' && words(rec.phrase).trim()) return rec.phrase;
+				if (typeof rec.file === 'string') {
+					const hit = readFileSync(rec.file, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+					if (hit && words(hit[1]).trim()) return hit[1];
+				}
+			}
+		} catch { /* no sweep record: read the main checkout */ }
+	}
 	// Judging a PR (PR_BASE set, in CI and by the merge gate), the phrase is read from the base: a branch that edits
 	// its rules cannot change the phrase its own body is checked against.
 	const read = base

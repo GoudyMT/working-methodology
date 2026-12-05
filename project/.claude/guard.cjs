@@ -392,6 +392,7 @@ const SUBAGENT_LOCK_TARGETS = [
 	['kit-unit-files.txt', /\bkit-unit-files\.txt\b/i],
 	['kit-red-runs.jsonl', /\bkit-red-runs\.jsonl\b/i],
 	['kit-handback-reds.jsonl', /\bkit-handback-reds\.jsonl\b/i],
+	['kit-planted-runs.jsonl', /\bkit-planted-runs\.jsonl\b/i],
 ];
 // F1.5: less and more are not plain reads: each runs a program of its own (an input filter, an editor, a ! shell).
 const PLAIN_SHELL_READERS = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'wc', 'ls', 'dir', 'get-content', 'gc', 'type', 'select-string', 'sls', 'get-childitem', 'gci']);
@@ -670,7 +671,7 @@ function checkPlatformControls(called, input, out) {
 }
 
 // The contract's answer in the hook shape; each hold writes its row to the open log, naming the held file.
-const CONTRACT_SENSITIVE_RE = /\bkit-(?:red-runs(?:\.jsonl)?|handback-reds(?:\.jsonl)?|unit-close(?:\.jsonl)?|red-[a-z0-9_.-]+)\b/i;
+const CONTRACT_SENSITIVE_RE = /\bkit-(?:red-runs(?:\.jsonl)?|handback-reds(?:\.jsonl)?|unit-close(?:\.jsonl)?|planted-runs(?:\.jsonl)?|unit-locks|red-[a-z0-9_.-]+)\b/i;
 function isSensitiveContractWrite(call) {
 	if (!call) return false;
 	const t = String(call.tool_name || '');
@@ -691,6 +692,26 @@ function contractAnswer(rule, input) {
 		return refuse(r.held.reason);
 	}
 	return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: r.note } };
+}
+
+// K515: a one-argument sha256sum of .claude/guard.cjs, or one node -e/-p that only prints kit-install.json, is a read.
+// A pipe, redirect, chain, extra word, -c, write or spawn stays held. The allow only drops a "Never by a tool" deny.
+function k515Benign(command) {
+	const c = String(command || '').trim();
+	if (/[|&;<>`$\r\n]/.test(c)) return false;
+	if (/^sha256sum\s+\.claude\/guard\.cjs$/.test(c)) return true;
+	const m = /^node\s+(-[ep])\s+("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*$/.exec(c);
+	if (!m) return false;
+	const body = m[2].slice(1, -1);
+	if (/[;]|writeFile|appendFile|spawn|execSync|exec\(|child_process|unlink|mkdir/.test(body)) return false;
+	const compact = body.replace(/\s+/g, '');
+	return /^console\.log\(require\((['"])fs\1\)\.(?:readFileSync|readFile)\((['"])(?:\.claude\/)?kit-install\.json\2,(['"])utf8\3\)\)$/.test(compact);
+}
+function dropK515(result, command) {
+	if (!result || !k515Benign(command)) return result;
+	const h = result.hookSpecificOutput;
+	if (h && /^Never by a tool/.test(String(h.permissionDecisionReason || ''))) return null;
+	return result;
 }
 
 // Every answer for this call, in order: [name, output or null].
@@ -756,9 +777,12 @@ function answers(called) {
 					const rest = require(path.join(__dirname, 'guard-read.cjs')).searchBlanked(input.tool_input.command, tool);
 					if (rest !== null) first = guard.check({ ...input, tool_input: { ...input.tool_input, command: rest } });
 				}
+				if (SHELLS.includes(tool) && input.tool_input && typeof input.tool_input.command === 'string') first = dropK515(first, input.tool_input.command);
 				out.push([file, first]);
 				if (second && file !== 'guard-outward.cjs') {
-					const h = (guard.check(second) || {}).hookSpecificOutput;
+					let secondOut = guard.check(second);
+					if (second.tool_input && typeof second.tool_input.command === 'string') secondOut = dropK515(secondOut, second.tool_input.command);
+					const h = (secondOut || {}).hookSpecificOutput;
 					const firstDecision = first && first.hookSpecificOutput && first.hookSpecificOutput.permissionDecision;
 					const never = h && /^Never by a tool/.test(h.permissionDecisionReason || '');
 					const held = h && (h.permissionDecision === 'deny' || h.permissionDecision === 'ask');

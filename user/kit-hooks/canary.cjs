@@ -1,9 +1,4 @@
-// The agent canary (rule:agent-canary). Each kit agent opens every message with a phrase found only on the last line
-// of the project's "Rules every brief carries" block, which it must Read; role files and skills never carry it.
-// - Stop (SubagentStop): the last message opens with the phrase. A miss blocks the stop once with close-out steps that
-//   never name it; the next stop goes through. Each result is one line in <git common dir>/kit-canary.log.
-// - PreToolUse on Agent, Task and SendMessage (leak guard): a brief or message carrying the phrase is denied, logged.
-// A project with no phrase line has the check off. A hook that throws answers by its tier (hook-error.cjs).
+// The agent canary (rule:agent-canary). A miss blocks once. A hook that throws answers by its tier.
 const fs = require('fs');
 const path = require('path');
 // Kit modules load in run(), inside the caller's try, so a load crash answers by the tier (K375).
@@ -69,6 +64,9 @@ function finalReport(input) {
 	for (let i = lines.length - 1; i >= 0; i--) {
 		let entry;
 		try { entry = JSON.parse(lines[i]); } catch { continue; } // a half-written line
+		let gem;
+		try { gem = require('../kit-tools/warm.mjs').geminiReport(entry); } catch { gem = undefined; }
+		if (gem !== undefined) { if (gem) return gem; continue; }
 		const content = entry.message && entry.message.content;
 		if (entry.type === 'user') {
 			// Tool results (with any note riding on them) and hook notes are not a new prompt.
@@ -163,7 +161,9 @@ function run(input) {
 		const t = input.tool_input || {};
 		// An agent's own message to its tasker opens with the phrase, as its rules say: that is the check, not a leak.
 		const ownReport = input.tool_name === 'SendMessage' && REPORTING_ROLES.includes(input.agent_type) && words(t.message).startsWith(phrase);
-		if (!ownReport && words([t.prompt, t.message, t.description, t.name].filter(Boolean).join(' ')).includes(phrase)) {
+		const bits = [t.prompt, t.message, t.description, t.name];
+		if (Array.isArray(t.threads)) for (const th of t.threads) if (th && typeof th === 'object') bits.push(th.prompt, th.message);
+		if (!ownReport && words(bits.filter(Boolean).join(' ')).includes(phrase)) {
 			log(found.commonDir, { tool: input.tool_name || 'unknown', session: input.session_id || '', result: 'leak-refused' });
 			return deny('A brief or message to an agent must never carry the confirmation phrase: the agent finds it by reading its rules (rule:agent-canary). Remove it and send again.');
 		}
