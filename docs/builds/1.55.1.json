@@ -1,0 +1,457 @@
+{
+  "version": "1.55.1",
+  "date": "2026-12-04",
+  "level": "patch",
+  "area": "Kit tooling",
+  "title": "fix: harden ci integrity guards and locked planted-run proofs",
+  "headline": "Tracked-kit CI test-integrity port, active kit-policy pin parsing, setup gate hardening, strict release-check exit, narrow config reads, argument PIPESTATUS, locked handoff proofs, and clock-free retests ship.",
+  "alignment": "v1.55.1 is Build 4.1 of Kit 2.0 (U1 to U7), closing six Step-6 hotfixes, T-C4 disk proofs, and OD4 clock-read hygiene with zero graded or frozen-gate edits.",
+  "mustCoverIds": [
+    "K521",
+    "K439",
+    "K525",
+    "K522",
+    "K523",
+    "K515",
+    "K325",
+    "T-C4"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "security",
+      "reach": "projects",
+      "text": "K521, K439, and K525 add `project/.claude/ci-test-integrity.mjs` for tracked-kit repos (`.kit/tracking.json` `kit: tracked`), 4-step CI lookup, and active PR-triggered job-level `kit-policy.yml` pinning in `project/.githooks/pre-push`.",
+      "evidence": "project/.claude/ci-test-integrity.mjs, project/_Templates/ci-node.yml, project/_Templates/ci-python.yml, project/.githooks/pre-push",
+      "where": "CI test integrity and hooks",
+      "before": "Missing port and decoy-prone pin",
+      "after": "Tracked-kit port and active pin",
+      "tests": [
+        "tests/ci-test-integrity.test.mjs::K521 ci-test-integrity port uses node builtin imports only and matches spawn-check mask byte for byte",
+        "tests/ci-test-integrity.test.mjs::K521 ci-test-integrity exit codes and finding lines match scripts/test-integrity on shared fixtures",
+        "tests/ci-test-integrity.test.mjs::repeat: K521 ci-test-integrity run twice on identical commit range produces identical exit and lines",
+        "tests/ci-test-integrity.test.mjs::fail-closed: K521 ci-test-integrity given invalid base sha exits 2 with error logged on stderr",
+        "tests/git-hooks.test.mjs::K521 K439 ci-node and ci-python templates keep Check test-integrity step and four-step lookup order",
+        "tests/git-hooks.test.mjs::K521 K439 ci-node and ci-python missing message names both test-integrity.mjs and ci-test-integrity.mjs",
+        "tests/git-hooks.test.mjs::K525 pre-push pin_re accepts exact GoudyMT/working-methodology 40-hex pin and rejects non-kit slugs org/kit example-org/kit owner/repo",
+        "tests/git-hooks.test.mjs::K525 pre-push pin_re rejects mismatched owner case goudymt/working-methodology branch refs and 40-zero sha",
+        "tests/git-hooks.test.mjs::K525 pre-push pin_re accepts quoted multiline GoudyMT pin and rejects quoted multiline fork pin",
+        "tests/git-hooks.test.mjs::bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofed owner before kit-policy.yml",
+        "tests/test-integrity.test.mjs::K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "K522 drops `.kit/no-kit` bypass in `kit-launch.cjs`, requires `.claude/guard.cjs` beside `.kit/kit-version.json`, fails closed on null guards, and blocks `dash`/`ksh`, versioned runners, `pip`, `cargo`, `rustup`, and `npm` bypasses.",
+      "evidence": "user/kit-tools/kit-launch.cjs",
+      "where": "Unrecorded setup gate",
+      "before": "no-kit and runner gaps",
+      "after": "Fail-closed setup gate",
+      "tests": [
+        "tests/settings-hardening.test.mjs::K522 unfamiliarRepoRoot ignores planted .kit/no-kit and bare .kit/kit-version.json without .claude/guard.cjs",
+        "tests/settings-hardening.test.mjs::K522 setup gate denies unapproved dash and ksh script file execution in unrecorded repo",
+        "tests/settings-hardening.test.mjs::K522 setup gate normalizes versioned runners python3.12 pypy3 and node22 and denies script execution",
+        "tests/settings-hardening.test.mjs::K522 setup gate denies pip pip3 and pipX.Y install wheel download while allowing read-only list show freeze",
+        "tests/settings-hardening.test.mjs::K522 setup gate skips cargo +toolchain and flags denying build b run r test t bench check c clippy doc d install while allowing cargo --version",
+        "tests/settings-hardening.test.mjs::K522 setup gate denies npm pnpm yarn audit fix and audit --fix without --ignore-scripts while allowing plain audit SAFE_PKG_SUBS and git",
+        "tests/settings-hardening.test.mjs::bypass: K522 planted .kit/kit-version.json without guard.cjs plus wrapped env python3.12 and cargo +nightly b denied",
+        "tests/settings-hardening.test.mjs::repeat: K522 checkUnrecordedSetupGate run twice on npm audit fix and cargo d returns identical deny verdict",
+        "tests/settings-hardening.test.mjs::fail-closed: K522 setup gate with null verified guard module at :1681 denies command instead of fallback and failure is logged"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "fixed",
+      "reach": "projects",
+      "text": "K523 fails partial kit `release-check.mjs` runs non-zero with a partial banner while logging `full: false`, and updates `state.mjs` `doneProof` to reject `full: false` and corrupt JSON while keeping legacy no-`full` rows (OD3).",
+      "evidence": "project/.claude/release-check.mjs, project/.claude/state.mjs",
+      "where": "Release check proofs",
+      "before": "Partial runs printed complete",
+      "after": "Partial runs exit 1; full required",
+      "tests": [
+        "tests/release-check.test.mjs::K523 release-check writes 12-key kit-release-checks.jsonl row with full true for non-kit repo",
+        "tests/release-check.test.mjs::K523 release-check writes full true for GoudyMT/working-methodology only when all 12 steps run",
+        "tests/release-check.test.mjs::K523 release-check writes full false for GoudyMT/working-methodology and lowercase goudymt/working-methodology when optional step omitted",
+        "tests/release-check.test.mjs::repeat: K523 release-check run twice on partial kit inputs logs identical 12-key row with full false",
+        "tests/state.test.mjs::K523 state doneProof rejects full false row while accepting full true and legacy rows lacking full key",
+        "tests/state.test.mjs::bypass: K523 state doneProof rejects full false beside another version row full true and release-check folds kit slug case"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "fixed",
+      "reach": "projects",
+      "text": "K515 Part 1 and K325 allow narrow single-key `git config` reads and quoted argument-position `PIPESTATUS` parameters while holding write, section, edit, inline override, and command-position expansions.",
+      "evidence": "project/.claude/guard-outward.cjs, project/.claude/guard-delete.cjs",
+      "where": "Outward and delete guards",
+      "before": "Blocked safe reads and pipes",
+      "after": "Narrow reads allowed safely",
+      "tests": [
+        "tests/guards-hold.test.mjs::K515 guard-outward allows one-positional git config read with allowed read flags while holding second value unset add replace-all rename remove and edit",
+        "tests/guards-hold.test.mjs::K515 guard-outward consumes -f -t --file --blob --type --default value args for config read and denies unknown or abbreviated prefix flags",
+        "tests/guards-hold.test.mjs::K515 guard-outward holds inline -c core.hooksPath or -c include.path before git config --get while preserving K503 built-word hold",
+        "tests/guards-hold.test.mjs::K325 guard-delete allows quoted argument-position PIPESTATUS index question hash and positional numbers while holding command-position forms",
+        "tests/guards-hold.test.mjs::K325 guard-delete allows piped echo test and exit using quoted PIPESTATUS while holding nested substitution and keeping ALIAS_ROUTE unchanged",
+        "tests/guards-hold.test.mjs::bypass: K515 K325 inline -c include.path before git config --get and abbreviated --unse flag on core.hooksPath stay held",
+        "tests/guards-hold.test.mjs::repeat: K515 K325 guard-outward on git config core.hooksPath and guard-delete on quoted PIPESTATUS return identical allow verdicts twice"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "added",
+      "reach": "projects",
+      "text": "T-C4 adds `flow-check planted` signed `kit-planted-runs.jsonl` proofs with CRLF-safe worktree checks and enforces disk-backed red and planted proofs in `handoff-gate.cjs` when a gate lock is present (unlocked repos opt out).",
+      "evidence": "user/kit-tools/flow-check.mjs, user/kit-hooks/handoff-gate.cjs",
+      "where": "Locked handoff proofs",
+      "before": "Self-reported red and plant",
+      "after": "Gate-locked disk proofs",
+      "tests": [
+        "tests/handoff.test.mjs::T-C4 handoff-gate under gate lock refuses tester self-reported red without disk row while accepting matching 7-hex disk row and keeping unlocked control green",
+        "tests/handoff.test.mjs::T-C4 handoff-gate under gate lock refuses builder hand-back for planted tests lacking disk planted row and accepts matching disk planted row",
+        "tests/handoff.test.mjs::bypass: T-C4 handoff-gate under .kit/gate-lock.json or .kit/kit-gate-lock.json refuses self-reported tester or spoofed builder agent_type without disk proof",
+        "tests/handoff.test.mjs::repeat: T-C4 handoff-gate evaluated twice on locked builder hand-back lacking planted row returns identical deny verdict",
+        "tests/handoff.test.mjs::fail-closed: T-C4 handoff-gate under gate lock with corrupt kit-planted-runs.jsonl denies builder hand-back and fault is logged",
+        "tests/overwatch.test.mjs::T-C4 flow-check planted walks prior test commits runs verifyPlantedForTest inside withTree and signs kit-planted-runs.jsonl row on assertion state",
+        "tests/overwatch.test.mjs::T-C4 flow-check planted refuses when red-run.key is missing so no unsigned row is written"
+      ]
+    },
+    {
+      "id": "U6",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "OD4 replaces clock-reading `Date` calls with deterministic Unix epoch seconds in `tests/fix-round-limit.test.mjs` and `tests/task-gate.test.mjs` so `scripts/round-zero.mjs` exits cleanly with zero findings.",
+      "evidence": "tests/fix-round-limit.test.mjs, tests/task-gate.test.mjs",
+      "where": "Round-zero clock hygiene",
+      "before": "Two Date clock-read hits",
+      "after": "Zero round-zero findings"
+    }
+  ],
+  "verification": [
+    "All U1 to U5 unit and review-fix tests failed first before their fixes.",
+    "`scripts/test-integrity.mjs`, `spawn-check.mjs`, `round-zero.mjs`, and `ci-install-check.mjs` pass.",
+    "Local `build-record --parity`, `closeout check`, `rule-map check`, and scoped suites pass; CI runs all."
+  ],
+  "decisions": [
+    {
+      "decision": "Tracked-kit standalone `ci-test-integrity.mjs` port (OD1)",
+      "why": "Inlines `mask(src)` with `node:` builtins for tracked-kit repos (`.kit/tracking.json` `kit: tracked`); untracked repos fail closed per `keepKitLocal` until Build 5B."
+    },
+    {
+      "decision": "Preserve legacy `kit-release-checks.jsonl` rows (OD3)",
+      "why": "Rows lacking a `full` key still satisfy `doneProof` while partial kit runs exit non-zero, print a partial banner, and log `full: false`."
+    },
+    {
+      "decision": "Normalize disposable temp copies to LF in `flow-check.mjs`",
+      "why": "Closes CRLF planted-tag blindness while leaving frozen `unit-check.mjs` untouched; gate-lock enforcement stays opt-in for unlocked repos."
+    }
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to update hooks, templates, and tools. Note that K522 removes the `.kit/no-kit` bypass in `kit-launch.cjs`.",
+  "limits": "K521/K439 applies to tracked-kit repos (`.kit/tracking.json` `kit: tracked`); untracked repos fail closed per `keepKitLocal` (OD1). K523 keeps accepting legacy `kit-release-checks.jsonl` rows lacking a `full` key (OD3). T-C4 disk proofs activate only under a gate lock; HMAC `verifyProofRow` checks in `handoff-gate.cjs` and `canary.cjs` (OD5), three write-hook fences for `kit-planted-runs.jsonl` (mitigated by `owner-proof.cjs` wildcard), and remaining `RESULT.md` holds (OD6) wait for Build 5A, and `ci-test-integrity.mjs` twin unification waits for Build 5B.",
+  "tests": {
+    "before": 2845,
+    "after": 2907,
+    "flips": "declared tests via why-rule on origin/main and HEAD; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "4534d219f35d43f819d077f5d473a8d4a3dff18d",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Guards fail closed on missing modules and env exec vars."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new deps; active PR-triggered job-level `kit-policy.yml` SHA pin and `checkout-index` base copy."
+      },
+      {
+        "name": "Legal",
+        "result": "Plain ASCII prose and zero new third-party dependencies."
+      },
+      {
+        "name": "Code security",
+        "result": "12 high and 8 medium security fixes close launcher, hook, template, and CRLF proof gaps."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "20 new post-sweep tests and 6 post-sweep retest commits tighten parity, pin, release, and CRLF coverage."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 12,
+      "medium": 11,
+      "low": 2
+    },
+    "accepted": [],
+    "deferred": [
+      "Build 5A: OD5 HMAC `verifyProofRow` checks in `handoff-gate.cjs` and `canary.cjs`, 3/3 write-hook fences for `kit-planted-runs.jsonl` (mitigated by `owner-proof.cjs` wildcard), and OD6 remaining `RESULT.md` holds.",
+      "Build 5B: OD1 twin unification of `ci-test-integrity.mjs` and `scripts/test-integrity.mjs`, plus `R3-F8` at `scripts/kit.mjs:1651`.",
+      "Open review nits under cap: `kit-launch.cjs` `${env:...}=`/`SetEnvironmentVariable` (N-1) and `rustup -vq run` (N-2), plus `guards-hold.test.mjs` `ALIAS_ROUTE` pin (N-3).",
+      "Optional test-hygiene nits (`R5-F3` to `R5-F5`, `R6-F5` to `R6-F8`, `R7-F3` to `R7-F5`) and spec-intended or out-of-scope items (`R1-F3`, `R1-F6`, `R8-F1`, `R8-F2`)."
+    ],
+    "fixes": [
+      {
+        "id": "fix-F1.1",
+        "finding": "F1.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`ci-test-integrity.mjs` resolves real paths in its CLI guard",
+        "commit": "91754bdf",
+        "test": "tests/ci-test-integrity.test.mjs::R3-F1 R4-F1 ci-test-integrity run through a directory link still checks: invalid base exits 2, a failing range exits 1"
+      },
+      {
+        "id": "fix-F1.2",
+        "finding": "F1.2",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "CI templates extract base `.claude` files via `git read-tree` and `checkout-index`",
+        "commit": "62cfdfa0",
+        "test": "tests/git-hooks.test.mjs::R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs when base .gitattributes export-ignores .claude and RUNNER_TEMP is native"
+      },
+      {
+        "id": "fix-F1.3",
+        "finding": "F1.3",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`ci-test-integrity.test.mjs` pins depth-1 shallow clone refusal",
+        "commit": "309a0b4a",
+        "test": "tests/ci-test-integrity.test.mjs::R5-F1 ci-test-integrity in a depth-1 clone refuses with exit 2 naming shallow and prints no pass line"
+      },
+      {
+        "id": "fix-F1.4",
+        "finding": "F1.4",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`ci-test-integrity.test.mjs` pins merge, runner, retest JSON, and summary parity",
+        "commit": "309a0b4a",
+        "test": "tests/ci-test-integrity.test.mjs::R5-F2 ci-test-integrity matches scripts/test-integrity on two-parent and octopus merges, a runner-file edit, the retests JSON and the step summary"
+      },
+      {
+        "id": "fix-F1.5",
+        "finding": "F1.5",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "`git-hooks.test.mjs` requires non-zero status on held verdicts",
+        "commit": "d46d2484",
+        "test": "tests/git-hooks.test.mjs::K525 pre-push pin_re accepts exact GoudyMT/working-methodology 40-hex pin and rejects non-kit slugs org/kit example-org/kit owner/repo",
+        "reason": "hardens existing branch pin_re held verdict assertion"
+      },
+      {
+        "id": "fix-F2.1",
+        "finding": "F2.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` denies abbreviated and negated `ignore-scripts` flags",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::setup gate denies abbreviated and negated ignore-scripts flags and keeps the exact ignore-scripts forms"
+      },
+      {
+        "id": "fix-F2.2",
+        "finding": "F2.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` fails closed on unlisted, aliased, and abbreviated `npm` subcommands",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::setup gate denies npm clean-install ic and unlisted abbreviated aliased npm subcommands while allowing safe subcommands and info flags"
+      },
+      {
+        "id": "fix-F2.3",
+        "finding": "F2.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` fails closed when `guard-read.cjs` or sibling guards cannot load",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::fail-closed: installed launcher in an unrecorded repo denies Read of .env with no kitDir and rm -rf or git push --force when a project guard is missing, and logs it"
+      },
+      {
+        "id": "fix-F2.4",
+        "finding": "F2.4",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` scans all `pip` args before `--` for `--python` prefixes",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::setup gate denies pip --python and its abbreviations after the subcommand while allowing other read-only flags"
+      },
+      {
+        "id": "fix-F2.5",
+        "finding": "F2.5",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` unwraps `rustup run` before checking wrapped commands",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::setup gate unwraps rustup run with leading verbose flags and install flags and inspects the wrapped command"
+      },
+      {
+        "id": "fix-F2.6",
+        "finding": "F2.6",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit-launch.cjs` blocks `PIP_CONFIG_FILE` and shell or PowerShell env execution assignments",
+        "commit": "216641c5",
+        "test": "tests/settings-hardening.test.mjs::setup gate denies shell and PowerShell forms that set exec-capable variables including PIP_CONFIG_FILE while allowing set -e and other variables"
+      },
+      {
+        "id": "fix-F3.1",
+        "finding": "F3.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`guard-outward.cjs` holds `git config` section removal, section rename, and edit prefixes",
+        "commit": "5d2d34be",
+        "test": "tests/guards-hold.test.mjs::git config remove-section rename-section and edit spellings are held, including unique prefixes and clusters"
+      },
+      {
+        "id": "fix-F3.2",
+        "finding": "F3.2",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`guards-hold.test.mjs` uses shared helpers and pins refusal reason text cleanly",
+        "commit": "3aab1eef",
+        "test": "tests/guards-hold.test.mjs::fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with a reason"
+      },
+      {
+        "id": "fix-F3.3",
+        "finding": "F3.3",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`guards-hold.test.mjs` tests `guard-delete.cjs` K325 and `ALIAS_ROUTE` by behavior",
+        "commit": "3aab1eef",
+        "test": "tests/guards-hold.test.mjs::K325 guard-delete allows piped echo test and exit using quoted PIPESTATUS while holding nested substitution and keeping ALIAS_ROUTE unchanged",
+        "reason": "replaces source string pins with behavioral assertions on branch test"
+      },
+      {
+        "id": "fix-F4.1",
+        "finding": "F4.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`handoff-gate.cjs` reads the last `RECORD:` block so dummy earlier blocks cannot hide locks",
+        "commit": "f7fb208d",
+        "test": "tests/handoff.test.mjs::R3-F2 handoff-gate reads the role line of the last RECORD: block so a dummy earlier RECORD: cannot hide a locked builder"
+      },
+      {
+        "id": "fix-F4.2",
+        "finding": "F4.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`handoff-gate.cjs` refuses locked hand-backs that name no commit sha",
+        "commit": "f7fb208d",
+        "test": "tests/handoff.test.mjs::R3-F2 handoff-gate under gate lock refuses a builder role line that names no commit, with or without a dummy RECORD: block"
+      },
+      {
+        "id": "fix-F4.3",
+        "finding": "F4.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`handoff-gate.cjs` rejects commits not after `startedCommit` and inspects commit itself",
+        "commit": "f7fb208d",
+        "test": "tests/handoff.test.mjs::R2-F3 handoff-gate under gate lock refuses a builder commit that is not after startedCommit and walks a test: commit that is the builder commit"
+      },
+      {
+        "id": "fix-F4.4",
+        "finding": "F4.4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`handoff-gate.cjs` refuses hand-backs when planted tags or tests were stripped, renamed, or deleted",
+        "commit": "f7fb208d",
+        "test": "tests/handoff.test.mjs::R6-F1 handoff-gate under gate lock refuses a builder commit whose planted test was stripped of tags, renamed or deleted"
+      },
+      {
+        "id": "fix-F4.5",
+        "finding": "F4.5",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`handoff-gate.cjs` splits CRLF lines so planted tags in CRLF files are enforced",
+        "commit": "f7fb208d",
+        "test": "tests/handoff.test.mjs::R4-F2 handoff-gate under gate lock reads planted tags in a CRLF test file and refuses the builder without a planted row"
+      },
+      {
+        "id": "fix-F4.6",
+        "finding": "F4.6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`flow-check.mjs` checks out temp worktrees with `core.autocrlf=false` and CRLF-safe splitting",
+        "commit": "f7fb208d",
+        "test": "tests/overwatch.test.mjs::R4-F2 flow-check planted signs a row for a planted test in a repo with core.autocrlf=true, proved in an LF checkout"
+      },
+      {
+        "id": "fix-F4.7",
+        "finding": "F4.7",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`flow-check.mjs` normalizes CRLF temp test copies to LF before `verifyPlantedForTest`",
+        "commit": "a0b3f9ad",
+        "test": "tests/overwatch.test.mjs::R4-F2 flow-check planted refuses a weak planted test in a CRLF-stored test file and signs a strong one"
+      },
+      {
+        "id": "fix-F4.8",
+        "finding": "F4.8",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`flow-check.mjs` walks comment-only planted tag additions in prior test commits",
+        "commit": "f7fb208d",
+        "test": "tests/overwatch.test.mjs::R4-F3 flow-check planted signs a row for an existing test a test: commit gave a planted tag by comment lines alone"
+      },
+      {
+        "id": "fix-F4.9",
+        "finding": "F4.9",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`overwatch.test.mjs` asserts explicit stderr reasons for passing, crashing, and never-reporting plants",
+        "commit": "074861ee",
+        "test": "tests/overwatch.test.mjs::T-C4 flow-check planted rejects passing, crashing or never-reporting planted tests with the reason on stderr and writes no row",
+        "reason": "hardens existing branch planted failure test assertions and title"
+      },
+      {
+        "id": "fix-F4.10",
+        "finding": "F4.10",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "`flow-check.mjs` uses `sessionRoot` and links `node_modules` inside temp planted worktrees",
+        "commit": "f7fb208d",
+        "test": "tests/overwatch.test.mjs::T-C4 flow-check planted walks prior test commits runs verifyPlantedForTest inside withTree and signs kit-planted-runs.jsonl row on assertion state",
+        "reason": "exercises temp worktree setup in existing branch planted test"
+      },
+      {
+        "id": "fix-F5.1",
+        "finding": "F5.1",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`state.test.mjs` pins exact refusal messages, row order, non-object JSON lines, and non-boolean `full`",
+        "commit": "074861ee",
+        "test": "tests/state.test.mjs::fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt or non-object JSON line beside a valid row skipping blanks and refusal is reported",
+        "reason": "hardens existing branch release-check refusal test and edge cases"
+      }
+    ]
+  }
+}
