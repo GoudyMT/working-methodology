@@ -639,12 +639,33 @@ test('K523 state doneProof rejects full false row while accepting full true and 
 	};
 	const refused = add('A1', '1.35.0');
 	assert.equal(refused.status, 1, `a release check that did not run every step is no proof: ${refused.stdout}${refused.stderr}`);
-	assert.match(refused.stdout + refused.stderr, /A1:[^\n]*1\.35\.0/);
+	assert.match(refused.stdout + refused.stderr, /A1: no complete release check of 1\.35\.0 is logged/);
 	assert.equal(fs.existsSync(path.join(dir, '_List.jsonl')), false, 'the refused row was not written');
 	const full = add('A2', '1.36.0');
 	assert.equal(full.status, 0, `a full true row is proof: ${full.stdout}${full.stderr}`);
 	const legacy = add('A3', '1.37.0');
 	assert.equal(legacy.status, 0, `a legacy row with no full key is still proof: ${legacy.stdout}${legacy.stderr}`);
+	// Rows of one version in every order: a full true row proves it wherever it sits; rows that are all full false do not.
+	const logFile = path.join(dir, '.git', 'kit-release-checks.jsonl');
+	let n = 4;
+	for (const [fulls, proven] of [[[false, true], true], [[true, false], true], [[false, false], false]]) {
+		fs.writeFileSync(logFile, fulls.map((f) => JSON.stringify({ tag: 'v1.35.0', version: '1.35.0', full: f })).join('\n') + '\n');
+		const id = `A${n++}`;
+		const r = add(id, '1.35.0');
+		if (proven) assert.equal(r.status, 0, `rows full ${JSON.stringify(fulls)} for one version include a full true row: ${r.stdout}${r.stderr}`);
+		else {
+			assert.equal(r.status, 1, `rows full ${JSON.stringify(fulls)} for one version are no proof: ${r.stdout}${r.stderr}`);
+			assert.match(r.stdout + r.stderr, new RegExp(`${id}: no complete release check of 1\\.35\\.0 is logged`));
+		}
+	}
+	// A full that is not the boolean true (the text "true", 1, null, an object) is no full true row: the release is refused.
+	for (const bogus of ['true', 1, null, {}]) {
+		fs.writeFileSync(logFile, `${JSON.stringify({ tag: 'v1.35.0', version: '1.35.0', full: bogus })}\n`);
+		const id = `A${n++}`;
+		const r = add(id, '1.35.0');
+		assert.equal(r.status, 1, `full ${JSON.stringify(bogus)} is no proof: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout + r.stderr, new RegExp(`${id}: no complete release check of 1\\.35\\.0 is logged`), `full ${JSON.stringify(bogus)}: ${r.stdout}${r.stderr}`);
+	}
 });
 
 // why: catches bypass: K523 state doneProof rejects full false beside another version row full true and release-check folds kit slug case (K523 U3-S3)
@@ -685,13 +706,14 @@ test('bypass: K523 state doneProof rejects full false beside another version row
 	// state: the full true row of 1.36.0 is no proof for 1.35.0, whose own rows are full false.
 	const refused = add('A1', '1.35.0');
 	assert.equal(refused.status, 1, `full false for 1.35.0 stays refused beside a full true row for 1.36.0: ${refused.stdout}${refused.stderr}`);
-	assert.match(refused.stdout + refused.stderr, /A1:[^\n]*1\.35\.0/);
+	assert.match(refused.stdout + refused.stderr, /A1: no complete release check of 1\.35\.0 is logged/);
 	const accepted = add('A2', '1.36.0');
 	assert.equal(accepted.status, 0, `the full true release is proof for its own version: ${accepted.stdout}${accepted.stderr}`);
 });
 
-// why: catches fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt JSON line beside a valid row skipping blanks and refusal is logged (K523 U3-S3)
-test('fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt JSON line beside a valid row skipping blanks and refusal is logged', () => {
+// why: catches fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt or non-object JSON line beside a valid row skipping blanks and refusal is reported (K523 U3-S3)
+// renamed from: fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt JSON line beside a valid row skipping blanks and refusal is logged
+test('fail-closed: K523 state doneProof refuses done when kit-release-checks.jsonl has a non-blank corrupt or non-object JSON line beside a valid row skipping blanks and refusal is reported', () => {
 	const dir = project();
 	fs.mkdirSync(path.join(dir, '.git'));
 	fs.mkdirSync(path.join(dir, 'results'));
@@ -715,7 +737,16 @@ test('fail-closed: K523 state doneProof refuses done when kit-release-checks.jso
 		const refused = add(id);
 		const said = refused.stdout + refused.stderr;
 		assert.equal(refused.status, 1, `a corrupt line in the release log fails closed (${JSON.stringify(layout)}): ${said}`);
-		assert.match(said, new RegExp(`${id}:[^\\n]*(1\\.35\\.0|kit-release-checks|release check)`), `the refusal is named: ${said}`);
+		assert.match(said, new RegExp(`${id}: kit-release-checks\\.jsonl in this project's \\.git folder has a line that is not a release check row, so no complete release check of 1\\.35\\.0 can be trusted`), `the refusal is named: ${said}`);
+	}
+	// A line that is JSON but not an object (null, a number, an array, a string) is not a release check row either.
+	for (const line of ['null', '5', '[]', '"str"']) {
+		fs.writeFileSync(logFile, `${valid}\n${line}\n`);
+		const id = `A${n++}`;
+		const refused = add(id);
+		const said = refused.stdout + refused.stderr;
+		assert.equal(refused.status, 1, `a non-object line ${line} in the release log fails closed: ${said}`);
+		assert.match(said, new RegExp(`${id}: kit-release-checks\\.jsonl in this project's \\.git folder has a line that is not a release check row`), `the refusal for ${line} is named: ${said}`);
 	}
 	assert.equal(fs.readFileSync(path.join(dir, '_List.jsonl'), 'utf8').trim().split('\n').filter(Boolean).length, 1, 'only the control row was written');
 });

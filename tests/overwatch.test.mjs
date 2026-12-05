@@ -506,8 +506,9 @@ test('T-C4 flow-check planted walks prior test commits runs verifyPlantedForTest
 	assert.equal(rowsOf(fx, 'kit-red-runs.jsonl').length, 0, 'planted writes no red-run row');
 });
 
-// why: catches T-C4 flow-check planted rejects passing crashing or timing-out planted tests and writes no row (U5 U5-S1)
-test('T-C4 flow-check planted rejects passing crashing or timing-out planted tests and writes no row', async () => {
+// why: catches T-C4 flow-check planted accepting a planted test that passes, crashes or never reports with its planted bug, or refusing it with no stated reason, or writing a row for it (U5 U5-S1)
+// renamed from: T-C4 flow-check planted rejects passing crashing or timing-out planted tests and writes no row
+test('T-C4 flow-check planted rejects passing, crashing or never-reporting planted tests with the reason on stderr and writes no row', async () => {
 	const crypto = await import('node:crypto');
 	const { createRequire } = await import('node:module');
 	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
@@ -550,12 +551,24 @@ test('T-C4 flow-check planted rejects passing crashing or timing-out planted tes
 	const accepted = planted(good);
 	assert.equal(accepted.status, 0, `control: a planted bug the test catches is accepted: ${accepted.stdout}${accepted.stderr}`);
 	assert.equal(fs.readFileSync(rowFile(good), 'utf8').split('\n').filter(Boolean).length, 1, 'control: one signed row');
-	// A planted bug the test survives (passes), one that crashes the test with a TypeError, and one that breaks the file so the
-	// test never reports (the shape a killed, timed-out run leaves): each is refused with a non-zero exit and writes no row.
+	// A planted bug the test survives (passes), one that crashes the test with a TypeError, and one that breaks the source file so the
+	// test never reports (a syntax error: the run produces no result for it): each is refused with a non-zero exit, says its own reason
+	// on stderr (and no other case's reason), signs nothing and writes no row.
+	const reasons = {
+		passes: /adds two numbers: passes with its planted bug in src\/add\.mjs/,
+		crashes: /adds two numbers: fails with its planted bug in src\/add\.mjs only by a crash/,
+		'never reports': /adds two numbers: it did not run with its planted bug in src\/add\.mjs/,
+	};
 	for (const [label, to] of [['passes', 'return b + a;'], ['crashes', 'return a.nope.x;'], ['never reports', 'return a +;']]) {
 		const fx = build(to);
 		const res = planted(fx);
 		assert.notEqual(res.status, 0, `a planted test that ${label} was accepted: ${res.stdout}${res.stderr}`);
+		assert.match(res.stderr, /has no proven planted tests/, `a planted test that ${label} was refused for another reason: ${res.stderr}`);
+		assert.doesNotMatch(res.stdout, /signed/, `a planted test that ${label} was signed: ${res.stdout}`);
+		for (const [name, pattern] of Object.entries(reasons)) {
+			if (name === label) assert.match(res.stderr, pattern, `a planted test that ${label} did not name its reason: ${res.stderr}`);
+			else assert.doesNotMatch(res.stderr, pattern, `a planted test that ${label} was refused as one that ${name}: ${res.stderr}`);
+		}
 		assert.equal(fs.existsSync(rowFile(fx)), false, `a planted test that ${label} wrote a row`);
 	}
 });
