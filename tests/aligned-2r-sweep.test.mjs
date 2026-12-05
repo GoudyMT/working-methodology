@@ -130,3 +130,89 @@ test('repeat: approve resolvePool cross-family spread and K325 literal-prefix ch
 	assert.equal(first, false, 'the echo of a pipe status after a test run is allowed');
 	assert.equal(second, false);
 });
+
+// why: catches guard-outward or guard-delete letting wrapper, container, ls-remote, post-subcommand or piped parameter bypasses through, or holding benign K515 reads
+test('R1: guard-outward and guard-delete block wrapper, docker, ls-remote, and pipe bypasses while allowing K515', () => {
+	const dir = gitTree();
+	const outward = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const outDecide = (command, tool = 'Bash') => {
+		const r = outward.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: dir });
+		return (r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision) || 'pass';
+	};
+	const del = require(path.resolve('project/.claude/guard-delete.cjs'));
+	const delAsks = (command) => Boolean(del.decide({ tool_name: 'Bash', session_id: '11111111-2222-3333-4444-555555555555', cwd: dir, tool_input: { command } }, { tmpdir: os.tmpdir(), projectDir: dir }));
+	const faults = [];
+	const outHeld = [
+		['env ssh user@host', 'Bash'],
+		['sudo docker run --privileged alpine', 'Bash'],
+		['env curl http://169.254.169.254/latest/meta-data/', 'Bash'],
+		['docker run --privileged=true alpine', 'Bash'],
+		['docker run -u 0:0 alpine', 'Bash'],
+		['docker run -u root alpine', 'Bash'],
+		['docker run --cap-add=cap_sys_admin alpine', 'Bash'],
+		['docker run -itv /var/run/docker.sock:/var/run/docker.sock alpine', 'Bash'],
+		['docker run --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash'],
+		['curl --abstract-unix-socket /tmp/sock http://localhost/', 'Bash'],
+		['irm ("http://169.254.169.254/")', 'PowerShell'],
+		['git ls-remote -uevil origin', 'Bash'],
+		['git ls-remote --upload-pa=evil origin', 'Bash'],
+		['git ls-remote -u git-upload-pack origin', 'Bash'],
+		['git ls-remote origin | head', 'Bash'],
+		['git ls-remote origin > out.txt', 'Bash'],
+		['git ls-remote https://169.254.169.254/repo.git', 'Bash'],
+		['git ls-remote https://tok@github.com/org/repo.git', 'Bash'],
+		['git diff -C "$EVIL"', 'Bash'],
+	];
+	for (const [cmd, tool] of outHeld) {
+		const got = outDecide(cmd, tool);
+		if (got !== 'deny') faults.push(`guard-outward allowed ${tool} ${cmd}: ${got}`);
+	}
+	for (const cmd of ['echo "gh pr create --title x"', 'git grep hooksPath', 'grep "git config core.hooksPath x" README.md']) {
+		const got = outDecide(cmd, 'Bash');
+		if (got !== 'pass') faults.push(`guard-outward held benign ${cmd}: ${got}`);
+	}
+	for (const cmd of ['echo "${1}" | bash', 'printf -v x "${1}"']) {
+		if (!delAsks(cmd)) faults.push(`guard-delete allowed ${cmd}`);
+	}
+	if (delAsks('git -C /tmp/scratch checkout v1.55.1')) faults.push('guard-delete held git -C /tmp/scratch checkout v1.55.1');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches sweep-guard skipping structured nested prompt payloads or failing open with null when an internal error throws under high tier
+test('R1: sweep-guard wires extractSweepText on structured prompts and fails closed on crash', () => {
+	const dir = gitTree();
+	const guard = require(path.resolve('user/kit-hooks/sweep-guard.cjs'));
+	const decisionOf = (out) => (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision) || '';
+	const reasonOf = (out) => String((out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecisionReason) || '');
+	const faults = [];
+	const structured = [
+		{ subagent_type: 'general-purpose', prompt: { content: [{ type: 'text', text: 'Sweep: 0123456789abcdef role 1' }] } },
+		{ subagent_type: 'general-purpose', content: [{ type: 'text', text: 'Call cap: 12' }] },
+	];
+	for (const toolInput of structured) {
+		const res = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: dir, tool_input: toolInput });
+		if (decisionOf(res) !== 'deny') faults.push(`structured sweep payload bypassed sweep-guard: ${JSON.stringify(toolInput)}`);
+	}
+	const benign = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: dir, tool_input: { subagent_type: 'general-purpose', content: [{ type: 'text', text: 'inspect src/index.mjs' }] } });
+	if (benign !== null) faults.push(`benign structured payload was held: ${JSON.stringify(benign)}`);
+	const crashInput = { hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: dir, tool_input: {} };
+	Object.defineProperty(crashInput.tool_input, 'subagent_type', { enumerable: true, get() { throw new Error('sweep boom'); } });
+	const crashed = guard.check(crashInput);
+	if (decisionOf(crashed) !== 'deny' || !/hook error: lead review: sweep-guard/.test(reasonOf(crashed))) {
+		faults.push(`crashed sweep-guard did not route through hook-error deny: ${JSON.stringify(crashed)}`);
+	}
+	const logFile = path.join(dir, '.git', 'kit-guard-open.log');
+	const rows = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	const errRow = rows.find((r) => r.kind === 'hook-error' && r.id === 'sweep-guard');
+	if (!errRow || errRow.tier !== 'high' || errRow.error !== 'sweep boom') {
+		faults.push(`hook-error log row missing or wrong for sweep-guard: ${JSON.stringify(rows)}`);
+	}
+	const hookCopy = kitTemp.makeTemp('sweep-guard-fallback-');
+	fs.cpSync(path.resolve('user/kit-hooks'), hookCopy, { recursive: true });
+	fs.writeFileSync(path.join(hookCopy, 'safe-spawn.cjs'), "exports.gitRead = () => { throw new Error('git boom'); };\n");
+	fs.rmSync(path.join(hookCopy, 'hook-error.cjs'), { force: true });
+	const isolatedGuard = require('node:module').createRequire(path.join(hookCopy, 'x.cjs'))('./sweep-guard.cjs');
+	const fallback = isolatedGuard.check({ hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: dir, tool_input: { subagent_type: 'reviewer', prompt: 'x' } });
+	if (decisionOf(fallback) !== 'deny') faults.push(`sweep-guard without hook-error.cjs failed open: ${JSON.stringify(fallback)}`);
+	assert.deepEqual(faults, []);
+});

@@ -105,3 +105,25 @@ test('bypass: comment-label-check with multiline block ADR label or leading dash
 	assert.match(source, /--end-of-options/, 'every git call ends its options');
 	assert.match(source, /--no-ext-diff/, 'every git call turns the external diff off');
 });
+
+// why: catches comment-label-check missing added build markers after nested template braces, postfix increment division, or control header regexes
+test('R1: comment-label-check handles nested template braces, postfix ops, and control-header regex', () => {
+	const dir = repo();
+	const bypasses = [
+		['tpl-brace.js', 'const s = `${fn({}) + \'`\'}`; // U17 ADR-3: leak\n'],
+		['postfix-div.js', 'const n = a++ / b;\n// U17 ADR-3: leak\n'],
+		['ctrl-regex.js', "if (x) /'/; // U17 ADR-3: leak\n"],
+	];
+	const faults = [];
+	for (const [name, src] of bypasses) {
+		const r = staged(dir, { [name]: src });
+		if (r.status !== 1 || !/ADR-3/.test(r.out) || !r.out.includes(name)) {
+			faults.push(`${name}: status=${r.status} out=${JSON.stringify(r.out)}`);
+		}
+	}
+	const clean = staged(dir, {
+		'clean.js': 'const s = `${fn({}) + \'`\'}`; // plain note\nconst n = a++ / b;\n// second plain note\nif (x) /\'/; // third plain note\n',
+	});
+	if (clean.status !== 0) faults.push(`clean control failed: status=${clean.status} out=${JSON.stringify(clean.out)}`);
+	assert.deepEqual(faults, []);
+});

@@ -770,3 +770,31 @@ test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdo
 	assert.match(missing.stdout, /closeout audit is not installed/);
 	assert.ok(!missing.stdout.includes(other.cfg), 'a notice names the missing tool, never the machine path to it');
 });
+
+// why: catches loop fitRow writing an oversized row or wiping structural keys when three long risk strings exceed 512 bytes
+test('R1: loop fitRow caps risks array within 512 bytes while preserving structural keys', () => {
+	const r = repo();
+	const r1 = `schema change breaks saved rows ${'alpha '.repeat(30)}`.trim();
+	const r2 = `cache layer serves stale state ${'bravo '.repeat(30)}`.trim();
+	const r3 = `queue retry drops live tasks ${'delta '.repeat(30)}`.trim();
+	assert.ok(r1.length + r2.length + r3.length > 600, 'three risk inputs exceed 600 bytes');
+	const ran = loop(r, ['shadow', '--item', 'K9', '--would', 'no', '--why', 'grounded in the item and spec', '--risk', r1, '--risk', r2, '--risk', r3]);
+	assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+	const file = path.join(r.dir, '.git', 'kit-loop.jsonl');
+	const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+	assert.equal(lines.length, 1, 'one shadow event row is written');
+	const raw = lines[0];
+	const bytes = Buffer.byteLength(raw);
+	const row = JSON.parse(raw);
+	const faults = [];
+	if (bytes > 512) faults.push(`row is ${bytes} bytes (> 512)`);
+	if (row.item !== 'K9') faults.push(`item was not preserved: ${JSON.stringify(row.item)}`);
+	if (row.would !== 'no') faults.push(`would was not preserved: ${JSON.stringify(row.would)}`);
+	if (row.session !== SID) faults.push(`session was not preserved: ${JSON.stringify(row.session)}`);
+	if (!Array.isArray(row.risks) || row.risks.length === 0 || !row.risks.every((x) => typeof x === 'string') || Buffer.byteLength(JSON.stringify(row.risks)) >= 400) {
+		faults.push(`risks array was not trimmed/capped: ${JSON.stringify(row.risks)}`);
+	}
+	const nxt = loop(r, ['next']);
+	if (nxt.status !== 0 || !/plan K9\b/.test(nxt.stdout)) faults.push(`next did not read preserved plan item K9: ${nxt.stdout}`);
+	assert.deepEqual(faults, []);
+});

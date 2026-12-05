@@ -121,3 +121,21 @@ test('fail-closed: preview-test audit given symlinked screenshot outside shotsDi
 	assert.notEqual(gone.status, 0, `an unreadable shots folder is denied: ${gone.out}`);
 	assert.match(gone.out, /no-such-folder|shots/i);
 });
+
+// why: catches preview-test audit passing an empty shots-dir flag, a comma-only Shots list, or an angle-bracket Visual inspection placeholder
+test('R1: preview-test audit rejects empty shots-dir, comma-only Shots, and angle-bracket placeholders', () => {
+	const ctx = setup();
+	assert.equal(audit(ctx, record()).status, 0, 'valid control record passes');
+	const file = path.join(ctx.root, 'record.md');
+	fs.writeFileSync(file, record());
+	const faults = [];
+	for (const args of [[file, '--shots-dir='], [file, '--shots-dir', '']]) {
+		const r = spawnSync(process.execPath, [AUDIT, ...args], { cwd: ctx.root, encoding: 'utf8' });
+		if (r.status === 0) faults.push(`audit passed empty flag ${JSON.stringify(args.slice(1))}: ${r.stdout}`);
+	}
+	const commaOnly = audit(ctx, record({ shots: ',' }));
+	if (commaOnly.status === 0) faults.push(`audit passed comma-only Shots: ${commaOnly.out}`);
+	const anglePlaceholder = audit(ctx, record({ visual: '<fill in what you saw>' }));
+	if (anglePlaceholder.status === 0) faults.push(`audit passed angle-bracket Visual inspection: ${anglePlaceholder.out}`);
+	assert.deepEqual(faults, []);
+});
