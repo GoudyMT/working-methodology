@@ -424,7 +424,7 @@ async function plantedCmd(commitArg) {
 	const green = commitOf(top, full);
 	// The commits to read: the green commit's first-parent line down to the lock's start (or the root), the green commit included.
 	const touched = new Map();
-	const lf = (t) => String(t).replace(/\r\n/g, '\n');
+	const lf = (t) => String(t).replace(/\r\n?/g, '\n');
 	// Each test's head-to-end text by name, CRLF read as LF.
 	const slices = (text) => {
 		const src = lf(text);
@@ -457,13 +457,17 @@ async function plantedCmd(commitArg) {
 		for (const [f, names] of touched) {
 			const file = path.join(dir, f);
 			if (!fs.existsSync(file)) continue;
-			const text = readText(file);
-			const lines = text.split(/\r?\n/);
+			const raw = readText(file);
+			const text = lf(raw);
+			const lines = text.split('\n');
+			let matched = false;
 			for (const t of testsIn(text)) {
 				if (!names.has(t.name)) continue;
 				const plants = plantsOfTest(lines.slice(t.head, t.end + 1).join('\n')).filter((p) => !p || !p.os || p.os === process.platform);
-				if (plants.length) targets.push({ file: f, name: t.name, plants: plants.length });
+				if (plants.length) { targets.push({ file: f, name: t.name, plants: plants.length }); matched = true; }
 			}
+			// Frozen verifyPlantedForTest splits on LF only; normalize the disposable temp copy so CRLF tags are never skipped.
+			if (matched && text !== raw) fs.writeFileSync(file, text);
 		}
 		// The green commit passes first: a planted test that is already red there proves nothing.
 		for (const f of new Set(targets.map((t) => t.file))) {
