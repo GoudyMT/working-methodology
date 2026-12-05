@@ -442,3 +442,25 @@ test('fail-closed: size-band given corrupt baseline fails closed and error is lo
 		rm(root);
 	}
 });
+
+// why: guards rule:size-budgets (co-locating --limits beside an escaped --band never bypasses cwd containment)
+test('bypass: size-band rejects co-located symlinked or outside limits and band paths', () => {
+	const root = makeRoot();
+	const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'size-band-lim-')));
+	try {
+		fixture(root, { page: 19900, lazy: 16000, files: 80 });
+		put(outside, 'band.json', BAND);
+		put(outside, 'limits.json', BAND.limit);
+		const link = path.join(root, 'link');
+		try { fs.symlinkSync(outside, link, 'dir'); } catch { fs.symlinkSync(outside, link, 'junction'); }
+		const linkedLimits = cli(root, 'apply', [], { band: 'link/band.json', limits: 'link/limits.json' });
+		assert.equal(linkedLimits.status, 2, `--limits link/limits.json --band link/band.json: ${linkedLimits.all}`);
+		assert.equal(linkedLimits.limits, null, 'co-located symlinked limits and band write nothing');
+		const outsideLimits = cli(root, 'apply', [], { band: path.join(outside, 'band.json'), limits: path.join(outside, 'limits.json') });
+		assert.equal(outsideLimits.status, 2, `outside --limits/--band: ${outsideLimits.all}`);
+		assert.equal(outsideLimits.limits, null, 'outside co-located limits and band write nothing');
+	} finally {
+		try { fs.unlinkSync(path.join(root, 'link')); } catch { try { fs.rmdirSync(path.join(root, 'link')); } catch { /* none */ } }
+		rm(root, outside);
+	}
+});
