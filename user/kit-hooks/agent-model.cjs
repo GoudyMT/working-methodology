@@ -32,10 +32,14 @@ const listCommand = (role) => `${LOCK_TOOL} ${role === 'writer' ? '--writer' : '
 const OPEN = 'kit-guard-open.log';
 // Every spelling of the spawn tool: a spawn made through any of them is read as an Agent call is.
 const AGENT_TOOL_NAMES = new Set(['Agent', 'Task', 'invoke_subagent', 'delegate_task', 'mcp_t3-code_delegate_task', 'mcp__t3-code__delegate_task']);
+const CROSS_SESSION_TOOLS = new Set();
 for (const n of ['create_threads', 't3_thread_launch', 't3_thread_send', 't3_thread_transfer', 'schedule_task', 'run_scheduled_task_now']) {
 	AGENT_TOOL_NAMES.add(n);
 	AGENT_TOOL_NAMES.add(`mcp_t3-code_${n}`);
 	AGENT_TOOL_NAMES.add(`mcp__t3-code__${n}`);
+	CROSS_SESSION_TOOLS.add(n);
+	CROSS_SESSION_TOOLS.add(`mcp_t3-code_${n}`);
+	CROSS_SESSION_TOOLS.add(`mcp__t3-code__${n}`);
 }
 const isSpawnTool = (name) => AGENT_TOOL_NAMES.has(name);
 // A general agent takes its role from its brief's Role: line; a typed one keeps its type, whatever the brief says.
@@ -1145,6 +1149,14 @@ function check(input) {
 		refuse = closed || capped || refuse;
 		// The warm check (K364): a fresh tester or builder spawn while an open one of its lane is under the limit.
 		refuse = refuse || warmSpawn(cwd, input, type, prompt);
+		// Validate Unit: on isolated worktree spawns before taking a lease slot or spend count.
+		const isolatedWorktree = call.isolation === 'worktree' || Boolean(call.workspaceStrategy && call.workspaceStrategy.type === 'worktree');
+		if (!refuse && spawnTool && isolatedWorktree) {
+			const rawUnit = lineValue(prompt, 'unit');
+			if (rawUnit !== null && (!UNIT_RE.test(rawUnit) || rawUnit === '.' || rawUnit === '..')) {
+				refuse = deny(`invalid Unit: ${JSON.stringify(rawUnit)}; must match /^[A-Za-z0-9._-]{1,64}$/`);
+			}
+		}
 		// The lease slot and the spend breaker come last, so a spawn another gate refused takes no slot and counts no spawn. The
 		// breaker counts a session's spawns, so a call with no session id (a test) is not counted.
 		if (!refuse && spawnTool) {
@@ -1153,7 +1165,7 @@ function check(input) {
 			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : 1;
 			if (!refuse && (swarmSpawn || input.session_id)) refuse = spendGate(cwd, input, count);
 		}
-		if (!refuse && spawnTool && call.isolation === 'worktree') {
+		if (!refuse && spawnTool && isolatedWorktree) {
 			try { stageIsolatedUnitLock(input); } catch (err) { openRow(cwd, `unit lock staging failed: ${String((err && err.message) || err)}`); }
 		}
 		// The sweep's ticket row is written only when the whole check lets the spawn through.
@@ -1187,11 +1199,29 @@ function lifted(input) {
 }
 
 const UNIT_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const STAGE_ROLES = new Set(['builder', 'tester', 'writer']);
 const DAY_MS = 86400000;
 function promptOf(input) {
 	const t = input && input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-	const p = t.prompt ?? t.task ?? t.Prompt ?? t.brief;
+	const tool = String((input && input.tool_name) || '');
+	const p = t.prompt ?? t.task ?? t.Prompt ?? t.brief ?? (CROSS_SESSION_TOOLS.has(tool) ? t.message : undefined);
 	return typeof p === 'string' ? p : '';
+}
+function stageRoleOf(t, prompt) {
+	const text = (v) => (typeof v === 'string' ? v.trim() : '');
+	let bare = text(t.subagent_type);
+	if (bare) {
+		bare = bare.split(':').pop().trim().toLowerCase();
+		if (GENERAL_TYPES.has(bare)) bare = '';
+	} else {
+		const r = (text(t.role) || text(t.target && t.target.role)).toLowerCase();
+		if (r) {
+			const mapped = ROLE_NAMES[r] || r;
+			if (!GENERAL_TYPES.has(mapped)) bare = mapped;
+		}
+	}
+	if (!bare) bare = String(lineValue(prompt, 'role') || '').trim().toLowerCase();
+	return STAGE_ROLES.has(bare) ? bare : '';
 }
 function effectiveWorktree(prompt, cwd) {
 	const named = lineValue(prompt, 'worktree');
@@ -1201,9 +1231,11 @@ function effectiveWorktree(prompt, cwd) {
 function candidateDirs(cwd) {
 	const dirs = [];
 	const add = (d) => { if (d && !dirs.includes(d)) dirs.push(d); };
-	add(cwd);
+	const top = gitLine(cwd, ['--show-toplevel']);
+	if (top) add(path.resolve(top));
+	add(path.resolve(cwd));
 	const common = gitLine(cwd, ['--path-format=absolute', '--git-common-dir']);
-	if (common) add(path.dirname(common));
+	if (common) add(path.resolve(path.dirname(common)));
 	const listed = spawnSync('git', ['-C', cwd, '-c', 'core.fsmonitor=false', 'worktree', 'list', '--porcelain'], {
 		encoding: 'utf8', timeout: 3000, windowsHide: true, cwd: path.dirname(process.execPath),
 		env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
@@ -1211,13 +1243,45 @@ function candidateDirs(cwd) {
 	if (listed.status === 0) {
 		for (const line of String(listed.stdout || '').split('\n')) {
 			const m = /^worktree (.+)$/.exec(line);
-			if (m) add(m[1].trim());
+			if (m) add(path.resolve(m[1].trim()));
 		}
 	}
 	return dirs;
 }
+function candidateKeys(cwd, api) {
+	if (!api || typeof api.readRedRunKey !== 'function') return [];
+	const keys = [];
+	const seen = new Set();
+	for (const d of candidateDirs(cwd)) {
+		try {
+			const k = api.readRedRunKey([d]);
+			if (!k) continue;
+			const hex = Buffer.isBuffer(k) ? k.toString('hex') : String(k);
+			if (!seen.has(hex)) { seen.add(hex); keys.push(k); }
+		} catch { /* unreadable dir is no key */ }
+	}
+	return keys;
+}
 function linkish(p) {
 	try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+function unitIsClosed(common, unit, api, keys) {
+	const closeFile = path.join(common, 'kit-unit-close.jsonl');
+	if (linkish(closeFile)) return true;
+	let text = '';
+	try { text = fs.readFileSync(closeFile, 'utf8'); } catch (e) { return !(e && e.code === 'ENOENT'); }
+	for (const line of text.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object' || String(row.unit || '').toUpperCase() !== unit.toUpperCase()) continue;
+		if (row.hmac !== undefined && keys.length && api && typeof api.verifyProofRow === 'function') {
+			if (keys.some((k) => api.verifyProofRow(row, k))) return true;
+			continue;
+		}
+		return true;
+	}
+	return false;
 }
 // Stage a signed unit lock from the link-free staged list. A network share returns before any fs or spawnSync call.
 function stageIsolatedUnitLock(input) {
@@ -1225,14 +1289,16 @@ function stageIsolatedUnitLock(input) {
 	if (isShare(prompt)) return { skipped: 'share' };
 	const cwd = String((input && input.cwd) || process.cwd());
 	const t = (input && input.tool_input) || {};
-	const role = String(t.subagent_type || lineValue(prompt, 'role') || '').split(':').pop().toLowerCase();
+	const role = stageRoleOf(t, prompt);
+	if (!role) return { skipped: 'role' };
 	const unit = lineValue(prompt, 'unit') || '';
-	if (!UNIT_RE.test(unit)) return { skipped: 'unit' };
+	if (!UNIT_RE.test(unit) || unit === '.' || unit === '..') return { skipped: 'unit' };
 	const wt = effectiveWorktree(prompt, cwd);
 	const common = commonDir(wt) || commonDir(cwd);
 	if (!common) return { skipped: 'norepo' };
-	const locks = path.join(common, 'kit-unit-locks');
-	const staged = path.join(locks, `staged-${role}-${unit}.txt`);
+	const locks = path.resolve(common, 'kit-unit-locks');
+	const staged = path.resolve(locks, `staged-${role}-${unit}.txt`);
+	if (path.dirname(staged) !== locks) return { skipped: 'path' };
 	if (linkish(staged) || linkish(locks)) {
 		openRow(cwd, 'the staged unit list is a symlink or junction, so staging is refused');
 		return { skipped: 'link' };
@@ -1243,6 +1309,14 @@ function stageIsolatedUnitLock(input) {
 		if (!st.isFile() || st.isSymbolicLink()) return { skipped: 'nolist' };
 		listText = fs.readFileSync(staged, 'utf8');
 	} catch { return { skipped: 'nolist' }; }
+	let api = null;
+	try { api = require('../kit-tools/contracts.mjs'); } catch { api = null; }
+	const keys = candidateKeys(cwd, api);
+	const key = keys.length ? keys[0] : null;
+	if (unitIsClosed(common, unit, api, keys)) {
+		openRow(cwd, `unit ${unit} is already closed in kit-unit-close.jsonl, so staging is refused`);
+		return { skipped: 'closed' };
+	}
 	try {
 		const now = Date.now();
 		for (const name of fs.readdirSync(locks)) {
@@ -1254,19 +1328,19 @@ function stageIsolatedUnitLock(input) {
 			} catch { /* a lock that cannot be read stays */ }
 		}
 	} catch { /* no locks dir yet */ }
-	let api = null;
-	try { api = require('../kit-tools/contracts.mjs'); } catch { api = null; }
-	let key = null;
-	if (api && typeof api.readRedRunKey === 'function') {
-		try { key = api.readRedRunKey(candidateDirs(cwd)); } catch { key = null; }
-	}
 	if (!key) { openRow(cwd, 'no red-run key: unit lock not signed'); return { skipped: 'nokey' }; }
 	const promptSha256 = require('crypto').createHash('sha256').update(prompt).digest('hex');
+	const dest = path.resolve(locks, `${promptSha256}.json`);
+	if (path.dirname(dest) !== locks) return { skipped: 'path' };
+	if (fs.lstatSync(dest, { throwIfNoEntry: false })) {
+		openRow(cwd, `unit lock ${promptSha256}.json already exists (replay), so staging is refused`);
+		return { skipped: 'replay' };
+	}
+	const crossSession = CROSS_SESSION_TOOLS.has(String((input && input.tool_name) || ''));
 	const signed = api.signProofRow({
-		session: String(input.session_id || ''), crossSession: false, role, unit, promptSha256, listText, createdAtMs: Date.now(),
+		session: String(input.session_id || ''), crossSession, role, unit, promptSha256, listText, createdAtMs: Date.now(),
 	}, key);
-	const dest = path.join(locks, `${promptSha256}.json`);
-	const tmp = path.join(locks, `.${promptSha256}.json.tmp`);
+	const tmp = path.resolve(locks, `.${promptSha256}.json.tmp`);
 	fs.writeFileSync(tmp, `${JSON.stringify(signed)}\n`);
 	fs.renameSync(tmp, dest);
 	try { fs.unlinkSync(staged); } catch { /* already gone */ }
