@@ -188,3 +188,92 @@ test('R3-F1 R4-F1 ci-test-integrity run through a directory link still checks: i
 	assert.equal(failing.code, 1, 'a failing range through the link is exit 1: ' + failing.stdout + failing.stderr);
 	assert.match(failing.stdout, /^FAIL {2}[0-9a-f]{7} /m, 'a FAIL line names the commit');
 });
+
+// why: catches R5-F1 a shallow clone being judged instead of refused, so a weakening in the cut-off history passes (K521 fix round 1)
+test('R5-F1 ci-test-integrity in a depth-1 clone refuses with exit 2 naming shallow and prints no pass line', () => {
+	assert.equal(fs.existsSync(CI_PATH), true, MISSING);
+	const { dir, base } = prRepo();
+	put(dir, { 'src/sub.js': 'export const sub = (a, b) => a - b;\n' });
+	commit(dir, 'feat: add sub');
+	const clone = path.join(kitTemp.makeTemp('ci-integrity-shallow-'), 'clone');
+	const made = spawnSync('git', ['clone', '-q', '--depth', '1', pathToFileURL(dir).href, clone], { encoding: 'utf8' });
+	assert.equal(made.status, 0, 'the shallow clone was made: ' + made.stderr);
+	const r = judge(CI_PATH, clone, base);
+	assert.equal(r.code, 2, 'a shallow clone is exit 2 and never a pass: ' + r.stdout + r.stderr);
+	assert.match(r.stderr, /cannot run/i, 'the refusal is on stderr');
+	assert.match(r.stderr, /shallow/i, 'the refusal names the shallow clone');
+	assert.doesNotMatch(r.stdout, /passed/, 'no pass line');
+});
+
+// why: catches R5-F2 the CI copy reading merges, runner-file edits, retests JSON or the step summary differently from scripts/test-integrity (K521 fix round 1)
+test('R5-F2 ci-test-integrity matches scripts/test-integrity on two-parent and octopus merges, a runner-file edit, the retests JSON and the step summary', () => {
+	assert.equal(fs.existsSync(CI_PATH), true, MISSING);
+	// One check script run with the retests flag and a step summary file: what it printed and what it wrote.
+	const judgeFull = (script, dir, base, tag) => {
+		const out = kitTemp.makeTemp('ci-integrity-out-');
+		const summary = path.join(out, 'summary-' + tag + '.md');
+		const retests = path.join(out, 'retests-' + tag + '.json');
+		const r = spawnSync(process.execPath, [script, base, '--retests', retests], { cwd: dir, env: { ...isolatedEnv(), GITHUB_STEP_SUMMARY: summary }, encoding: 'utf8' });
+		const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f) : Buffer.from('<absent>'));
+		return { code: r.status, stdout: r.stdout, stderr: r.stderr, summary: read(summary), retests: read(retests) };
+	};
+	// A merge of one or two side branches into feat/x; edited names the side whose commit weakens an existing test.
+	const mergeRepo = (sides, edited) => {
+		const { dir, base } = prRepo();
+		const names = [];
+		for (let i = 0; i < sides; i++) {
+			const name = 'side' + i;
+			g(dir, 'checkout', '-q', '-b', name, base);
+			put(dir, { ['src/side' + i + '.js']: 'export const s' + i + ' = ' + i + ';\n' });
+			if (i === edited) put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+			commit(dir, i === edited ? 'fix: weaken the add case on ' + name : 'feat: add ' + name);
+			names.push(name);
+		}
+		g(dir, 'checkout', '-q', 'feat/x');
+		put(dir, { 'src/own.js': 'export const own = 1;\n' });
+		commit(dir, 'feat: add own');
+		const m = g(dir, '-c', 'user.email=t@t', '-c', 'user.name=t', 'merge', '--no-ff', '-m', 'chore: merge the sides', ...names);
+		assert.equal(m.status, 0, 'the merge went in: ' + m.stdout + m.stderr);
+		const parents = g(dir, 'rev-list', '--parents', '-n', '1', 'HEAD').stdout.trim().split(' ').length - 1;
+		assert.equal(parents, sides + 1, 'the merge carries ' + (sides + 1) + ' parents');
+		return { dir, base };
+	};
+	const same = (what, dir, base, code) => {
+		const kit = judgeFull(KIT_PATH, dir, base, 'kit');
+		const port = judgeFull(CI_PATH, dir, base, 'port');
+		assert.equal(kit.code, code, what + ': scripts/test-integrity.mjs exit: ' + kit.stdout + kit.stderr);
+		assert.equal(port.code, kit.code, what + ': exit code differs: ' + port.stdout + port.stderr);
+		assert.equal(port.stdout, kit.stdout, what + ': stdout differs');
+		assert.equal(port.stderr, kit.stderr, what + ': stderr differs');
+		assert.equal(Buffer.compare(port.retests, kit.retests), 0, what + ': the --retests JSON differs byte for byte');
+		assert.equal(Buffer.compare(port.summary, kit.summary), 0, what + ': the GITHUB_STEP_SUMMARY text differs byte for byte');
+		return port;
+	};
+	const merges = [
+		['a two-parent merge of a clean side', 1, -1, 0],
+		['a two-parent merge whose side weakens a test', 1, 0, 1],
+		['an octopus merge of two clean sides', 2, -1, 0],
+		['an octopus merge whose second side weakens a test', 2, 1, 1],
+	];
+	for (const [what, sides, edited, code] of merges) {
+		const { dir, base } = mergeRepo(sides, edited);
+		const port = same(what, dir, base, code);
+		if (code === 1) assert.match(port.stdout, /^FAIL {2}[0-9a-f]{7} /m, what + ': a FAIL line names the commit');
+	}
+	const runner = prRepo();
+	put(runner.dir, { 'scripts/test-run.mjs': "console.log('run');\n" });
+	commit(runner.dir, 'chore: add the test runner');
+	put(runner.dir, { 'scripts/test-run.mjs': "console.log('run all');\n" });
+	commit(runner.dir, 'chore: edit the test runner');
+	const edited = same('a runner-file edit', runner.dir, runner.base, 0);
+	assert.match(edited.stdout, /^runner: [0-9a-f]{7} /m, 'the runner edit is listed');
+	assert.match(edited.retests.toString('utf8'), /"kind": "runner"/, 'the --retests file names the runner rows');
+	assert.match(edited.summary.toString('utf8'), /^runner: [0-9a-f]{7} /m, 'the step summary lists the runner rows');
+	const retest = prRepo();
+	put(retest.dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+	commit(retest.dir, 'retest: change the add case');
+	const listed = same('a retest: commit', retest.dir, retest.base, 0);
+	assert.match(listed.stdout, /^retest: [0-9a-f]{7} /m, 'the retest: commit is listed');
+	assert.match(listed.retests.toString('utf8'), /"kind": "retest"/, 'the --retests file names the retest');
+	assert.match(listed.summary.toString('utf8'), /^retest: [0-9a-f]{7} /m, 'the step summary names the retest');
+});
