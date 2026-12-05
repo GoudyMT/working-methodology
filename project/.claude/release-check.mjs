@@ -291,15 +291,21 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 			: !m ? `${result} has no "Re-run:" line (Re-run: <what>: recorded <n>, re-run <n>)`
 				: num(m[2]) !== num(m[3]) ? `${one(m[1])} recorded ${m[2]}, but the re-run gave ${m[3]}: the item does not move` : null);
 	}
-	log(missing.length ? `MISSING ${missing.length} step(s): the release is not done, and the closeout does not call it done.` : `RELEASE COMPLETE: every step of ${tag} is done.`);
+	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
+	const full = slug.toLowerCase() === KIT_REPO ? steps === 12 : true;
+	if (!missing.length && full) {
+		log(`RELEASE COMPLETE: every step of ${tag} is done.`);
+	} else if (!missing.length) {
+		log(`PARTIAL RELEASE CHECK (${steps}/12 steps): not complete; run all 12 steps for ${KIT_REPO}.`);
+	} else {
+		log(`MISSING ${missing.length} step(s): the release is not done, and the closeout does not call it done.`);
+	}
 	// The build 20 sweep: a text file anyone can write is no proof, so a complete check is also written to a log in the
 	// project's git folder, which no tool writes (owner-proof.cjs), and a row is marked done only with it.
-	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	if (!missing.length) {
-		const full = slug.toLowerCase() === KIT_REPO ? steps === 12 : true;
 		(deps.record || recordComplete)(installed || project, tag, { repo: slug, steps, copy, installed, result, record: recRoot, plugin, pluginSha: plugin && sha, full });
 	}
-	return { ok: missing.length === 0, missing };
+	return { ok: missing.length === 0 && full, missing, full };
 }
 
 /** The arguments, or a reason they are not usable: a flag with no value, or one the check does not know, is refused. */
