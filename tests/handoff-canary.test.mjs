@@ -149,3 +149,224 @@ test('M7: under enforce, a tester hand-back naming a commit that does not resolv
 	assert.ok(unread, 'a commit whose test path cannot be shown is refused');
 	assert.equal(unread.hookSpecificOutput.permissionDecision, 'deny');
 });
+
+// why: catches the canary-phrase twins and the release-notes audit reading fewer lookup steps than canary.cjs, a thread-launch tool that steps around the spawn or fan-out guards or carries the phrase into a brief, or an own-report exemption that spreads past SendMessage (K422 R2F-4 R2F-5 U2-S5)
+test('K422 canary-phrase twins and release-notes audit share unified four-step lookup and six leak guards', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const { createRequire } = await import('node:module');
+	const require = createRequire(import.meta.url);
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const TWINS = ['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'];
+	const AUDIT = path.resolve('user/skills/release-notes/audit.mjs');
+	const dir = canaryRepo();
+	const common = g(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	const head = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+	// The twins stay exact copies of each other, and canary.cjs stays under its size cap.
+	soft('twins and size cap', () => {
+		assert.equal(fs.readFileSync(TWINS[0]).equals(fs.readFileSync(TWINS[1])), true, 'the two canary-phrase twins are byte-identical');
+		assert.ok(fs.statSync('user/kit-hooks/canary.cjs').size < 14000, `canary.cjs is ${fs.statSync('user/kit-hooks/canary.cjs').size} bytes`);
+	});
+	const mods = [];
+	for (const twin of TWINS) mods.push(await import(pathToFileURL(path.resolve(twin)).href));
+	soft('four-step lookup', () => {
+		const record = path.join(common, 'kit-sweep-rules.json');
+		try {
+			// Step 4 (the main checkout's rules file) is what every twin reads with no sweep record.
+			for (const m of mods) assert.equal(m.canaryPhrase(dir), FAKE_PHRASE, 'step 4: the rules file of the main checkout');
+			// Step 1: a sweep record for this HEAD that holds the phrase itself wins, as canary.cjs reads it.
+			fs.writeFileSync(record, JSON.stringify({ head, phrase: 'Sweep Only Zebra Phrase' }));
+			for (const m of mods) assert.equal(m.canaryPhrase(dir), 'Sweep Only Zebra Phrase', 'step 1: the sweep record phrase for this HEAD');
+			// Step 2: a sweep record for this HEAD that names a copy of the rules file.
+			const copy = path.join(makeTemp('canary-copy-'), 'rules.md');
+			fs.writeFileSync(copy, '# Rules\n\nConfirmation phrase: open your first message to whoever started you, and every message after it, with: Copied File Quartz Phrase\n');
+			fs.writeFileSync(record, JSON.stringify({ head, file: copy }));
+			for (const m of mods) assert.equal(m.canaryPhrase(dir), 'Copied File Quartz Phrase', 'step 2: the file the sweep record names');
+			// A record for another HEAD is no record: the lookup falls to the main checkout.
+			fs.writeFileSync(record, JSON.stringify({ head: '0'.repeat(40), phrase: 'Stale Record Phrase' }));
+			for (const m of mods) assert.equal(m.canaryPhrase(dir), FAKE_PHRASE, 'a record of another HEAD is ignored');
+			// The release-notes audit reads the same steps: a sweep-record phrase in public notes is a fault.
+			fs.writeFileSync(record, JSON.stringify({ head, phrase: 'Sweep Only Zebra Phrase' }));
+			const notes = path.join(dir, 'notes.md');
+			fs.writeFileSync(notes, '# Notes\n\nWe shipped it, with Sweep Only Zebra Phrase in the body.\n');
+			const audit = spawnSync(process.execPath, [AUDIT, notes, '1.0.0'], { cwd: dir, encoding: 'utf8' });
+			assert.match(audit.stdout, /confirmation phrase/, `the audit finds the sweep-record phrase: ${audit.stdout}${audit.stderr}`);
+			fs.writeFileSync(notes, '# Notes\n\nWe shipped it, with nothing secret in the body.\n');
+			assert.doesNotMatch(spawnSync(process.execPath, [AUDIT, notes, '1.0.0'], { cwd: dir, encoding: 'utf8' }).stdout, /confirmation phrase/, 'control: clean notes carry no phrase fault');
+		} finally {
+			fs.rmSync(record, { force: true });
+		}
+	});
+	// R2F-5: the six thread-launch tools start or steer agents outside the Agent tool. Each is read as a spawn by agent-model.cjs and as
+	// an agent fan-out by task-gate.cjs, bare and with the mcp_t3-code_ and mcp__t3-code__ prefixes, so no guard is stepped around by
+	// naming one of them. delegate_task, which agent-model.cjs already reads, is the control.
+	const SIX = {
+		create_threads: { threads: [{ title: 't', prompt: 'Role: builder\nUnit: U1\nBuild the unit.' }] },
+		t3_thread_launch: { title: 't', message: 'Role: builder\nUnit: U1\nBuild the unit.' },
+		t3_thread_send: { threadId: 'th-1', message: 'Role: builder\nUnit: U1\nBuild the unit.' },
+		t3_thread_transfer: { action: 'fork', threadId: 'th-1' },
+		schedule_task: { prompt: 'Role: builder\nUnit: U1\nBuild the unit.', schedule: { type: 'once', runAt: '2030-01-01T00:00:00Z' } },
+		run_scheduled_task_now: { taskId: 'task-1' },
+	};
+	const spelled = (tool) => [tool, `mcp_t3-code_${tool}`, `mcp__t3-code__${tool}`];
+	soft('six tools: agent-model spawn guard', () => {
+		const agentModel = require(path.resolve('user/kit-hooks/agent-model.cjs'));
+		const deep = path.join(makeTemp('six-depth-'), 'sess', 'subagents', 'agent-a', 'subagents', 'agent-b.jsonl');
+		const held = [];
+		const ask = (tool, input) => agentModel.check({ hook_event_name: 'PreToolUse', tool_name: tool, cwd: dir, transcript_path: deep, session_id: 'six-1', agent_id: 'b', agent_type: 'builder', tool_input: input });
+		const nested = (out) => Boolean(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny' && /started by a subagent/.test(String(out.hookSpecificOutput.permissionDecisionReason)));
+		assert.equal(nested(ask('delegate_task', { task: 'x' })), true, 'control: a depth 2 delegate_task is refused');
+		for (const base of Object.keys(SIX)) for (const tool of spelled(base)) if (!nested(ask(tool, SIX[base]))) held.push(tool);
+		assert.deepEqual(held, [], 'a depth 2 subagent starts nothing through these tools (a subagent started by a subagent is refused)');
+	});
+	soft('six tools: task-gate fan-out guard', () => {
+		const root = makeTemp('six-gate-');
+		fs.mkdirSync(path.join(root, 'standards'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'standards', 'agent-teams.md'), '# rules\n');
+		const transcript = path.join(root, 's.jsonl');
+		const readRow = (file) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `six-${file.length}`, name: 'Read', input: { file_path: file } }] } });
+		const gate = (tool, input, rows) => {
+			fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
+			const { CLAUDE_PROJECT_DIR: _p, ...env } = process.env;
+			const r = spawnSync(process.execPath, [path.resolve('project/.claude/task-gate.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, transcript_path: transcript, cwd: root }), encoding: 'utf8', env });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+		};
+		assert.match(String((gate('Agent', { prompt: 'x' }, []) || {}).permissionDecisionReason), /Held: before an agent fan-out, read standards\/agent-teams\.md/, 'control: an Agent fan-out waits for the agent-teams rules');
+		const open = [];
+		const shut = [];
+		for (const base of Object.keys(SIX)) {
+			for (const tool of spelled(base)) {
+				const held = gate(tool, SIX[base], []);
+				if (!held || held.permissionDecision !== 'deny' || !/Held: before an agent fan-out, read standards\/agent-teams\.md/.test(String(held.permissionDecisionReason))) open.push(tool);
+				if (gate(tool, SIX[base], [readRow('standards/agent-teams.md')]) !== null) shut.push(tool);
+			}
+		}
+		assert.deepEqual(open, [], 'each tool waits for the agent-teams rules, as an Agent fan-out does');
+		assert.deepEqual(shut, [], 'and goes through once the session has read them');
+	});
+	// ownReport: an agent's own message to its tasker opens with the phrase, as its rules say, and that is the check, not a leak. The
+	// exemption is for a reporting role's SendMessage that OPENS with the phrase and nothing else: the phrase in the middle, a
+	// tasking role, another tool, and a thread-launch brief that carries the phrase stay refused.
+	soft('ownReport', () => {
+		const ownDir = canaryRepo();
+		const call = (tool, agentType, input) => refusal(canary({ cwd: ownDir, hook_event_name: 'PreToolUse', tool_name: tool, agent_type: agentType, agent_id: 'own1', session_id: 'own-session', tool_input: input }));
+		const leak = /confirmation phrase/;
+		const kept = [];
+		for (const role of ['builder', 'checker', 'scanner', 'reviewer', 'tester', 'test-reviewer', 'researcher', 'drafter', 'writer']) {
+			const r = call('SendMessage', role, { to: 'lead', message: `${FAKE_PHRASE}\nDone with the unit.` });
+			if (r) kept.push(`${role} was refused its own report`);
+		}
+		assert.deepEqual(kept, [], 'a reporting role may open its own SendMessage with the phrase');
+		const refused = (what, r) => assert.ok(r && r.permissionDecision === 'deny' && leak.test(r.permissionDecisionReason), `${what} stays refused: ${JSON.stringify(r)}`);
+		refused('a tasking role (orchestrator) opening with the phrase', call('SendMessage', 'orchestrator', { to: 'b1', message: `${FAKE_PHRASE}\nGo.` }));
+		refused('an unnamed role opening with the phrase', call('SendMessage', undefined, { to: 'b1', message: `${FAKE_PHRASE}\nGo.` }));
+		refused('the phrase in the middle of a reporting role message', call('SendMessage', 'builder', { to: 'lead', message: `Done with the unit. ${FAKE_PHRASE}` }));
+		refused('the phrase opening an Agent prompt from a reporting role', call('Agent', 'builder', { prompt: `${FAKE_PHRASE}\nDo it.` }));
+		const leaked = [];
+		for (const [tool, input] of [
+			['create_threads', { threads: [{ title: 't', prompt: `${FAKE_PHRASE}\nDo it.` }] }],
+			['t3_thread_launch', { title: 't', message: `${FAKE_PHRASE}\nDo it.` }],
+			['t3_thread_send', { threadId: 'th-1', message: `${FAKE_PHRASE}\nDo it.` }],
+			['schedule_task', { prompt: `${FAKE_PHRASE}\nDo it.`, schedule: { type: 'once', runAt: '2030-01-01T00:00:00Z' } }],
+		]) {
+			for (const t of spelled(tool)) {
+				const r = call(t, 'builder', input);
+				if (!r || r.permissionDecision !== 'deny' || !leak.test(r.permissionDecisionReason)) leaked.push(t);
+			}
+		}
+		assert.deepEqual(leaked, [], 'a thread-launch brief carrying the phrase is refused even from a reporting role: the own-report exemption is SendMessage alone');
+		for (const [tool, input] of [['t3_thread_transfer', SIX.t3_thread_transfer], ['run_scheduled_task_now', SIX.run_scheduled_task_now], ['create_threads', SIX.create_threads]]) {
+			assert.equal(call(tool, 'builder', input), null, `control: ${tool} with no phrase in it is let through`);
+		}
+	});
+	assert.deepEqual(faults, []);
+});
+
+// why: catches a forged, tampered, alg-less or unsigned red-run row passing the hand-back gate once a red-run.key exists, or a compound sha256sum passing the guard (bypass U2-S8)
+test('bypass: forged or unsigned row with red-run.key and compound sha256sum or write node -e stay denied', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	const home = enforceHome();
+	const dir = canaryRepo();
+	const sha = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+	const key = randomBytes(32);
+	const other = randomBytes(32);
+	const keyDir = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	const base = () => ({ at: new Date().toISOString(), commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
+	const common = g(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	const rows = (...list) => fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), list.map((r) => `${JSON.stringify(r)}\n`).join(''));
+	const role = JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed });
+	const message = [`${FAKE_PHRASE}`, 'Prose the tester wrote.', 'ROLE: tester', 'Not checked: nothing', 'RECORD:', role, NOTE_CHECKED].join('\n');
+	let n = 0;
+	const verdict = () => {
+		const r = handBackEnforced(home, dir, `byp${++n}`, message);
+		const o = oneObject(r.stdout);
+		return o ? o.hookSpecificOutput : null;
+	};
+	const denied = (what) => {
+		const v = verdict();
+		assert.ok(v && v.permissionDecision === 'deny', `${what} is refused once red-run.key exists`);
+		assert.match(v.permissionDecisionReason, /red-run proof invalid/, v.permissionDecisionReason);
+	};
+	rows(base());
+	denied('an unsigned row');
+	rows(contracts.signProofRow(base(), other));
+	denied('a row signed with another key');
+	const noAlg = contracts.signProofRow(base(), key);
+	delete noAlg.alg;
+	rows(noAlg);
+	denied('a row with an hmac and no alg');
+	const tampered = contracts.signProofRow(base(), key);
+	rows({ ...tampered, source: 'hand typed' });
+	denied('a signed row edited after signing');
+	rows(contracts.signProofRow(base(), key));
+	assert.equal(verdict(), null, 'control: a row signed with the key is the proof');
+	// The same hand-back with the row written by the guard-held kit runner alone: a compound sha256sum and a node write stay held.
+	const guardPath = path.resolve('project/.claude/guard.cjs');
+	const proj = makeTemp('bypass-proj-');
+	g(proj, 'init', '-q', '-b', 'main');
+	const cfg = makeTemp('bypass-cfg-');
+	const ask = (command) => {
+		const r = spawnSync(process.execPath, [guardPath], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+	};
+	for (const command of [
+		'sha256sum .claude/guard.cjs | head',
+		'sha256sum .claude/guard.cjs; rm .claude/guard.cjs',
+		'sha256sum .claude/guard.cjs > .claude/guard.cjs',
+		'node -e "require(\'fs\').writeFileSync(\'.claude/guard.cjs\',\'x\')"',
+	]) assert.equal(ask(command), 'deny', `still held: ${command}`);
+});
+
+// why: catches the lanes --dispatch verdict or the four-step canary phrase lookup changing between two runs on the same input (repeat U2-S3)
+test('repeat: lanes --dispatch and four-step canary lookup run twice return identical verdicts', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const dir = canaryRepo();
+	const findings = path.join(dir, 'findings.jsonl');
+	const row = (id, where) => JSON.stringify({ id, severity: 'high', status: 'open', where, claim: 'c', proof: 'p', fix: 'f' });
+	fs.writeFileSync(findings, `${[row('F1', 'src/a.js:1'), row('F2', 'src/b.js:2'), row('F3', 'src/b.js:9')].join('\n')}\n`);
+	const lanes = () => spawnSync(process.execPath, [path.resolve('user/kit-tools/lanes.mjs'), findings, '--dispatch'], { cwd: dir, encoding: 'utf8' });
+	const first = lanes();
+	assert.equal(first.status, 0, `lanes.mjs takes --dispatch: ${first.stderr}`);
+	assert.ok(first.stdout.split('\n').includes('DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)'), first.stdout);
+	const second = lanes();
+	assert.equal(second.status, first.status);
+	assert.equal(second.stdout, first.stdout, 'the second run prints the same bytes');
+	const common = g(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	const head = g(dir, 'rev-parse', 'HEAD').stdout.trim();
+	fs.writeFileSync(path.join(common, 'kit-sweep-rules.json'), JSON.stringify({ head, phrase: 'Repeat Sweep Phrase' }));
+	for (const twin of ['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs']) {
+		const m = await import(pathToFileURL(path.resolve(twin)).href);
+		const a = m.canaryPhrase(dir);
+		assert.equal(a, 'Repeat Sweep Phrase', `${twin} reads the sweep record first`);
+		assert.equal(m.canaryPhrase(dir), a, `${twin}: the second lookup gives the same phrase`);
+	}
+});

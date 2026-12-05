@@ -192,3 +192,77 @@ test('mergeOnGreen activates cloud-push from project-adapter.md when enabled and
 	const offRes = mergeOnGreen({ home, projectDir: offDir, gh: repoAnswer(true, true), protection: () => 'protected', platform: 'linux' });
 	assert.equal(step(offRes, 'cloud-push'), undefined, 'control: cloud-push stays off when adapter omits it');
 });
+
+// why: catches a ready-list merge that runs the whole suite for each unit instead of only the tests mapped to the unit's own files, a warm agent continued on a stale head or sent a tester more than one unit ahead of its lane's builder, and a moved closeout cap (K405 K404 K407 U2-S3)
+test('K405 K404 K407 lanes warm and merge-on-green enforce closeout caps and ready-list merges', async () => {
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const mod = await import('../scripts/merge-on-green.mjs');
+	const warm = await import('../user/kit-tools/warm.mjs');
+	// K407. Contract: readyMergePlan(ready, map) takes the ready list in merge order, [{ id, files: [...] }], and the affected-test map,
+	// { <file>: [<test file>, ...] }. It returns one { unit, tests } per ready unit, in the same order, where tests holds the
+	// sorted, de-duplicated tests the map names for that unit's own files and nothing else; a unit whose files map to no test
+	// gets an empty list (never the whole suite).
+	soft('K407 ready-list merge plan', () => {
+		assert.equal(typeof mod.readyMergePlan, 'function', 'merge-on-green.mjs exports readyMergePlan(ready, map)');
+		const map = {
+			'src/a.mjs': ['tests/a.test.mjs', 'tests/shared.test.mjs'],
+			'src/b.mjs': ['tests/b.test.mjs', 'tests/shared.test.mjs'],
+			'src/c.mjs': ['tests/c.test.mjs'],
+			'src/orphan.mjs': [],
+		};
+		const ready = [{ id: 'U2', files: ['src/b.mjs', 'src/a.mjs'] }, { id: 'U1', files: ['src/c.mjs'] }, { id: 'U3', files: ['src/orphan.mjs', 'src/unmapped.mjs'] }];
+		const plan = mod.readyMergePlan(ready, map);
+		assert.deepEqual(plan, [
+			{ unit: 'U2', tests: ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/shared.test.mjs'] },
+			{ unit: 'U1', tests: ['tests/c.test.mjs'] },
+			{ unit: 'U3', tests: [] },
+		]);
+		assert.deepEqual(mod.readyMergePlan(ready, map), plan, 'repeat: the same ready list gives the same plan');
+		assert.deepEqual(mod.readyMergePlan([], map), [], 'an empty ready list merges nothing');
+	});
+	// K404. The caps the warm hold reads: the reviewer closeout stays 315000 tokens and the worker 110000.
+	soft('K404 closeout caps', () => {
+		assert.equal(warm.CONTEXT_LIMITS.reviewerCloseout, 315000);
+		assert.equal(warm.CONTEXT_LIMITS.worker, 110000);
+	});
+	// K405. Contract: warm.mjs exports warmContinue(agent, next, state), the rule for sending an open warm agent its next unit.
+	//   agent = { role, lane, unit, tokens, head }: the open agent's role and lane, its last unit, its context size and the HEAD it last saw
+	//   next  = { role, lane, unit }: the unit it would be sent
+	//   state = { head, builderUnit }: the repo's HEAD now and the unit the lane's builder is on
+	// It returns { ok: true }, or { ok: false, reason }. It holds the continue when: the role or lane differs from the agent's (reason names
+	// "role" or "lane"); the agent is at or over CONTEXT_LIMITS.warm tokens (reason names "tokens"); the agent's head is not the current head
+	// (reason names "stale head"); or a tester's next unit is more than 1 unit ahead of its lane's builder (reason names "one unit ahead").
+	soft('K405 warm continue', () => {
+		assert.equal(typeof warm.warmContinue, 'function', 'warm.mjs exports warmContinue(agent, next, state)');
+		const HEAD = 'a'.repeat(40);
+		const agent = { role: 'tester', lane: 'A', unit: 'U3', tokens: 100000, head: HEAD };
+		const next = (over = {}) => ({ role: 'tester', lane: 'A', unit: 'U4', ...over });
+		const state = (over = {}) => ({ head: HEAD, builderUnit: 'U3', ...over });
+		const held = [];
+		const expectOk = (what, a, n, s) => { const r = warm.warmContinue(a, n, s); if (!r || r.ok !== true) held.push(`${what}: ${JSON.stringify(r)}`); };
+		const expectHold = (what, a, n, s, reason) => { const r = warm.warmContinue(a, n, s); if (!r || r.ok !== false || !reason.test(String(r.reason))) held.push(`${what}: ${JSON.stringify(r)}`); };
+		expectOk('a same-lane tester one unit ahead of its builder', agent, next(), state());
+		expectOk('a same-lane tester on its builder\'s own unit', agent, next({ unit: 'U3' }), state());
+		expectOk('a same-lane tester behind its builder', agent, next({ unit: 'U2' }), state());
+		expectHold('a same-lane tester two units ahead of its builder', agent, next({ unit: 'U5' }), state(), /one unit ahead/i);
+		expectOk('control: the same two-unit gap once the builder has moved up', agent, next({ unit: 'U5' }), state({ builderUnit: 'U4' }));
+		expectHold('a tester of another lane', agent, next({ lane: 'B' }), state(), /lane/i);
+		expectHold('another role than the open agent\'s', agent, next({ role: 'builder' }), state(), /role/i);
+		expectHold('a stale head (the agent last saw an older commit)', { ...agent, head: 'b'.repeat(40) }, next(), state(), /stale head/i);
+		expectOk('control: the current head', { ...agent, head: HEAD }, next(), state());
+		expectOk('an agent one token under the warm limit', { ...agent, tokens: warm.CONTEXT_LIMITS.warm - 1 }, next(), state());
+		expectHold('an agent at the warm limit', { ...agent, tokens: warm.CONTEXT_LIMITS.warm }, next(), state(), /tokens/i);
+		const first = warm.warmContinue(agent, next({ unit: 'U5' }), state());
+		assert.deepEqual(held, [], 'the K405 continue rules');
+		assert.deepEqual(warm.warmContinue(agent, next({ unit: 'U5' }), state()), first, 'repeat: the same continue gets the same answer');
+	});
+	// K298. The install-time cloud-push print stays where it is: mergeOnGreen still takes the cloudPush flag (K298 waits for B5B U1).
+	soft('K298 mergeOnGreen kept', () => {
+		assert.equal(typeof mod.mergeOnGreen, 'function');
+	});
+	assert.deepEqual(faults, []);
+});

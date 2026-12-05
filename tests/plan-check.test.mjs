@@ -1422,3 +1422,241 @@ test('F3.9 plan-check faults non-canonical Runs cells, waves units after alone u
 	}
 	assert.equal(run(`${fresh}\n## Dual-Horizon\n\n- Impact now: one tool.\n`).status, 0, 'control: a Dual-Horizon section with its impact');
 });
+
+// why: catches a ready queue that ignores chain length, lists more than five lanes, starts two units that share a file, or is no flag of plan-check at all (K411 U2-S4)
+test('K411 plan-check enforces chain-length lane ordering and maxParallelLanes five cap', () => {
+	// Contract: plan-check.mjs <plan> --ready-queue prints, on stdout, the ids of the units that may start now (no unmerged
+	// "after" unit before them), longest remaining chain first, plan order among equals, at most 5 of them (maxParallelLanes).
+	// The queue is lock-disjoint: two ready units that name one file never start together, the one first in that order wins the file
+	// and the other waits (and takes no slot of the five).
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const queue = (rows) => {
+		const dir = kitTemp.makeTemp('plan-ready-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, planText(rows));
+		return spawnSync(process.execPath, [CHECK, file, '--ready-queue'], { cwd: dir, encoding: 'utf8' });
+	};
+	const ids = (r) => [...new Set(r.stdout.match(/\bU\d+\b/g) || [])];
+	const par = (id, file) => unit(id, { Files: `\`src/${file}.mjs\``, Runs: 'parallel' });
+	const after = (id, file, prior) => unit(id, { Files: `\`src/${file}.mjs\``, Runs: `after ${prior}` });
+	const nine = [par('U1', 'a'), par('U2', 'b'), after('U3', 'c', 'U2'), after('U4', 'd', 'U3'), par('U5', 'e'), par('U6', 'f'), par('U7', 'g'), par('U8', 'h'), par('U9', 'i')];
+	soft('chain length first, five at most', () => {
+		// Seven units can start; U2 heads a chain of three, so it leads, and the cap keeps five of the seven.
+		const seven = queue(nine);
+		assert.equal(seven.status, 0, `--ready-queue is a plan-check flag: ${seven.stderr}`);
+		assert.deepEqual(ids(seven), ['U2', 'U1', 'U5', 'U6', 'U7'], `chain length first, then plan order, five at most: ${seven.stdout}`);
+		// Exactly five can start: all five are listed, deepest chain first (U4 heads 3, U7 heads 2).
+		const five = queue([par('U1', 'a'), par('U2', 'b'), par('U3', 'c'), par('U4', 'd'), after('U5', 'e', 'U4'), after('U6', 'f', 'U5'), par('U7', 'g'), after('U8', 'h', 'U7')]);
+		assert.equal(five.status, 0, five.stderr);
+		assert.deepEqual(ids(five), ['U4', 'U7', 'U1', 'U2', 'U3'], five.stdout);
+		// Four can start: four are listed, never padded to five with units that wait.
+		const four = queue([par('U1', 'a'), par('U2', 'b'), par('U3', 'c'), par('U4', 'd'), after('U5', 'e', 'U4')]);
+		assert.deepEqual(ids(four), ['U4', 'U1', 'U2', 'U3'], four.stdout);
+		assert.equal(queue(nine).stdout, seven.stdout, 'repeat: the same plan gives the same queue');
+	});
+	soft('lock-disjoint: two ready units that share a file', () => {
+		// U1 and U2 both name src/a.mjs: only U1 (first in plan order) starts, U3 on its own file starts beside it.
+		const shared = queue([par('U1', 'a'), par('U2', 'a'), par('U3', 'b')]);
+		assert.equal(shared.status, 0, shared.stderr);
+		assert.deepEqual(ids(shared), ['U1', 'U3'], `a file is locked to one unit at a time: ${shared.stdout}`);
+		// The longer chain wins the file: U2 heads a chain of two (U3 waits on it), so U2 starts and U1 waits.
+		const chain = queue([par('U1', 'x'), par('U2', 'x'), after('U3', 'c', 'U2')]);
+		assert.deepEqual(ids(chain), ['U2'], `the deeper chain takes the shared file: ${chain.stdout}`);
+		// A unit that waits on a shared file takes no slot: five other units still start, a sixth is cut by the cap.
+		const room = queue([par('U1', 'a'), par('U2', 'a'), par('U3', 'c'), par('U4', 'd'), par('U5', 'e'), par('U6', 'f'), par('U7', 'g')]);
+		assert.deepEqual(ids(room), ['U1', 'U3', 'U4', 'U5', 'U6'], `U2 waits on U1's file and costs no slot: ${room.stdout}`);
+		assert.equal(queue([par('U1', 'a'), par('U2', 'a'), par('U3', 'b')]).stdout, shared.stdout, 'repeat: the same plan gives the same queue');
+	});
+	assert.deepEqual(faults, []);
+});
+
+
+// why: catches nine prod files in one unit passing without stepUp: true, a split recipe or next command missing, a hand-back whose collisionAttest is not HEAD or that prints on allow, an escaped finding that does not hold V2.1, Gemini usage double counted or its caps and thought parts missed, and a rollover granted to the wrong agent (Intake 37 38 43 47 48 U2-S10)
+test('Intake 37 38 43 47 48 add Springboard checks Gemini metering and readyQueue', async () => {
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const helpers = await import('./kit-helpers.mjs');
+	const warm = await import('../user/kit-tools/warm.mjs');
+	const jsonl = (rows) => `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+	const prod = (n) => Array.from({ length: n }, (_, i) => `\`src/m${i + 1}.mjs\``).join(', ');
+	const dual = '\n## Dual-Horizon\n\n- Impact now: one more tool.\n- Impact later: a place to grow.\n';
+	const check = (row) => run(`${planText([row])}${dual}`);
+	// SB1: more than 8 prod files in a unit fail closed, unless the unit's row carries stepUp: true.
+	soft('SB1 prod file cap', () => {
+		const nine = check(unit('U1', { Files: prod(9) }));
+		assert.equal(nine.status, 1, `9 prod files without stepUp: true: ${out(nine)}`);
+		assert.match(out(nine), /U1/);
+		assert.match(out(nine), /\b9\b/, 'it names the count');
+		assert.match(out(nine), /stepUp: true/, 'it names the exact fix');
+		assert.match(out(nine), /split/i, 'it names the folder split');
+		assert.match(out(nine), /plan-check\.mjs/, 'it names the next command');
+		for (const line of out(nine).split('\n').filter((l) => l.startsWith('fault:'))) assert.ok(Buffer.byteLength(line) <= 250, `a CLI diagnostic is at most 250 bytes: ${line.length} ${line}`);
+		assert.equal(check(unit('U1', { Files: prod(8) })).status, 0, 'exactly 8 prod files pass (the cap is > 8)');
+		assert.equal(check(unit('U1', { Files: `${prod(8)}, \`tests/a.test.mjs\`, \`tests/b.test.mjs\`` })).status, 0, 'test files are not prod files');
+		assert.equal(check(unit('U1', { Files: prod(9), Done: 'x, stepUp: true' })).status, 0, 'stepUp: true lifts the cap');
+		assert.equal(check(unit('U1', { Files: prod(9), Done: 'x, StepUp:  TRUE' })).status, 0, 'the token is read in any case and spacing');
+		assert.equal(check(unit('U1', { Files: prod(9), Done: 'x, stepUp: false' })).status, 1, 'stepUp: false lifts nothing');
+		assert.equal(check(unit('U1', { Files: prod(9), Done: 'x, nostepUp: true' })).status, 1, 'the token is a whole word');
+	});
+	// Intake 48: plan-check exports readyQueue.
+	const planMod = await import(`${new URL('../user/kit-tools/plan-check.mjs', import.meta.url).href}`);
+	soft('readyQueue export', () => {
+		assert.equal(typeof planMod.readyQueue, 'function', 'plan-check.mjs exports readyQueue');
+	});
+	// SB2 (handoff.mjs): a hand-back's role line may carry collisionAttest, the HEAD its collision check ran on. HEAD itself is the allow,
+	// and an allow prints nothing (0 B on stdout and stderr); another commit is refused on stderr, naming collisionAttest.
+	soft('SB2 collisionAttest', () => {
+		const repo = helpers.gitTree();
+		const head = helpers.g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		const file = path.join(repo, 'handback.txt');
+		const finding = JSON.stringify({ id: 'K1', severity: 'low', status: 'red', where: 'tests/a.test.mjs:1', claim: 'c', proof: 'p', fix: '-' });
+		const attest = (extra) => {
+			fs.writeFileSync(file, ['Prose the model wrote.', 'RECORD:', JSON.stringify({ role: 'builder', commit: head.slice(0, 7), ...extra }), finding].join('\n'));
+			return spawnSync(process.execPath, [fileURLToPath(new URL('../user/kit-tools/handoff.mjs', import.meta.url)), 'check', file], { cwd: repo, encoding: 'utf8' });
+		};
+		const match = attest({ collisionAttest: head });
+		assert.equal(match.status, 0, `a collisionAttest equal to HEAD is the allow: ${match.stderr}`);
+		assert.equal(Buffer.byteLength(match.stdout), 0, 'the allow prints 0 B on stdout');
+		assert.equal(Buffer.byteLength(match.stderr), 0, 'and 0 B on stderr');
+		const stale = attest({ collisionAttest: '0'.repeat(40) });
+		assert.equal(stale.status, 1, `a collisionAttest that is not HEAD is refused: ${stale.stdout}${stale.stderr}`);
+		assert.match(stale.stderr, /collisionAttest/, stale.stderr);
+		const bare = attest({});
+		assert.equal(bare.status, 0, `control: a role line with no collisionAttest still passes: ${bare.stderr}`);
+		assert.equal(Buffer.byteLength(bare.stdout) + Buffer.byteLength(bare.stderr), 0, 'control: and prints nothing');
+		assert.equal(attest({ collisionAttest: head }).stdout, match.stdout, 'repeat: the same record gives the same answer');
+	});
+	// SB3 (plan-check --records): a record's role line may carry escapedFindings, the findings that got past the checks. Any above 0 is
+	// HOLD V2.1: rc 1 and the words HOLD V2.1; 0 is rc 0 and no hold.
+	soft('SB3 HOLD V2.1', () => {
+		const roleRecord = (escapedFindings) => ['Prose the hand-back holds.', 'RECORD:', JSON.stringify({ role: 'tester', commit: '158ec54', unit: 'U1', clarity: 'clear', escapedFindings }), JSON.stringify(RECORD_FIELDS)].join('\n');
+		const none = runWithRecords(planText([unit('U1')]), { 'rec1.jsonl': roleRecord(0) });
+		assert.equal(none.status, 0, `0 escaped findings: no hold: ${out(none)}`);
+		assert.doesNotMatch(out(none), /HOLD V2\.1/, 'no hold is printed at 0');
+		const one = runWithRecords(planText([unit('U1')]), { 'rec1.jsonl': roleRecord(1) });
+		assert.equal(one.status, 1, `1 escaped finding holds V2.1: ${out(one)}`);
+		assert.match(out(one), /HOLD V2\.1/);
+		assert.equal(runWithRecords(planText([unit('U1')]), { 'rec1.jsonl': roleRecord(1) }).status, one.status, 'repeat: the same records give the same rc');
+	});
+	// Intake 43: Gemini usage is the prompt (which already holds the cached tokens) + candidates + thoughts, counted once.
+	soft('Gemini metering', () => {
+		const dir = kitTemp.makeTemp('warm-gemini-');
+		const planner = (usageMetadata) => ({ type: 'PLANNER_RESPONSE', usageMetadata });
+		const big = path.join(dir, 'big.jsonl');
+		fs.writeFileSync(big, jsonl([{ type: 'USER_INPUT' }, planner({ promptTokenCount: 100000, cachedContentTokenCount: 60000, candidatesTokenCount: 2000, thoughtsTokenCount: 14000 })]));
+		const meter = warm.liveContextMeter(big);
+		assert.equal(meter.tokens, 116000, `prompt 100000 + candidates 2000 + thoughts 14000, cached 60000 not added: ${JSON.stringify(meter)}`);
+		assert.equal(meter.provider, 'gemini');
+		assert.equal(warm.readContextIncremental(big).tokens, 116000, 'the incremental reader sizes the same row the same way');
+		// A flat row names input, cache read and output apart: those stay additive.
+		const flat = path.join(dir, 'flat.jsonl');
+		fs.writeFileSync(flat, jsonl([{ type: 'PLANNER_RESPONSE', input_tokens: 1000, cache_read_tokens: 500, output_tokens: 100 }]));
+		assert.equal(warm.liveContextMeter(flat).tokens, 1600);
+		// Turn growth on Gemini rows: two prompt turns, the size going from 1100 to 3100 tokens.
+		const grow = path.join(dir, 'grow.jsonl');
+		fs.writeFileSync(grow, jsonl([{ type: 'USER_INPUT' }, planner({ promptTokenCount: 1000, candidatesTokenCount: 100 }), { type: 'USER_INPUT' }, planner({ promptTokenCount: 3000, cachedContentTokenCount: 2000, candidatesTokenCount: 100 })]));
+		const growth = warm.summarizeTurnGrowth(grow);
+		assert.equal(growth.turns, 2);
+		assert.equal(growth.tokTurn, 1000, `(3100 - 1100) / 2 turns: ${JSON.stringify(growth)}`);
+		assert.equal(growth.callTurn, 1, '2 model calls over 2 turns');
+	});
+	// Intake 43: call-cap.cjs reads Gemini transcripts for its caps. A Gemini subagent is stopped at 60 calls or $1 of list price
+	// (59 calls and $0.99 go on), and the Lead's context watch crosses at 360000 tokens, not the 350000 a Claude Lead crosses at.
+	const GEMINI_ROW = (usageMetadata) => ({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon', usageMetadata });
+	soft('Gemini subagent caps', () => {
+		const repo = helpers.gitTree();
+		const dir = kitTemp.makeTemp('cap-gemini-caps-');
+		const call = (name, rows) => {
+			const transcript = path.join(dir, `${name}.jsonl`);
+			fs.writeFileSync(transcript, jsonl(rows));
+			const r = helpers.runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, transcript_path: transcript, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Write', tool_input: { file_path: 'src/a.txt', content: 'x' } });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+		};
+		const calls = (n) => Array.from({ length: n }, () => GEMINI_ROW({ candidatesTokenCount: 1 }));
+		const stopped = (o) => Boolean(o) && o.permissionDecision === 'deny';
+		assert.equal(stopped(call('calls59', calls(59))), false, '59 Gemini calls go on');
+		const sixty = call('calls60', calls(60));
+		assert.equal(stopped(sixty), true, `60 Gemini calls stop the subagent: ${JSON.stringify(sixty)}`);
+		assert.match(String(sixty.permissionDecisionReason), /60/, 'the stop names the 60-call cap');
+		// $15 per million output tokens at gemini-4-neon: 66000 tokens are $0.99, 66667 are $1.000005.
+		assert.equal(stopped(call('usd099', [GEMINI_ROW({ candidatesTokenCount: 66000 })])), false, '$0.99 of Gemini output goes on');
+		const dollar = call('usd100', [GEMINI_ROW({ candidatesTokenCount: 66667 })]);
+		assert.equal(stopped(dollar), true, `$1.00 of Gemini output stops the subagent: ${JSON.stringify(dollar)}`);
+		assert.match(String(dollar.permissionDecisionReason), /\$1\.00|dollar/i, 'the stop names the $1 cap');
+	});
+	soft('Gemini Lead 360K watch', () => {
+		const repo = helpers.gitTree();
+		const tmp = kitTemp.makeTemp('cap-gemini-lead-tmp-');
+		const dir = kitTemp.makeTemp('cap-gemini-lead-');
+		const env = { TEMP: tmp, TMP: tmp, TMPDIR: tmp };
+		// With no lead-state record the watch has nothing to write, but a crossing still leaves its once-per-crossing marker in the temp folder.
+		const crossed = (name, rows, session) => {
+			const transcript = path.join(dir, `${name}.jsonl`);
+			fs.writeFileSync(transcript, jsonl(rows));
+			const r = helpers.runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, session_id: session, transcript_path: transcript, tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } }, env);
+			assert.equal(r.status, 0, r.stderr);
+			return fs.existsSync(path.join(tmp, 'kit-context-watch', session));
+		};
+		const gemini = (prompt) => [GEMINI_ROW({ promptTokenCount: prompt, candidatesTokenCount: 0 })];
+		const claude = (tokens) => [{ message: { role: 'user', content: 'go' } }, { message: { role: 'assistant', id: `m-${tokens}`, model: 'claude-sonnet-5-5', usage: { input_tokens: tokens, output_tokens: 1 } } }];
+		assert.equal(crossed('c349', claude(349999), 'lead-claude-under'), false, 'control: a Claude Lead under 350000 has not crossed');
+		assert.equal(crossed('c350', claude(350000), 'lead-claude-at'), true, 'control: a Claude Lead crosses at 350000');
+		assert.equal(crossed('g355', gemini(355000), 'lead-gemini-355'), false, 'a Gemini Lead at 355000 has not crossed: its line is 360000');
+		assert.equal(crossed('g359', gemini(359999), 'lead-gemini-under'), false, 'a Gemini Lead one token under 360000 has not crossed');
+		assert.equal(crossed('g360', gemini(360000), 'lead-gemini-at'), true, 'a Gemini Lead crosses at 360000');
+	});
+	// Intake 43: canary.cjs reads a Gemini agent's final report from the last model row's content parts (a Vertex response row:
+	// candidates[0].content.parts, finishReason): thought: true parts are the model thinking aloud and never the report, and a row whose
+	// parts hold a functionCall is a tool call (finishReason STOP or not), not a final report.
+	soft('Gemini parts skip thought: true', () => {
+		const dir = helpers.canaryRepo();
+		const row = (parts, finishReason = 'STOP') => ({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-4-neon', candidates: [{ content: { role: 'model', parts }, finishReason }] });
+		let n = 0;
+		const stop = (rows) => {
+			const transcript = path.join(dir, `gemini-${++n}.jsonl`);
+			fs.writeFileSync(transcript, jsonl(rows));
+			return helpers.canary({ cwd: dir, hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: `gem${n}`, agent_transcript_path: transcript }).status;
+		};
+		const PHRASE = helpers.FAKE_PHRASE;
+		assert.equal(stop([row([{ text: `${PHRASE} thinking it over`, thought: true }, { text: 'All done, nothing more to say.' }])]), 2, 'the phrase only in a thought part: the report (the visible text) does not open with it, so the stop is held');
+		assert.equal(stop([row([{ text: 'plan the answer', thought: true }, { text: `${PHRASE} Closed out U1.` }])]), 0, 'a thought part first, then a report that opens with the phrase: allowed');
+		assert.equal(stop([row([{ text: 'I will read the file.' }, { functionCall: { name: 'Read', args: { file_path: 'a.txt' } } }])]), 0, 'a STOP row that carries a functionCall is no final report: nothing to hold');
+		assert.equal(stop([row([{ text: 'I will read the file.' }, { functionCall: { name: 'Read', args: { file_path: 'a.txt' } } }]), row([{ text: 'done, no phrase' }])]), 2, 'the final row after a tool call is the report, and it does not open with the phrase');
+		assert.equal(stop([row([{ text: 'hidden', thought: true }], 'STOP')]), 0, 'a row of thought parts alone has no report: unchecked, not held');
+	});
+	// Intake 48: rolloverEligible({ tokens, compactions, retries, rollovers, role, lane, nextRole, nextLane }) is true only for a live context
+	// under 75000 tokens (strictly), with no compaction, no retry and no earlier rollover, the next unit in the same role and lane as the
+	// agent's own, and never for a cold test-reviewer or checker.
+	soft('rolloverEligible', () => {
+		assert.equal(typeof warm.rolloverEligible, 'function', 'warm.mjs exports rolloverEligible');
+		const base = { tokens: 74999, compactions: 0, retries: 0, rollovers: 0, role: 'builder', lane: 'A', nextRole: 'builder', nextLane: 'A' };
+		const got = (over) => warm.rolloverEligible({ ...base, ...over });
+		const wrong = [];
+		const expectTrue = (what, over) => { if (got(over) !== true) wrong.push(`${what}: not eligible`); };
+		const expectFalse = (what, over) => { if (got(over) !== false) wrong.push(`${what}: eligible`); };
+		expectTrue('74999 tokens, no compaction, retry or rollover, same role and lane', {});
+		expectFalse('75000 tokens (the cap is strict)', { tokens: 75000 });
+		expectFalse('a compaction', { compactions: 1 });
+		expectFalse('a retry', { retries: 1 });
+		expectFalse('a second rollover (at most one)', { rollovers: 1 });
+		expectFalse('a different lane for the next unit', { nextLane: 'B' });
+		expectFalse('a different role for the next unit', { nextRole: 'tester' });
+		expectTrue('the same role in another case', { nextRole: 'Builder' });
+		expectFalse('a cold test-reviewer', { role: 'test-reviewer', nextRole: 'test-reviewer' });
+		expectFalse('a cold Test-Reviewer in any case', { role: 'Test-Reviewer', nextRole: 'Test-Reviewer' });
+		expectFalse('a cold checker', { role: 'checker', nextRole: 'checker' });
+		expectFalse('a cold Checker in any case', { role: 'Checker', nextRole: 'Checker' });
+		expectTrue('a tester in its own lane', { role: 'tester', nextRole: 'tester' });
+		assert.deepEqual(wrong, [], 'the rollover rule');
+	});
+	assert.deepEqual(faults, []);
+});

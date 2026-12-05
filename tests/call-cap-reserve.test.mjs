@@ -109,3 +109,88 @@ test('a call on an unknown model is priced at the dearest model, so the reserve 
 	assert.equal(known.permissionDecision, 'allow', known.permissionDecisionReason);
 	assert.equal(logRows().length, rows.length + 1, 'only the unknown-model run added a row');
 });
+
+// why: catches a call-cap or dollar-ceiling deny that is a long paragraph over 128 bytes or offers a bypass, a model id with an effort, agy or build suffix priced as unknown, and a plan-check line over 250 bytes (K423 Intake 38 Intake 47 U2-S6)
+test('K423 call-cap and plan-check enforce reserve and compact Springboard diagnostics', async () => {
+	const { capHook } = await import('./kit-helpers.mjs');
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	// Springboard diagnostic: what + where + exact fix + next command in at most 128 bytes for a hook deny, 0 bytes for an allow,
+	// and no bypass hint. The held wording a test pins stays: "Dollar ceiling reached ($spent of $ceiling)".
+	soft('dollar ceiling deny', () => {
+		const stopped = verdict('Dollar ceiling: $0.60', [...CHEAP, DEAR]);
+		assert.equal(stopped.permissionDecision, 'deny');
+		const reason = stopped.permissionDecisionReason;
+		assert.match(reason, /^Dollar ceiling reached \(\$0\.28 of \$0\.60\)/, reason);
+		assert.ok(Buffer.byteLength(reason) <= 128, `a hook deny is at most 128 bytes, this one is ${Buffer.byteLength(reason)}: ${reason}`);
+		assert.match(reason, /hand-?back|report/i, `it names the next step: ${reason}`);
+		assert.doesNotMatch(reason, /bypass|override|no-verify|work around|ignore this/i, `no bypass hint: ${reason}`);
+		const allowed = verdict('Dollar ceiling: $1.44', [...CHEAP, DEAR]);
+		assert.equal(allowed.permissionDecision, 'allow');
+		assert.equal(allowed.permissionDecisionReason, undefined, 'an allow says nothing (0 B)');
+		assert.equal(verdict('Dollar ceiling: $0.60', [...CHEAP, DEAR]).permissionDecisionReason, reason, 'repeat: the same transcript gives the same words');
+	});
+	// Intake 38: the call cap's own deny is the same compact shape. Under the cap an allow is silent; at the cap (10 of 12, the last
+	// two calls being the refused one and the report) the deny keeps its held opening and its next step, in at most 128 bytes.
+	soft('call cap deny', () => {
+		const capDir = kitTemp.makeTemp('cap-diag-');
+		const quiet = capHook(capDir, 9, 12);
+		assert.equal(quiet.permissionDecision, 'allow');
+		assert.equal(quiet.permissionDecisionReason, undefined, 'a call under the cap says nothing (0 B)');
+		const capStop = capHook(capDir, 10, 12);
+		assert.equal(capStop.permissionDecision, 'deny');
+		const capReason = capStop.permissionDecisionReason;
+		assert.match(capReason, /^Call cap reached \(10 of 12\)/, capReason);
+		assert.match(capReason, /hand in your report/, capReason);
+		assert.ok(Buffer.byteLength(capReason) <= 128, `a call-cap deny is at most 128 bytes, this one is ${Buffer.byteLength(capReason)}: ${capReason}`);
+		assert.doesNotMatch(capReason, /bypass|override|no-verify|work around/i, capReason);
+		assert.equal(capHook(capDir, 10, 12).permissionDecisionReason, capReason, 'repeat: the same transcript gives the same words');
+	});
+	// Intake 47 P0: a model id is read as the model it names before it is priced. An effort suffix, an agy spelling and a build
+	// spelling each price at their own model (far under the ceiling); an id that is no model at all stays at the dearest price and
+	// is logged once. prices.cjs is not edited.
+	soft('model id normalization', () => {
+		const calls = (model) => [...CHEAP.map((output) => ({ output, model })), { output: DEAR, model }];
+		const repo = gitTree();
+		const logRows = () => {
+			const f = path.join(repo, '.git', 'kit-guard-open.log');
+			return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+		};
+		const priced = [];
+		for (const [model, ceiling] of [['claude-sonnet-5-5-high', '$1.44'], ['claude-opus-5-5-xhigh', '$1.44'], ['gemini-flash-worker-agy', '$0.60'], ['grok-4.7-build', '$1.00']]) {
+			const v = verdict(`Dollar ceiling: ${ceiling}`, calls(model), repo);
+			if (v.permissionDecision !== 'allow') priced.push(`${model} under ${ceiling} is priced as unknown: ${v.permissionDecisionReason}`);
+		}
+		assert.deepEqual(priced, [], 'each normalized id is priced at its own model');
+		assert.deepEqual(logRows(), [], 'a normalized id is a known model: no unknown-model row');
+		const unknown = verdict('Dollar ceiling: $2.00', calls('claude-mystery-9'), repo);
+		assert.equal(unknown.permissionDecision, 'deny');
+		assert.match(unknown.permissionDecisionReason, /Dollar ceiling reached \(\$1\.12 of \$2\.00\)/, 'an unknown id is priced at the dearest: 28000 output tokens at $40 per million');
+		assert.equal(logRows().length, 1, 'one row for the unknown model');
+		assert.equal(verdict('Dollar ceiling: $2.00', calls('claude-mystery-9-high'), repo).permissionDecision, 'deny', 'an unknown family with an effort suffix is still unknown');
+	});
+	// plan-check: a refusal is one short line that names the file; no line over 250 bytes, no bypass hint. The plan is read by a
+	// relative path and the temp folder is scrubbed from the output, so a line's length never depends on where the OS keeps temp.
+	const { spawnSync } = await import('node:child_process');
+	const dir = kitTemp.makeTemp('plan-lock-diag-');
+	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	const head = '| Id | Title | Files (exact; mark new files) | Tests to write first, and the failure each must show | Done when | Risk | Category | Tester | Runs | Built by |';
+	const row = (id, f) => `| ${id} | t | \`${f}\` | x -> spec-1 | x | low | logic |  | parallel | builder |`;
+	fs.writeFileSync(path.join(dir, 'plan.md'), ['# Batch plan - x', '', '## Units', '', head, '|---|---|---|---|---|---|---|---|---|---|', row('U1', 'src/a.mjs'), row('U2', 'src/b.mjs'), '', '## Collision list', ''].join('\n'));
+	const r = spawnSync(process.execPath, [path.resolve('user/kit-tools/plan-check.mjs'), 'plan.md', '--lock-rows'], { cwd: dir, encoding: 'utf8' });
+	const real = fs.realpathSync.native(dir);
+	const scrub = (s) => [real, dir, real.replace(/\\/g, '/'), dir.replace(/\\/g, '/')].reduce((t, p) => t.split(p).join('.'), s);
+	const text = scrub(r.stdout);
+	soft('plan-check lock diagnostic', () => {
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		const faultLines = text.split('\n').filter((l) => l.startsWith('fault:') && /kit-plan-lock\.json/.test(l));
+		assert.equal(faultLines.length, 1, text);
+		for (const l of text.split('\n')) assert.ok(Buffer.byteLength(l) <= 250, `a CLI diagnostic line is at most 250 bytes: ${Buffer.byteLength(l)} ${l}`);
+		assert.doesNotMatch(text, /bypass|override|no-verify/i);
+		assert.match(faultLines[0], /plan-check|--lock-rows|--preflight|flow-check|run /, `it names the next command: ${faultLines[0]}`);
+	});
+	assert.deepEqual(faults, []);
+});

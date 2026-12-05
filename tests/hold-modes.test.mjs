@@ -646,3 +646,219 @@ test('handoff-gate logs a row with checkerExit when handoff.mjs exits with a cod
 	assert.equal(rows.length, 1, `one row for the checker exit: ${JSON.stringify(rows)}`);
 	assert.equal(rows[0].checkerExit, 3, JSON.stringify(rows[0]));
 });
+
+// why: catches a share-path stageIsolatedUnitLock that touches the disk or runs git before it returns, a 65-character unit id or Unit: ../evil that writes a lock or removes its re-seeded staged list, or an isolated builder spawn that leaves no signed unit lock JSON in the git common folder (T3 foreground fence part 2 U2-S7)
+test('agent-model stageIsolatedUnitLock skips share immediately and signs valid worktree lock JSON', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { createHash, randomBytes } = await import('node:crypto');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	// The share skip is this function, called on its own: isShare(prompt) returns before any fs or spawnSync call.
+	const mod = require(AGENT_MODEL);
+	assert.equal(typeof mod.stageIsolatedUnitLock, 'function', 'agent-model.cjs exports stageIsolatedUnitLock');
+	const config = kitTemp.makeTemp('stage-config-');
+	const spawnCheck = (dir, prompt) => {
+		const script = "const m = require(process.env.KIT_STAGE_MODEL); const t0 = Date.now(); let out = null; let err = null; try { out = m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ out, err, ms: Date.now() - t0, exports: Object.keys(m) }));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: dir, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const locks = path.join(common, 'kit-unit-locks');
+	fs.mkdirSync(locks, { recursive: true });
+	const key = randomBytes(32);
+	const keyDir = path.join(config, 'kit-guard', contracts.recordNameOf(real));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	const LIST = 'src/a.mjs\nsrc/b.mjs\n';
+	// Each case re-seeds staged-builder-<id>.txt, so a refusal cannot hide behind a list an earlier case already unlinked.
+	const seedList = (id) => {
+		const staged = path.join(locks, `staged-builder-${id}.txt`);
+		fs.mkdirSync(path.dirname(staged), { recursive: true });
+		fs.writeFileSync(staged, LIST);
+		return staged;
+	};
+	seedList('U1');
+	// A placeholder Worktree: line falls back to the call's own folder, so the staged list is found there.
+	const prompt = 'Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nLane: A\nBuild the unit.';
+	const res = spawnCheck(real, prompt);
+	assert.equal(res.err, null, res.err);
+	const lockFile = path.join(locks, `${sha256(prompt)}.json`);
+	assert.equal(fs.existsSync(lockFile), true, `the lock is <common>/kit-unit-locks/<promptSha256>.json: ${fs.readdirSync(locks)}`);
+	assert.equal(fs.existsSync(path.join(locks, 'staged-builder-U1.txt')), false, 'the staged list is unlinked once the lock is written');
+	const row = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+	assert.deepEqual(Object.keys(row).sort(), ['alg', 'createdAtMs', 'crossSession', 'hmac', 'listText', 'promptSha256', 'role', 'session', 'unit'].sort());
+	assert.equal(row.session, 'sess-1');
+	assert.equal(row.crossSession, false, 'a same-session Agent spawn is not a cross-session spawn');
+	assert.equal(row.role, 'builder');
+	assert.equal(row.unit, 'U1');
+	assert.equal(row.promptSha256, sha256(prompt));
+	assert.equal(row.listText, LIST);
+	assert.ok(Number.isInteger(row.createdAtMs) && Date.now() - row.createdAtMs >= -60000 && Date.now() - row.createdAtMs <= 86400000, `createdAtMs ${row.createdAtMs}`);
+	assert.equal(row.alg, 'hmac-sha256');
+	assert.equal(contracts.verifyProofRow(row, key), true, 'the lock is signed with the red-run key');
+	assert.equal(contracts.verifyProofRow({ ...row, unit: 'U2' }, key), false, 'control: an edited lock no longer verifies');
+	// Unit: must match /^[A-Za-z0-9._-]{1,64}$/ before any lock is written. Each id is seeded again on its own.
+	const promptFor = (id) => `Role: builder\nUnit: ${id}\nWorktree: <absolute path of your own worktree>\nBuild the unit.`;
+	const lockOf = (text) => path.join(locks, `${sha256(text)}.json`);
+	const id64 = 'u'.repeat(64);
+	const p64 = promptFor(id64);
+	const staged64 = seedList(id64);
+	const ok64 = spawnCheck(real, p64);
+	assert.equal(ok64.err, null, ok64.err);
+	assert.equal(fs.existsSync(lockOf(p64)), true, 'a 64-character unit id is in range and stages its lock');
+	assert.equal(fs.existsSync(staged64), false, 'a 64-character unit id unlinks its staged list once the lock is written');
+	const id65 = 'u'.repeat(65);
+	const p65 = promptFor(id65);
+	const staged65 = seedList(id65);
+	const bad65 = spawnCheck(real, p65);
+	assert.equal(bad65.err, null, bad65.err);
+	assert.equal(fs.existsSync(lockOf(p65)), false, 'a 65-character unit id writes no lock');
+	assert.equal(fs.readFileSync(staged65, 'utf8'), LIST, 'a 65-character unit id leaves its staged list in place');
+	const pEvil = promptFor('../evil');
+	const stagedEvil = seedList('../evil');
+	const badEvil = spawnCheck(real, pEvil);
+	assert.equal(badEvil.err, null, badEvil.err);
+	assert.equal(fs.existsSync(lockOf(pEvil)), false, 'Unit: ../evil writes no lock');
+	assert.equal(fs.readFileSync(stagedEvil, 'utf8'), LIST, 'Unit: ../evil leaves its staged list in place');
+	// A network share: stageIsolatedUnitLock(input) returns { skipped: 'share' } and the call itself makes no fs or spawnSync
+	// call. The counters start after the module has loaded, so the load's own reads are not the call's.
+	const shareDir = repo();
+	const shareReal = fs.realpathSync.native(shareDir);
+	const shareLocks = path.join(shareReal, '.git', 'kit-unit-locks');
+	fs.mkdirSync(shareLocks, { recursive: true });
+	const shareStaged = path.join(shareLocks, 'staged-builder-U1.txt');
+	fs.writeFileSync(shareStaged, LIST);
+	const sharePrompt = 'Role: builder\nUnit: U1\nWorktree: \\\\server\\share\\wt\nBuild the unit.';
+	const shareScript = [
+		"const fs = require('fs');",
+		"const cp = require('child_process');",
+		'let fsCalls = 0;',
+		'let spawnCalls = 0;',
+		'const wrap = (obj) => {',
+		'  for (const key of Object.keys(obj)) {',
+		'    let val; try { val = obj[key]; } catch { continue; }',
+		"    if (typeof val !== 'function') continue;",
+		'    const orig = val;',
+		'    const wrapped = function (...args) { fsCalls++; return orig.apply(this, args); };',
+		"    if (typeof orig.native === 'function') wrapped.native = function (...args) { fsCalls++; return orig.native.apply(this, args); };",
+		'    try { obj[key] = wrapped; } catch { /* a read-only export stays as it is */ }',
+		'  }',
+		'};',
+		'wrap(fs);',
+		'const origSpawn = cp.spawnSync;',
+		'cp.spawnSync = function (...args) { spawnCalls++; return origSpawn.apply(this, args); };',
+		'const m = require(process.env.KIT_STAGE_MODEL);',
+		'fsCalls = 0;',
+		'spawnCalls = 0;',
+		'let out = null; let err = null;',
+		"try { out = m.stageIsolatedUnitLock({ tool_name: 'Agent', session_id: 'sess-share', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); }",
+		'process.stdout.write(JSON.stringify({ out, err, fsCalls, spawnCalls }));',
+	].join('\n');
+	const shareRun = spawnSync(process.execPath, ['-e', shareScript], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: shareReal, KIT_STAGE_PROMPT: sharePrompt }), encoding: 'utf8' });
+	assert.equal(shareRun.status, 0, shareRun.stderr);
+	let share = null;
+	try { share = JSON.parse(shareRun.stdout || 'null'); } catch { share = null; }
+	assert.ok(share && typeof share === 'object', `the share probe printed JSON: ${shareRun.stdout}`);
+	assert.equal(share.err, null, share.err);
+	assert.deepEqual(share.out, { skipped: 'share' }, 'a network-share Worktree returns before any staging');
+	assert.equal(share.fsCalls, 0, `a share skip makes no fs call, saw ${share.fsCalls}`);
+	assert.equal(share.spawnCalls, 0, `a share skip makes no spawnSync call, saw ${share.spawnCalls}`);
+	assert.equal(fs.readFileSync(shareStaged, 'utf8'), LIST, 'a share skip leaves the staged list in place');
+	const shared = spawnCheck(shareReal, sharePrompt);
+	assert.equal(shared.err, null, shared.err);
+	const log = path.join(shareReal, '.git', 'kit-guard-open.log');
+	assert.match(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', /network share/, 'the skip is logged');
+});
+
+// why: catches a symlinked or junctioned staged unit list being read and turned into a signed lock, or a refusal that leaves no row in the open log (fail-closed U2-S7)
+test('fail-closed: agent-model given symlinked staged unit list refuses staging and outcome is logged', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { createHash, randomBytes } = await import('node:crypto');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	const config = kitTemp.makeTemp('stage-link-config-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const locks = path.join(common, 'kit-unit-locks');
+	const key = randomBytes(32);
+	const keyDir = path.join(config, 'kit-guard', contracts.recordNameOf(real));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	// The list is real, but it sits outside the kit-unit-locks folder and is reached through a link.
+	const elsewhere = kitTemp.makeTemp('stage-elsewhere-');
+	fs.writeFileSync(path.join(elsewhere, 'staged-builder-U1.txt'), 'src/a.mjs\n');
+	let how = 'file symlink';
+	fs.mkdirSync(locks, { recursive: true });
+	try {
+		fs.symlinkSync(path.join(elsewhere, 'staged-builder-U1.txt'), path.join(locks, 'staged-builder-U1.txt'));
+	} catch {
+		// A file link needs a privilege on Windows; a folder junction does not, and is refused the same way.
+		how = 'junction';
+		fs.rmSync(locks, { recursive: true, force: true });
+		fs.symlinkSync(elsewhere, locks, 'junction');
+	}
+	const prompt = 'Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nBuild the unit.';
+	const script = "const m = require(process.env.KIT_STAGE_MODEL); let err = null; try { m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ err }));";
+	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(JSON.parse(r.stdout).err, null, 'a refused staging is no crash');
+	const log = path.join(common, 'kit-guard-open.log');
+	const text = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+	const CAUSE = 'the staged unit list is a symlink or junction, so staging is refused';
+	const rows = [];
+	for (const line of text.split('\n')) {
+		if (!line.trim()) continue;
+		try { rows.push(JSON.parse(line)); } catch { rows.push(null); }
+	}
+	const hit = rows.find((row) => row && row.hook === 'agent-model' && row.cause === CAUSE);
+	assert.ok(hit, `the refusal is logged with cause "${CAUSE}" (${how}): ${text || 'no log'}`);
+	assert.equal(fs.existsSync(path.join(elsewhere, `${sha256(prompt)}.json`)), false, 'no lock is written through the link');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(prompt)}.json`)), false, 'no lock is written in the folder');
+	assert.equal(fs.existsSync(path.join(elsewhere, 'staged-builder-U1.txt')), true, 'the linked list is left where it was, not unlinked');
+});
+
+// why: catches the guard holding a read-only sha256sum of guard.cjs or a safe kit-install.json node read, or letting a compound or writing form through (K515 OD6 U2-S9)
+test('K515 guard allows read-only sha256sum .claude/guard.cjs and safe kit-install.json node read', () => {
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const proj = kitTemp.makeTemp('k515-proj-');
+	git(proj, ['init', '-q', '-b', 'main']);
+	const cfg = kitTemp.makeTemp('k515-cfg-');
+	const ask = (command, extra = {}) => {
+		const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj, ...extra }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const read = (file) => `node -e "console.log(require('fs').readFileSync('${file}','utf8'))"`;
+	const faults = [];
+	// Allowed: the exact one-argument sha256sum, and a one-read node -e of the literal kit-install.json.
+	for (const command of ['sha256sum .claude/guard.cjs', read('.claude/kit-install.json'), read('kit-install.json')]) {
+		const r = ask(command);
+		if (r.decision !== 'allow') faults.push(`allow ${command}: ${r.decision} (${r.reason.slice(0, 70)})`);
+	}
+	// Held, as before: a pipe, a redirect, a chain, an extra word, another file, a flag, a write, a spawn.
+	for (const command of [
+		'sha256sum .claude/guard.cjs | head',
+		'sha256sum .claude/guard.cjs > .claude/guard.cjs',
+		'sha256sum .claude/guard.cjs; rm .claude/guard.cjs',
+		'sha256sum .claude/guard.cjs && echo x',
+		'sha256sum .claude/guard.cjs extra.txt',
+		'sha256sum -c .claude/guard.cjs',
+		'sha256sum ../.claude/guard.cjs',
+		'sha256sum .claude/guard.cjs $(rm x)',
+		'node -e "require(\'fs\').writeFileSync(\'.claude/guard.cjs\',\'x\')"',
+		'node -e "require(\'fs\').writeFileSync(\'.claude/kit-install.json\',\'{}\')"',
+		`${read('.claude/kit-install.json')} > .claude/kit-install.json`,
+		"node -e \"console.log(require('fs').readFileSync('.claude/kit-install.json','utf8'));require('child_process').execSync('x')\"",
+		"node -c .claude/kit-install.json",
+	]) {
+		const r = ask(command);
+		if (r.decision !== 'deny') faults.push(`still held ${command}: ${r.decision}`);
+	}
+	assert.deepEqual(faults, []);
+	// Repeat: the same command gets the same answer, and a subagent's write to the file is still held.
+	assert.equal(ask('sha256sum .claude/guard.cjs').decision, 'allow');
+	assert.equal(ask('sha256sum .claude/guard.cjs > .claude/guard.cjs', { agent_id: 'a1b2c3', agent_type: 'builder' }).decision, 'deny');
+});

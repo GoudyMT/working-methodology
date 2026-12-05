@@ -233,3 +233,47 @@ test('fail-closed: a missing or unreadable source gives VERDICT full-read and ex
 	assert.equal(bad.code, 1, bad.out);
 	assert.match(bad.out, /^VERDICT: full-read \(.*lead-checklist\.jsonl.*\)$/m, bad.out);
 });
+
+// why: catches a phase-ack accepted with no handoff written, a stale second ack, or a stored canaryHash skipped when --phrase is omitted (K406 U2-S2)
+test('K406 handoff phase-write and phase-ack verify index ordering and stored canaryHash', () => {
+	const HANDOFF = path.join(path.dirname(SCRIPT), 'handoff.mjs');
+	const repo = kitTemp.makeTemp('phase-order-');
+	execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+	const run = (...args) => spawnSync(process.execPath, [HANDOFF, ...args], { cwd: repo, encoding: 'utf8' });
+	const events = () => {
+		const f = path.join(repo, '.git', 'kit-events.jsonl');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	const kinds = () => events().map((e) => e.kind);
+	const phrase = 'Tango Lima Seven Delta';
+	const hash = sha256(phrase);
+	// Contract: phase-write --unit <id> --canary-hash <64 hex> appends a phase-handoff event holding unit and canaryHash to
+	// <git common dir>/kit-events.jsonl. phase-ack --unit <id> [--phrase <p> | --canary-hash <h>] appends a phase-ack event only
+	// when the last phase-handoff index is greater than the last phase-ack index, and only when the stored canaryHash matches the
+	// sha256 of --phrase (or the given --canary-hash); an ack that names neither is refused whenever a canaryHash was stored.
+	const early = run('phase-ack', '--unit', 'U1', '--phrase', phrase);
+	assert.equal(early.status, 1, `an ack with no handoff written is refused: ${early.stdout}${early.stderr}`);
+	assert.match(early.stderr, /phase-write|handoff/i, early.stderr);
+	assert.deepEqual(kinds(), [], 'a refused ack writes no row');
+	const wrote = run('phase-write', '--unit', 'U1', '--canary-hash', hash);
+	assert.equal(wrote.status, 0, `phase-write: ${wrote.stderr}`);
+	assert.equal(events()[0].kind, 'phase-handoff');
+	assert.equal(events()[0].unit, 'U1');
+	assert.equal(events()[0].canaryHash, hash);
+	const bare = run('phase-ack', '--unit', 'U1');
+	assert.equal(bare.status, 1, `a stored canaryHash is verified even without --phrase: ${bare.stdout}${bare.stderr}`);
+	assert.match(bare.stderr, /canary/i, bare.stderr);
+	const wrong = run('phase-ack', '--unit', 'U1', '--phrase', 'a phrase the lead never wrote');
+	assert.equal(wrong.status, 1, `a wrong phrase is refused: ${wrong.stdout}${wrong.stderr}`);
+	assert.deepEqual(kinds(), ['phase-handoff'], 'refused acks write no row');
+	const ok = run('phase-ack', '--unit', 'U1', '--phrase', phrase);
+	assert.equal(ok.status, 0, `the matching phrase acks: ${ok.stderr}`);
+	assert.deepEqual(kinds(), ['phase-handoff', 'phase-ack']);
+	const again = run('phase-ack', '--unit', 'U1', '--phrase', phrase);
+	assert.equal(again.status, 1, `a second ack with no new handoff (last handoff index not above last ack index) is refused: ${again.stdout}${again.stderr}`);
+	assert.deepEqual(kinds(), ['phase-handoff', 'phase-ack'], 'a refused repeat ack writes no row');
+	const next = sha256('a second phase phrase');
+	assert.equal(run('phase-write', '--unit', 'U1', '--canary-hash', next).status, 0);
+	assert.equal(run('phase-ack', '--unit', 'U1', '--canary-hash', next).status, 0, 'an ack by the stored hash itself is accepted');
+	assert.deepEqual(kinds(), ['phase-handoff', 'phase-ack', 'phase-handoff', 'phase-ack']);
+});

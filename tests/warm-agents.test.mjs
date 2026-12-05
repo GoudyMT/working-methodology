@@ -767,3 +767,145 @@ test('F2.8 call-cap.cjs counts assistant usage lines with no message id toward r
 	assert.ok(stops(spent), `34 id-less one-hour writes are $2.72, past $2.50, got ${JSON.stringify(spent)}`);
 	assert.match(spent.permissionDecisionReason, /dollar/i);
 });
+
+// why: catches lanes.mjs printing no DISPATCH_MODE line on --dispatch, running its CLI on import, changing its default JSONL bytes, a collision missed when two lanes spell one file with ./, a backslash or another case, --max-findings/--max-prod packing nothing or splitting a one-file lane, or a warm continue on a stale head or a tester more than one unit ahead of its lane builder (U2-S3 G3-1 Intake 47 P2 K405)
+test('lanes --dispatch emits DISPATCH_MODE while default JSONL stays byte-identical', async () => {
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const LANES = path.resolve('user/kit-tools/lanes.mjs');
+	const finding = (id, where, severity = 'high') => ({ id, severity, status: 'open', where, claim: 'c', proof: 'p', fix: 'f' });
+	const dirOf = kitTemp.makeTemp('lanes-dispatch-');
+	const cli = (findings, ...flags) => {
+		const f = path.join(dirOf, 'findings.jsonl');
+		fs.writeFileSync(f, `${findings.map((x) => JSON.stringify(x)).join('\n')}\n`);
+		return spawnSync(process.execPath, [LANES, f, ...flags], { cwd: dirOf, encoding: 'utf8' });
+	};
+	const swarm = (n) => `DISPATCH_MODE: PARALLEL_SWARM (workers=${n}, hardCap=8, isolation=worktree)`;
+	const serial = { mode: 'DIRECT_SERIAL', workers: 1, hardCap: 8, isolation: 'none', fileLanes: 1, line: 'DISPATCH_MODE: DIRECT_SERIAL' };
+	const parallel = (n) => ({ mode: 'PARALLEL_SWARM', workers: n, hardCap: 8, isolation: 'worktree', fileLanes: n, line: swarm(n) });
+	const disjoint = [finding('F1', 'src/a.js:1'), finding('F2', 'src/b.js:2'), finding('F3', 'src/c.js:3')];
+	soft('default JSONL and --dispatch', () => {
+		// Default stdout, byte for byte, with no opt-in flag (G3-1).
+		const plain = cli(disjoint);
+		assert.equal(plain.status, 0, plain.stderr);
+		const want = [['L1', ['F1'], ['src/a.js']], ['L2', ['F2'], ['src/b.js']], ['L3', ['F3'], ['src/c.js']]].map(([lane, findings, files]) => `${JSON.stringify({ lane, findings, files })}\n`).join('');
+		assert.equal(plain.stdout, want, 'the default JSONL is unchanged');
+		// --dispatch keeps those lane lines and adds exactly one DISPATCH_MODE line.
+		const asked = cli(disjoint, '--dispatch');
+		assert.equal(asked.status, 0, `--dispatch is an opt-in flag: ${asked.stderr}`);
+		const lines = asked.stdout.split('\n').filter(Boolean);
+		assert.equal(lines.filter((l) => l.startsWith('DISPATCH_MODE:')).length, 1, asked.stdout);
+		assert.ok(lines.includes(swarm(3)), `3 disjoint file lanes, 3 workers: ${asked.stdout}`);
+		assert.equal(lines.filter((l) => l.startsWith('{')).map((l) => `${l}\n`).join(''), want, 'the lane lines are the default lines');
+		// Workers are the file lanes, never more than 4; one file lane is serial; a lane with no file is no worker.
+		const five = ['a', 'b', 'c', 'd', 'e'].map((x, i) => finding(`F${i + 1}`, `src/${x}.js:1`));
+		assert.ok(cli(five, '--dispatch').stdout.split('\n').includes(swarm(4)), 'five file lanes still start 4 workers');
+		const oneFile = [finding('F1', 'src/a.js:1'), finding('F2', 'src/a.js:9')];
+		assert.ok(cli(oneFile, '--dispatch').stdout.split('\n').includes('DISPATCH_MODE: DIRECT_SERIAL'), 'findings that share a file are one lane: serial');
+		const noFile = [finding('F1', 'src/a.js:1'), finding('F2', '-'), finding('F3', 'src/b.js:1')];
+		assert.ok(cli(noFile, '--dispatch').stdout.split('\n').includes(swarm(2)), 'a lane with no file is no worker');
+		assert.equal(cli(disjoint, '--dispatch').stdout, asked.stdout, 'repeat: the same findings give the same output');
+	});
+	// The pure export, read in a child (importing the file must not run its CLI: no usage on stderr, exit 0). The lanes go in as JSON
+	// so no backslash is read twice. A file spelled ./src/a.js, src\a.js or SRC/A.JS is the file src/a.js, so lanes that spell one
+	// file three ways collide into one; a name that only starts like another (src/a.js, src/ab.js) is no collision.
+	const L = (lane, files, extra = {}) => ({ lane, findings: [lane], files, ...extra });
+	const cases = {
+		three: [L('L1', ['a']), L('L2', ['b']), L('L3', ['c'])],
+		joined: [L('L1', ['a']), L('L2', ['a', 'b']), L('L3', ['c'])],
+		same: [L('L1', ['a']), L('L2', ['a'])],
+		none: [L('L1', [], { nofile: true })],
+		dot: [L('L1', ['src/a.js']), L('L2', ['./src/a.js'])],
+		back: [L('L1', ['src/a.js']), L('L2', ['src\\a.js'])],
+		upper: [L('L1', ['src/a.js']), L('L2', ['SRC/A.JS'])],
+		all: [L('L1', ['./src/a.js']), L('L2', ['src\\A.js']), L('L3', ['SRC/a.JS'])],
+		mixed: [L('L1', ['./src/a.js']), L('L2', ['src\\A.js']), L('L3', ['src/b.js'])],
+		apart: [L('L1', ['src/a.js']), L('L2', ['src/ab.js'])],
+	};
+	const probe = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(LANES).href)});
+const cases = JSON.parse(process.env.KIT_LANES_CASES);
+const out = { type: typeof m.dispatchForLanes };
+if (out.type === 'function') for (const [name, lanes] of Object.entries(cases)) out[name] = m.dispatchForLanes(lanes);
+process.stdout.write(JSON.stringify(out));`], { cwd: dirOf, encoding: 'utf8', env: { ...process.env, KIT_LANES_CASES: JSON.stringify(cases) } });
+	soft('dispatchForLanes import', () => {
+		assert.equal(probe.stderr, '', `importing lanes.mjs runs no CLI: ${probe.stderr}`);
+		assert.equal(probe.status, 0, probe.stderr);
+	});
+	const got = probe.status === 0 && probe.stdout ? JSON.parse(probe.stdout) : {};
+	soft('dispatchForLanes export', () => assert.equal(got.type, 'function', 'lanes.mjs exports dispatchForLanes(lanes)'));
+	soft('dispatchForLanes verdicts', () => {
+		assert.deepEqual(got.three, parallel(3));
+		assert.deepEqual(got.joined, parallel(2), 'lanes that share a file collapse to one (union-find)');
+		assert.deepEqual(got.same, serial);
+		assert.equal(got.none.mode, 'DIRECT_SERIAL');
+		assert.equal(got.none.fileLanes, 0);
+	});
+	soft('dispatchForLanes folds ./ \\ and case', () => {
+		const seen = {};
+		for (const name of ['dot', 'back', 'upper', 'all']) if (JSON.stringify(got[name]) !== JSON.stringify(serial)) seen[name] = got[name];
+		assert.deepEqual(seen, {}, 'a leading ./, a backslash and a case difference each name the same file: one lane, serial');
+		assert.deepEqual(got.mixed, parallel(2), 'three spellings of src/a.js and src/b.js are two file lanes');
+		assert.deepEqual(got.apart, parallel(2), 'control: a name that only starts like another is no collision');
+	});
+	// Intake 47 P2: --max-findings 8 --max-prod 4 packs disjoint file lanes into bigger lanes; the default stays one lane per file group.
+	const packCli = (findings, ...flags) => {
+		const r = cli(findings, ...flags);
+		return { ...r, lanes: r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)) };
+	};
+	soft('--max-findings and --max-prod packing', () => {
+		// Six files, two findings each: 12 findings in 6 file lanes by default.
+		const six = [];
+		for (let i = 1; i <= 6; i++) six.push(finding(`F${2 * i - 1}`, `src/p${i}.js:1`), finding(`F${2 * i}`, `src/p${i}.js:9`));
+		const plain = packCli(six);
+		assert.equal(plain.status, 0, plain.stderr);
+		assert.equal(plain.lanes.length, 6, 'default: one lane per file group');
+		const packed = packCli(six, '--max-findings', '8', '--max-prod', '4');
+		assert.equal(packed.status, 0, `the packing flags are opt-in flags: ${packed.stderr}`);
+		assert.equal(packed.lanes.length, 2, packed.stdout);
+		assert.deepEqual(packed.lanes[0].findings, ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8'], 'at most 8 findings and 4 prod files in a lane');
+		assert.deepEqual(packed.lanes[0].files, ['src/p1.js', 'src/p2.js', 'src/p3.js', 'src/p4.js']);
+		assert.deepEqual(packed.lanes[1].findings, ['F9', 'F10', 'F11', 'F12']);
+		// The findings cap binds alone when each file group is big: 3 files, 4 findings each.
+		const big = [];
+		for (let i = 1; i <= 3; i++) for (let k = 0; k < 4; k++) big.push(finding(`B${i}${k}`, `src/q${i}.js:${k + 1}`));
+		const bigPacked = packCli(big, '--max-findings', '8', '--max-prod', '4');
+		assert.equal(bigPacked.lanes.length, 2, bigPacked.stdout);
+		assert.equal(bigPacked.lanes[0].findings.length, 8);
+		assert.equal(bigPacked.lanes[1].findings.length, 4);
+		// A file group over the cap is never split (no file in two lanes) and rides alone.
+		const over = [];
+		for (let k = 0; k < 9; k++) over.push(finding(`O${k}`, `src/o.js:${k + 1}`));
+		over.push(finding('S1', 'src/s.js:1'));
+		const overPacked = packCli(over, '--max-findings', '8', '--max-prod', '4');
+		assert.equal(overPacked.lanes.length, 2, overPacked.stdout);
+		assert.equal(overPacked.lanes[0].findings.length, 9);
+		assert.equal(new Set(overPacked.lanes.flatMap((l) => l.files)).size, overPacked.lanes.flatMap((l) => l.files).length, 'no file sits in two lanes');
+	});
+	// K405. warmContinue(agent, next, state) holds a continue whose head is not the repo head, and a same-lane tester whose
+	// next unit is more than one unit ahead of that lane's builder. The caps alone are not this rule.
+	const warm = await import(pathToFileURL(WARM).href);
+	try {
+		assert.equal(typeof warm.warmContinue, 'function', 'warm.mjs exports warmContinue(agent, next, state)');
+		const HEAD = 'a'.repeat(40);
+		const agent = { role: 'tester', lane: 'A', unit: 'U3', tokens: 100000, head: HEAD };
+		const next = (over = {}) => ({ role: 'tester', lane: 'A', unit: 'U4', ...over });
+		const state = (over = {}) => ({ head: HEAD, builderUnit: 'U3', ...over });
+		const held = [];
+		const expectOk = (what, a, n, s) => { const r = warm.warmContinue(a, n, s); if (!r || r.ok !== true) held.push(`${what}: ${JSON.stringify(r)}`); };
+		const expectHold = (what, a, n, s, reason) => { const r = warm.warmContinue(a, n, s); if (!r || r.ok !== false || !reason.test(String(r.reason))) held.push(`${what}: ${JSON.stringify(r)}`); };
+		expectOk('a same-lane tester one unit ahead of its builder', agent, next(), state());
+		expectHold('a same-lane tester two units ahead of its builder', agent, next({ unit: 'U5' }), state(), /one unit ahead/i);
+		expectOk('control: the same two-unit gap once the builder has moved up', agent, next({ unit: 'U5' }), state({ builderUnit: 'U4' }));
+		expectHold('a stale head (the agent last saw an older commit)', { ...agent, head: 'b'.repeat(40) }, next(), state(), /stale head/i);
+		expectOk('control: the current head', { ...agent, head: HEAD }, next(), state());
+		assert.deepEqual(held, [], 'the K405 continue rules');
+		assert.deepEqual(warm.warmContinue({ ...agent, head: 'b'.repeat(40) }, next(), state()), warm.warmContinue({ ...agent, head: 'b'.repeat(40) }, next(), state()), 'repeat: the same stale head gets the same answer');
+	} catch (e) {
+		if (e && e.code === 'ERR_ASSERTION') faults.push(`K405 warm continue: ${e.message}`);
+		else throw e;
+	}
+	assert.deepEqual(faults, []);
+});

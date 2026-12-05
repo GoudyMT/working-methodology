@@ -254,3 +254,31 @@ test('a Stop retry with stop_hook_active reaches the guard and exits 0 with empt
 	assert.equal(r.stdout, '', 'a stop retry is never denied or noted by the guard');
 	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-guard-open.log')), false, 'no hook ran, so no row');
 });
+
+// why: catches a stale hook-error marker in kit-guard-open.log reaching a commit unflagged because hook-error.cjs has no staleness check (NEW-5 U2-S1)
+test('NEW-5 hook-error checkHookErrorStaleness catches stale marker before commit', async () => {
+	const { createRequire } = await import('node:module');
+	const mod = createRequire(import.meta.url)(path.join(USER_SRC, 'hook-error.cjs'));
+	// Contract: checkHookErrorStaleness(where, nowMs) reads the hook-error rows of <git common dir>/kit-guard-open.log of the
+	// folder `where` and returns { ok, stale }: stale holds each hook-error row older than one day (strictly more than 86400000 ms
+	// before nowMs), ok is true when stale is empty. Other row kinds, no log and a folder in no repo are never stale.
+	assert.equal(typeof mod.checkHookErrorStaleness, 'function', 'hook-error.cjs exports checkHookErrorStaleness(where, nowMs)');
+	const repo = kitTemp.makeTemp('hook-stale-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
+	const log = path.join(repo, '.git', 'kit-guard-open.log');
+	const NOW = Date.parse('2026-12-05T12:00:00.000Z');
+	const DAY = 86400000;
+	const row = (id, ageMs, kind = 'hook-error') => JSON.stringify({ kind, id, hook: `${id}.cjs`, tier: 'high', error: 'boom', at: new Date(NOW - ageMs).toISOString() });
+	const verdict = (where = repo) => mod.checkHookErrorStaleness(where, NOW);
+	assert.deepEqual(verdict(), { ok: true, stale: [] }, 'no log: nothing is stale');
+	fs.writeFileSync(log, `${row('fresh', 1000)}\n${row('edge', DAY)}\n${row('old-contract-row', 5 * DAY, 'contract-hold')}\n`);
+	assert.deepEqual(verdict(), { ok: true, stale: [] }, 'a marker exactly one day old (<=) and a row of another kind are not stale');
+	fs.appendFileSync(log, `${row('canary', DAY + 1)}\n`);
+	const hit = verdict();
+	assert.equal(hit.ok, false, 'a marker one millisecond past the day is stale');
+	assert.equal(hit.stale.length, 1, JSON.stringify(hit));
+	assert.equal(hit.stale[0].id, 'canary');
+	assert.deepEqual(verdict(), hit, 'repeat: the same log gives the same verdict');
+	const plain = kitTemp.makeTemp('hook-stale-plain-');
+	assert.deepEqual(verdict(plain), { ok: true, stale: [] }, 'a folder in no repo has no marker to be stale');
+});
