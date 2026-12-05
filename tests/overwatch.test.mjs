@@ -694,3 +694,89 @@ test('flow-check.mjs break validates --concurrency, isolates TAP CRASHED from CA
 	assert.deepEqual(Object.fromEntries(mixedJson.results.map((r) => [r.id, r.status])), { F1: 'CAUGHT', F2: 'CRASHED' });
 	assert.ok(Array.isArray(mixedJson.tempLeaks), 'tempLeaks is always reported');
 });
+
+// why: catches flow-check planted proving a repo with core.autocrlf=true in a CRLF checkout whose carriage returns hide every planted tag, so no row is ever signed (R4-F2)
+test('R4-F2 flow-check planted signs a row for a planted test in a repo with core.autocrlf=true, proved in an LF checkout', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const home = path.join(kitTemp.makeTemp('overwatch-planted-home-'), '.claude');
+	const dir = kitTemp.makeTemp('overwatch-planted-');
+	git(dir, 'init', '-q', '-b', 'main');
+	git(dir, 'config', 'core.autocrlf', 'true');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), body);
+		}
+		git(dir, 'add', '-A');
+		git(dir, 'commit', '-q', '-m', msg);
+		return git(dir, 'rev-parse', 'HEAD');
+	};
+	save('chore: base', { 'src/add.mjs': SRC });
+	save('test: add the sum case', { 'tests/add.test.mjs': head + plantedCase });
+	const feat = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	const keyDir = path.join(home, 'kit-guard', recordName(dir));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), crypto.randomBytes(32), { mode: 0o600 });
+	const res = spawnSync(process.execPath, [FLOW, 'planted', feat], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	assert.equal(res.status, 0, `flow-check planted in a core.autocrlf=true repo: ${res.stdout}${res.stderr}`);
+	const rowFile = path.join(dir, '.git', 'kit-planted-runs.jsonl');
+	assert.equal(fs.existsSync(rowFile), true, 'no planted-run row was written');
+	const rows = fs.readFileSync(rowFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1, 'one planted-run row');
+	assert.deepEqual(rows[0].tests.map((t) => [t.name, t.plantState]), [['adds two numbers', 'assertion-fail']]);
+});
+
+// why: catches flow-check planted missing a planted tag added as comment lines alone to an existing test, which touchedTests never counts as a changed test (R4-F3)
+test('R4-F3 flow-check planted signs a row for an existing test a test: commit gave a planted tag by comment lines alone', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const body = "test('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n";
+	const tags = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\n`;
+	const home = path.join(kitTemp.makeTemp('overwatch-planted-home-'), '.claude');
+	const dir = kitTemp.makeTemp('overwatch-planted-');
+	git(dir, 'init', '-q', '-b', 'main');
+	git(dir, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, text] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), text);
+		}
+		git(dir, 'add', '-A');
+		git(dir, 'commit', '-q', '-m', msg);
+		return git(dir, 'rev-parse', 'HEAD');
+	};
+	// The test exists, untagged, in the base; the test: commit adds only comment lines above it.
+	save('chore: base', { 'src/add.mjs': SRC, 'tests/add.test.mjs': head + body });
+	save('test: tag the sum case with a planted bug', { 'tests/add.test.mjs': head + tags + body });
+	const feat = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	const keyDir = path.join(home, 'kit-guard', recordName(dir));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), crypto.randomBytes(32), { mode: 0o600 });
+	const res = spawnSync(process.execPath, [FLOW, 'planted', feat], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	assert.equal(res.status, 0, `flow-check planted for a comment-only planted tag: ${res.stdout}${res.stderr}`);
+	const rowFile = path.join(dir, '.git', 'kit-planted-runs.jsonl');
+	assert.equal(fs.existsSync(rowFile), true, 'no planted-run row was written');
+	const rows = fs.readFileSync(rowFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1, 'one planted-run row');
+	assert.deepEqual(rows[0].tests.map((t) => [t.name, t.plantState]), [['adds two numbers', 'assertion-fail']]);
+});
