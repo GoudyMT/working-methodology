@@ -164,3 +164,27 @@ test('fail-closed: K521 ci-test-integrity given invalid base sha exits 2 with er
 	assert.equal(none.status, 2, 'no base at all is exit 2: ' + none.stdout + none.stderr);
 	assert.notEqual(none.stderr.trim(), '', 'the usage error is on stderr');
 });
+
+// why: catches R3-F1 R4-F1 a ci-test-integrity run through a symlinked or junctioned folder silently doing nothing (K521 fix round 1)
+test('R3-F1 R4-F1 ci-test-integrity run through a directory link still checks: invalid base exits 2, a failing range exits 1', () => {
+	assert.equal(fs.existsSync(CI_PATH), true, MISSING);
+	const area = kitTemp.makeTemp('ci-integrity-link-');
+	const real = path.join(area, 'real');
+	const link = path.join(area, 'link');
+	fs.mkdirSync(real);
+	fs.copyFileSync(CI_PATH, path.join(real, 'ci-test-integrity.mjs'));
+	fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+	const viaLink = (dir, base) => {
+		const r = spawnSync(process.execPath, [path.join(link, 'ci-test-integrity.mjs'), base], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+		return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+	};
+	const { dir, base } = prRepo();
+	const bad = viaLink(dir, 'INVALID_BASE');
+	assert.equal(bad.code, 2, 'an invalid base through the link is exit 2, never a silent 0: ' + bad.stdout + bad.stderr);
+	assert.match(bad.stderr, /test-integrity: cannot run:/, 'the reason is on stderr');
+	put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+	commit(dir, 'fix: change the add case');
+	const failing = viaLink(dir, base);
+	assert.equal(failing.code, 1, 'a failing range through the link is exit 1: ' + failing.stdout + failing.stderr);
+	assert.match(failing.stdout, /^FAIL {2}[0-9a-f]{7} /m, 'a FAIL line names the commit');
+});
