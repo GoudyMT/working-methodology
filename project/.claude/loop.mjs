@@ -112,7 +112,26 @@ function withEventsLock(fn) {
 // A log row stays at 512 bytes. Long text is cut from the end, and the start of the evidence is kept.
 function fitRow(obj) {
 	const copy = { ...obj };
-	const keep = new Set(['prev', 'time', 'kind', 'step']);
+	const keep = new Set(['prev', 'time', 'kind', 'step', 'at', 'item', 'would', 'session', 'run']);
+	// risks is a list, so the string trim below never sees it. Cap it at three and cut the longest until the list and the row fit.
+	const shrinkRisks = () => {
+		if (!Array.isArray(copy.risks)) return false;
+		const before = JSON.stringify(copy.risks);
+		copy.risks = copy.risks.filter((x) => typeof x === 'string').slice(0, 3);
+		const tooBig = () => Buffer.byteLength(JSON.stringify(copy.risks)) >= 400 || Buffer.byteLength(JSON.stringify(copy)) > ROW_MAX_BYTES;
+		while (tooBig()) {
+			let idx = -1;
+			let best = 0;
+			for (let i = 0; i < copy.risks.length; i++) if (copy.risks[i].length > best) { best = copy.risks[i].length; idx = i; }
+			if (idx < 0 || best === 0) break;
+			const over = Math.max(Buffer.byteLength(JSON.stringify(copy.risks)) - 399, Buffer.byteLength(JSON.stringify(copy)) - ROW_MAX_BYTES, 1);
+			const next = copy.risks[idx].slice(0, Math.max(0, best - over));
+			if (next === copy.risks[idx]) break;
+			copy.risks[idx] = next;
+		}
+		return JSON.stringify(copy.risks) !== before;
+	};
+	shrinkRisks();
 	while (Buffer.byteLength(JSON.stringify(copy)) > ROW_MAX_BYTES) {
 		let key = '';
 		let best = 0;
@@ -121,7 +140,7 @@ function fitRow(obj) {
 			best = v.length;
 			key = k;
 		}
-		if (!key) break;
+		if (!key) { if (!shrinkRisks()) break; continue; }
 		const over = Buffer.byteLength(JSON.stringify(copy)) - ROW_MAX_BYTES;
 		copy[key] = copy[key].slice(0, Math.max(0, copy[key].length - over));
 	}

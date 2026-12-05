@@ -105,7 +105,7 @@ function check(input) {
 	if (!/(^|:)reviewer$/i.test(String((input.tool_input || {}).subagent_type || ''))) {
 		// A brief that names a sweep or carries a role's call cap is a reviewer's whatever the type says, and a slip
 		// here would run with no slot and no cap.
-		const brief = String((input.tool_input || {}).prompt || '');
+		const brief = sweepBrief(input.tool_input);
 		if (/Sweep: [0-9a-f]{16} role \d+/.test(brief)) return deny('This brief names a sweep, so it runs as the reviewer role: set subagent_type to reviewer.');
 		if (/Call cap: \d+/.test(brief)) return deny('This brief carries a sweep role\'s call cap, so it runs as the reviewer role: set subagent_type to reviewer, with its "Sweep: <hash> role <n>" line.');
 		return;
@@ -145,7 +145,7 @@ function check(input) {
 			return deny('approve.mjs sent this contract to the owner. Show the owner the table with its reasons; the owner answers Yes in a pop-up quoting the act the ask printed (`sweep yes <code>`), and the lead logs it with `node <pre-pr-sweep skill folder>/approve.mjs <contract.json> --owner-yes`, then starts the reviewers.');
 		}
 		// The budget rests on the call cap, so a brief must carry one the contract set; the call-cap hook reads it there.
-		const prompt = String((input.tool_input || {}).prompt || '');
+		const prompt = sweepBrief(input.tool_input);
 		const cap = prompt.match(/Call cap: (\d+)/);
 		if (Array.isArray(e.calls) && !(cap && e.calls.includes(Number(cap[1])))) return deny(`A reviewer's brief carries its role's call cap, as the line "Call cap: <n>", from the cleared contract (${[...new Set(e.calls)].join(', ')}): the sweep skill has the wording.`);
 		// The brief names this contract and its role, so its spend is read for the right role and contract.
@@ -226,8 +226,17 @@ function check(input) {
 	return deny(`No cleared Swarm Contract at its checkout's current HEAD. ${RUN_FIRST}`);
 }
 
-// Anything unexpected lets the call through.
-const safeCheck = (input) => { try { return check(input) || null; } catch { return null; } };
+// A throw on a high-tier hook is a deny. The error log records it; a missing hook-error still refuses the call.
+const safeCheck = (input) => {
+	try { return check(input) || null; }
+	catch (e) {
+		const cwd = (input && input.cwd) || process.cwd();
+		try { return require('./hook-error.cjs').onError('sweep-guard', e, cwd, input) || null; }
+		catch {
+			return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'hook error: lead review: hook-error.cjs is missing' } };
+		}
+	}
+};
 if (require.main === module) {
 	let out = null;
 	try { out = safeCheck(JSON.parse(fs.readFileSync(0, 'utf8') || '{}')); } catch { /* lets it through */ }
@@ -236,6 +245,13 @@ if (require.main === module) {
 
 // K433: the text of a reviewer payload, whatever shape the tool returned it in. A crash (is_error) reads the same
 // as a finished report. A payload that holds itself is read once.
+// The brief may be a string or a nested tool payload. A prompt field wins; otherwise the whole input is read.
+function sweepBrief(toolInput) {
+	const src = toolInput && typeof toolInput === 'object' ? toolInput : {};
+	const chosen = src.prompt !== undefined && src.prompt !== null && src.prompt !== '' ? src.prompt : src;
+	return extractSweepText(chosen);
+}
+
 function extractSweepText(value, seen = new Set()) {
 	if (typeof value === 'string') return value;
 	if (!value || typeof value !== 'object') return '';

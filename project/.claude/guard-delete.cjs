@@ -603,7 +603,21 @@ function findDelete(text, ctx, state, depth) {
 				if (sub === undefined && segment.end === '(') return 'a git subcommand in parentheses';
 				// git's subcommand word (rm) is not the rm program; -C and the tree options move where paths are read.
 				if (p === 0) skip.add(at - 1);
-				if (MOVES_GIT.test(text) || words.slice(p + 1, at).some((w) => /^(-C|--work-tree|--git-dir)(=|$)/.test(w))) state.moved = true;
+				// A literal git -C names a checkout the guard can still see. A variable, a glob, or a work-tree option does not.
+				const pre = words.slice(p + 1, at - 1);
+				if (MOVES_GIT.test(text) || pre.some((w) => /^(--work-tree|--git-dir)(=|$)/.test(w))) state.moved = true;
+				for (let i = 0; i < pre.length; i++) {
+					const w = pre[i];
+					let dir = null;
+					if (w === '-C') dir = pre[++i] ?? '';
+					else if (/^-C./.test(w)) dir = w.slice(2).replace(/^=/, '');
+					else continue;
+					if (!dir || /[$`*?\[]/.test(dir) || dir.startsWith('-')) state.moved = true;
+					else {
+						const resolved = ctx.api.resolve(ctx.cwd, dir);
+						if (!state.cwds.includes(resolved)) state.cwds.push(resolved);
+					}
+				}
 				const cached = own.slice(0, own.includes('--') ? own.indexOf('--') : own.length).includes('--cached');
 				if (command === 'clean' && (ctx.unclear || !cleanDryRun(own))) return 'git clean';
 				const lost = discardsWork(command, own, ctx, state);
@@ -701,9 +715,10 @@ function findDelete(text, ctx, state, depth) {
 				// literal prefix of that number (echo "EXIT=${PIPESTATUS[0]}", echo "RC=$?") is the same number when this
 				// command does not pipe or redirect it. The command position (k === 0) stays a program, and so does any
 				// argument of a command that can run its argument (bash -c "${1}", xargs).
-				const exactSpecial = /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
-				const prefixSpecial = /^[A-Za-z_][A-Za-z0-9_]*=(?:\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?)$/.test(word.value)
-					&& segment.end !== '|' && segment.end !== '|&' && !segment.some((w) => w.redirect);
+				// K325: a special parameter is a number only as a quiet argument. A pipe, a redirect, or printf -v runs it.
+				const quietSpecial = depth === 0 && segment.end !== '|' && segment.end !== '|&' && !segment.some((w) => w.redirect) && !(first === 'printf' && words.some((w) => w === '-v' || /^-v./.test(w)));
+				const exactSpecial = quietSpecial && /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				const prefixSpecial = quietSpecial && /^[A-Za-z_][A-Za-z0-9_]*=(?:\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?)$/.test(word.value);
 				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && (exactSpecial || prefixSpecial);
 				const said = printed || argSpecial ? [] : [word.value, assigned];
 				for (const inner of said.filter(Boolean)) {

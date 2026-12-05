@@ -20,7 +20,7 @@ function die(code, text) {
 function commentsOf(src) {
 	const text = String(src).replace(/\r\n/g, '\n');
 	const found = [];
-	const state = { stack: [], inBlock: false, last: 'op' };
+	const state = { stack: [], inBlock: false, last: 'op', wantCtrl: false };
 	let i = 0;
 	let line = 1;
 	let mode = 'code';
@@ -61,8 +61,8 @@ function commentsOf(src) {
 			continue;
 		}
 		if (mode === 'str') {
-			if (c === '\\') { i += 2; continue; }
-			if (c === '\n') line++;
+			if (c === '\\') { if (n === '\n') line++; i += 2; continue; }
+			if (c === '\n') { mode = 'code'; state.last = 'op'; line++; i++; continue; }
 			if (c === quote) { mode = 'code'; state.last = 'expr'; }
 			i++;
 			continue;
@@ -82,8 +82,8 @@ function commentsOf(src) {
 			continue;
 		}
 		if (mode === 're') {
-			if (c === '\\') { i += 2; continue; }
-			if (c === '\n') line++;
+			if (c === '\\') { if (n === '\n') line++; i += 2; continue; }
+			if (c === '\n') { mode = 'code'; state.last = 'op'; reClass = false; line++; i++; continue; }
 			if (c === '[') reClass = true;
 			else if (c === ']' && reClass) reClass = false;
 			else if (c === '/' && !reClass) {
@@ -98,25 +98,53 @@ function commentsOf(src) {
 		}
 		if (c === '/' && n === '/') { mode = 'line'; buf = '//'; bufLine = line; i += 2; continue; }
 		if (c === '/' && n === '*') { state.inBlock = true; buf = '/*'; bufLine = line; i += 2; continue; }
-		if (c === '/' && state.last === 'op') { mode = 're'; reClass = false; i++; continue; }
-		if (c === '/' ) { state.last = 'op'; i++; continue; }
-		if (c === '\'' || c === '"') { mode = 'str'; quote = c; i++; continue; }
-		if (c === '`') { state.stack.push('code'); mode = 'tpl'; i++; continue; }
-		if (c === '}' && state.stack[state.stack.length - 1] === 'tpl') { state.stack.pop(); mode = 'tpl'; i++; continue; }
+		if (c === '/' && state.last === 'op') { mode = 're'; reClass = false; state.wantCtrl = false; i++; continue; }
+		if (c === '/' ) { state.last = 'op'; state.wantCtrl = false; i++; continue; }
+		if (c === '\'' || c === '"') { mode = 'str'; quote = c; state.wantCtrl = false; i++; continue; }
+		if (c === '`') { state.stack.push('code'); mode = 'tpl'; state.wantCtrl = false; i++; continue; }
+		if (c === '{') { state.stack.push('brace'); state.last = 'op'; state.wantCtrl = false; i++; continue; }
+		if (c === '}') {
+			const top = state.stack[state.stack.length - 1];
+			if (top === 'brace') { state.stack.pop(); state.last = 'expr'; }
+			else if (top === 'tpl') { state.stack.pop(); mode = 'tpl'; }
+			else state.last = 'expr';
+			state.wantCtrl = false;
+			i++;
+			continue;
+		}
+		if (c === '(') {
+			state.stack.push(state.wantCtrl ? 'ctrl' : 'paren');
+			state.wantCtrl = false;
+			state.last = 'op';
+			i++;
+			continue;
+		}
+		if (c === ')') {
+			const top = state.stack[state.stack.length - 1];
+			if (top === 'ctrl' || top === 'paren') state.stack.pop();
+			state.last = top === 'ctrl' ? 'op' : 'expr';
+			state.wantCtrl = false;
+			i++;
+			continue;
+		}
+		if ((c === '+' || c === '-') && n === c && state.last === 'expr') { state.last = 'expr'; state.wantCtrl = false; i += 2; continue; }
+		if (c === '.') { state.last = 'expr'; state.wantCtrl = false; i++; continue; }
 		if (/[A-Za-z_$]/.test(c)) {
 			let id = c;
 			i++;
 			while (i < text.length && /[\w$]/.test(text[i])) id += text[i++];
+			state.wantCtrl = /^(if|while|for|with)$/.test(id);
 			state.last = BEFORE_REGEX.has(id) ? 'op' : 'expr';
 			continue;
 		}
 		if (/[0-9]/.test(c)) {
 			while (i < text.length && /[0-9A-Fa-fxX._]/.test(text[i])) i++;
 			state.last = 'expr';
+			state.wantCtrl = false;
 			continue;
 		}
-		if ('([{,;:?!~^%&|+-*<>='.includes(c)) { state.last = 'op'; if (c === '\n') line++; i++; continue; }
-		if (')]}'.includes(c)) { state.last = 'expr'; i++; continue; }
+		if ('[,;:?!~^%&|+-*<>='.includes(c)) { state.last = 'op'; state.wantCtrl = false; i++; continue; }
+		if (c === ']') { state.last = 'expr'; state.wantCtrl = false; i++; continue; }
 		if (c === '\n') { state.last = 'op'; line++; i++; continue; }
 		i++;
 	}

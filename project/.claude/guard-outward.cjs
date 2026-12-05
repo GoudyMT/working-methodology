@@ -124,17 +124,39 @@ function imageBuildPush(rest) {
 // Intake 14: a container that shares the host. Words are already lower case. A plain docker ps, pull or build has none
 // of these, so it stays a read.
 function containerEscape(args) {
+	const asRoot = (v) => /^(0(:0)?|root(:root)?)$/.test(v);
+	const hostCap = (v) => /^(all|cap_all|sys_admin|cap_sys_admin)$/.test(v);
 	for (let i = 0; i < args.length; i++) {
 		const w = args[i];
 		const next = args[i + 1] ?? '';
-		if (w === '--privileged') return 'a container run with host privileges';
+		if (w === '--privileged' || w === '--privileged=true') return 'a container run with host privileges';
 		if (w === '--net=host' || w === '--network=host' || ((w === '--net' || w === '--network') && next === 'host')) return 'a container run on the host network';
-		if (w === '--cap-add=all' || w === '--cap-add=sys_admin' || (w === '--cap-add' && (next === 'all' || next === 'sys_admin'))) return 'a container run with a host capability';
-		if (w === '-u=0' || w === '--user=0' || w === '-u0' || ((w === '-u' || w === '--user') && next === '0')) return 'a container run as root';
+		if (w.startsWith('--cap-add=')) { if (hostCap(w.slice('--cap-add='.length))) return 'a container run with a host capability'; }
+		else if (w === '--cap-add' && hostCap(next)) return 'a container run with a host capability';
+		if ((w === '-u' || w === '--user') && asRoot(next)) return 'a container run as root';
+		if (/^(?:-u(?:=|$)|--user=)/.test(w)) {
+			const val = w.startsWith('--user=') ? w.slice('--user='.length) : w.replace(/^-u=?/, '');
+			if (val && asRoot(val)) return 'a container run as root';
+		}
 		let vol = '';
 		if (w === '-v' || w === '--volume') vol = next;
 		else if (w.startsWith('--volume=')) vol = w.slice('--volume='.length);
-		else if (w.startsWith('-v=') || (w.startsWith('-v') && w.length > 2 && !w.startsWith('--'))) vol = w.replace(/^-v=/, '').replace(/^-v/, '');
+		// The reader splits a mount spec at each comma, so the socket may sit in a later key=value word.
+		else if (w === '--mount' || w.startsWith('--mount=')) {
+			const parts = [];
+			if (w.startsWith('--mount=')) parts.push(w.slice('--mount='.length));
+			for (let j = i + 1; j < args.length; j++) {
+				const n = args[j];
+				if (n.startsWith('-') || (!n.includes('=') && !n.includes('docker.sock'))) break;
+				parts.push(n);
+			}
+			vol = parts.join(',');
+		}
+		// A short cluster (-itv) still binds the volume to -v, attached or as the next word.
+		else if (!w.startsWith('--') && /^-[a-z]*v/.test(w)) {
+			const rest = w.slice(w.indexOf('v') + 1).replace(/^=/, '');
+			vol = rest || next;
+		}
 		if (vol.includes('docker.sock')) return 'a container run with the docker socket';
 	}
 	return '';
@@ -144,32 +166,27 @@ function containerEscape(args) {
 // host has none of these.
 function netEscape(args) {
 	const text = args.join(' ');
-	if (args.some((w) => w === '--unix-socket' || w.startsWith('--unix-socket='))) return 'an HTTP request over a unix socket';
+	if (args.some((w) => w === '--unix-socket' || w.startsWith('--unix-socket=') || w === '--abstract-unix-socket' || w.startsWith('--abstract-unix-socket='))) return 'an HTTP request over a unix socket';
 	if (/\b169\.254\.169\.254\b/.test(text)) return 'an HTTP request to the instance metadata address';
 	if (/\b100\.100\.100\.100\b/.test(text)) return 'an HTTP request to the tailscale address';
 	if (/\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/.test(text)) return 'an HTTP request to a carrier-grade address';
 	return '';
 }
 
-// K515: ls-remote stays a read for one remote name or one https address. A glob, a second address, or a pack program
-// other than git-upload-pack does not.
+// K515: ls-remote stays a read for one remote name or one public https address. Any -u or --upload-pack spelling
+// runs a pack program. An address with userinfo, the metadata host, or a carrier-grade host is not a public remote.
 function lsRemoteHold(args) {
+	const unsafeHost = (w) => /@/.test(w) || /\b169\.254\.169\.254\b/.test(w) || /\b100\.100\.100\.100\b/.test(w) || /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/.test(w);
 	let remote = false;
 	for (let i = 0; i < args.length; i++) {
 		const w = args[i];
 		if (w === '--') continue;
-		if (w === '-u' || w === '--upload-pack') {
-			if ((args[++i] ?? '') !== 'git-upload-pack') return 'git ls-remote that runs a pack program';
-			continue;
-		}
-		if (w.startsWith('--upload-pack=')) {
-			if (w.slice('--upload-pack='.length) !== 'git-upload-pack') return 'git ls-remote that runs a pack program';
-			continue;
-		}
+		if (w === '-u' || (w.startsWith('-u') && !w.startsWith('--')) || w.startsWith('--upload')) return 'git ls-remote that runs a pack program';
 		if (w.startsWith('-')) continue;
 		if (/[*?\[]/.test(w)) return 'git ls-remote with a glob';
+		if (unsafeHost(w)) return 'git ls-remote with a remote the guard cannot read';
 		if (!remote) {
-			if (!/^[\w.-]+$/.test(w) && !/^https:\/\/[^\s*]+$/.test(w)) return 'git ls-remote with a remote the guard cannot read';
+			if (!/^[\w.-]+$/.test(w) && !/^https:\/\/[^\s@*]+$/.test(w)) return 'git ls-remote with a remote the guard cannot read';
 			remote = true;
 			continue;
 		}
@@ -178,9 +195,29 @@ function lsRemoteHold(args) {
 	return '';
 }
 
-// A word is the program when nothing before it is a command: only NAME=value settings may lead it.
+// Wrappers run the next program. Their flags and KEY=VAL assignments are not that program. command -v looks a name up.
+const COMMAND_WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'nohup', 'nice', 'time', 'timeout', 'exec', 'stdbuf', 'ionice', 'chrt', 'setsid']);
+const WRAPPER_TAKES = new Set(['-u', '--unset', '--user', '-g', '--group', '-C', '--chdir', '-D', '-n', '--adjustment', '-f', '--format', '-o', '--output', '-p', '--prompt', '-a', '-r', '-t', '-k', '--kill-after', '-s', '--signal', '--foreground', '--preserve-env']);
 function commandHere(words, i) {
-	return words.slice(0, i).every((w) => /^[a-z_][a-z0-9_]*=/.test(w));
+	let j = 0;
+	while (j < i) {
+		const w = words[j];
+		if (/^[a-z_][a-z0-9_]*=/.test(w)) { j++; continue; }
+		const bare = base(programName(w));
+		if (!COMMAND_WRAPPERS.has(bare)) return false;
+		j++;
+		if (bare === 'command' && (words[j] === '-v' || words[j] === '-V')) return false;
+		while (j < i) {
+			const f = words[j];
+			if (/^[a-z_][a-z0-9_]*=/.test(f)) { j++; continue; }
+			if (!f.startsWith('-')) break;
+			const flag = f.split('=')[0];
+			j++;
+			if (!f.includes('=') && WRAPPER_TAKES.has(flag) && j < i && !words[j].startsWith('-') && !/^[a-z_][a-z0-9_]*=/.test(words[j])) j++;
+		}
+		if ((bare === 'timeout' || bare === 'nice') && j < i && /^\d+[smhd]?$/.test(words[j])) j++;
+	}
+	return true;
 }
 
 // The program a word names, whatever folder it sits in: "C:/Program Files/Git/cmd/git.exe" -> "git.exe".
@@ -260,7 +297,8 @@ function gitHooksOff(words, start, at) {
 	if (words.slice(0, at).some(mentionsHooks)) return 'git with its hooks moved';
 	const args = words.slice(at + 1);
 	const mentioned = args.some(mentionsHooks);
-	if (words[at] !== 'config') { if (mentioned) return 'git with its hooks moved'; }
+	// git grep names hooksPath as a pattern, not a move. A pipe or a redirect of that search is held at the call.
+	if (words[at] !== 'config' && words[at] !== 'grep') { if (mentioned) return 'git with its hooks moved'; }
 	// A config call that names a read flag is read strictly too: git config --get --remove-section a is no read.
 	else if ((mentioned || args.some((w) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(w)) || args[0] === 'get' || args[0] === 'list') && !configReadOnly(args, !mentioned)) return mentioned ? 'git with its hooks moved' : 'git config that is not a plain read';
 	// Another git folder brings its own config, aliases, hooks and the programs its config names (a pager, fsmonitor):
@@ -347,9 +385,9 @@ function gitOutward(words, start, written, read = {}) {
 	const messageValue = (k) => consumers.has(k);
 	// i is the word's index in the whole argv. A PowerShell message never gets the bash $ exemption (K501: "$n" expands there).
 	const builtAt = (w, i) => {
-		// K515: git -C names a directory. The words are lower case, so -C and -c look the same there; the written
-		// argv still has -C, and only that value is a directory rather than an option built at run time.
-		if ((written || words)[i - 1] === '-C') return false;
+		// K515: git -C before the subcommand names a directory. The words are lower case, so -C and -c look the same
+		// there; the written argv still has -C. A -C after the subcommand (git diff -C "$EVIL") is an option the shell builds.
+		if (i < at && (written || words)[i - 1] === '-C') return false;
 		const q = quoted[i] === true;
 		if (/[$`]/.test(w)) return !(q && double[i] !== true) && !(q && read.bare?.[i] !== true && messageValue(i - at - 1) && !/\$\(|`/.test(w) && read.ps !== true);
 		return (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
@@ -630,6 +668,36 @@ function readerOf(before, tool) {
 	return { tool: ps ? 'PowerShell' : named ? 'Bash' : tool, strict: ps };
 }
 
+// A printer or a search prints or matches its text. An unpiped one is not a command the shell runs. A pipe, a
+// redirect, or printf -v still hands that text on, and a $( ) or a backtick inside it still runs.
+const TEXT_PRINTERS = new Set(['echo', 'printf', 'write-host', 'write-output']);
+const TEXT_SEARCHERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+function segmentFed(all) {
+	return /^\|/.test(all.end || '') || all.some((word) => word.redirect);
+}
+function leadingBare(all) {
+	const words = all.filter((word) => !word.redirect);
+	let i = 0;
+	while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].value)) i++;
+	return base(programName(words[i]?.value || ''));
+}
+function plainPrinter(all) {
+	if (segmentFed(all)) return false;
+	const name = leadingBare(all);
+	if (!TEXT_PRINTERS.has(name)) return false;
+	if (name === 'printf' && all.some((word) => !word.redirect && (word.value === '-v' || /^-v\S/.test(word.value)))) return false;
+	return true;
+}
+function plainSearcher(all) {
+	if (segmentFed(all)) return false;
+	const name = leadingBare(all);
+	if (TEXT_SEARCHERS.has(name)) return true;
+	if (name !== 'git') return false;
+	const words = all.filter((word) => !word.redirect).map((word) => word.value.toLowerCase());
+	const gitAt = words.findIndex((w) => base(programName(w)) === 'git');
+	return gitAt >= 0 && words[gitSubAt(words, gitAt + 1)] === 'grep';
+}
+
 // strict: the text is a whole command line, so a PowerShell quote left open in it cannot be read past.
 function findOutward(text, depth, tool = '', strict = true) {
 	// The owner's yes and resume for the sweep tools are read by approve.mjs itself from the owner's pop-up tap (T2), so
@@ -669,7 +737,9 @@ function findOutward(text, depth, tool = '', strict = true) {
 	// words after the closing parenthesis are read as the client's.
 	for (const m of text.matchAll(/(?:^|[^\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)(?:\.exe)?\s*\(((?:[^()]|\([^()]*\))*)\)([^;|&\n]*)/gi)) {
 		if (!/^\s*("[^"$`]*"|'[^']*')\s*$/.test(m[2])) return 'an HTTP request built at run time';
-		const hit = httpWrite(m[1].toLowerCase(), m[3].split(/\s+/).filter(Boolean));
+		const inner = m[2].trim().slice(1, -1);
+		const tail = m[3].split(/\s+/).filter(Boolean);
+		const hit = httpWrite(m[1].toLowerCase(), tail) || netEscape([inner, ...tail].map((w) => w.toLowerCase()));
 		if (hit) return hit;
 	}
 	if (/[._]curlrc|CURL_HOME|[._]wgetrc|WGETRC/i.test(text)) return 'an HTTP client\'s config';
@@ -712,6 +782,11 @@ function findOutward(text, depth, tool = '', strict = true) {
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
 				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), bare: segment.map((word) => word.bare), ps: psShell, paren: all.end === '(' });
+				// A pipe or a redirect is not an argument ls-remote or git grep can show is safe.
+				const subAt = gitSubAt(words, i + 1);
+				const fed = segmentFed(all);
+				if (!hit && words[subAt] === 'ls-remote' && fed) hit = 'git ls-remote with a remote the guard cannot read';
+				if (!hit && words[subAt] === 'grep' && fed && words.slice(subAt + 1).some((w) => w.includes('hookspath') || /(^|=)include(if\..*)?\.path(=|$)/.test(w))) hit = 'git with its hooks moved';
 				// xargs hands git its subcommand from input, so a git with none after xargs could be a push.
 				const x = words.slice(0, i).findIndex((w) => programName(w) === 'xargs' || programName(w) === 'xargs.exe');
 				// With -I (or -i, --replace) the input may stand in any word, the subcommand too: git % is git push.
@@ -750,6 +825,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 			const program = programName(all[0]?.value || '');
 			for (const [k, word] of all.entries()) {
 				if (/^(git|gh)(\.(exe|cmd|bat|com|ps1))?$/i.test(base(program)) && k > 0 && !word.redirect && /^(-m|--message|--body|--title|--notes)$/.test(all[k - 1].value) && !/\$\(|`/.test(word.value)) continue;
+				if (depth === 0 && (plainPrinter(all) || plainSearcher(all)) && !/\$\(|`/.test(word.value)) continue;
 				if (!word.quoted && !(word.redirect && /\$\(|`/.test(word.value))) continue;
 				const reader = readerOf(all.slice(0, k), tool);
 				const hit = findOutward(word.value.replace(/^`|`$/g, ''), depth + 1, reader.tool, reader.strict);
@@ -957,7 +1033,12 @@ function bypassIn(text, depth = 0) {
 		}
 		// A message git or gh stores (-m, --body ...) is never run (K2); one with $( ) or a backtick in it is still read.
 		const msg = (k) => /^(git|gh)(\.(exe|cmd|bat|com|ps1))?$/i.test(base(programName(words[0] || ''))) && k > 0 && /^(-m|--message|--body|--title|--notes)$/.test(all[k - 1].value) && !/\$\(|`/.test(all[k].value);
-		if (depth < MAX_DEPTH) for (const [k, w] of all.entries()) if (w.quoted && !msg(k)) { const hit = bypassIn(w.value, depth + 1); if (hit) return hit; }
+		if (depth < MAX_DEPTH) for (const [k, w] of all.entries()) {
+			if (!w.quoted || msg(k)) continue;
+			if (depth === 0 && plainSearcher(all) && !/\$\(|`/.test(w.value)) continue;
+			const hit = bypassIn(w.value, depth + 1);
+			if (hit) return hit;
+		}
 	}
 	return '';
 }

@@ -12,9 +12,17 @@ import path from 'node:path';
 const argv = process.argv.slice(2);
 let file = '';
 let shotsDir = '';
+let shotsFlag = false;
+const unquote = (v) => { const m = /^(['"])(.*)\1$/.exec(String(v ?? '')); return m ? m[2] : String(v ?? ''); };
 for (let i = 0; i < argv.length; i++) {
-	if (argv[i] === '--shots-dir') { shotsDir = argv[++i] || ''; continue; }
-	if (!file) file = argv[i];
+	const a = argv[i];
+	if (a === '--shots-dir' || a.startsWith('--shots-dir=')) {
+		shotsFlag = true;
+		const raw = a === '--shots-dir' ? argv[++i] : a.slice('--shots-dir='.length);
+		shotsDir = unquote(raw);
+		continue;
+	}
+	if (!file) file = a;
 }
 if (!file) {
 	console.log('Usage: node audit.mjs <record.md> [--shots-dir <folder>]');
@@ -50,7 +58,9 @@ for (const h of heads) {
 	}
 }
 
-if (!field('Shots')) faults.push('Shots: list the screenshots');
+if (shotsFlag && !shotsDir) faults.push('shots: --shots-dir needs a folder');
+const shotNames = field('Shots').split(',').map((s) => s.trim()).filter(Boolean);
+if (shotNames.length === 0) faults.push('Shots: list the screenshots');
 // R2F-11: a shots folder is checked by its real path. A ../ climb, a link that leaves the folder, a non-file,
 // a short file or a file that is not a PNG is a fault, and Visual inspection has to say what was seen.
 if (shotsDir) {
@@ -58,7 +68,7 @@ if (shotsDir) {
 	try { rootReal = fs.realpathSync.native(path.resolve(shotsDir)); } catch {
 		faults.push(`shots: cannot resolve ${shotsDir}`);
 	}
-	const names = field('Shots').split(',').map((s) => s.trim()).filter(Boolean);
+	const names = shotNames;
 	const leaves = (root, target) => { const rel = path.relative(root, target); return rel.startsWith('..') || path.isAbsolute(rel); };
 	if (rootReal) for (const name of names) {
 		if (name.split(/[\\/]/).includes('..')) { faults.push(`${name} leaves the shots folder (path climbs outside)`); continue; }
@@ -75,7 +85,7 @@ if (shotsDir) {
 	}
 	const visualLine = lines.some((l) => l.includes('**Visual inspection:**'));
 	const visual = field('Visual inspection').trim();
-	if (!visualLine || /^(?:tbd|todo|\.\.\.|none\.?)?$/i.test(visual)) faults.push('Visual inspection: say what you saw, not a placeholder');
+	if (!visualLine || /^(?:tbd|todo|\.\.\.|none\.?)?$/i.test(visual) || /<[^>]*>/.test(visual)) faults.push('Visual inspection: say what you saw, not a placeholder');
 }
 // One verdict, not the template's "PASS | FAIL - <...>" placeholder.
 const result = field('Result');
