@@ -440,6 +440,178 @@ test('flow-check.mjs red, close --reexec, next --order --build-base, checklist r
 	assert.match(fs.readFileSync(FLOW, 'utf8'), /KIT_MANUAL/);
 });
 
+// why: catches T-C4 flow-check planted walks prior test commits runs verifyPlantedForTest inside withTree and signs kit-planted-runs.jsonl row on assertion state (U5 U5-S1)
+test('T-C4 flow-check planted walks prior test commits runs verifyPlantedForTest inside withTree and signs kit-planted-runs.jsonl row on assertion state', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const CASE_ONE = "test('add case one', () => { assert.equal(add(4, 0), 4); });\n";
+	const plantedCase = (to) => `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const home = path.join(kitTemp.makeTemp('overwatch-planted-home-'), '.claude');
+	const key = crypto.randomBytes(32);
+	// A repo with a base commit, a test: commit that adds the planted test, then feat: and fix: commits that touch no test file.
+	const build = () => {
+		const dir = kitTemp.makeTemp('overwatch-planted-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), body);
+			}
+			git(dir, 'add', '-A');
+			git(dir, 'commit', '-q', '-m', msg);
+			return git(dir, 'rev-parse', 'HEAD');
+		};
+		save('chore: base', { 'src/add.mjs': SRC, 'tests/add.test.mjs': head + CASE_ONE });
+		const test = save('test: add the sum case', { 'tests/add.test.mjs': head + CASE_ONE + plantedCase('return a - b;') });
+		save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+		const fix = save('fix: note the sum again', { 'src/add.mjs': `${SRC}// noop\n// noop again\n` });
+		const keyDir = path.join(home, 'kit-guard', recordName(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		return { dir, test, fix, common: path.join(dir, '.git') };
+	};
+	const rowsOf = (fx, name) => {
+		const file = path.join(fx.common, name);
+		return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	const sign = (row, k) => {
+		const body = {};
+		for (const f of Object.keys(row).filter((x) => x !== 'hmac').sort()) body[f] = row[f];
+		return { ...row, hmac: crypto.createHmac('sha256', k).update(JSON.stringify(body)).digest('hex') };
+	};
+	const fx = build();
+	// The green commit is the fix: commit, which touches no test file: the prior test: commit still gives the unit's planted tags.
+	const res = spawnSync(process.execPath, [FLOW, 'planted', fx.fix], { cwd: fx.dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	assert.equal(res.status, 0, `flow-check planted: ${res.stdout}${res.stderr}`);
+	const rows = rowsOf(fx, 'kit-planted-runs.jsonl');
+	assert.equal(rows.length, 1, 'one planted-run row');
+	assert.deepEqual(Object.keys(rows[0]).sort(), ['alg', 'at', 'commit', 'hmac', 'short', 'source', 'tests']);
+	assert.equal(rows[0].source, 'flow-check planted');
+	assert.equal(rows[0].alg, 'hmac-sha256');
+	assert.match(rows[0].hmac, /^[0-9a-f]{64}$/);
+	assert.ok(fx.fix.startsWith(rows[0].commit) && rows[0].commit.length >= 7, 'the row names the green commit');
+	assert.deepEqual(rows[0].tests.map((t) => [t.name, t.plantState]), [['adds two numbers', 'assertion-fail']]);
+	assert.deepEqual(Object.keys(rows[0].tests[0]).sort(), ['name', 'plantState', 'plants']);
+	assert.deepEqual(rows[0], sign({ ...rows[0], hmac: undefined }, key), 'the row carries the canonical sorted-key HMAC-SHA256');
+	assert.equal(rowsOf(fx, 'kit-red-runs.jsonl').length, 0, 'planted writes no red-run row');
+});
+
+// why: catches T-C4 flow-check planted rejects passing crashing or timing-out planted tests and writes no row (U5 U5-S1)
+test('T-C4 flow-check planted rejects passing crashing or timing-out planted tests and writes no row', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = (to) => `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const home = path.join(kitTemp.makeTemp('overwatch-planted-home-'), '.claude');
+	const key = crypto.randomBytes(32);
+	const build = (to) => {
+		const dir = kitTemp.makeTemp('overwatch-planted-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), body);
+			}
+			git(dir, 'add', '-A');
+			git(dir, 'commit', '-q', '-m', msg);
+			return git(dir, 'rev-parse', 'HEAD');
+		};
+		save('chore: base', { 'src/add.mjs': SRC });
+		save('test: add the sum case', { 'tests/add.test.mjs': head + plantedCase(to) });
+		const feat = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+		const keyDir = path.join(home, 'kit-guard', recordName(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key, { mode: 0o600 });
+		return { dir, feat, common: path.join(dir, '.git') };
+	};
+	const planted = (fx) => spawnSync(process.execPath, [FLOW, 'planted', fx.feat], { cwd: fx.dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	const rowFile = (fx) => path.join(fx.common, 'kit-planted-runs.jsonl');
+	// Control: a planted bug that turns the test red on an assertion is signed, so the refusals below are the subcommand's own.
+	const good = build('return a - b;');
+	const accepted = planted(good);
+	assert.equal(accepted.status, 0, `control: a planted bug the test catches is accepted: ${accepted.stdout}${accepted.stderr}`);
+	assert.equal(fs.readFileSync(rowFile(good), 'utf8').split('\n').filter(Boolean).length, 1, 'control: one signed row');
+	// A planted bug the test survives (passes), one that crashes the test with a TypeError, and one that breaks the file so the
+	// test never reports (the shape a killed, timed-out run leaves): each is refused with a non-zero exit and writes no row.
+	for (const [label, to] of [['passes', 'return b + a;'], ['crashes', 'return a.nope.x;'], ['never reports', 'return a +;']]) {
+		const fx = build(to);
+		const res = planted(fx);
+		assert.notEqual(res.status, 0, `a planted test that ${label} was accepted: ${res.stdout}${res.stderr}`);
+		assert.equal(fs.existsSync(rowFile(fx)), false, `a planted test that ${label} wrote a row`);
+	}
+});
+
+// why: catches T-C4 flow-check planted refuses when red-run.key is missing so no unsigned row is written (U5 U5-S1)
+test('T-C4 flow-check planted refuses when red-run.key is missing so no unsigned row is written', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const head = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const home = path.join(kitTemp.makeTemp('overwatch-planted-home-'), '.claude');
+	const build = (withKey) => {
+		const dir = kitTemp.makeTemp('overwatch-planted-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), body);
+			}
+			git(dir, 'add', '-A');
+			git(dir, 'commit', '-q', '-m', msg);
+			return git(dir, 'rev-parse', 'HEAD');
+		};
+		save('chore: base', { 'src/add.mjs': SRC });
+		save('test: add the sum case', { 'tests/add.test.mjs': head + plantedCase });
+		const feat = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+		if (withKey) {
+			const keyDir = path.join(home, 'kit-guard', recordName(dir));
+			fs.mkdirSync(keyDir, { recursive: true });
+			fs.writeFileSync(path.join(keyDir, 'red-run.key'), crypto.randomBytes(32), { mode: 0o600 });
+		}
+		return { dir, feat, common: path.join(dir, '.git') };
+	};
+	const planted = (fx) => spawnSync(process.execPath, [FLOW, 'planted', fx.feat], { cwd: fx.dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+	// Control: with the key present the same repo is signed.
+	const keyed = build(true);
+	const signed = planted(keyed);
+	assert.equal(signed.status, 0, `control: planted with a key: ${signed.stdout}${signed.stderr}`);
+	assert.equal(fs.existsSync(path.join(keyed.common, 'kit-planted-runs.jsonl')), true, 'control: the keyed run wrote its row');
+	// Without red-run.key the subcommand refuses, names the key, and writes no row, signed or not.
+	const bare = build(false);
+	const refused = planted(bare);
+	assert.notEqual(refused.status, 0, `planted with no red-run.key was accepted: ${refused.stdout}${refused.stderr}`);
+	assert.match(refused.stdout + refused.stderr, /red-run\.key/);
+	assert.equal(fs.existsSync(path.join(bare.common, 'kit-planted-runs.jsonl')), false, 'an unsigned row was written with no key');
+});
+
 // why: catches H4 flow-check.mjs break runs clean baseline pre-flight exiting 2 on BASELINE_FAILED and strips NODE_TEST_CONTEXT from child TAP runs (U2 B4-5)
 test('H4 flow-check.mjs break runs clean baseline pre-flight exiting 2 on BASELINE_FAILED and strips NODE_TEST_CONTEXT from child TAP runs', () => {
 	const SUITE = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\ntest('adds five and five', () => { assert.equal(add(5, 5), 10); });\n";
