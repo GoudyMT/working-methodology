@@ -20,13 +20,12 @@
 //   apply  after the work grows a line; final  the PR's end check (lowers padding back to size + margin).
 //   --baseline replaces a line's base size; --raise adds to a line's approved raise (flags on one line add up).
 //   A raise flag may not take a line past 24KB (24,576 B); past 22KB (22,528 B) it is allowed with a warning.
-//   The band file must sit inside the repo (or beside the limits file): a path that leaves it by ../, an outside
+//   The band file must sit inside the repo: a path that leaves it by ../, an outside
 //   absolute path, a link or a sibling folder is refused (exit 2), as is a file that is missing or not a JSON object.
 //   Prints the new limits as JSON on its last line (exit 0), or each refusal with the number to re-request (exit 1).
 //   The project writes the new limits into its own check files (A12 names them), in their own chore: commit.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const MARGIN = 0.1;
 const SOFT_CAP = 22 * 1024;
@@ -100,12 +99,6 @@ export function isBandContained(bandPath, root) {
 	}
 }
 
-// The folders a band file may sit in: the working folder (the repo root, where the project runs this) and the limits
-// file's folder.
-function bandRoots() {
-	return [process.cwd(), path.dirname(path.resolve(opt('--limits')))];
-}
-
 function main() {
 	if ((mode !== 'apply' && mode !== 'final') || !opt('--band') || !opt('--measured') || !opt('--limits')) {
 		console.log('Usage: node size-band.mjs apply|final --band <file> --measured <file> --limits <file> [--baseline line=N] [--raise line=N]');
@@ -115,8 +108,7 @@ function main() {
 	try {
 		baseline = flagPairs(args, '--baseline');
 		flagRaise = parseRaiseFlags(args);
-		const bandFile = path.resolve(opt('--band'));
-		if (!bandRoots().some((root) => isBandContained(bandFile, root))) throw new Error(`the band file ${opt('--band')} is not inside the repo`);
+		if (!isBandContained(opt('--band'), process.cwd())) throw new Error(`the band file ${opt('--band')} is not inside the repo`);
 		band = load('--band', 'band');
 		measured = load('--measured', 'measured');
 		limits = load('--limits', 'limits');
@@ -138,10 +130,9 @@ function main() {
 		if (!whole(band.limit?.[line])) wrong.push(`limit.${line}`);
 	}
 	for (const [line, n] of Object.entries(raise)) if (!whole(n) || !(line in limits)) wrong.push(`raise.${line}`);
-	if (band.raise !== undefined && (band.raise === null || typeof band.raise !== 'object' || Array.isArray(band.raise))) wrong.push('raise');
 	for (const line of counts) if (!(line in limits)) wrong.push(`counts.${line}`);
-	for (const [line, n] of baseline) { if (line in limits) base[line] = n; else wrong.push(`--baseline ${line}`); }
-	for (const [line, n] of Object.entries(flagRaise)) { if (line in limits) raise[line] = (raise[line] ?? 0) + n; else wrong.push(`--raise ${line}`); }
+	for (const [line, n] of baseline) if (line in limits) base[line] = n;
+	for (const [line, n] of Object.entries(flagRaise)) if (line in limits) raise[line] = (raise[line] ?? 0) + n;
 	if (wrong.length) {
 		console.log(`SIZE BAND: the band or the limits cannot be read as whole numbers: ${wrong.join(', ')}. Nothing written.`);
 		return 2;
@@ -187,8 +178,4 @@ function main() {
 	return 0;
 }
 
-// Run as a command, never when imported: an import must not run main() or set the exit code.
-function isMain() {
-	try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-}
-if (isMain()) process.exitCode = main();
+process.exitCode = main();
