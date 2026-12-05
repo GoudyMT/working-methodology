@@ -150,29 +150,111 @@ const stripComment = (s) => {
   }
   return s;
 };
-const stripQuoted = (s) => {
-  let out = "";
+const scanLine = (s, startFlow) => {
   let q = "";
+  let fd = startFlow;
+  let expectNode = true;
+  let seenBlockColon = false;
+  let inBlockPlain = false;
+  let justClosedJson = false;
+  let unquoted = "";
+  let noComment = "";
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (q === "\x27") {
-      if (ch === "\x27") { if (s[i + 1] === "\x27") { out += "  "; i++; } else { q = ""; out += " "; } }
-      else out += " ";
-    } else if (q === "\"") {
-      if (ch === "\\") { out += "  "; i++; }
-      else if (ch === "\"") { q = ""; out += " "; }
-      else out += " ";
-    } else if (ch === "\x27" || ch === "\"") {
-      q = ch; out += " ";
-    } else {
-      out += ch;
+      noComment += ch;
+      if (ch === "\x27") {
+        if (s[i + 1] === "\x27") { noComment += s[i + 1]; unquoted += "  "; i++; }
+        else { q = ""; unquoted += " "; expectNode = false; justClosedJson = true; }
+      } else {
+        unquoted += " ";
+      }
+      continue;
     }
+    if (q === "\"") {
+      noComment += ch;
+      if (ch === "\\") {
+        if (i + 1 < s.length) { noComment += s[i + 1]; unquoted += "  "; i++; }
+        else { unquoted += " "; }
+      } else if (ch === "\"") {
+        q = ""; unquoted += " "; expectNode = false; justClosedJson = true;
+      } else {
+        unquoted += " ";
+      }
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /[ \t]/.test(s[i - 1]))) break;
+    if (inBlockPlain) { noComment += ch; unquoted += ch; continue; }
+    if (ch === " " || ch === "\t") { noComment += ch; unquoted += ch; continue; }
+    if (fd > 0) {
+      if ((ch === "\x27" || ch === "\"") && expectNode) {
+        q = ch; noComment += ch; unquoted += " "; expectNode = false; justClosedJson = false; continue;
+      }
+      if (ch === "[" || ch === "{") {
+        fd++; noComment += ch; unquoted += ch; expectNode = true; justClosedJson = false; continue;
+      }
+      if (ch === "]" || ch === "}") {
+        if (fd > 0) fd--;
+        noComment += ch; unquoted += ch; expectNode = false; justClosedJson = true; continue;
+      }
+      if (ch === ",") {
+        noComment += ch; unquoted += ch; expectNode = true; justClosedJson = false; continue;
+      }
+      if (ch === ":" && (i + 1 >= s.length || /[ \t,\[\]{}]/.test(s[i + 1]) || justClosedJson)) {
+        noComment += ch; unquoted += ch; expectNode = true; justClosedJson = false; continue;
+      }
+      if (ch === "?" && (i + 1 >= s.length || /[ \t]/.test(s[i + 1]))) {
+        noComment += ch; unquoted += ch; expectNode = true; justClosedJson = false; continue;
+      }
+      if (expectNode && (ch === "!" || (ch === "&" && s[i + 1] !== "&"))) {
+        let j = i;
+        while (j < s.length && !/[ \t,\[\]{}]/.test(s[j])) j++;
+        const tok = s.slice(i, j);
+        noComment += tok; unquoted += tok;
+        i = j - 1;
+        justClosedJson = false;
+        continue;
+      }
+      noComment += ch; unquoted += ch; expectNode = false; justClosedJson = false;
+      continue;
+    }
+    if (expectNode) {
+      if ((ch === "-" || ch === "?") && (i + 1 >= s.length || /[ \t]/.test(s[i + 1]))) {
+        noComment += ch; unquoted += ch; justClosedJson = false; continue;
+      }
+      if (ch === "!" || (ch === "&" && s[i + 1] !== "&")) {
+        let j = i;
+        while (j < s.length && !/[ \t,\[\]{}]/.test(s[j])) j++;
+        const tok = s.slice(i, j);
+        noComment += tok; unquoted += tok;
+        i = j - 1;
+        justClosedJson = false;
+        continue;
+      }
+      if (ch === "\x27" || ch === "\"") {
+        q = ch; noComment += ch; unquoted += " "; expectNode = false; justClosedJson = false; continue;
+      }
+      if (ch === "[" || ch === "{") {
+        fd++; noComment += ch; unquoted += ch; expectNode = true; justClosedJson = false; continue;
+      }
+      if (seenBlockColon) {
+        inBlockPlain = true;
+        noComment += ch; unquoted += ch; expectNode = false; justClosedJson = false; continue;
+      }
+      noComment += ch; unquoted += ch; expectNode = false; justClosedJson = false; continue;
+    }
+    if (ch === ":" && (i + 1 >= s.length || /[ \t]/.test(s[i + 1]) || justClosedJson)) {
+      seenBlockColon = true;
+      expectNode = true;
+      justClosedJson = false;
+      noComment += ch; unquoted += ch; continue;
+    }
+    noComment += ch; unquoted += ch; justClosedJson = false;
   }
-  return out;
+  return { unclosedQuote: q !== "", endFlow: fd, unquoted, noComment };
 };
-const hasYamlRef = (s) => {
-  const u = stripQuoted(stripComment(s));
-  if (/(?:^|[{,]\s*)<<(?=\s*:)/.test(u)) return true;
+const hasYamlRef = (u) => {
+  if (/(?:^|(?:[{,]|-(?=\s))\s*)<<(?=\s*:)/.test(u)) return true;
   const re = /(?:^|(?:[:\[{,]|-(?=\s))\s*(?:![^\s\[\]{},]*\s+)*)([&*][^\s\[\]{},]+)/g;
   let m;
   while ((m = re.exec(u)) !== null) {
@@ -257,19 +339,6 @@ const splitFlowTop = (inner) => {
   if (cur.trim()) parts.push(cur.trim());
   return parts;
 };
-const flowDelta = (s) => {
-  let q = "";
-  let d = 0;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (q === "\x27") { if (ch === "\x27") { if (s[i + 1] === "\x27") i++; else q = ""; } }
-    else if (q === "\"") { if (ch === "\\") i++; else if (ch === "\"") q = ""; }
-    else if (ch === "\x27" || ch === "\"") q = ch;
-    else if (ch === "[" || ch === "{") d++;
-    else if (ch === "]" || ch === "}") d--;
-  }
-  return d;
-};
 const isPrEv = (s) => s === "pull_request" || s === "pull_request_target";
 let prTrigger = false;
 let inOn = false;
@@ -288,7 +357,7 @@ let pendingKey = "";
 let pendingIndent = -1;
 let pendingParts = [];
 let hasBadPin = false;
-let jobFlowDepth = 0;
+let flowDepth = 0;
 
 const consumeOnFlow = (mode, buf) => {
   const b = buf.trim();
@@ -311,7 +380,10 @@ const flushBlock = () => {
   if (curJob && (blockTarget === "uses" || blockTarget === "if")) {
     const joined = blockLines.join("\n").trim();
     if (blockTarget === "uses") curJob.usesList.push({ ok: true, val: joined, raw: joined });
-    else if (isFalsyIf(joined)) curJob.hasFalsyIf = true;
+    else {
+      if (joined.includes("kit-policy.yml")) hasBadPin = true;
+      if (isFalsyIf(joined)) curJob.hasFalsyIf = true;
+    }
   }
   blockIndent = -1; blockTarget = ""; blockLines = [];
 };
@@ -341,11 +413,14 @@ for (const line of lines) {
   if (/^ *\t/.test(line)) { process.stdout.write(raw.includes("kit-policy.yml") ? "unpinned" : "none"); process.exit(0); }
   const ind = /^ */.exec(line)[0].length;
   const trimmed = line.slice(ind);
-  if (hasYamlRef(trimmed)) { process.stdout.write("unpinned"); process.exit(0); }
+  const scan = scanLine(trimmed, flowDepth);
+  if (scan.unclosedQuote || hasYamlRef(scan.unquoted)) { process.stdout.write("unpinned"); process.exit(0); }
+  const startFlow = flowDepth;
+  flowDepth = scan.endFlow;
   if (onFlowMode) {
-    const cleanLine = stripComment(trimmed).trim();
+    const cleanLine = scan.noComment.trim();
     onFlowBuf += " " + cleanLine;
-    onFlowDepth += flowDelta(cleanLine);
+    onFlowDepth = flowDepth;
     if (onFlowDepth <= 0) { consumeOnFlow(onFlowMode, onFlowBuf); onFlowMode = ""; onFlowDepth = 0; onFlowBuf = ""; }
     continue;
   }
@@ -356,14 +431,15 @@ for (const line of lines) {
         blockIndent = ind; blockTarget = "skip"; blockLines = [];
         continue;
       }
-      pendingParts.push(stripComment(trimmed).trim());
+      pendingParts.push(scan.noComment.trim());
       continue;
     }
     flushPending();
   }
-  if (ind === 0) {
+  if (startFlow > 0 && !inJobs) continue;
+  if (ind === 0 && startFlow === 0) {
     const keepOn = inOn && /^-(?:[ \t]|$)/.test(trimmed);
-    if (!keepOn) { inOn = false; inJobs = false; curJob = null; jobFlowDepth = 0; }
+    if (!keepOn) { inOn = false; inJobs = false; curJob = null; }
     if (!keepOn) {
       const mTop = /^(.+?):(?=[ \t]|$)(.*)$/.exec(trimmed);
       if (mTop) {
@@ -374,9 +450,8 @@ for (const line of lines) {
           if (/^[|>][+-]?\d*[+-]?\s*$/.test(rest)) { blockIndent = 0; blockTarget = "skip"; blockLines = []; continue; }
           if (rest.startsWith("[") || rest.startsWith("{")) {
             const mode = rest.startsWith("[") ? "list" : "map";
-            const d = flowDelta(rest);
-            if (d <= 0) consumeOnFlow(mode, rest);
-            else { onFlowMode = mode; onFlowDepth = d; onFlowBuf = rest; }
+            if (flowDepth <= 0) consumeOnFlow(mode, rest);
+            else { onFlowMode = mode; onFlowDepth = flowDepth; onFlowBuf = rest; }
             continue;
           }
           const evSc = parseScalar(rest);
@@ -418,10 +493,8 @@ for (const line of lines) {
     continue;
   }
   if (inJobs) {
-    if (jobFlowDepth > 0) {
-      const fc = stripComment(trimmed);
-      if (fc.includes("kit-policy.yml")) hasBadPin = true;
-      jobFlowDepth = Math.max(0, jobFlowDepth + flowDelta(fc));
+    if (startFlow > 0) {
+      if (scan.noComment.includes("kit-policy.yml")) hasBadPin = true;
       continue;
     }
     if (jobIndent === -1) {
@@ -436,8 +509,6 @@ for (const line of lines) {
         const rClean = stripComment(mj[2]).trim();
         if (rClean.startsWith("{") || rClean.startsWith("[")) {
           if (rClean.includes("kit-policy.yml")) curJob.usesList.push({ ok: false, raw: rClean });
-          const fd = flowDelta(rClean);
-          if (fd > 0) jobFlowDepth = fd;
         } else if (/^[|>][+-]?\d*[+-]?\s*$/.test(rClean)) {
           blockIndent = ind; blockTarget = "skip"; blockLines = [];
         } else if (rClean.includes("kit-policy.yml")) {
@@ -479,18 +550,21 @@ for (const line of lines) {
           }
         }
       }
-      if (/:[ \t]*[|>][+-]?\d*[+-]?\s*(#.*)?$/.test(trimmed)) {
-        if (stripComment(trimmed).includes("kit-policy.yml") && !/^(?:-[ \t]+)?(?:run|name)[ \t]*:(?=[ \t]|$)/.test(trimmed)) hasBadPin = true;
+      const safeBlockRunName = startFlow === 0 && scan.endFlow === 0 && /^(?:-[ \t]+)?(?:run|name)[ \t]*:(?=[ \t]|$)/.test(trimmed) && !/^(?:-[ \t]+)?(?:run|name)[ \t]*:[ \t]*[\[{]/.test(trimmed);
+      if (startFlow === 0 && scan.endFlow === 0 && /:[ \t]*[|>][+-]?\d*[+-]?\s*(#.*)?$/.test(trimmed)) {
+        if (scan.noComment.includes("kit-policy.yml") && !safeBlockRunName) hasBadPin = true;
         blockIndent = ind; blockTarget = "skip"; blockLines = [];
         continue;
       }
     }
-    if (stripComment(trimmed).includes("kit-policy.yml") && !/^(?:-[ \t]+)?(?:run|name)[ \t]*:(?=[ \t]|$)/.test(trimmed)) hasBadPin = true;
+    const safeRunName = startFlow === 0 && scan.endFlow === 0 && /^(?:-[ \t]+)?(?:run|name)[ \t]*:(?=[ \t]|$)/.test(trimmed) && !/^(?:-[ \t]+)?(?:run|name)[ \t]*:[ \t]*[\[{]/.test(trimmed);
+    if (scan.noComment.includes("kit-policy.yml") && !safeRunName) hasBadPin = true;
   }
 }
 flushBlock();
 flushPending();
 if (onFlowMode) consumeOnFlow(onFlowMode, onFlowBuf);
+if (flowDepth > 0) hasBadPin = true;
 
 const EXACT = /^GoudyMT\/working-methodology\/\.github\/workflows\/kit-policy\.yml@([0-9a-fA-F]{40})$/;
 const ALL_SAME = /^([0-9a-fA-F])\1{39}$/;
