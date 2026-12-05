@@ -862,3 +862,136 @@ test('K515 guard allows read-only sha256sum .claude/guard.cjs and safe kit-insta
 	assert.equal(ask('sha256sum .claude/guard.cjs').decision, 'allow');
 	assert.equal(ask('sha256sum .claude/guard.cjs > .claude/guard.cjs', { agent_id: 'a1b2c3', agent_type: 'builder' }).decision, 'deny');
 });
+
+// why: catches stageIsolatedUnitLock allowing non-staging roles like checker or path-traversing role strings to read or unlink files outside kit-unit-locks
+test('agent-model stageIsolatedUnitLock rejects non-staging roles and traversal paths', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { createHash, randomBytes } = await import('node:crypto');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	const config = kitTemp.makeTemp('stage-role-config-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const locks = path.join(common, 'kit-unit-locks');
+	fs.mkdirSync(locks, { recursive: true });
+	const key = randomBytes(32);
+	const keyDir = path.join(config, 'kit-guard', contracts.recordNameOf(real));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	const runStage = (toolInput) => {
+		const script = 'const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.stageIsolatedUnitLock({ tool_name: "Agent", session_id: "sess-r", cwd: process.env.KIT_STAGE_DIR, tool_input: JSON.parse(process.env.KIT_STAGE_IN) })));';
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_IN: JSON.stringify(toolInput) }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	// Checker is not a staging role: staged-checker-U1.txt must not be consumed or turned into a lock.
+	const checkerStaged = path.join(locks, 'staged-checker-U1.txt');
+	fs.writeFileSync(checkerStaged, 'src/a.mjs\n');
+	const checkerPrompt = 'Role: checker\nUnit: U1\nWorktree: <absolute path of your own worktree>\nCheck.';
+	const checkerOut = runStage({ subagent_type: 'checker', isolation: 'worktree', prompt: checkerPrompt });
+	assert.deepEqual(checkerOut, { skipped: 'role' }, 'checker must not stage an isolated unit lock');
+	assert.equal(fs.existsSync(checkerStaged), true, 'checker staged file stays untouched');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(checkerPrompt)}.json`)), false, 'checker writes no lock');
+	// Path-traversal subagent_type must never escape kit-unit-locks or delete external files.
+	const outside = path.join(common, 'outside-U1.txt');
+	fs.writeFileSync(outside, 'keep me\n');
+	const travPrompt = 'Unit: U1\nWorktree: <absolute path of your own worktree>\nBuild.';
+	const travOut = runStage({ subagent_type: '../outside', isolation: 'worktree', prompt: travPrompt });
+	assert.equal(travOut.ok, undefined, `traversal subagent_type must not succeed: ${JSON.stringify(travOut)}`);
+	assert.equal(fs.existsSync(outside), true, 'external file outside kit-unit-locks must not be unlinked');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(travPrompt)}.json`)), false, 'traversal writes no lock');
+});
+
+// why: catches an invalid Unit: value on an isolated worktree spawn taking a lease or spend slot instead of being refused upfront
+test('agent-model refuses invalid Unit: before leaseAndEvent and spendGate', () => {
+	const config = kitTemp.makeTemp('stage-unit-config-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const prompt = 'Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.';
+	const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', session_id: 'sess-bad-unit', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', run_in_background: true, description: 'bad unit', prompt: process.env.KIT_STAGE_PROMPT } })));";
+	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	const out = JSON.parse(r.stdout);
+	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: must be refused, got ${r.stdout}`);
+	const eventsFile = path.join(common, 'kit-events.jsonl');
+	assert.equal(fs.existsSync(eventsFile), false, 'refused invalid Unit: must not write a lease or spend event');
+});
+
+// why: catches stageIsolatedUnitLock allowing closed-unit staging, replay overwrites, wrong crossSession flags, or cwd-before-toplevel key resolution
+test('agent-model enforces closed-unit, replay, crossSession, and toplevel-first key order', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { createHash, randomBytes } = await import('node:crypto');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	const config = kitTemp.makeTemp('stage-sec-config-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const locks = path.join(common, 'kit-unit-locks');
+	fs.mkdirSync(locks, { recursive: true });
+	const keyTop = randomBytes(32);
+	const keySub = randomBytes(32);
+	const putKey = (folder, key) => {
+		const kd = path.join(config, 'kit-guard', contracts.recordNameOf(folder));
+		fs.mkdirSync(kd, { recursive: true });
+		fs.writeFileSync(path.join(kd, 'red-run.key'), key);
+	};
+	putKey(real, keyTop);
+	const subDir = path.join(real, 'nested');
+	fs.mkdirSync(subDir, { recursive: true });
+	putKey(subDir, keySub);
+	const runStage = (toolName, cwd, toolInput) => {
+		const script = 'const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.stageIsolatedUnitLock({ tool_name: process.env.KIT_STAGE_TOOL, session_id: "sess-sec", cwd: process.env.KIT_STAGE_DIR, tool_input: JSON.parse(process.env.KIT_STAGE_IN) })));';
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_TOOL: toolName, KIT_STAGE_DIR: cwd, KIT_STAGE_IN: JSON.stringify(toolInput) }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	// 1. Closed unit in kit-unit-close.jsonl must refuse staging.
+	const headSha = 'a'.repeat(40);
+	const closedRow = contracts.signProofRow({ unit: 'U1', base: headSha, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00.000Z', alg: 'hmac-sha256' }, keyTop);
+	fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${JSON.stringify(closedRow)}\n`);
+	const stagedU1 = path.join(locks, 'staged-builder-U1.txt');
+	fs.writeFileSync(stagedU1, 'src/a.mjs\n');
+	const pU1 = 'Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nBuild U1.';
+	const closedOut = runStage('Agent', real, { subagent_type: 'builder', isolation: 'worktree', prompt: pU1 });
+	assert.deepEqual(closedOut, { skipped: 'closed' }, 'closed unit must refuse staging');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(pU1)}.json`)), false, 'closed unit writes no lock');
+	assert.equal(fs.existsSync(stagedU1), true, 'closed unit leaves staged list intact');
+	// 2. Replay: existing <promptSha256>.json must not be overwritten.
+	const stagedU2 = path.join(locks, 'staged-builder-U2.txt');
+	fs.writeFileSync(stagedU2, 'src/first.mjs\n');
+	const pU2 = 'Role: builder\nUnit: U2\nWorktree: <absolute path of your own worktree>\nBuild U2.';
+	const firstOut = runStage('Agent', real, { subagent_type: 'builder', isolation: 'worktree', prompt: pU2 });
+	assert.equal(firstOut.ok, true, JSON.stringify(firstOut));
+	const lockU2 = path.join(locks, `${sha256(pU2)}.json`);
+	const beforeReplay = fs.readFileSync(lockU2, 'utf8');
+	fs.writeFileSync(stagedU2, 'src/replayed.mjs\n');
+	const replayOut = runStage('Agent', real, { subagent_type: 'builder', isolation: 'worktree', prompt: pU2 });
+	assert.deepEqual(replayOut, { skipped: 'replay' }, 'replayed promptSha256 must be refused');
+	assert.equal(fs.readFileSync(lockU2, 'utf8'), beforeReplay, 'existing lock must not be overwritten');
+	assert.equal(fs.existsSync(stagedU2), true, 'replayed staged list must not be unlinked');
+	// 3. crossSession is true on cross-session spawns and false on same-session delegate_task.
+	const stagedU3 = path.join(locks, 'staged-builder-U3.txt');
+	fs.writeFileSync(stagedU3, 'src/c.mjs\n');
+	const pU3 = 'Role: builder\nUnit: U3\nWorktree: <absolute path of your own worktree>\nBuild U3.';
+	const crossOut = runStage('mcp_t3-code_t3_thread_launch', real, { subagent_type: 'builder', isolation: 'worktree', prompt: pU3 });
+	assert.equal(crossOut.ok, true, JSON.stringify(crossOut));
+	const rowU3 = JSON.parse(fs.readFileSync(path.join(locks, `${sha256(pU3)}.json`), 'utf8'));
+	assert.equal(rowU3.crossSession, true, 't3_thread_launch must set crossSession: true');
+	const stagedU4 = path.join(locks, 'staged-builder-U4.txt');
+	fs.writeFileSync(stagedU4, 'src/d.mjs\n');
+	const pU4 = 'Role: builder\nUnit: U4\nWorktree: <absolute path of your own worktree>\nBuild U4.';
+	const sameOut = runStage('delegate_task', real, { role: 'implementation', isolation: 'worktree', task: pU4 });
+	assert.equal(sameOut.ok, true, JSON.stringify(sameOut));
+	const rowU4 = JSON.parse(fs.readFileSync(path.join(locks, `${sha256(pU4)}.json`), 'utf8'));
+	assert.equal(rowU4.crossSession, false, 'delegate_task must keep crossSession: false');
+	// 4. Signing resolves keys in [toplevel, cwd] order (matching flow-check.mjs), preferring toplevel over nested cwd.
+	const stagedU5 = path.join(locks, 'staged-builder-U5.txt');
+	fs.writeFileSync(stagedU5, 'src/e.mjs\n');
+	const pU5 = 'Role: builder\nUnit: U5\nWorktree: <absolute path of your own worktree>\nBuild U5.';
+	const subOut = runStage('Agent', subDir, { subagent_type: 'builder', isolation: 'worktree', prompt: pU5 });
+	assert.equal(subOut.ok, true, JSON.stringify(subOut));
+	const rowU5 = JSON.parse(fs.readFileSync(path.join(locks, `${sha256(pU5)}.json`), 'utf8'));
+	assert.equal(contracts.verifyProofRow(rowU5, keyTop), true, 'lock must sign with toplevel key before cwd key');
+	assert.equal(contracts.verifyProofRow(rowU5, keySub), false, 'lock must not pick nested cwd key ahead of toplevel key');
+});

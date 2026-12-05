@@ -1462,6 +1462,58 @@ test('T-C4 K431 handoff-gate and canary verifyProofRow enforce HMAC across workt
 	assert.deepEqual(faults, []);
 });
 
+// why: catches handoff-gate stopping at the first candidate red-run.key instead of verifying proof rows against all worktree, main-toplevel, and cwd keys
+test('handoff-gate verifyProofRow verifies against all candidate worktree keys', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	const home = kitTemp.makeTemp('gate-allkeys-home-');
+	const repo = gateRepo();
+	const commitFile = (dir, m, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), body);
+		}
+		spawnSync('git', ['-C', dir, 'add', '-A'], { encoding: 'utf8' });
+		const c = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', m], { encoding: 'utf8' });
+		assert.equal(c.status, 0, c.stderr);
+		return spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	};
+	const sha = commitFile(repo, 'test: add multi-key case', { 'notes.txt': 'x\n' });
+	const wt = path.join(kitTemp.makeTemp('gate-allkeys-wt-'), 'linked');
+	assert.equal(spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', wt], { encoding: 'utf8' }).status, 0);
+	const keyMain = randomBytes(32);
+	const keyWt = randomBytes(32);
+	const keyOther = randomBytes(32);
+	const putKey = (dir, key) => {
+		const kd = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+		fs.mkdirSync(kd, { recursive: true });
+		fs.writeFileSync(path.join(kd, 'red-run.key'), key);
+	};
+	putKey(repo, keyMain);
+	putKey(wt, keyWt);
+	const claimed = [{ name: 'mk1', redState: 'assertion-fail' }];
+	const msg = record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), finding('K1'));
+	const send = (cwd) => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: msg }, cwd }), env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const redFile = path.join(repo, '.git', 'kit-red-runs.jsonl');
+	const base = () => ({ at: '2026-12-05T12:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
+	// Signed with main checkout key, verified from linked worktree (which has its own distinct key).
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyMain))}\n`);
+	assert.equal(send(wt), null, 'row signed by main key must pass when checked from linked worktree with its own key');
+	// Signed with linked worktree key, verified from main checkout (which has its own distinct key).
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyWt))}\n`);
+	assert.equal(send(repo), null, 'row signed by linked worktree key must pass when checked from main checkout with its own key');
+	// Signed with an unknown key must still be refused from both.
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyOther))}\n`);
+	const badMain = send(repo);
+	const badWt = send(wt);
+	assert.ok(badMain && badMain.permissionDecision === 'deny' && /red-run proof invalid/.test(badMain.permissionDecisionReason), 'unknown key refused from main');
+	assert.ok(badWt && badWt.permissionDecision === 'deny' && /red-run proof invalid/.test(badWt.permissionDecisionReason), 'unknown key refused from linked worktree');
+});
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {
