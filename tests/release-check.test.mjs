@@ -592,3 +592,157 @@ test('release-check with a dirty closeout file on disk reads the committed HEAD 
 	sh(wrong.project, 'commit', '-qm', 'docs: the record');
 	assert.match(all(releaseCheck(wrong.opts, wrong.deps)), /tag v1\.1\.0 .* merge commit's files/, 'the tag step still compares the tag with the merge');
 });
+
+// why: catches K523 release-check writes 12-key kit-release-checks.jsonl row with full true for non-kit repo (K523 U3-S1)
+test('K523 release-check writes 12-key kit-release-checks.jsonl row with full true for non-kit repo', () => {
+	const KEYS = ['at', 'tag', 'version', 'repo', 'steps', 'copy', 'installed', 'result', 'record', 'plugin', 'pluginSha', 'full'];
+	const t = setup();
+	const logFile = path.join(t.project, '.git', 'kit-release-checks.jsonl');
+	const rows = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	// The installed project is the checked project itself, so the log lands in the one .git folder read below.
+	fs.mkdirSync(path.join(t.project, '.kit'));
+	fs.writeFileSync(path.join(t.project, '.kit', 'kit-version.json'), JSON.stringify({ version: '1.1.0' }));
+	const withCopy = releaseCheck({ ...t.opts, copy: t.copy, installed: t.project }, t.deps);
+	assert.equal(withCopy.ok, true, t.lines.join('\n'));
+	// G3-1: the step lines and the RELEASE COMPLETE line stay byte for byte as they were.
+	assert.equal(t.lines.filter((l) => /^\[\d\/7\] PASS /.test(l)).length, 7, t.lines.join('\n'));
+	assert.equal(t.lines.at(-1), 'RELEASE COMPLETE: every step of v1.1.0 is done.');
+	const first = rows().at(-1);
+	assert.deepEqual(Object.keys(first).sort(), [...KEYS].sort(), `the row holds exactly the 12 keys: ${JSON.stringify(first)}`);
+	assert.equal(typeof first.at, 'string');
+	assert.equal(first.tag, 'v1.1.0');
+	assert.equal(first.version, '1.1.0');
+	assert.equal(first.repo, 'o/r');
+	assert.equal(first.steps, 7);
+	assert.equal(Boolean(first.copy), true, 'the copy step ran');
+	assert.equal(Boolean(first.installed), true, 'the installed step ran');
+	for (const k of ['result', 'record', 'plugin', 'pluginSha']) assert.equal(Boolean(first[k]), false, `${k} did not run`);
+	assert.equal(first.full, true, 'a repo that is not the kit needs no optional step for full');
+	// A check of a non-kit repo with only its five required steps, and one whose name only starts like the kit's, are full too.
+	const bare = releaseCheck(t.opts, t.deps);
+	assert.equal(bare.ok, true, t.lines.join('\n'));
+	const second = rows().at(-1);
+	assert.equal(second.steps, 5);
+	assert.equal(second.full, true, 'five steps of a non-kit repo are full');
+	const fork = releaseCheck({ ...t.opts, repo: 'GoudyMT/working-methodology-fork' }, { ...t.deps, gh: (args) => t.deps.gh(args.map((a) => String(a).replace(/^repos\/[^/]+\/[^/]+\/commits\//, 'repos/o/r/commits/'))) });
+	assert.equal(fork.ok, true, t.lines.join('\n'));
+	assert.equal(rows().at(-1).full, true, 'a name that only begins like the kit repo is not the kit repo');
+	assert.equal(rows().length, 3);
+});
+
+// why: catches K523 release-check writes full true for GoudyMT/working-methodology only when all 12 steps run (K523 U3-S2)
+test('K523 release-check writes full true for GoudyMT/working-methodology only when all 12 steps run', () => {
+	const KEYS = ['at', 'tag', 'version', 'repo', 'steps', 'copy', 'installed', 'result', 'record', 'plugin', 'pluginSha', 'full'];
+	const GOOD = 'a'.repeat(40);
+	const t = setup();
+	const gh = (args) => (String(args[1]).startsWith('repos/GoudyMT/kit-plugin/')
+		? { status: 0, stdout: JSON.stringify({ sha: GOOD, commit: { tree: { sha: 'c'.repeat(40) } } }) }
+		: t.deps.gh(args.map((a) => String(a).replace(/^repos\/(?!GoudyMT\/kit-plugin\/)[^/]+\/[^/]+\/commits\//, 'repos/o/r/commits/'))));
+	const notes = 'Methodology kit 1.1.0 adds one thing.';
+	t.facts.release = { tagName: 'v1.1.0', name: 'Methodology Kit v1.1.0', isDraft: false, body: notes };
+	fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{"version":"1.1.0"}\n');
+	const result = path.join(kitTemp.makeTemp('rc-result-'), 'RESULT.md');
+	fs.writeFileSync(result, '# Verify\n- **Re-run:** rows: recorded 3, re-run 3\n');
+	const plugin = kitTemp.makeTemp('rc-plugin-full-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	fs.writeFileSync(path.join(plugin, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } }));
+	const buildPlugin = (copy, out) => { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } })); return { status: 0 }; };
+	const deps = { ...t.deps, gh, buildPlugin, notes: () => notes };
+	const logFile = path.join(t.project, '.git', 'kit-release-checks.jsonl');
+	fs.mkdirSync(path.join(t.project, '.kit'));
+	fs.writeFileSync(path.join(t.project, '.kit', 'kit-version.json'), JSON.stringify({ version: '1.1.0' }));
+	const r = releaseCheck({ ...t.opts, repo: 'GoudyMT/working-methodology', copy: t.copy, installed: t.project, result, plugin, sha: GOOD }, deps);
+	assert.equal(r.ok, true, t.lines.join('\n'));
+	assert.equal(t.lines.filter((l) => /^\[\d+\/12\] PASS /.test(l)).length, 12, `all 12 steps ran: ${t.lines.join('\n')}`);
+	assert.equal(t.lines.at(-1), 'RELEASE COMPLETE: every step of v1.1.0 is done.');
+	const row = JSON.parse(fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).at(-1));
+	assert.deepEqual(Object.keys(row).sort(), [...KEYS].sort(), `the row holds exactly the 12 keys: ${JSON.stringify(row)}`);
+	assert.equal(row.repo, 'GoudyMT/working-methodology');
+	assert.equal(row.steps, 12);
+	for (const k of ['copy', 'installed', 'result', 'record', 'plugin', 'pluginSha']) assert.equal(Boolean(row[k]), true, `${k} ran`);
+	assert.equal(row.full, true, 'the kit repo with all 12 steps is full');
+});
+
+// why: catches K523 release-check writes full false for GoudyMT/working-methodology and lowercase goudymt/working-methodology when optional step omitted (K523 U3-S2)
+test('K523 release-check writes full false for GoudyMT/working-methodology and lowercase goudymt/working-methodology when optional step omitted', () => {
+	const GOOD = 'a'.repeat(40);
+	const t = setup();
+	const gh = (args) => (String(args[1]).startsWith('repos/GoudyMT/kit-plugin/')
+		? { status: 0, stdout: JSON.stringify({ sha: GOOD, commit: { tree: { sha: 'c'.repeat(40) } } }) }
+		: t.deps.gh(args.map((a) => String(a).replace(/^repos\/(?!GoudyMT\/kit-plugin\/)[^/]+\/[^/]+\/commits\//, 'repos/o/r/commits/'))));
+	const notes = 'Methodology kit 1.1.0 adds one thing.';
+	t.facts.release = { tagName: 'v1.1.0', name: 'Methodology Kit v1.1.0', isDraft: false, body: notes };
+	fs.mkdirSync(path.join(t.project, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(t.project, 'docs', 'builds', '1.1.0.json'), '{"version":"1.1.0"}\n');
+	const result = path.join(kitTemp.makeTemp('rc-result-'), 'RESULT.md');
+	fs.writeFileSync(result, '# Verify\n- **Re-run:** rows: recorded 3, re-run 3\n');
+	const plugin = kitTemp.makeTemp('rc-plugin-part-');
+	fs.writeFileSync(path.join(plugin, 'kit-build.json'), JSON.stringify({ name: 'kit', version: '1.1.0', tag: 'v1.1.0', commit: t.merged }));
+	fs.writeFileSync(path.join(plugin, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } }));
+	const buildPlugin = (copy, out) => { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'guard-manifest.json'), JSON.stringify({ files: { 'launch.cjs': 'aa' } })); return { status: 0 }; };
+	const deps = { ...t.deps, gh, buildPlugin, notes: () => notes };
+	const logFile = path.join(t.project, '.git', 'kit-release-checks.jsonl');
+	const rows = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	fs.mkdirSync(path.join(t.project, '.kit'));
+	fs.writeFileSync(path.join(t.project, '.kit', 'kit-version.json'), JSON.stringify({ version: '1.1.0' }));
+	const every = { copy: t.copy, installed: t.project, result, plugin, sha: GOOD };
+	let runs = 0;
+	for (const slug of ['GoudyMT/working-methodology', 'goudymt/working-methodology']) {
+		for (const omitted of ['sha', 'result', 'installed', 'copy', 'plugin']) {
+			const opts = { ...every };
+			delete opts[omitted];
+			const start = t.lines.length;
+			const r = releaseCheck({ ...t.opts, repo: slug, ...opts }, deps);
+			const runLines = t.lines.slice(start);
+			runs++;
+			assert.equal(r.ok, false, `${slug} without ${omitted}: ${runLines.join('\n')}`);
+			assert.equal(r.full, false, `${slug} without ${omitted} returns full false`);
+			assert.ok(!runLines.some((l) => /RELEASE COMPLETE/.test(l)), `${slug} without ${omitted} prints no RELEASE COMPLETE: ${runLines.join('\n')}`);
+			assert.match(runLines.at(-1) || '', /^PARTIAL RELEASE CHECK \(\d+\/12 steps\):/, `${slug} without ${omitted} prints PARTIAL RELEASE CHECK: ${runLines.join('\n')}`);
+			assert.equal(rows().length, runs, `${slug} without ${omitted} logged one row`);
+			const row = rows().at(-1);
+			assert.equal(row.full, false, `${slug} without ${omitted} is not full: ${JSON.stringify(row)}`);
+			assert.equal(String(row.repo).toLowerCase(), 'goudymt/working-methodology', `${slug} without ${omitted} names its repo: ${JSON.stringify(row)}`);
+		}
+	}
+	// Control: the same kit repo with nothing left out is full.
+	const wholeStart = t.lines.length;
+	const whole = releaseCheck({ ...t.opts, repo: 'goudymt/working-methodology', ...every }, deps);
+	const wholeLines = t.lines.slice(wholeStart);
+	assert.equal(whole.ok, true, wholeLines.join('\n'));
+	assert.equal(whole.full, true, '12-step kit run returns full true');
+	assert.equal(wholeLines.at(-1), 'RELEASE COMPLETE: every step of v1.1.0 is done.');
+	assert.equal(rows().at(-1).full, true, 'every step run is full, whatever the case of the slug');
+});
+
+// why: catches repeat: K523 release-check run twice on partial kit inputs logs identical 12-key row with full false (K523 U3-S2)
+test('repeat: K523 release-check run twice on partial kit inputs logs identical 12-key row with full false', () => {
+	const KEYS = ['at', 'tag', 'version', 'repo', 'steps', 'copy', 'installed', 'result', 'record', 'plugin', 'pluginSha', 'full'];
+	const t = setup();
+	const gh = (args) => t.deps.gh(args.map((a) => String(a).replace(/^repos\/[^/]+\/[^/]+\/commits\//, 'repos/o/r/commits/')));
+	const logFile = path.join(t.project, '.git', 'kit-release-checks.jsonl');
+	fs.mkdirSync(path.join(t.project, '.kit'));
+	fs.writeFileSync(path.join(t.project, '.kit', 'kit-version.json'), JSON.stringify({ version: '1.1.0' }));
+	const opts = { ...t.opts, repo: 'GoudyMT/working-methodology', copy: t.copy, installed: t.project };
+	const one = releaseCheck(opts, { ...t.deps, gh });
+	const two = releaseCheck(opts, { ...t.deps, gh });
+	assert.equal(one.ok, false, t.lines.join('\n'));
+	assert.equal(two.ok, false, t.lines.join('\n'));
+	assert.equal(one.full, false, t.lines.join('\n'));
+	assert.equal(two.full, false, t.lines.join('\n'));
+	assert.ok(!t.lines.some((l) => /RELEASE COMPLETE/.test(l)), t.lines.join('\n'));
+	assert.equal(t.lines.filter((l) => /^PARTIAL RELEASE CHECK \(7\/12 steps\):/.test(l)).length, 2, t.lines.join('\n'));
+	const rows = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(rows.length, 2, 'each complete run logs one row');
+	// The stamp is the one volatile key: the rest of both rows is the same.
+	const { at: atOne, ...restOne } = rows[0];
+	const { at: atTwo, ...restTwo } = rows[1];
+	assert.equal(typeof atOne, 'string');
+	assert.equal(typeof atTwo, 'string');
+	assert.deepEqual(Object.keys(rows[0]).sort(), [...KEYS].sort(), `the first row holds the 12 keys: ${JSON.stringify(rows[0])}`);
+	assert.deepEqual(Object.keys(rows[1]).sort(), [...KEYS].sort(), `the second row holds the 12 keys: ${JSON.stringify(rows[1])}`);
+	assert.deepEqual(restTwo, restOne, 'a repeat run logs the same row');
+	assert.equal(restOne.full, false, 'the kit repo with only the copy and installed steps is not full');
+	assert.equal(restOne.steps, 7);
+});

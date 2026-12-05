@@ -840,6 +840,455 @@ test('handoff-gate commit prefix under 7 hex -> denied; a verified run -> append
 	assert.ok(!Number.isNaN(Date.parse(rows[0].at)), 'at');
 });
 
+// why: catches T-C4 handoff-gate under gate lock refuses tester self-reported red without disk row while accepting matching 7-hex disk row and keeping unlocked control green (U5 U5-S2)
+test('T-C4 handoff-gate under gate lock refuses tester self-reported red without disk row while accepting matching 7-hex disk row and keeping unlocked control green', () => {
+	const repo = gateRepo();
+	fs.writeFileSync(path.join(repo, 'notes.txt'), 'x\n');
+	spawnSync('git', ['-C', repo, 'add', 'notes.txt'], { encoding: 'utf8' });
+	const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'red'], { encoding: 'utf8' });
+	assert.equal(c.status, 0, c.stderr);
+	const sha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const sendRed = (tests) => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	const lockFile = path.join(repo, '.git', 'kit-gate-lock.json');
+	const reds = path.join(repo, '.git', 'kit-handback-reds.jsonl');
+	// Control: with no gate lock a self-reported red passes, as before.
+	assert.equal(sendRed(claimed), null, 'control: an unlocked self-reported red was held');
+	assert.equal(fs.existsSync(reds), false, 'control: a self-reported run was recorded as verified');
+	// Under the gate lock the tester's own word is no proof: with no disk row the hand-back is refused.
+	const lockText = JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: sha, lock: true });
+	fs.writeFileSync(lockFile, lockText);
+	const refused = sendRed(claimed);
+	assert.equal(refused && refused.permissionDecision, 'deny', 'a self-reported red with no disk row passed under the gate lock');
+	assert.match(refused.permissionDecisionReason, /red-run/);
+	assert.equal(fs.existsSync(reds), false, 'a refused run was recorded');
+	// A disk row for the commit (7 hex prefix, unsigned: the HMAC read is B5A U2) with an assertion failure is the proof.
+	fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), `${JSON.stringify({ commit: sha.slice(0, 7), short: sha.slice(0, 7), tests: claimed, at: '2026-12-01T00:00:00.000Z' })}\n`);
+	assert.equal(sendRed(claimed), null, 'a matching 7 hex disk row was refused under the gate lock');
+	const rows = fs.readFileSync(reds, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].source, 'disk');
+	assert.equal(rows[0].commit, sha);
+	assert.equal(fs.readFileSync(lockFile, 'utf8'), lockText, 'the gate never rewrites the lock file');
+});
+
+// why: catches T-C4 handoff-gate under gate lock refuses builder hand-back for planted tests lacking disk planted row and accepts matching disk planted row (U5 U5-S3)
+test('T-C4 handoff-gate under gate lock refuses builder hand-back for planted tests lacking disk planted row and accepts matching disk planted row', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	const sendBuilder = () => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const lockFile = path.join(repo, '.git', 'kit-gate-lock.json');
+	const plantedFile = path.join(repo, '.git', 'kit-planted-runs.jsonl');
+	const row = (over = {}) => ({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }], ...over });
+	// Control: with no gate lock a builder hand-back is not held to the planted proof.
+	assert.equal(sendBuilder(), null, 'control: an unlocked builder hand-back was held');
+	// Under the gate lock, the prior test: commit's planted test needs a disk row for the builder's commit.
+	fs.writeFileSync(lockFile, JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const refused = sendBuilder();
+	assert.equal(refused && refused.permissionDecision, 'deny', 'a builder hand-back with no planted row passed under the gate lock');
+	assert.match(refused.permissionDecisionReason, /planted/i);
+	// A row for another commit, or one whose plant state is not an assertion failure, is no proof.
+	fs.writeFileSync(plantedFile, `${JSON.stringify(row({ commit: 'f'.repeat(40), short: 'f'.repeat(7) }))}\n`);
+	const other = sendBuilder();
+	assert.equal(other && other.permissionDecision, 'deny', 'a planted row for another commit was accepted');
+	const passing = `${JSON.stringify(row({ tests: [{ name: 'adds two numbers', plants: 1, plantState: 'pass' }] }))}\n`;
+	fs.writeFileSync(plantedFile, passing);
+	const survived = sendBuilder();
+	assert.equal(survived && survived.permissionDecision, 'deny', 'a planted row that did not fail on an assertion was accepted');
+	assert.equal(fs.readFileSync(plantedFile, 'utf8'), passing, 'a refused hand-back changed kit-planted-runs.jsonl');
+	// The matching row (7+ hex prefix, plantState assertion-fail) lets it through, and the gate never writes the file.
+	const matching = `${JSON.stringify(row())}\n`;
+	fs.writeFileSync(plantedFile, matching);
+	assert.equal(sendBuilder(), null, 'a matching disk planted row was refused under the gate lock');
+	assert.equal(fs.readFileSync(plantedFile, 'utf8'), matching, 'the gate wrote to kit-planted-runs.jsonl');
+});
+
+// why: catches bypass: T-C4 handoff-gate under .kit/gate-lock.json or .kit/kit-gate-lock.json refuses self-reported tester or spoofed builder agent_type without disk proof (U5 U5-S2)
+test('bypass: T-C4 handoff-gate under .kit/gate-lock.json or .kit/kit-gate-lock.json refuses self-reported tester or spoofed builder agent_type without disk proof', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	for (const lockName of ['gate-lock.json', 'kit-gate-lock.json']) {
+		const repo = gateRepo();
+		git(repo, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+				fs.writeFileSync(path.join(repo, rel), body);
+			}
+			git(repo, 'add', '-A');
+			git(repo, 'commit', '-q', '-m', msg);
+			return git(repo, 'rev-parse', 'HEAD');
+		};
+		const base = save('chore: base', { 'src/add.mjs': SRC });
+		save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+		const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+		const send = (role, agentType, extra = {}) => {
+			const message = record(JSON.stringify({ role, commit: sha, ...extra }), finding('K1'));
+			const input = { hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message }, cwd: repo, ...(agentType ? { agent_type: agentType } : {}) };
+			const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify(input) });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+		};
+		const attempts = [
+			['a self-reported tester', () => send('tester', undefined, { clarity: 'clear', tests: claimed })],
+			['a helper role spoofing a tester agent_type', () => send('helper', 'kit:tester', { clarity: 'clear', tests: claimed })],
+			['a helper role spoofing a builder agent_type', () => send('helper', 'builder')],
+		];
+		fs.mkdirSync(path.join(repo, '.kit'));
+		fs.writeFileSync(path.join(repo, '.kit', lockName), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+		for (const [label, attempt] of attempts) {
+			const out = attempt();
+			assert.equal(out && out.permissionDecision, 'deny', `${label} passed under .kit/${lockName} with no disk proof`);
+		}
+		// Control: the same three hand-backs pass once the disk rows exist, so the refusals above were for the missing proof.
+		fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), `${JSON.stringify({ commit: sha.slice(0, 7), short: sha.slice(0, 7), tests: claimed, at: '2026-12-01T00:00:00.000Z' })}\n`);
+		fs.writeFileSync(path.join(repo, '.git', 'kit-planted-runs.jsonl'), `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
+		for (const [label, attempt] of attempts) assert.equal(attempt(), null, `control: ${label} was held under .kit/${lockName} despite disk proof`);
+	}
+});
+
+// why: catches repeat: T-C4 handoff-gate evaluated twice on locked builder hand-back lacking planted row returns identical deny verdict (U5 U5-S3)
+test('repeat: T-C4 handoff-gate evaluated twice on locked builder hand-back lacking planted row returns identical deny verdict', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const message = record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1'));
+	const first = runGate(repo, message);
+	const second = runGate(repo, message);
+	assert.equal(first.status, 0, first.stderr);
+	assert.equal(second.status, 0, second.stderr);
+	const verdict = first.stdout.trim() ? JSON.parse(first.stdout).hookSpecificOutput : null;
+	assert.equal(verdict && verdict.permissionDecision, 'deny', 'a locked builder hand-back with no planted row was not denied');
+	assert.equal(second.stdout, first.stdout, 'the second evaluation returned another verdict');
+	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-planted-runs.jsonl')), false, 'evaluating the gate wrote kit-planted-runs.jsonl');
+});
+
+// why: catches fail-closed: T-C4 handoff-gate under gate lock with corrupt kit-planted-runs.jsonl denies builder hand-back and fault is logged (U5 U5-S3)
+test('fail-closed: T-C4 handoff-gate under gate lock with corrupt kit-planted-runs.jsonl denies builder hand-back and fault is logged', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const plantedFile = path.join(repo, '.git', 'kit-planted-runs.jsonl');
+	const sendBuilder = () => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	// A planted-run record the gate cannot read is no record: the hand-back is denied and the fault is named in the open log.
+	fs.writeFileSync(plantedFile, '{corrupt json line\n');
+	const denied = sendBuilder();
+	assert.equal(denied && denied.permissionDecision, 'deny', 'a corrupt kit-planted-runs.jsonl did not hold the builder hand-back');
+	assert.match(denied.permissionDecisionReason, /kit-planted-runs\.jsonl/);
+	const logged = gateLog(repo).filter((r) => r.hook === 'handoff-gate' && Array.isArray(r.errors) && r.errors.some((e) => /kit-planted-runs\.jsonl/.test(e)));
+	assert.ok(logged.length >= 1, `the corrupt file was not logged: ${JSON.stringify(gateLog(repo))}`);
+	assert.equal(fs.readFileSync(plantedFile, 'utf8'), '{corrupt json line\n', 'the gate rewrote the corrupt file');
+	// Control: with the file readable and holding the matching row, the same hand-back passes, so the denial was the corruption.
+	fs.writeFileSync(plantedFile, `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
+	assert.equal(sendBuilder(), null, 'control: a readable matching planted row was refused');
+});
+// why: catches a dummy RECORD: block with an empty role line ahead of the real one hiding a locked builder from the planted-run proof (R3-F2)
+test('R3-F2 handoff-gate reads the role line of the last RECORD: block so a dummy earlier RECORD: cannot hide a locked builder', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const dummy = ['RECORD:', '{}', ''].join('\n');
+	const send = (message) => {
+		const r = runGate(repo, message);
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const real = record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1'));
+	// Control: with no dummy block the locked builder is refused for the missing planted run.
+	const plain = send(real);
+	assert.equal(plain && plain.permissionDecision, 'deny', 'control: a locked builder with no planted row passed');
+	assert.match(plain.permissionDecisionReason, /planted/i);
+	// A dummy RECORD: with an empty role line before the real block must not change that verdict.
+	const hidden = send(`${dummy}\n${real}`);
+	assert.equal(hidden && hidden.permissionDecision, 'deny', 'a dummy RECORD: block ahead of the real one hid the locked builder from the planted-run proof');
+	assert.match(hidden.permissionDecisionReason, /planted/i);
+	// The matching disk row still lets the same message through, so the refusal above was the planted proof.
+	fs.writeFileSync(path.join(repo, '.git', 'kit-planted-runs.jsonl'), `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
+	assert.equal(send(`${dummy}\n${real}`), null, 'control: a matching planted row was refused behind a dummy RECORD: block');
+});
+
+// why: catches a locked builder role line that names no commit slipping past the planted-run proof because nothing is there to check (R3-F2)
+test('R3-F2 handoff-gate under gate lock refuses a builder role line that names no commit, with or without a dummy RECORD: block', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-q', '-m', 'chore: base');
+	const base = git(repo, 'rev-parse', 'HEAD');
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const dummy = ['RECORD:', '{}', ''].join('\n');
+	for (const roleLine of [JSON.stringify({ role: 'builder', commit: '' }), JSON.stringify({ role: 'builder' })]) {
+		for (const prefix of ['', `${dummy}\n`]) {
+			const r = runGate(repo, `${prefix}${record(roleLine, finding('K1'))}`);
+			assert.equal(r.status, 0, r.stderr);
+			const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+			assert.equal(out && out.permissionDecision, 'deny', `a builder role line ${roleLine} passed under the gate lock`);
+			assert.match(out.permissionDecisionReason, /planted-run proof invalid.*names no commit/, `${roleLine}${prefix ? ' behind a dummy block' : ''}: ${out.permissionDecisionReason}`);
+		}
+	}
+});
+
+// why: catches a builder commit that is the gate lock's own startedCommit, or not above it, needing no planted proof because the walk is empty (R2-F3)
+test('R2-F3 handoff-gate under gate lock refuses a builder commit that is not after startedCommit and walks a test: commit that is the builder commit', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	const testSha = save('test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const feat = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	git(repo, 'checkout', '-q', '-b', 'side', base);
+	const side = save('chore: side work', { 'side.txt': 'side\n' });
+	git(repo, 'checkout', '-q', 'main');
+	const lockFile = path.join(repo, '.git', 'kit-gate-lock.json');
+	const plantedFile = path.join(repo, '.git', 'kit-planted-runs.jsonl');
+	const lockAt = (startedCommit) => fs.writeFileSync(lockFile, JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit, lock: true }));
+	// The test: commit adds a new test, so a role line naming it must list that test with its why.
+	const listed = [{ name: 'adds two numbers', why: '// why: catches add returning the wrong sum' }];
+	const send = (commit) => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'builder', commit, tests: listed }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const row = (commit) => `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit, short: commit.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`;
+	// The builder commit is the lock's own startedCommit: it is not after it, so a planted row for it is no proof.
+	lockAt(testSha);
+	fs.writeFileSync(plantedFile, row(testSha));
+	const same = send(testSha);
+	assert.equal(same && same.permissionDecision, 'deny', 'a builder commit equal to startedCommit passed the planted-run proof');
+	assert.match(same.permissionDecisionReason, /is not after the gate lock startedCommit/);
+	// startedCommit on a side branch is no ancestor of the builder commit: not after it either.
+	lockAt(side);
+	fs.writeFileSync(plantedFile, row(feat));
+	const unrelated = send(feat);
+	assert.equal(unrelated && unrelated.permissionDecision, 'deny', 'a builder commit that does not descend from startedCommit passed the planted-run proof');
+	assert.match(unrelated.permissionDecisionReason, /is not after the gate lock startedCommit/);
+	// The builder commit is itself the test: commit that adds the planted test, one above startedCommit: it is walked, so it needs its row.
+	lockAt(base);
+	fs.rmSync(plantedFile, { force: true });
+	const bare = send(testSha);
+	assert.equal(bare && bare.permissionDecision, 'deny', 'a test: builder commit adding a planted test needed no planted row');
+	assert.match(bare.permissionDecisionReason, /planted/i);
+	fs.writeFileSync(plantedFile, row(testSha));
+	assert.equal(send(testSha), null, 'control: a test: builder commit with its matching planted row was refused');
+});
+
+// why: catches a builder stripping the planted tags, renaming the test or deleting its file after the test: commit and passing with no planted proof (R6-F1)
+test('R6-F1 handoff-gate under gate lock refuses a builder commit whose planted test was stripped of tags, renamed or deleted', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const tagLine = `${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\n`;
+	const caseOf = (name, tag) => `// why: catches add returning the wrong sum\n${tag}test('${name}', () => { assert.equal(add(1, 2), 3); });\n`;
+	const variants = [
+		['stripped of its tags', { 'tests/add.test.mjs': testHead + caseOf('adds two numbers', '') }],
+		['renamed', { 'tests/add.test.mjs': testHead + caseOf('adds numbers', tagLine) }],
+		['deleted with its file', { 'tests/add.test.mjs': null }],
+	];
+	for (const [label, change] of variants) {
+		const repo = gateRepo();
+		git(repo, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, body] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+				if (body === null) fs.rmSync(path.join(repo, rel), { force: true });
+				else fs.writeFileSync(path.join(repo, rel), body);
+			}
+			git(repo, 'add', '-A');
+			git(repo, 'commit', '-q', '-m', msg);
+			return git(repo, 'rev-parse', 'HEAD');
+		};
+		const base = save('chore: base', { 'src/add.mjs': SRC });
+		save('test: add the sum case', { 'tests/add.test.mjs': testHead + caseOf('adds two numbers', tagLine) });
+		const sha = save('feat: rework the sum case', { 'src/add.mjs': `${SRC}// noop\n`, ...change });
+		fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+		const send = () => {
+			const r = runGate(repo, record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1')));
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+		};
+		const refused = send();
+		assert.equal(refused && refused.permissionDecision, 'deny', `a builder commit whose planted test was ${label} passed under the gate lock`);
+		assert.match(refused.permissionDecisionReason, /planted test\(s\) removed, renamed, or stripped of/, `${label}: ${refused.permissionDecisionReason}`);
+		assert.match(refused.permissionDecisionReason, /adds two numbers/, `${label}: the refusal does not name the test`);
+		// A planted row for the test is no cure: the test the unit planted is gone.
+		fs.writeFileSync(path.join(repo, '.git', 'kit-planted-runs.jsonl'), `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
+		const still = send();
+		assert.equal(still && still.permissionDecision, 'deny', `a planted row laundered a builder commit whose planted test was ${label}`);
+		assert.match(still.permissionDecisionReason, /planted test\(s\) removed, renamed, or stripped of/, `${label} with a row: ${still.permissionDecisionReason}`);
+	}
+});
+
+// why: catches a CRLF test file hiding its planted tags from the planted-run proof because the tag line ends in a carriage return (R4-F2)
+test('R4-F2 handoff-gate under gate lock reads planted tags in a CRLF test file and refuses the builder without a planted row', () => {
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const repo = gateRepo();
+	git(repo, 'config', 'core.autocrlf', 'false');
+	const save = (msg, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		git(repo, 'add', '-A');
+		git(repo, 'commit', '-q', '-m', msg);
+		return git(repo, 'rev-parse', 'HEAD');
+	};
+	const base = save('chore: base', { 'src/add.mjs': SRC });
+	const crlf = (text) => text.replace(/\n/g, '\r\n');
+	save('test: add the sum case', { 'tests/add.test.mjs': crlf(testHead + plantedCase) });
+	assert.match(git(repo, 'show', 'HEAD:tests/add.test.mjs'), /\r\n/, 'the committed test file is not CRLF');
+	const sha = save('feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: base, lock: true }));
+	const send = () => {
+		const r = runGate(repo, record(JSON.stringify({ role: 'builder', commit: sha }), finding('K1')));
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const refused = send();
+	assert.equal(refused && refused.permissionDecision, 'deny', 'a CRLF planted test needed no planted row under the gate lock');
+	assert.match(refused.permissionDecisionReason, /planted/i);
+	fs.writeFileSync(path.join(repo, '.git', 'kit-planted-runs.jsonl'), `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
+	assert.equal(send(), null, 'control: a matching planted row was refused for a CRLF test file');
+});
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {

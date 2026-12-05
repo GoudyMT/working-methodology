@@ -690,7 +690,12 @@ function findDelete(text, ctx, state, depth) {
 				// Only a plain top-level command with nothing of the kind anywhere in it is skipped, so echo "git $VERSION"
 				// does not ask. Anything nested may be fed on by what holds it.
 				const printed = depth === 0 && PRINTERS.has(first) && !FEEDS_ON.test(text) && !DELETE_WORD.test(word.value) && !/\bclean\b/.test(word.value);
-				const said = printed ? [] : [word.value, assigned];
+				// K325: a quoted special parameter in argument position (echo "${PIPESTATUS[0]}", test "${?}" -eq 0) names a
+				// number, not a command: ${PIPESTATUS[n|@|*]}, ${?}, ${#}, ${1}, with no substitution or brace inside. The
+				// command position (k === 0) stays read as a program held in a variable, and so does any argument of a command
+				// that can run its argument (bash -c "${1}", xargs "${1}"): only a printer or a test or exit builtin skips.
+				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				const said = printed || argSpecial ? [] : [word.value, assigned];
 				for (const inner of said.filter(Boolean)) {
 					const was = ctx.pattern;
 					ctx.pattern = pattern;

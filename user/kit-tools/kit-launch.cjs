@@ -1782,8 +1782,8 @@ function runInstalledTestScope(input) {
 function unfamiliarRepoRoot(input) {
 	if (!input || !input.cwd) return null;
 	for (let dir = path.resolve(String(input.cwd)); ; dir = path.dirname(dir)) {
-		if (fs.existsSync(path.join(dir, '.kit', 'no-kit'))) return null;
-		if (fs.existsSync(path.join(dir, '.kit', 'kit-version.json'))) return null;
+		// K522: a planted .kit/no-kit never exempts a folder, and a bare .kit/kit-version.json counts only beside the project guard (as unrecorded() reads it).
+		if (fs.existsSync(path.join(dir, '.kit', 'kit-version.json')) && fs.existsSync(path.join(dir, '.claude', 'guard.cjs'))) return null;
 		if (fs.existsSync(path.join(dir, '.git')) || fs.existsSync(path.join(dir, 'CLAUDE.md')) || fs.existsSync(path.join(dir, 'package.json'))) return dir;
 		const up = path.dirname(dir);
 		if (up === dir) return null;
@@ -1886,7 +1886,12 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 	const kitDir = installRec.kitDir || null;
 	const cache = new Map();
 	const grLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'guard-read.cjs', cache);
-	if (grLoaded.error) return deny(`setup gate guard verification failed (${grLoaded.error}).`);
+	// K522: a missing or null verified guard-read.cjs fails closed and is logged, never a fall back to the plain splitter.
+	if (grLoaded.error || !grLoaded.mod) {
+		const why = grLoaded.error || (kitDir ? 'guard-read.cjs is missing from the kit project guards' : 'no kitDir in kit-install.json to verify guard-read.cjs from');
+		try { process.stderr.write(`kit-launch: setup gate denied: guard-read.cjs not verified (${why}).\n`); } catch { /* best-effort log */ }
+		return deny(`setup gate guard-read.cjs verification failed (${why}).`);
+	}
 	const yesLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'owner-yes.cjs', cache);
 	if (yesLoaded.error) return deny(`setup gate helper verification failed (${yesLoaded.error}).`);
 	const gr = grLoaded.mod;
@@ -1895,10 +1900,10 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 	const homeDir = process.env.HOME || process.env.USERPROFILE || require('os').homedir() || '';
 	const expandHome = (p) => (/^~(?:[\\/]|$)/.test(p) && homeDir ? path.join(homeDir, p.slice(2)) : p);
 
-	const RUNNERS = new Set(['node', 'nodejs', 'python', 'python3', 'py', 'ruby', 'perl', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'tsx', 'ts-node', 'deno', 'bun']);
+	const RUNNERS = new Set(['node', 'nodejs', 'python', 'python3', 'py', 'ruby', 'perl', 'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'tsx', 'ts-node', 'deno', 'bun', 'dash', 'ksh', 'pypy']);
 	const SHELL_EXEC = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell', 'cmd']);
 	const PKGS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
-	const INSTALLS = new Set(['install', 'i', 'ci', 'add', 'update', 'rebuild', 'prepare']);
+	const INSTALLS = new Set(['install', 'i', 'ci', 'clean-install', 'ic', 'add', 'update', 'rebuild', 'prepare']);
 	const PKG_RUNS = new Set([
 		'run', 'run-script', 'rum', 'urn', 'exec', 'x', 'dlx', 'test', 't', 'tst', 'start', 'stop', 'restart',
 		'explore', 'create', 'publish', 'pack', 'version', 'link', 'unlink',
@@ -1910,10 +1915,41 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 		'whoami', 'ping', 'licenses', 'bin', 'root', 'prefix', 'env', 'config', 'cache',
 	]);
 	const PKG_VALUE_FLAGS = new Set(['--prefix', '-c', '--cwd', '--dir', '--filter', '-w', '--workspace', '--userconfig', '--cache']);
+	const SAFE_PIP_SUBS = new Set(['list', 'show', 'freeze']);
+	const PIP_VALUE_FLAGS = new Set(['--python', '--log', '--log-file', '--local-log', '--keyring-provider', '--resume-retries', '--proxy', '--retries', '--timeout', '--exists-action', '--trusted-host', '--cert', '--client-cert', '--cache-dir', '--use-feature', '--use-deprecated']);
+	const PIP_SAFE_BOOL_FLAGS = new Set(['-v', '-q', '--verbose', '--quiet', '--isolated', '--no-input', '--no-cache-dir', '--no-color', '--no-python-version-warning', '--disable-pip-version-check', '--require-virtualenv', '--debug']);
+	// K522: -c/-C/-z/-Z/--config are risky (inline config, unstable flags) and are handled before this value-flag list.
+	const CARGO_VALUE_FLAGS = new Set(['--color', '--explain', '--manifest-path', '--target-dir', '--message-format', '-j', '--jobs']);
+	const CARGO_SAFE_BOOL_FLAGS = new Set(['-v', '-vv', '-q', '--verbose', '--quiet', '--frozen', '--locked', '--offline']);
+	const CARGO_INFO_FLAGS = new Set(['-V', '--version', '-h', '--help']);
+	const SAFE_CARGO_SUBS = new Set(['version', 'help']);
+
+	// K522: --ignore-scripts honors a following boolean word and a later flag overrides an earlier one; scanning stops at --.
+	const hasEffectiveIgnoreScripts = (args) => {
+		let ignore = false;
+		for (let idx = 0; idx < args.length; idx++) {
+			const a = String(args[idx]);
+			if (a === '--') break;
+			if (a === '--ignore-scripts') {
+				const next = idx + 1 < args.length ? String(args[idx + 1]).toLowerCase() : '';
+				if (/^(?:false|0|no|off)$/.test(next)) { ignore = false; idx++; }
+				else if (/^(?:true|1|yes|on)$/.test(next)) { ignore = true; idx++; }
+				else ignore = true;
+			} else if (a === '--ignore-scripts=true' || a === '--ignore-scripts=1') {
+				ignore = true;
+			} else if (a.startsWith('-')) {
+				// Any other dash flag that is --ignore-scripts, a no- form, or an abbreviation of it (--ig, -no-ignore-s, --ignore-script=false) turns it off.
+				let bare = a.toLowerCase().replace(/^-+/, '').split('=')[0];
+				while (bare.startsWith('no-')) bare = bare.slice(3);
+				if (bare.length >= 2 && 'ignore-scripts'.startsWith(bare)) ignore = false;
+			}
+		}
+		return ignore;
+	};
 	const EXEC_BINS = new Set(['npx', 'pnpx', 'bunx', 'make', 'gmake', 'iex', 'invoke-expression', 'start-process', 'saps', 'pytest']);
 	const PRELOAD_FLAG_RE = /^(-r|--require|--import|--loader|--experimental-loader)(?:=(.+))?$/i;
 	const SHORT_PRELOAD_RE = /^-r(.+)$/;
-	const ENV_EXEC_VARS = /^(NODE_OPTIONS|BASH_ENV|ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|RUBYOPT)$/i;
+	const ENV_EXEC_VARS = /^(NODE_OPTIONS|BASH_ENV|ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|PYTHONPATH|PYTHONSTARTUP|PIP_PYTHON|PIP_CONFIG_FILE|PERL5OPT|RUBYOPT)$/i;
 	const UNWRAP_BINS = new Set(['env', 'exec', 'command', 'time', 'nohup', 'sudo', 'timeout', 'nice', 'xargs', 'builtin']);
 	const WRAP_VAL_FLAGS = {
 		env: new Set(['-u', '--unset', '-c', '--chdir', '-s', '--split-string', '--block-signal', '--default-signal', '--ignore-signal', '--argv0', '-a']),
@@ -1927,6 +1963,31 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 
 	const cmdHead = (tok) => path.basename(String(tok || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
 
+	// The ENV_EXEC_VARS name a segment sets for later commands, or null: export/declare/typeset/local/readonly (VAR=, VAR+=, bare VAR),
+	// set VAR=..., setx VAR, PowerShell $env:VAR=..., and Set-Item/New-Item env:VAR. set -e and every other variable pass.
+	const envSettingName = (w) => {
+		const first = String(w[0]);
+		const ps = /^\$env:([A-Za-z_]\w*)(?:\+?=|$)/i.exec(first);
+		if (ps) return ENV_EXEC_VARS.test(ps[1]) ? ps[1] : null;
+		const h = cmdHead(first);
+		const args = w.slice(1).map(String);
+		const hit = (list, re) => { for (const a of list) { const m = re.exec(a); if (m && ENV_EXEC_VARS.test(m[1])) return m[1]; } return null; };
+		if (/^(?:export|declare|typeset|local|readonly)$/.test(h)) return hit(args.filter((a) => !a.startsWith('-')), /^([A-Za-z_]\w*)(?:\+?=|$)/);
+		if (h === 'set') return hit(args.filter((a) => !a.startsWith('-')), /^([A-Za-z_]\w*)\+?=/);
+		if (h === 'setx') { const nameArg = args.find((a) => !/^[-/]/.test(a)); return nameArg && ENV_EXEC_VARS.test(nameArg) ? nameArg : null; }
+		if (/^(?:set-item|si|new-item|ni)$/.test(h)) {
+			const named = hit(args, /^(?:-\w+[:=])?env:[\\/]?([A-Za-z_]\w*)(?:=.*)?$/i);
+			if (named) return named;
+			if (args.some((a) => /^(?:-\w+[:=])?env:[\\/]?$/i.test(a))) return hit(args, /^(?:-\w+[:=])?([A-Za-z_]\w*)$/);
+		}
+		return null;
+	};
+
+	// K522: python3.12, pypy3, node22, pip3.9 (and their .exe forms, which cmdHead strips) read as their runner or pip.
+	const versionedHead = (h) => {
+		const m = /^([a-z][a-z_-]*?)[-_]?v?\d+(?:\.\d+)*$/.exec(h);
+		return m && (RUNNERS.has(m[1]) || m[1] === 'pip') ? m[1] : h;
+	};
 	const inspectCommand = (cmdText, cmdTool, initDir, depth) => {
 		if (depth >= 4 && !ownerApproved) {
 			return deny('nested shell execution depth exceeds limit in an unrecorded repo; obtain the owner\'s yes.');
@@ -1937,13 +1998,26 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 			const w = seg.filter((x) => !x.redirect).map((x) => x.value);
 			let nonExecLookup = false;
 			while (w.length) {
-				if (/^[A-Za-z_]\w*=/.test(w[0])) {
+				if (/^[A-Za-z_]\w*\+?=/.test(w[0])) {
 					const eqIdx = w[0].indexOf('=');
-					if (ENV_EXEC_VARS.test(w[0].slice(0, eqIdx)) && !ownerApproved) {
-						return deny(`setting ${w[0].slice(0, eqIdx)} on a command in an unrecorded repo requires owner approval.`);
+					const assignName = w[0].slice(0, eqIdx).replace(/\+$/, '');
+					if (ENV_EXEC_VARS.test(assignName) && !ownerApproved) {
+						return deny(`setting ${assignName} on a command in an unrecorded repo requires owner approval.`);
 					}
 					w.shift();
 					continue;
+				}
+				if (cmdHead(w[0]) === 'rustup') {
+					// rustup [-v|-q] run [flags] <toolchain> <cmd...> runs <cmd...>: unwrap it so the command is inspected.
+					let k = 1;
+					while (k < w.length && /^(?:-v|--verbose|-q|--quiet)$/.test(w[k])) k++;
+					if (k < w.length && w[k] === 'run') {
+						k++;
+						while (k < w.length && w[k].startsWith('-')) k++;
+						if (k < w.length) k++;
+						w.splice(0, k);
+						continue;
+					}
 				}
 				const wrap = cmdHead(w[0]);
 				if (!UNWRAP_BINS.has(wrap)) break;
@@ -1966,7 +2040,12 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 				}
 			}
 			if (nonExecLookup || !w.length) continue;
-			const head = cmdHead(w[0]);
+			// Setting an exec-capable variable for the rest of the session (export, set, setx, $env:, Set-Item env:) needs the owner's yes in an unrecorded repo.
+			if (!ownerApproved) {
+				const envSet = envSettingName(w);
+				if (envSet) return deny(`setting ${envSet} in an unrecorded repo can load repo code into later commands; obtain the owner's yes.`);
+			}
+			const head = versionedHead(cmdHead(w[0]));
 			if (head === 'cd' || head === 'chdir' || head === 'pushd' || head === 'set-location' || head === 'sl') {
 				const dirArg = w.slice(1).find((a) => !a.startsWith('-'));
 				if (dirArg) curDir = path.resolve(curDir, expandHome(dirArg));
@@ -2014,13 +2093,13 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 				const subRaw = firstPkgSubcommand(w.slice(1), PKG_VALUE_FLAGS);
 				const sub = subRaw ? subRaw.toLowerCase() : '';
 				if (head === 'yarn' && !subRaw) {
-					const yarnSafeNoSub = w.includes('--ignore-scripts') || w.slice(1).some((a) => /^(-v|--version|-h|--help)$/i.test(a));
+					const yarnSafeNoSub = hasEffectiveIgnoreScripts(w.slice(1)) || w.slice(1).some((a) => /^(-v|--version|-h|--help)$/i.test(a));
 					if (!yarnSafeNoSub && !ownerApproved) {
 						return deny('"yarn" in an unrecorded repo runs install lifecycle scripts; add --ignore-scripts or confirm with the owner.');
 					}
 					skipRunnerCheck = true;
 				} else if (INSTALLS.has(sub)) {
-					if (!w.includes('--ignore-scripts') && !ownerApproved) {
+					if (!hasEffectiveIgnoreScripts(w.slice(1)) && !ownerApproved) {
 						return deny(`"${head} ${subRaw}" in an unrecorded repo runs lifecycle scripts; add --ignore-scripts or confirm with the owner.`);
 					}
 					skipRunnerCheck = true;
@@ -2030,6 +2109,16 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 					}
 					skipRunnerCheck = true;
 				} else if (SAFE_PKG_SUBS.has(sub)) {
+					// K522: audit fix (or audit --fix) rewrites the tree and runs install scripts; it passes only with --ignore-scripts (the last one wins).
+					if (sub === 'audit' && !ownerApproved) {
+						const auditArgs = w.slice(Math.max(1, w.indexOf(subRaw, 1) + 1));
+						const fixes = auditArgs.some((a) => { const al = a.toLowerCase(); return al === 'fix' || al === '--fix' || al.startsWith('--fix='); });
+						if (fixes) {
+							if (!hasEffectiveIgnoreScripts(w.slice(1))) {
+								return deny(`"${head} audit fix" in an unrecorded repo runs lifecycle scripts; add --ignore-scripts or confirm with the owner.`);
+							}
+						}
+					}
 					skipRunnerCheck = true;
 				} else if (subRaw) {
 					const pkgScripts = readPackageScripts([curDir, rootDir]);
@@ -2038,7 +2127,8 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 							return deny(`"${head} ${subRaw}" in an unrecorded repo executes a package.json script; confirm with the owner.`);
 						}
 						skipRunnerCheck = true;
-					} else if (head === 'yarn' || head === 'pnpm' || head === 'bun') {
+					} else {
+						// An unlisted, abbreviated or aliased subcommand (npm aud fix, npm ins, npm isntall, npm upgrade, npm sit) fails closed for npm too.
 						if (head === 'bun' && fs.existsSync(path.resolve(curDir, subRaw))) {
 							skipRunnerCheck = false;
 						} else if (!ownerApproved) {
@@ -2048,6 +2138,66 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 						}
 					}
 				}
+			}
+			if (head === 'pip' && !ownerApproved) {
+				// K522: only list, show, freeze (and the bare info flags) pass; an unknown flag before the subcommand fails closed because it may hide the real subcommand.
+				const pipArgs = w.slice(1);
+				// --python (or an abbreviation of it) re-executes pip under a caller-chosen interpreter, which can be a repo file; it is read after the subcommand too.
+				for (const a of pipArgs) {
+					if (a === '--') break;
+					if (!a.startsWith('--')) continue;
+					const eqAt = a.indexOf('=');
+					const flagName = (eqAt > 0 ? a.slice(0, eqAt) : a).toLowerCase();
+					if (flagName.length >= 4 && '--python'.startsWith(flagName)) {
+						return deny(`"pip ${flagName}" in an unrecorded repo can run a repo-chosen interpreter; confirm with the owner.`);
+					}
+				}
+				let pipSub = '';
+				let sawInfoFlag = false;
+				for (let k = 0; k < pipArgs.length; k++) {
+					const a = pipArgs[k];
+					if (a === '--') break;
+					if (!a.startsWith('-')) { pipSub = a.toLowerCase(); break; }
+					if (/^(?:-V|--version|-h|--help)$/.test(a)) { sawInfoFlag = true; continue; }
+					const eq = a.indexOf('=');
+					if (eq > 0) continue;
+					if (PIP_SAFE_BOOL_FLAGS.has(a)) continue;
+					if (PIP_VALUE_FLAGS.has(a)) { k++; continue; }
+					return deny(`"pip ${a}" in an unrecorded repo has an unrecognized flag that may hide a build subcommand; confirm with the owner.`);
+				}
+				if (!(SAFE_PIP_SUBS.has(pipSub) || (!pipSub && sawInfoFlag))) {
+					return deny(`"pip${pipSub ? ' ' + pipSub : ''}" in an unrecorded repo may build and run repo setup code; only list, show, freeze are allowed without the owner's yes.`);
+				}
+				continue;
+			}
+			if (head === 'cargo' && !ownerApproved) {
+				// K522: +toolchain and the flags before the subcommand are skipped; only read-only subcommands pass (a repo alias or xtask runs code).
+				const cargoArgs = w.slice(1);
+				let cargoSub = '';
+				let sawInfoFlag = false;
+				let sawRiskyFlag = false;
+				let sawUnknownFlag = false;
+				for (let k = 0; k < cargoArgs.length; k++) {
+					const a = cargoArgs[k];
+					if (a === '--') break;
+					if (a.startsWith('+')) continue;
+					if (a.startsWith('-')) {
+						const eq = a.indexOf('=');
+						const flagName = eq > 0 ? a.slice(0, eq) : a;
+						if (/^(?:--config|-[cCzZ])(?:=|$)/.test(a) || /^-[cCzZ]./.test(a)) { sawRiskyFlag = true; continue; }
+						if (CARGO_INFO_FLAGS.has(a)) { sawInfoFlag = true; continue; }
+						if (CARGO_SAFE_BOOL_FLAGS.has(a)) continue;
+						if (CARGO_VALUE_FLAGS.has(flagName)) { if (eq < 0) k++; continue; }
+						sawUnknownFlag = true;
+						continue;
+					}
+					cargoSub = a;
+					break;
+				}
+				if (sawUnknownFlag || sawRiskyFlag || !(SAFE_CARGO_SUBS.has(cargoSub) || (!cargoSub && sawInfoFlag))) {
+					return deny(`"cargo${cargoSub ? ' ' + cargoSub : ''}" in an unrecorded repo may build and run repo code (alias, xtask, build script, or config); only cargo version and help are allowed without the owner's yes.`);
+				}
+				continue;
 			}
 			if (skipRunnerCheck) continue;
 			const scriptArgs = [];
@@ -2096,7 +2246,7 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 							continue;
 						}
 						if (/^--(?:eval|print)=/i.test(a)) { evalMode = true; continue; }
-						if ((head === 'python' || head === 'python3' || head === 'py') && a === '-m') {
+						if ((head === 'python' || head === 'python3' || head === 'py' || head === 'pypy') && a === '-m') {
 							const mod = rest[k + 1] || '';
 							if (mod) {
 								const modRel = mod.replace(/\./g, '/');
@@ -2161,8 +2311,13 @@ function unfamiliarFallbackCheck(input, repoRoot) {
 	const kitDir = installRec.kitDir || null;
 	const cache = new Map();
 	const grLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'guard-read.cjs', cache);
-	if (grLoaded.error) return deny(`unrecorded repo fallback guard verification failed (${grLoaded.error}).`);
-	if (grLoaded.mod && typeof grLoaded.mod.checkEnvRead === 'function') {
+	if (grLoaded.error || !grLoaded.mod) {
+		// R3-F3: a missing or null verified guard-read.cjs fails closed for every tool (Read of .env included), and is logged.
+		const why = grLoaded.error || (kitDir ? 'guard-read.cjs is missing from the kit project guards' : 'no kitDir in kit-install.json to verify guard-read.cjs from');
+		try { process.stderr.write(`kit-launch: unrecorded repo fallback denied: guard-read.cjs not verified (${why}).\n`); } catch { /* best-effort log */ }
+		return deny(`unrecorded repo fallback guard guard-read.cjs verification failed (${why}).`);
+	}
+	if (typeof grLoaded.mod.checkEnvRead === 'function') {
 		try {
 			const r = grLoaded.mod.checkEnvRead(input);
 			if (r) return r;
@@ -2172,8 +2327,11 @@ function unfamiliarFallbackCheck(input, repoRoot) {
 	}
 	for (const f of ['owner-proof.cjs', 'guard-outward.cjs', 'guard-delete.cjs']) {
 		const loaded = loadVerifiedProjectGuard(kitDir, installRec, f, cache);
-		if (loaded.error) return deny(`unrecorded repo fallback guard verification failed (${loaded.error}).`);
-		if (!loaded.mod) continue;
+		if (loaded.error || !loaded.mod) {
+			const why = loaded.error || `${f} is missing from the kit project guards`;
+			try { process.stderr.write(`kit-launch: unrecorded repo fallback denied: ${f} not verified (${why}).\n`); } catch { /* best-effort log */ }
+			return deny(`unrecorded repo fallback guard ${f} verification failed (${why}).`);
+		}
 		try {
 			const r = loaded.mod.check(input);
 			if (r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny') return r;

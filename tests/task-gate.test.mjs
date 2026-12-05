@@ -269,7 +269,8 @@ test('bypass: git status --output or --ext-diff at 100% knee fence or during com
 	}
 });
 
-// why: catches a fence or a compact hold whose verdict changes between two runs on the same transcript, as a stale memory would
+// why: guard proof: task-gate compactHeld and warm.evaluateKneeFence keep identical verdicts and re-read a transcript whose mtime changes
+// planted: {"file":"project/.claude/task-gate.cjs","was":"hit.size === st.size && hit.mtimeMs === st.mtimeMs","to":"hit.size === st.size"}
 test('repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the same transcript return identical verdicts', async () => {
 	const warm = await import((await import('node:url')).pathToFileURL(path.resolve('user/kit-tools/warm.mjs')).href);
 	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');
@@ -327,12 +328,12 @@ test('repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the 
 	const liftedText = jsonl([compact, ...readOf(path.join(a, '_Active Plan.md'))]);
 	assert.equal(Buffer.byteLength(heldText), Buffer.byteLength(liftedText), 'the two transcripts are the same size');
 	fs.writeFileSync(ta, heldText);
-	fs.utimesSync(ta, new Date(2026, 0, 1), new Date(2026, 0, 1));
+	fs.utimesSync(ta, 1767225600, 1767225600);
 	const callA = { tool_name: 'Write', tool_input: WRITE, transcript_path: ta, cwd: a };
 	assert.equal(inProcess(callA), 'deny', 'held: another file was read');
 	assert.equal(inProcess(callA), 'deny', 'held again, from memory');
 	fs.writeFileSync(ta, liftedText);
-	fs.utimesSync(ta, new Date(2026, 0, 2), new Date(2026, 0, 2));
+	fs.utimesSync(ta, 1767312000, 1767312000);
 	assert.equal(inProcess(callA), 'pass', 'the same-size rewrite with a new mtime is read again and lifts the hold');
 	// B: the same transcript path for another project root is that root's answer, never the first root's memory.
 	const b = project('hold-root-');

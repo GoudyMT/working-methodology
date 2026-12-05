@@ -98,16 +98,28 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GIT_NO_REPLACE_OBJECTS: '1'
         run: |
-          if git cat-file -e "$BASE_SHA:.claude/test-integrity.mjs" 2>/dev/null; then
-            mkdir -p "$RUNNER_TEMP/base"
-            git archive "$BASE_SHA" .claude | tar -x -C "$RUNNER_TEMP/base"
-            node "$RUNNER_TEMP/base/.claude/test-integrity.mjs" "$BASE_SHA"
-          elif [ -f .claude/test-integrity.mjs ]; then
-            node .claude/test-integrity.mjs "$BASE_SHA"
-          else
-            echo "test-integrity: .claude/test-integrity.mjs is missing on base and head" >&2
-            exit 1
-          fi
+          # The base's own copy judges first, so a PR cannot swap in a softer check; the head's copy runs only when the base has none.
+          for f in .claude/test-integrity.mjs .claude/ci-test-integrity.mjs; do
+            if git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then
+              BASE_DIR="$RUNNER_TEMP/base"
+              if command -v cygpath >/dev/null 2>&1; then BASE_DIR="$(cygpath -u "$BASE_DIR")"; fi
+              mkdir -p "$BASE_DIR" &&
+              rm -f "$BASE_DIR.idx" &&
+              GIT_INDEX_FILE="$BASE_DIR.idx" git read-tree --prefix=.claude/ "$BASE_SHA:.claude" &&
+              GIT_INDEX_FILE="$BASE_DIR.idx" git -c core.autocrlf=false -c core.symlinks=false checkout-index -a -f --prefix="$BASE_DIR/" &&
+              rm -f "$BASE_DIR.idx" &&
+              node "$BASE_DIR/$f" "$BASE_SHA"
+              exit $?
+            fi
+          done
+          for f in .claude/test-integrity.mjs .claude/ci-test-integrity.mjs; do
+            if [ -f "$f" ]; then
+              node "$f" "$BASE_SHA"
+              exit $?
+            fi
+          done
+          echo "test-integrity: neither .claude/test-integrity.mjs nor .claude/ci-test-integrity.mjs exists on base or head" >&2
+          exit 1
   ci:
     # The one required check: it fails if any lane failed, and passes when the slow lane had nothing to run.
     needs: [plan, fast, lanes, slow, policy]

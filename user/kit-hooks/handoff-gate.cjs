@@ -4,6 +4,9 @@
 // refusal: under enforce a broken record gets the PreToolUse deny shape, so the lead sees it refused; under log, nothing is
 // printed and the hand-back reaches the lead; a hold-mode.cjs that will not load reads as enforce. A valid record prints nothing. A message
 // with no RECORD: line is not this gate's to log.
+// Under a gate lock (<common>/kit-gate-lock.json, .kit/gate-lock.json or .kit/kit-gate-lock.json, read and never written) a tester's red run
+// is only the disk row in kit-red-runs.jsonl, and a builder's hand-back needs a kit-planted-runs.jsonl row (written by flow-check planted)
+// for each planted test its unit's test: commits added; a record file it cannot read is refused. With no lock neither rule applies.
 // The check runs as its own program, from node's own folder, so this hook process loads only its own folder.
 const fs = require('fs');
 const path = require('path');
@@ -31,10 +34,13 @@ function recordIsCRLF(message) {
 	return at >= 0 && lines.slice(at).some((l) => l.endsWith('\r'));
 }
 
-// The RECORD's role line: the first JSON line after its RECORD: line, or null.
+// The RECORD's role line: the first JSON line after the message's LAST RECORD: line (as handoff.mjs and recordIsCRLF read it, so a
+// dummy earlier block never stands in for the real one), or null.
 function roleLineOf(message) {
 	const lines = message.split(/\r?\n/);
-	const at = lines.findIndex((l) => l.trim() === 'RECORD:');
+	let at = -1;
+	lines.forEach((l, i) => { if (l.trim() === 'RECORD:') at = i; });
+	if (at < 0) return null;
 	for (const l of lines.slice(at + 1)) {
 		if (!l.trim().startsWith('{')) continue;
 		try { return JSON.parse(l); } catch { return null; }
@@ -78,22 +84,25 @@ function untestedKeys(cwd, role) {
 
 // A tester's role, bare, prefixed or suffixed, in any case (Tester, kit-tester, kit:tester, tester-u1, tester1, unit tester).
 const TESTER_ROLE = /^(?:.*[-_:\s])?tester(?:[^a-z].*)?$/i;
+// A builder's role, read the same way (Builder, kit-builder, kit:builder, builder-u1, builder1, unit builder).
+const BUILDER_ROLE = /^(?:.*[-_:\s])?builder(?:[^a-z].*)?$/i;
 const HEX7 = /^[0-9a-f]{7,40}$/;
 
 /**
- * The red runs <common>/kit-red-runs.jsonl records for one commit. A row's commit matches when one is a prefix of the
+ * The runs a record file under <common> holds for one commit. A row's commit matches when one is a prefix of the
  * other and both are 7 or more hex characters, so a 6 hex prefix never matches.
  *
  * Args:
  *     common: the git common dir
  *     commit: the hand-back's commit
+ *     name: the record file (kit-red-runs.jsonl by default)
  *
  * Returns:
  *     { corrupt: true } for a file with a line that is not a JSON object; { rows: null } when there is no file;
  *     else { rows } with the matching rows
  */
-function recordedRuns(common, commit) {
-	const file = path.join(common, 'kit-red-runs.jsonl');
+function recordedRuns(common, commit, name = 'kit-red-runs.jsonl') {
+	const file = path.join(common, name);
 	let text;
 	try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? { rows: null } : { corrupt: true }; }
 	const rows = [];
@@ -140,15 +149,114 @@ function verifyRedRun(tests, disk) {
 	return { ok: true, tests: verified };
 }
 
+// The gate lock files a build may hold: <common>/kit-gate-lock.json, and the worktree's .kit/gate-lock.json or
+// .kit/kit-gate-lock.json. They are only read here, never written or removed.
+function gateLockFiles(common, cwd) {
+	let top = null;
+	try { top = require('./why-rule.cjs').worktreeTop(cwd); } catch { /* an older why rule: the common lock alone */ }
+	return [path.join(common, 'kit-gate-lock.json'), ...(top ? [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', 'kit-gate-lock.json')] : [])];
+}
+
 // A red run is required of a tester when the hand-back states one, a record file or a gate lock exists, or the
 // environment asks for it.
-function redRequired(role, runs, common, cwd) {
+function redRequired(role, runs, common, cwd, locked) {
 	const listed = Array.isArray(role.tests) ? role.tests : [];
 	if (Array.isArray(role.redRuns) || listed.some((t) => t && ('redState' in t || 'crashed' in t))) return true;
 	if (process.env.KIT_REQUIRE_RED_RUN === '1' || runs.corrupt || runs.rows !== null) return true;
-	let top = null;
-	try { top = require('./why-rule.cjs').worktreeTop(cwd); } catch { /* an older why rule: the common lock alone */ }
-	return [path.join(common, 'kit-gate-lock.json'), ...(top ? [path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', 'kit-gate-lock.json')] : [])].some((f) => fs.existsSync(f));
+	return locked;
+}
+
+// The planted tags of a test's comment head (the comment lines above its test call, as tests() holds them): how many name a bug
+// this platform plants. A tag that is not JSON counts, so it is never a way to hide a test; one tagged for another os does not.
+function plantCount(text) {
+	let n = 0;
+	for (const l of String(text).split(/\r?\n/)) {
+		if (!/^\s*\/\//.test(l)) break;
+		const m = /^\s*\/\/ planted: (.*)$/.exec(l);
+		if (!m) continue;
+		try { const p = JSON.parse(m[1]); if (p && p.os && p.os !== process.platform) continue; } catch { /* counted below */ }
+		n++;
+	}
+	return n;
+}
+
+// The commit a gate lock's startedCommit names, resolved to a full sha, or null when no lock names one (the walk then runs from the root).
+function lockStart(cwd, files) {
+	for (const f of files) {
+		let start;
+		try { start = JSON.parse(fs.readFileSync(f, 'utf8')).startedCommit; } catch { continue; }
+		if (typeof start !== 'string' || !HEX7.test(start.trim().toLowerCase())) continue;
+		const r = git(cwd, 'rev-parse', '--verify', '-q', `${start.trim()}^{commit}`);
+		if (r.status === 0) return r.stdout.trim();
+	}
+	return null;
+}
+
+/**
+ * The tests a builder's commit must hold planted proof for: each test that a first-parent test: commit in base..sha (sha itself
+ * included, when it is a test: commit) added or changed, and that carries a planted tag in its head. A test the commit's own tree
+ * still holds with a tag needs proof; one it no longer holds, or holds without a tag, is stripped. CRLF text is read as LF. Only
+ * test: commits are walked, so a builder's fix: or feat: commit that touches no test file still finds the unit's tags.
+ *
+ * Args:
+ *     cwd: a folder in the repo
+ *     sha: the builder's commit, full
+ *     base: the commit the walk stops at (the gate lock's start), or null for the root
+ *
+ * Returns:
+ *     { notAfterBase: true } when base is set and sha is base itself or does not descend from it; { unreadable } when a git read
+ *     failed; else { names, stripped }: the test names that need proof, and those removed, renamed or stripped of tags
+ */
+function plantedTests(cwd, sha, base) {
+	if (base && (sha === base || git(cwd, 'merge-base', '--is-ancestor', base, sha).status !== 0)) return { notAfterBase: true };
+	const lf = (t) => String(t).replace(/\r\n/g, '\n');
+	const listed = git(cwd, 'log', '--first-parent', '--format=%H%x09%s', base ? `${base}..${sha}` : sha);
+	if (listed.status !== 0) return { unreadable: true };
+	const names = new Set();
+	const stripped = new Set();
+	for (const line of String(listed.stdout || '').split(/\r?\n/).filter(Boolean)) {
+		const [h, ...subject] = line.split('\t');
+		if (!/^test(\([^)]*\))?!?:/.test(subject.join('\t'))) continue;
+		const files = git(cwd, '-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', '--root', h);
+		if (files.status !== 0) return { unreadable: true };
+		const parent = git(cwd, 'rev-parse', '--verify', '-q', `${h}^`);
+		for (const file of String(files.stdout || '').split(/\r?\n/).filter((f) => f && isTestFile(f))) {
+			const now = git(cwd, 'show', `${h}:${file}`);
+			if (now.status !== 0) continue;
+			const was = parent.status === 0 ? git(cwd, 'show', `${parent.stdout.trim()}:${file}`) : null;
+			const before = was && was.status === 0 ? tests(lf(was.stdout)) : new Map();
+			const final = git(cwd, 'show', `${sha}:${file}`);
+			const last = final.status === 0 ? tests(lf(final.stdout)) : new Map();
+			for (const [name, text] of tests(lf(now.stdout))) {
+				if (plantCount(text) === 0 || before.get(name) === text) continue;
+				if (last.has(name) && plantCount(last.get(name)) > 0) names.add(name);
+				else stripped.add(name);
+			}
+		}
+	}
+	return { names: [...names], stripped: [...stripped] };
+}
+
+/**
+ * Whether each test name has a planted run that failed on an assertion. The last disk row naming a test is its state.
+ *
+ * Args:
+ *     names: the test names that need proof
+ *     rows: the matching kit-planted-runs.jsonl rows, or null when there is no file
+ *
+ * Returns:
+ *     { ok: true } or { ok: false, reason }
+ */
+function verifyPlanted(names, rows) {
+	if (rows === null) return { ok: false, reason: 'kit-planted-runs.jsonl has no row for this commit (run flow-check planted on it)' };
+	const recorded = new Map();
+	for (const row of rows) for (const t of Array.isArray(row.tests) ? row.tests : []) if (t && typeof t.name === 'string') recorded.set(t.name, t);
+	for (const name of names) {
+		const run = recorded.get(name);
+		if (!run) return { ok: false, reason: `kit-planted-runs.jsonl has no planted run of test ${name} for this commit` };
+		if (run.plantState !== 'assertion-fail') return { ok: false, reason: `kit-planted-runs.jsonl shows test ${name} did not fail on an assertion with its planted bug (${run.plantState || 'no state'})` };
+	}
+	return { ok: true };
 }
 
 // Log one row, best effort: the decision is made before it, so a log that cannot be written never lifts a deny.
@@ -187,18 +295,48 @@ function run(input) {
 	if (recordIsCRLF(message)) errors.push('CRLF line endings in the RECORD: block: end each line with LF');
 	let verified = null;
 	let selfReported = null;
+	const commonDir = common.stdout.trim();
+	// A gate lock is read from the files alone (never written): under it a hand-back's own word is no proof.
+	const lockFiles = gateLockFiles(commonDir, cwd);
+	const locked = lockFiles.some((f) => fs.existsSync(f));
 	// The agent's own type counts beside the record's role, so a tester cannot step around the rule by naming another role.
 	const tester = [role.role, input.agent_type].some((r) => typeof r === 'string' && TESTER_ROLE.test(r.trim()));
 	if (tester) {
-		const runs = recordedRuns(common.stdout.trim(), role.commit);
-		if (redRequired(role, runs, common.stdout.trim(), cwd)) {
+		const runs = recordedRuns(commonDir, role.commit);
+		if (redRequired(role, runs, commonDir, cwd, locked)) {
 			if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
 			else {
-				const v = verifyRedRun(role.tests, runs.rows);
+				// Under the gate lock a missing record file is an empty one: only a disk row is a red run (its HMAC is read in B5A U2).
+				const v = verifyRedRun(role.tests, locked && runs.rows === null ? [] : runs.rows);
 				if (!v.ok) errors.push(`red-run proof invalid: ${v.reason}`);
-				// With no record on disk the run is the tester's own word: it passes, and is never filed as verified.
+				// With no record on disk and no gate lock the run is the tester's own word: it passes, and is never filed as verified.
 				else if (runs.rows === null) selfReported = v.tests;
 				else verified = v.tests;
+			}
+		}
+	}
+	// Under a gate lock a builder's hand-back needs a disk planted run for each planted test the unit's test: commits added. The
+	// gate only reads kit-planted-runs.jsonl; flow-check planted is what writes it. A file it cannot read is a fault, never a pass.
+	if (locked && [role.role, input.agent_type].some((r) => typeof r === 'string' && BUILDER_ROLE.test(r.trim()))) {
+		const planted = recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl');
+		const commit = typeof role.commit === 'string' ? role.commit.trim() : '';
+		if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
+		else if (!commit) errors.push('planted-run proof invalid: the role line names no commit, so its planted tests cannot be checked');
+		else {
+			const full = HEX7.test(commit.toLowerCase()) ? git(cwd, 'rev-parse', '--verify', '-q', `${commit}^{commit}`) : null;
+			if (!full || full.status !== 0) errors.push(`planted-run proof invalid: commit ${commit} cannot be read, so its planted tests cannot be checked`);
+			else {
+				const base = lockStart(cwd, lockFiles);
+				const found = plantedTests(cwd, full.stdout.trim(), base);
+				if (found.unreadable) errors.push(`planted-run proof invalid: the test: commits before ${commit} cannot be read`);
+				else if (found.notAfterBase) errors.push(`planted-run proof invalid: commit ${commit} is not after the gate lock startedCommit ${base.slice(0, 7)}`);
+				else {
+					if (found.stripped.length) errors.push(`planted-run proof invalid: planted test(s) removed, renamed, or stripped of // planted: tags before ${commit}: ${found.stripped.join(', ')}`);
+					if (found.names.length) {
+						const v = verifyPlanted(found.names, planted.rows);
+						if (!v.ok) errors.push(`planted-run proof invalid: ${v.reason}`);
+					}
+				}
 			}
 		}
 	}

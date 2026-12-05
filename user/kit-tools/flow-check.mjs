@@ -15,6 +15,8 @@
 //   re-runs each claimed red test on the base (green there rejects the claim), and signs {unit, base, head, testIntegrity, unitCheck, at, alg, hmac} into kit-unit-close.jsonl
 // - next <unit> --order --build-base <sha> - the unit's signed close receipt is genuine, its head is on HEAD, and both kit scripts pass again from the build base
 // - break <faults.json> [--repo <dir>] [--concurrency <n>] [--json] - plants each fault in a temp copy and runs its test: CAUGHT, SURVIVED or CRASHED
+// - planted <commit> - the green commit passes, and each test a prior first-parent test: commit touched that carries a "// planted:" tag fails on an
+//   assertion with its planted bug (unit-check's verifyPlantedForTest, in a temp tree); signs {at, commit, short, source, tests, alg, hmac} into kit-planted-runs.jsonl
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,7 +40,7 @@ const say = (msg) => { process.stdout.write(`flow-check: ${msg}${process.env.KIT
 const note = (msg) => { process.stdout.write(`flow-check: ${msg}\n`); return 0; };
 const fault = (lines) => { for (const l of lines) process.stderr.write(`flow-check: ${l}\n`); return 1; };
 const bad = (msg) => { process.stderr.write(`flow-check: ${msg}\n`); return 2; };
-const usage = (msg = '') => bad(`${msg ? `${msg}; ` : ''}usage: flow-check.mjs start <plan.md> --role builder | agents <folder> | reviews <unit> --dir <folder> | reviewers <ledger.jsonl> | rounds <unit> --dir <folder> | checklist <log.jsonl> --plan <plan.md> [--hooks <file>] [--require-close] | red <commit> | close <unit> --base <sha> [--reexec] [--plan <plan.md>] | next <unit> --order --build-base <sha> | break <faults.json> [--repo <dir>] [--concurrency <n>] [--json]`);
+const usage = (msg = '') => bad(`${msg ? `${msg}; ` : ''}usage: flow-check.mjs start <plan.md> --role builder | agents <folder> | reviews <unit> --dir <folder> | reviewers <ledger.jsonl> | rounds <unit> --dir <folder> | checklist <log.jsonl> --plan <plan.md> [--hooks <file>] [--require-close] | red <commit> | close <unit> --base <sha> [--reexec] [--plan <plan.md>] | next <unit> --order --build-base <sha> | break <faults.json> [--repo <dir>] [--concurrency <n>] [--json] | planted <commit>`);
 const readText = (file) => fs.readFileSync(file, 'utf8');
 const lastRecordAt = (lines) => lines.map((l) => l.trim()).lastIndexOf('RECORD:');
 
@@ -357,6 +359,138 @@ async function redCmd(commitArg) {
 	return note(`red: ${c.short} signed, ${tests.length} red test(s)`);
 }
 
+// The commit a gate lock names as the start of the build (startedCommit), as a full sha; null when there is no lock, it holds no
+// readable startedCommit, or that commit is not one. The lock files are only read here, never written.
+function lockStartOf(top, common) {
+	const files = [path.join(common, 'kit-gate-lock.json'), path.join(top, '.kit', 'gate-lock.json'), path.join(top, '.kit', 'kit-gate-lock.json')];
+	for (const f of files) {
+		let start;
+		try { start = JSON.parse(readText(f)).startedCommit; } catch { continue; }
+		if (typeof start === 'string' && /^[0-9a-f]{7,40}$/i.test(start.trim())) return revOf(top, start.trim());
+	}
+	return null;
+}
+
+// A temp checkout of a commit for the planted proof: a detached worktree made with core.autocrlf=false, so the tree holds the commit's own
+// bytes whatever the repo's autocrlf says (unit-check's withTree writes through it, and a CRLF tree hides every planted tag behind a
+// carriage return). The repo's node_modules is linked in when it has one. The worktree and its folder are removed after fn.
+async function withPlantedTree(top, sha, fn) {
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('flow-planted-');
+	const link = path.join(dir, 'node_modules');
+	let linked = false;
+	try {
+		const added = gitIn(top, ['-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', '--quiet', dir, sha]);
+		if (added.status !== 0) throw new Error(`cannot check out ${sha.slice(0, 12)}: ${String(added.stderr).trim()}`);
+		try {
+			if (fs.existsSync(path.join(top, 'node_modules')) && !fs.existsSync(link)) {
+				fs.symlinkSync(path.join(top, 'node_modules'), link, 'junction');
+				linked = true;
+			}
+		} catch { /* best effort: the proof runs without the link */ }
+		return await fn(dir);
+	} finally {
+		// The link goes first and alone: a recursive remove must never walk into the repo's own node_modules.
+		let safe = true;
+		if (linked) {
+			try { fs.unlinkSync(link); } catch { try { fs.rmSync(link, { force: true }); } catch { /* checked below */ } }
+			try { fs.lstatSync(link); safe = false; } catch { /* gone */ }
+		}
+		if (safe) {
+			gitIn(top, ['worktree', 'remove', '--force', dir]);
+			fs.rmSync(dir, { recursive: true, force: true });
+		} else {
+			process.stderr.write(`flow-check: could not unlink ${link}; ${dir} was left in place\n`);
+		}
+	}
+}
+
+// planted <commit>: the green commit passes, and each test that a first-parent test: commit in base..green (the green commit itself
+// included) touched, and that still carries a "// planted:" tag at the green commit, fails on an assertion with every planted bug
+// (verifyPlantedForTest, in a temp LF tree). A test counts as touched when the commit adds or changes a code line in it, or adds
+// a planted tag to it by comment lines alone. Only test: commits are walked, so a builder's fix: or feat: commit that touches no
+// test file still finds the unit's tags. One test that passes, crashes, is skipped or does not run stops the row; with no key, no
+// planted test or any stop, no row is written.
+async function plantedCmd(commitArg) {
+	const top = topOf(process.cwd());
+	if (top === null) return bad('planted: not inside a git repository');
+	const common = commonOf(top);
+	const full = revOf(top, commitArg);
+	if (full === null) return bad(`planted: ${commitArg} is not a commit`);
+	const key = proofKey(top, common);
+	if (key === null) return fault(['planted: the proof key (red-run.key) cannot be read, so no row is signed']);
+	const { commitOf, testsIn } = await import('./count-gate.mjs');
+	const { parseTap, plantsOfTest, touchedTests, verifyPlantedForTest } = await import('./unit-check.mjs');
+	const green = commitOf(top, full);
+	// The commits to read: the green commit's first-parent line down to the lock's start (or the root), the green commit included.
+	const touched = new Map();
+	const lf = (t) => String(t).replace(/\r\n?/g, '\n');
+	// Each test's head-to-end text by name, CRLF read as LF.
+	const slices = (text) => {
+		const src = lf(text);
+		const rows = src.split('\n');
+		return new Map(testsIn(src).map((t) => [t.name, rows.slice(t.head, t.end + 1).join('\n')]));
+	};
+	const base = lockStartOf(top, common);
+	const listed = gitIn(top, ['rev-list', '--first-parent', '--reverse', base === null ? full : `${base}..${full}`]);
+	if (listed.status !== 0) return bad(`planted: the commits up to ${green.short} cannot be listed`);
+	for (const h of listed.stdout.split('\n').filter(Boolean)) {
+		const c = commitOf(top, h);
+		if (c.type !== 'test') continue;
+		for (const f of c.tests) {
+			const names = new Set(touchedTests(top, h, f));
+			// A planted tag added by comment lines alone is no changed code line: a test whose text now holds a tag it did not hold counts too.
+			const now = gitIn(top, ['show', `${h}:${f}`]);
+			if (now.status === 0) {
+				const was = gitIn(top, ['show', `${h}^:${f}`]);
+				const before = was.status === 0 ? slices(was.stdout) : new Map();
+				for (const [name, slice] of slices(now.stdout)) if (plantsOfTest(slice).length > 0 && before.get(name) !== slice) names.add(name);
+			}
+			if (names.size === 0) continue;
+			touched.set(f, new Set([...(touched.get(f) ?? []), ...names]));
+		}
+	}
+	const tests = [];
+	const stopped = [];
+	await withPlantedTree(top, full, async (dir) => {
+		const targets = [];
+		for (const [f, names] of touched) {
+			const file = path.join(dir, f);
+			if (!fs.existsSync(file)) continue;
+			const raw = readText(file);
+			const text = lf(raw);
+			const lines = text.split('\n');
+			let matched = false;
+			for (const t of testsIn(text)) {
+				if (!names.has(t.name)) continue;
+				const plants = plantsOfTest(lines.slice(t.head, t.end + 1).join('\n')).filter((p) => !p || !p.os || p.os === process.platform);
+				if (plants.length) { targets.push({ file: f, name: t.name, plants: plants.length }); matched = true; }
+			}
+			// Frozen verifyPlantedForTest splits on LF only; normalize the disposable temp copy so CRLF tags are never skipped.
+			if (matched && text !== raw) fs.writeFileSync(file, text);
+		}
+		// The green commit passes first: a planted test that is already red there proves nothing.
+		for (const f of new Set(targets.map((t) => t.file))) {
+			const mine = targets.filter((t) => t.file === f);
+			const states = tapStates(dir, f, parseTap, mine.map((t) => exact(t.name)));
+			for (const t of mine) {
+				const s = states.get(t.name);
+				if (s !== 'pass') stopped.push(`${f}: ${t.name} ${s === undefined ? 'did not run' : s === 'skip' ? 'is skipped' : 'does not pass'} on the green commit`);
+			}
+		}
+		if (stopped.length) return;
+		for (const t of targets) {
+			const faults = verifyPlantedForTest(dir, t.file, t.name);
+			if (faults.length) stopped.push(...faults);
+			else tests.push({ name: t.name, plants: t.plants, plantState: 'assertion-fail' });
+		}
+	});
+	if (tests.length === 0 || stopped.length) return fault([`planted: ${green.short} has no proven planted tests: ${tests.length === 0 && stopped.length === 0 ? 'no prior test: commit touched a test with a planted tag' : stopped.join('; ')}`]);
+	const row = signProofRow({ at: new Date().toISOString(), commit: full, short: green.short, source: 'flow-check planted', tests }, key);
+	fs.appendFileSync(path.join(common, 'kit-planted-runs.jsonl'), `${JSON.stringify(row)}\n`);
+	return note(`planted: ${green.short} signed, ${tests.length} planted test(s)`);
+}
+
 // --reexec: each red claim of the range (a touched test of a test: commit) is run on the base with the claim's test file written in.
 // A claim that passes there was never red (REJECT); one that fails on an assertion is genuine. Returns the faults.
 async function reexecClaims(top, base, head) {
@@ -588,6 +722,8 @@ async function main(argv) {
 			return unitOk(pos[0]) ? nextCmd(pos[0], flags) : bad(`unit ${JSON.stringify(pos[0])} is not a plain name`);
 		case 'break':
 			return pos.length === 1 ? breakCmd(pos[0], flags) : usage('break needs one faults file');
+		case 'planted':
+			return pos.length === 1 ? plantedCmd(pos[0]) : usage('planted needs one commit');
 		default:
 			return usage();
 	}

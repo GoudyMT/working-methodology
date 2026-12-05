@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.55.1 - 2026-12-04
+
+Tracked-kit CI test-integrity port, active kit-policy pin parsing, setup gate hardening, strict release-check exit, narrow config reads, argument PIPESTATUS, locked handoff proofs, and clock-free retests ship.
+
+### Added
+- T-C4 adds `flow-check planted` signed `kit-planted-runs.jsonl` proofs with CRLF-safe worktree checks and enforces disk-backed red and planted proofs in `handoff-gate.cjs` when a gate lock is present (unlocked repos opt out).
+
+### Changed
+- OD4 replaces clock-reading `Date` calls with deterministic Unix epoch seconds in `tests/fix-round-limit.test.mjs` and `tests/task-gate.test.mjs` so `scripts/round-zero.mjs` exits cleanly with zero findings.
+
+### Fixed
+- K523 fails partial kit `release-check.mjs` runs non-zero with a partial banner while logging `full: false`, and updates `state.mjs` `doneProof` to reject `full: false` and corrupt JSON while keeping legacy no-`full` rows (OD3).
+- K515 Part 1 and K325 allow narrow single-key `git config` reads and quoted argument-position `PIPESTATUS` parameters while holding write, section, edit, inline override, and command-position expansions.
+
+### Security
+- K521, K439, and K525 add `project/.claude/ci-test-integrity.mjs` for tracked-kit repos (`.kit/tracking.json` `kit: tracked`), 4-step CI lookup, and active PR-triggered job-level `kit-policy.yml` pinning in `project/.githooks/pre-push`.
+- K522 drops `.kit/no-kit` bypass in `kit-launch.cjs`, requires `.claude/guard.cjs` beside `.kit/kit-version.json`, fails closed on null guards, and blocks `dash`/`ksh`, versioned runners, `pip`, `cargo`, `rustup`, and `npm` bypasses.
+
 ## 1.55.0 - 2026-12-03
 
 Pure-FS contracts, 3-provider context meters, Tier 1-4 pricing, unified retry limits, and hardened guard and CI policy gates ship.

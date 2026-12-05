@@ -1,0 +1,37 @@
+{
+  "version": "1.55.1",
+  "head": "4534d219f35d43f819d077f5d473a8d4a3dff18d",
+  "findings": [
+    { "id": "F1.1", "severity": "high", "security": true, "owner": false, "text": "ci-test-integrity.mjs main guard skips realpathSync so directory symlinks or junctions exit 0 without running checks (R3-F1, R4-F1)" },
+    { "id": "F1.2", "severity": "medium", "security": true, "owner": false, "text": "ci-node.yml and ci-python.yml base archive tar fails on Windows RUNNER_TEMP and skips .claude under export-ignore (R4-F4)" },
+    { "id": "F1.3", "severity": "medium", "security": true, "owner": false, "text": "ci-test-integrity.test.mjs omits shallow depth-1 clone refusal coverage (R5-F1)" },
+    { "id": "F1.4", "severity": "medium", "security": true, "owner": false, "text": "ci-test-integrity.test.mjs parity coverage omits two-parent and octopus merges, runner-file edits, retests JSON, and step summary (R5-F2)" },
+    { "id": "F1.5", "severity": "low", "security": false, "owner": false, "text": "git-hooks.test.mjs held verdict checks stderr text without requiring non-zero exit status (R5-F6)" },
+    { "id": "F2.1", "severity": "high", "security": true, "owner": false, "text": "kit-launch.cjs hasEffectiveIgnoreScripts allows abbreviated or negated ignore-scripts flags to disable script blocking (R1-F1)" },
+    { "id": "F2.2", "severity": "high", "security": true, "owner": false, "text": "kit-launch.cjs allows npm aliases and abbreviations such as aud fix, ins, clean-install, and ic past install and audit gates (R1-F2)" },
+    { "id": "F2.3", "severity": "high", "security": true, "owner": false, "text": "kit-launch.cjs unfamiliarFallbackCheck fails open when guard-read or sibling project guards are missing (R3-F3)" },
+    { "id": "F2.4", "severity": "medium", "security": true, "owner": false, "text": "kit-launch.cjs pip inspection stops at read-only subcommands and misses trailing --python flags (R3-F4)" },
+    { "id": "F2.5", "severity": "medium", "security": true, "owner": false, "text": "kit-launch.cjs does not unwrap rustup run toolchains before checking cargo subcommands (R1-F4)" },
+    { "id": "F2.6", "severity": "medium", "security": true, "owner": false, "text": "kit-launch.cjs misses PIP_CONFIG_FILE and shell or PowerShell env assignment forms before allowed commands (R1-F5)" },
+    { "id": "F3.1", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs allows git config remove-section, rename-section, and abbreviated edit flags that drop or alter hooksPath (R2-F1, R2-F2)" },
+    { "id": "F3.2", "severity": "medium", "security": true, "owner": false, "text": "guards-hold.test.mjs fail-closed refusal test duplicates local spawn helper and claims log checks without reading a log (R6-F4)" },
+    { "id": "F3.3", "severity": "medium", "security": false, "owner": false, "text": "guards-hold.test.mjs pins guard-delete.cjs source text instead of behavioral K325 and ALIAS_ROUTE checks (R6-F3)" },
+    { "id": "F4.1", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs roleLineOf reads first RECORD block so an earlier dummy block hides a locked role line (R3-F2)" },
+    { "id": "F4.2", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs fails open when a locked implementation role line omits a commit sha (R3-F2)" },
+    { "id": "F4.3", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs skips planted-run proof when startedCommit equals the hand-back commit or the commit is itself a test commit (R2-F3)" },
+    { "id": "F4.4", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs skips planted-run proof if a later commit strips planted tags, renames, or deletes a planted test (R6-F1)" },
+    { "id": "F4.5", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs line splitting misses planted tags in CRLF test files under a gate lock (R4-F2)" },
+    { "id": "F4.6", "severity": "high", "security": true, "owner": false, "text": "flow-check.mjs planted checkout with core.autocrlf=true writes CRLF files that hide planted tags (R4-F2)" },
+    { "id": "F4.7", "severity": "high", "security": true, "owner": false, "text": "flow-check.mjs planted passes CRLF-stored test blobs directly to unit-check.mjs so weak planted tests get signed (R4-F2)" },
+    { "id": "F4.8", "severity": "medium", "security": true, "owner": false, "text": "flow-check.mjs planted omits existing tests whose planted tags were added by comment-only test commits (R4-F3)" },
+    { "id": "F4.9", "severity": "medium", "security": false, "owner": false, "text": "overwatch.test.mjs planted refusal test omits stderr reason checks and misnames the never-reporting fixture as timing-out (R6-F2)" },
+    { "id": "F4.10", "severity": "low", "security": false, "owner": false, "text": "flow-check.mjs planted temp worktree omits sessionRoot cleanup tracking and node_modules link (R4-F5)" },
+    { "id": "F5.1", "severity": "medium", "security": false, "owner": false, "text": "state.test.mjs doneProof tests use broad version regexes and omit same-version row order, non-object JSON lines, and non-boolean full values (R7-F1, R7-F2)" }
+  ],
+  "tickets": [
+    "F1.1", "F1.2", "F1.3", "F1.4",
+    "F2.1", "F2.2", "F2.3", "F2.4", "F2.5", "F2.6",
+    "F3.1", "F3.2",
+    "F4.1", "F4.2", "F4.3", "F4.4", "F4.5", "F4.6", "F4.7", "F4.8"
+  ]
+}
