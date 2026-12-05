@@ -234,4 +234,21 @@ if (require.main === module) {
 	if (out) process.stdout.write(JSON.stringify(out));
 }
 
-module.exports = { check: safeCheck };
+// K433: the text of a reviewer payload, whatever shape the tool returned it in. A crash (is_error) reads the same
+// as a finished report. A payload that holds itself is read once.
+function extractSweepText(value, seen = new Set()) {
+	if (typeof value === 'string') return value;
+	if (!value || typeof value !== 'object') return '';
+	if (seen.has(value)) return '';
+	seen.add(value);
+	if (Array.isArray(value)) return value.map((item) => extractSweepText(item, seen)).filter(Boolean).join('\n');
+	const parts = [];
+	for (const [key, inner] of Object.entries(value)) {
+		if (key === 'is_error') continue;
+		const text = extractSweepText(inner, seen);
+		if (text) parts.push(text);
+	}
+	return parts.join('\n');
+}
+
+module.exports = { check: safeCheck, extractSweepText };

@@ -65,6 +65,68 @@ const LEDGER_KEYS = ['at', 'runId', 'logicalId', 'kind', 'attempt', 'limit', 'so
 const LEDGER_MAX_BYTES = 512;
 const WHO = ['alone', 'owner', 'guard'];
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+// R2F-10: a loop write takes the same kit-events.lock event-log.mjs takes, so the two logs cannot land on each other.
+const LOCK_NAME = 'kit-events.lock';
+const LOCK_BREAK_MS = 30000;
+const LOCK_TIMEOUT_MS = 3000;
+const ROW_MAX_BYTES = 512;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function pidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+function breakStaleLock(file) {
+	let age;
+	try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { return; }
+	if (age <= LOCK_BREAK_MS) return;
+	let holder = null;
+	try { holder = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* a corrupt lock is no holder */ }
+	if (holder && typeof holder === 'object' && pidAlive(holder.pid)) return;
+	try { fs.unlinkSync(file); } catch { /* another process broke it first */ }
+}
+function releaseLock(file, mine) {
+	try {
+		const now = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (now.pid === mine.pid && now.token === mine.token) fs.unlinkSync(file);
+	} catch { /* gone, or no longer ours */ }
+}
+function withEventsLock(fn) {
+	if (!GIT) return fn();
+	const file = path.join(GIT, LOCK_NAME);
+	const mine = { pid: process.pid, token: crypto.randomBytes(8).toString('hex'), at: new Date().toISOString() };
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	for (;;) {
+		try {
+			const fd = fs.openSync(file, 'wx');
+			try { fs.writeSync(fd, JSON.stringify(mine)); } finally { fs.closeSync(fd); }
+			break;
+		} catch (e) {
+			if (e.code !== 'EEXIST') throw e;
+			breakStaleLock(file);
+			if (Date.now() >= deadline) throw new Error(`${LOCK_NAME} is held by another process; waited ${LOCK_TIMEOUT_MS} ms`);
+			sleep(20);
+		}
+	}
+	try { return fn(); } finally { releaseLock(file, mine); }
+}
+// A log row stays at 512 bytes. Long text is cut from the end, and the start of the evidence is kept.
+function fitRow(obj) {
+	const copy = { ...obj };
+	const keep = new Set(['prev', 'time', 'kind', 'step']);
+	while (Buffer.byteLength(JSON.stringify(copy)) > ROW_MAX_BYTES) {
+		let key = '';
+		let best = 0;
+		for (const [k, v] of Object.entries(copy)) {
+			if (keep.has(k) || typeof v !== 'string' || v.length <= best) continue;
+			best = v.length;
+			key = k;
+		}
+		if (!key) break;
+		const over = Buffer.byteLength(JSON.stringify(copy)) - ROW_MAX_BYTES;
+		copy[key] = copy[key].slice(0, Math.max(0, copy[key].length - over));
+	}
+	return JSON.stringify(copy);
+}
 
 // The project is the folder above this script's .claude, not the caller's folder (the build 12 sweep: run from another
 // repo, it read that repo's bounds file and kept its log there).
@@ -146,11 +208,19 @@ function ledgerAppend(s, kind, logicalId, attempt) {
 }
 
 const out = (s) => process.stdout.write(`${s}\n`);
+// What chain prints is read on a phone: one line stays within 240 characters, and a cut is marked.
+const PHONE_WIDTH = 240;
+function chainOut(s) {
+	const lines = String(s).split('\n').map((line) => (line.length <= PHONE_WIDTH ? line : `${line.slice(0, PHONE_WIDTH - 4)} ...`));
+	out(lines.join('\n'));
+}
 function write(entry) {
-	const lines = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').split('\n').filter(Boolean) : [];
-	const line = JSON.stringify({ time: new Date().toISOString(), ...entry, prev: lines.length ? sha(lines[lines.length - 1]) : '' });
-	fs.appendFileSync(LOG, line + '\n');
-	fs.writeFileSync(HEAD, sha(line));
+	withEventsLock(() => {
+		const lines = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').split('\n').filter(Boolean) : [];
+		const line = fitRow({ time: new Date().toISOString(), ...entry, prev: lines.length ? sha(lines[lines.length - 1]) : '' });
+		fs.appendFileSync(LOG, line + '\n');
+		fs.writeFileSync(HEAD, sha(line));
+	});
 }
 
 /** The bounds file: { hash, steps: [{ step, who }], limits }, or { why } when it cannot be used. */
@@ -318,7 +388,7 @@ function chain(s, b, handoff, open) {
 	const stops = [];
 	const audit = path.join(yesReader.home(), 'skills', 'closeout', 'audit.mjs');
 	let next = '';
-	if (!fs.existsSync(audit)) stops.push(`the closeout audit is not installed (${audit}); run install user from the release copy`);
+	if (!fs.existsSync(audit)) stops.push('the closeout audit is not installed; run install user from the release copy');
 	else if (!fs.existsSync(handoff)) stops.push(`no handoff at ${handoff}`);
 	else {
 		const r = spawnSync(process.execPath, [audit, path.resolve(handoff)], { cwd: ROOT, encoding: 'utf8', timeout: 30000 });
@@ -349,9 +419,9 @@ function chain(s, b, handoff, open) {
 	const today = s.chains.filter((t) => !(Date.now() - Date.parse(t) >= 24 * 3600 * 1000)).length;
 	if (cap === undefined) stops.push('chaining is off: the owner sets limits.threadsPerDay in .claude/bounds.json (a pop-up Yes to that exact edit)');
 	else if (today >= cap) stops.push(`${today} of ${cap} threads opened in the last 24 hours`);
-	if (stops.length) { out(['STOP: the next thread waits for the owner.', ...stops.map((x) => `- ${x}`)].join('\n')); return 1; }
+	if (stops.length) { chainOut(['STOP: the next thread waits for the owner.', ...stops.map((x) => `- ${x}`)].join('\n')); return 1; }
 	if (open) write({ kind: 'chain', next: next.slice(0, 200), bounds: b.hash, ...(tap ? { tap } : {}) });
-	out(`GO: open the next thread for: ${next}${open ? ` (recorded: ${today + 1} of ${cap} in the last 24 hours)` : ''}`);
+	chainOut(`GO: open the next thread for: ${next}${open ? ` (recorded: ${today + 1} of ${cap} in the last 24 hours)` : ''}`);
 	return 0;
 }
 

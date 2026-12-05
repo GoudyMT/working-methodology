@@ -474,6 +474,9 @@ function listedTargets(segments, index) {
 
 function findDelete(text, ctx, state, depth) {
 	const segments = tokenize(joinContinuations(text));
+	// K325: a special parameter inside a command another shell was given is a program the guard cannot name.
+	// A printer's own argument is decided before this nested read, so echo "EXIT=${PIPESTATUS[0]}" does not reach it.
+	if (depth > 0 && /\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?/.test(text)) return 'a program held in a variable';
 	// A delete word anywhere in the text, read once: read per command it made a long command quadratic (98 KB of a; took
 	// 7 s, near the hook's 10 s; T2).
 	const textDeletes = DELETE_WORD.test(text);
@@ -524,7 +527,10 @@ function findDelete(text, ctx, state, depth) {
 		if (opener === '$' && words.length === 1 && segment.end === '{') {
 			const name = segments[s + 1];
 			if (!name || name.end !== '}' || name.some((w) => /[${}]/.test(w.value))) return 'a program held in a variable';
+			const nameText = name.map((w) => w.value).join('');
 			const rest = (segments[s + 2] || []).filter((w) => !w.redirect).map((w) => w.value);
+			// K325: ${PIPESTATUS[0]}, ${?}, ${#} and ${1} name a number. In the command position they are a program.
+			if (/^(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)$/.test(nameText)) return 'a program held in a variable';
 			const braceDeletes = textDeletes || rest.some((w) => /^(-[rf]{1,2}|-+recurse|-+force|-+delete|\/s)$/i.test(w));
 			if (rest.length > 0 && !NOT_RUN_AFTER.test(rest[0]) && braceDeletes) return 'a program held in a variable';
 		}
@@ -691,10 +697,14 @@ function findDelete(text, ctx, state, depth) {
 				// does not ask. Anything nested may be fed on by what holds it.
 				const printed = depth === 0 && PRINTERS.has(first) && !FEEDS_ON.test(text) && !DELETE_WORD.test(word.value) && !/\bclean\b/.test(word.value);
 				// K325: a quoted special parameter in argument position (echo "${PIPESTATUS[0]}", test "${?}" -eq 0) names a
-				// number, not a command: ${PIPESTATUS[n|@|*]}, ${?}, ${#}, ${1}, with no substitution or brace inside. The
-				// command position (k === 0) stays read as a program held in a variable, and so does any argument of a command
-				// that can run its argument (bash -c "${1}", xargs "${1}"): only a printer or a test or exit builtin skips.
-				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				// number, not a command: ${PIPESTATUS[n|@|*]}, ${?}, ${#}, ${1}, with no substitution or brace inside. A
+				// literal prefix of that number (echo "EXIT=${PIPESTATUS[0]}", echo "RC=$?") is the same number when this
+				// command does not pipe or redirect it. The command position (k === 0) stays a program, and so does any
+				// argument of a command that can run its argument (bash -c "${1}", xargs).
+				const exactSpecial = /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				const prefixSpecial = /^[A-Za-z_][A-Za-z0-9_]*=(?:\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?)$/.test(word.value)
+					&& segment.end !== '|' && segment.end !== '|&' && !segment.some((w) => w.redirect);
+				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && (exactSpecial || prefixSpecial);
 				const said = printed || argSpecial ? [] : [word.value, assigned];
 				for (const inner of said.filter(Boolean)) {
 					const was = ctx.pattern;

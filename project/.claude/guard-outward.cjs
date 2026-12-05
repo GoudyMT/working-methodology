@@ -121,6 +121,68 @@ function imageBuildPush(rest) {
 	return false;
 }
 
+// Intake 14: a container that shares the host. Words are already lower case. A plain docker ps, pull or build has none
+// of these, so it stays a read.
+function containerEscape(args) {
+	for (let i = 0; i < args.length; i++) {
+		const w = args[i];
+		const next = args[i + 1] ?? '';
+		if (w === '--privileged') return 'a container run with host privileges';
+		if (w === '--net=host' || w === '--network=host' || ((w === '--net' || w === '--network') && next === 'host')) return 'a container run on the host network';
+		if (w === '--cap-add=all' || w === '--cap-add=sys_admin' || (w === '--cap-add' && (next === 'all' || next === 'sys_admin'))) return 'a container run with a host capability';
+		if (w === '-u=0' || w === '--user=0' || w === '-u0' || ((w === '-u' || w === '--user') && next === '0')) return 'a container run as root';
+		let vol = '';
+		if (w === '-v' || w === '--volume') vol = next;
+		else if (w.startsWith('--volume=')) vol = w.slice('--volume='.length);
+		else if (w.startsWith('-v=') || (w.startsWith('-v') && w.length > 2 && !w.startsWith('--'))) vol = w.replace(/^-v=/, '').replace(/^-v/, '');
+		if (vol.includes('docker.sock')) return 'a container run with the docker socket';
+	}
+	return '';
+}
+
+// Intake 14: curl to a unix socket, the instance metadata address, or a carrier-grade address. A plain GET of a public
+// host has none of these.
+function netEscape(args) {
+	const text = args.join(' ');
+	if (args.some((w) => w === '--unix-socket' || w.startsWith('--unix-socket='))) return 'an HTTP request over a unix socket';
+	if (/\b169\.254\.169\.254\b/.test(text)) return 'an HTTP request to the instance metadata address';
+	if (/\b100\.100\.100\.100\b/.test(text)) return 'an HTTP request to the tailscale address';
+	if (/\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/.test(text)) return 'an HTTP request to a carrier-grade address';
+	return '';
+}
+
+// K515: ls-remote stays a read for one remote name or one https address. A glob, a second address, or a pack program
+// other than git-upload-pack does not.
+function lsRemoteHold(args) {
+	let remote = false;
+	for (let i = 0; i < args.length; i++) {
+		const w = args[i];
+		if (w === '--') continue;
+		if (w === '-u' || w === '--upload-pack') {
+			if ((args[++i] ?? '') !== 'git-upload-pack') return 'git ls-remote that runs a pack program';
+			continue;
+		}
+		if (w.startsWith('--upload-pack=')) {
+			if (w.slice('--upload-pack='.length) !== 'git-upload-pack') return 'git ls-remote that runs a pack program';
+			continue;
+		}
+		if (w.startsWith('-')) continue;
+		if (/[*?\[]/.test(w)) return 'git ls-remote with a glob';
+		if (!remote) {
+			if (!/^[\w.-]+$/.test(w) && !/^https:\/\/[^\s*]+$/.test(w)) return 'git ls-remote with a remote the guard cannot read';
+			remote = true;
+			continue;
+		}
+		if (/:\/\//.test(w)) return 'git ls-remote with a remote the guard cannot read';
+	}
+	return '';
+}
+
+// A word is the program when nothing before it is a command: only NAME=value settings may lead it.
+function commandHere(words, i) {
+	return words.slice(0, i).every((w) => /^[a-z_][a-z0-9_]*=/.test(w));
+}
+
 // The program a word names, whatever folder it sits in: "C:/Program Files/Git/cmd/git.exe" -> "git.exe".
 function programName(word) {
 	const parts = word.split('/').join(BACKSLASH).split(BACKSLASH);
@@ -285,6 +347,9 @@ function gitOutward(words, start, written, read = {}) {
 	const messageValue = (k) => consumers.has(k);
 	// i is the word's index in the whole argv. A PowerShell message never gets the bash $ exemption (K501: "$n" expands there).
 	const builtAt = (w, i) => {
+		// K515: git -C names a directory. The words are lower case, so -C and -c look the same there; the written
+		// argv still has -C, and only that value is a directory rather than an option built at run time.
+		if ((written || words)[i - 1] === '-C') return false;
 		const q = quoted[i] === true;
 		if (/[$`]/.test(w)) return !(q && double[i] !== true) && !(q && read.bare?.[i] !== true && messageValue(i - at - 1) && !/\$\(|`/.test(w) && read.ps !== true);
 		return (!q && !/^--(format|pretty|date)=/.test(w) && /%[^%\s]+%/.test(w)) || (!q && read.ps === true && w.startsWith('@'));
@@ -307,6 +372,10 @@ function gitOutward(words, start, written, read = {}) {
 	if (GIT_NESTED_PUSH.has(sub) && words.slice(at + 1).includes('push')) return 'git ' + sub + ' push';
 	const verb = Object.hasOwn(GIT_BRIDGES, sub) ? words.slice(at + 1).find((w) => GIT_BRIDGES[sub].includes(w)) : undefined;
 	if (verb) return 'git ' + sub + ' ' + verb;
+	if (sub === 'ls-remote') {
+		const held = lsRemoteHold(words.slice(at + 1));
+		if (held) return held;
+	}
 	return '';
 }
 
@@ -656,10 +725,21 @@ function findOutward(text, depth, tool = '', strict = true) {
 				hit = tool + ' ' + words.slice(i + 1).find((w) => PUBLISHERS[tool].includes(w));
 			}
 			else if (IMAGE_BUILDERS.has(tool) && imageBuildPush(words.slice(i + 1))) hit = tool + ' build to a registry';
+			// Intake 14: ssh, sftp, and a docker or podman run that shares the host. Only when that word is the program,
+			// so a mention inside echo is not a session. A plain docker ps, images, pull or build has no escape flag.
+			else if ((bare === 'docker' || bare === 'podman') && commandHere(words, i)) {
+				const escape = containerEscape(words.slice(i + 1));
+				if (escape) hit = escape;
+			}
+			else if ((bare === 'ssh' || bare === 'sftp') && commandHere(words, i)) hit = bare + ' to another host';
 			// scp always copies to or from another host; rsync does when a word names one (host:path, rsync://).
 			else if (bare === 'scp') hit = 'scp';
 			else if (bare === 'rsync' && words.slice(i + 1).some((w) => remoteWord(w) || (w.startsWith('--') && w.includes('=') && remoteWord(w.slice(w.indexOf('=') + 1))))) hit = 'rsync to another host';
-			else if (HTTP_CLIENTS.test(name)) hit = httpWrite(name, segment.slice(i + 1).map((word) => word.value));
+			else if (HTTP_CLIENTS.test(name)) {
+				const httpWords = segment.slice(i + 1).map((word) => word.value);
+				hit = httpWrite(name, httpWords);
+				if (!hit && commandHere(words, i)) hit = netEscape(httpWords.map((w) => w.toLowerCase()));
+			}
 			if (hit) return hit;
 		}
 		// Quoted text may be a whole command handed to another shell: bash -c 'git push'. A redirect target is read too,

@@ -8,3 +8,9 @@ if [ ! -f "$scan" ]; then
   exit 1
 fi
 node "$scan" --staged || { echo "Commit blocked: a secret-shaped file or value is staged." >&2; exit 1; }
+label="$(dirname "$0")/../scripts/comment-label-check.mjs"
+if [ ! -f "$label" ]; then
+  echo "Commit blocked: the comment label check (scripts/comment-label-check.mjs) is missing." >&2
+  exit 1
+fi
+node "$label" --staged || { echo "Commit blocked: a staged comment carries a build marker." >&2; exit 1; }
