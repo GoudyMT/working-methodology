@@ -698,3 +698,75 @@ test('kit-run.mjs runs a tracking script with cwd = the worktree when the worktr
 	assert.equal(r.status, 0, r.stderr);
 	assert.equal(real(JSON.parse(r.stdout).cwd), real(wt));
 });
+
+// The event rows the loop writes share the kit's event lock (kit-events.lock, taken and released as event-log.mjs does)
+// and stay 512 bytes at most; the horizon line is still the tool's own, byte for byte; and what chain prints fits a phone.
+// why: catches a loop write that ignores kit-events.lock, a log row over 512 bytes, a horizon line the loop rewrites, or a chain notice too wide for a phone
+test('loop kit-events.lock serializes <= 512 B event rows and keeps horizon stdout identical', () => {
+	const r = repo();
+	// What install puts in the config folder: the event log with the modules it loads, the horizon tool, the closeout audit.
+	const tools = path.join(r.cfg, 'kit-tools');
+	fs.mkdirSync(tools, { recursive: true });
+	for (const f of ['event-log.mjs', 'contracts.mjs', 'model-table.mjs', 'horizon-trigger.mjs', 'safe-spawn.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(tools, f));
+	fs.mkdirSync(path.join(r.cfg, 'skills', 'closeout'), { recursive: true });
+	fs.copyFileSync(path.resolve('user/skills/closeout/audit.mjs'), path.join(r.cfg, 'skills', 'closeout', 'audit.mjs'));
+	const lock = path.join(r.dir, '.git', 'kit-events.lock');
+	// horizon: one branch commit on main, then the loop's answer against the tool run by itself on the same folder.
+	const git = (...a) => spawnSync('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { cwd: r.dir, encoding: 'utf8' });
+	fs.writeFileSync(path.join(r.dir, 'README.md'), 'x\n');
+	git('add', 'README.md');
+	git('commit', '-q', '-m', 'chore: base');
+	git('checkout', '-q', '-b', 'feat/x');
+	fs.mkdirSync(path.join(r.dir, 'src'));
+	fs.writeFileSync(path.join(r.dir, 'src', 'a.mjs'), 'export const a = 1;\n');
+	git('add', 'src/a.mjs');
+	git('commit', '-q', '-m', 'feat: a');
+	const viaLoop = loop(r, ['horizon', '--base', 'main', '--label', 'bugfix']);
+	const direct = spawnSync(process.execPath, [path.join(tools, 'horizon-trigger.mjs'), '--base', 'main', '--label', 'bugfix'], { cwd: r.dir, encoding: 'utf8' });
+	assert.equal(direct.status, 0, direct.stderr);
+	assert.equal(viaLoop.status, direct.status, 'the loop returns the tool\'s own exit code');
+	assert.equal(viaLoop.stdout, direct.stdout, 'horizon stdout is the tool\'s, byte for byte');
+	assert.equal(fs.existsSync(lock), false, 'horizon takes no event lock');
+	assert.equal(fs.existsSync(path.join(r.dir, '.git', 'kit-loop.jsonl')), false, 'horizon writes no row');
+	// A lock left by a holder that is gone, older than the 30 s break limit: the loop's write breaks it, takes the lock, and releases it.
+	const dead = spawnSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' });
+	fs.writeFileSync(lock, JSON.stringify({ pid: Number(dead.stdout), token: 'gone', at: '2026-12-02T00:00:00.000Z' }));
+	fs.utimesSync(lock, 1796169600, 1796169600);
+	const start = loop(r, ['start', 'K1']);
+	assert.equal(start.status, 0, start.stdout + start.stderr);
+	assert.equal(fs.existsSync(lock), false, 'the write took the stale lock over and released it: no kit-events.lock is left');
+	// An event row is 512 bytes at most: a long piece of evidence is cut, never written whole, and the step still counts.
+	const done = loop(r, ['done', 'proof', '--evidence', `red on main ${'e'.repeat(2000)}`]);
+	assert.equal(done.status, 0, done.stdout + done.stderr);
+	assert.equal(fs.existsSync(lock), false, 'the lock is released after every write');
+	const file = path.join(r.dir, '.git', 'kit-loop.jsonl');
+	const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+	assert.ok(lines.length >= 2, 'the start and the step are both on the log');
+	for (const line of lines) assert.ok(Buffer.byteLength(line) <= 512, `a log row is 512 bytes at most, this one is ${Buffer.byteLength(line)}`);
+	const row = log(r).find((e) => e.kind === 'done' && e.step === 'proof');
+	assert.ok(row && row.evidence.startsWith('red on main eee'), 'the cut row keeps the start of the evidence');
+	// Phone-safe: what chain prints is short lines with no machine path, a long What: cut and marked, the audit's faults on one line.
+	const handoff = path.join(r.dir, 'handoff.md');
+	const note = (what) => `# Notes - Continuation Handoff\n\n## REQUIRED FIRST ACTIONS\nRun the Post-Compact Orientation Protocol.\n\n## Working Mode: Plan\n\n## State Snapshot\n- Git: main at a1b2c3d, pushed\n\n## Newly-Established Working Standards\nnone\n\n## Critical In-Flight Context\n- none\n\n## Reading Order\n1. _Start Here.md\n\n## Next Step\n- What: ${what}\n\n## Anti-Hallucination Discipline\n- verified\n`;
+	const bounds = path.join(r.dir, '.claude', 'bounds.json');
+	const b = JSON.parse(fs.readFileSync(bounds, 'utf8'));
+	b.limits.threadsPerDay = 3;
+	fs.writeFileSync(bounds, JSON.stringify(b));
+	const other = repo();
+	fs.copyFileSync(bounds, path.join(other.dir, '.claude', 'bounds.json'));
+	fs.mkdirSync(path.join(other.cfg, 'skills', 'closeout'), { recursive: true });
+	fs.copyFileSync(path.resolve('user/skills/closeout/audit.mjs'), path.join(other.cfg, 'skills', 'closeout', 'audit.mjs'));
+	fs.writeFileSync(handoff, note(`K7, ${'the export fix '.repeat(30)}`));
+	const go = loop(other, ['chain', handoff]);
+	assert.equal(go.status, 0, go.stdout + go.stderr);
+	assert.match(go.stdout, /^GO: .*K7/m, 'the GO still names the task');
+	for (const line of go.stdout.split('\n')) assert.ok(line.length <= 240, `a chain line fits a phone, this one is ${line.length} wide`);
+	fs.writeFileSync(`${handoff}.bad`, note('x').replace('- What: x\n', ''));
+	const bad = loop(other, ['chain', `${handoff}.bad`]);
+	assert.equal(bad.status, 1);
+	for (const line of bad.stdout.split('\n')) assert.ok(line.length <= 240, `a chain stop line fits a phone, this one is ${line.length} wide`);
+	fs.rmSync(path.join(other.cfg, 'skills'), { recursive: true });
+	const missing = loop(other, ['chain', handoff]);
+	assert.match(missing.stdout, /closeout audit is not installed/);
+	assert.ok(!missing.stdout.includes(other.cfg), 'a notice names the missing tool, never the machine path to it');
+});

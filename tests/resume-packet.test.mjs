@@ -483,3 +483,60 @@ test('resume-packet.mjs check emits 5-bullet capsuleOf, writes capsule and head 
 	assert.equal(bare.status, 0, bare.stderr);
 	assert.match(verdict(bare.stdout), /^VERDICT: full reading/);
 });
+
+// K528: a packet the closeout wrote with --closed carries a closed: line before its git line. parse read the git line at a
+// fixed place, so a closed packet was refused as "not one this script wrote" and the start-fresh notice never showed.
+// The script is read in a child process: parse is a named export the test checks with typeof before it calls it.
+// why: catches a closed resume packet that parse refuses as not written by the script, or a check that never tells the session to start fresh
+test('K528 resume-packet parse and check read optional closed line and emit start-fresh notice', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const MARK = '@@RESULT@@';
+	const FIXED = '2026-12-05T12:00:00Z';
+	const dir = project();
+	assert.equal(run(dir, 'write').status, 0);
+	const plain = fs.readFileSync(packet(dir), 'utf8');
+	assert.doesNotMatch(plain, /^closed: /m);
+	assert.equal(run(dir, 'write', '--closed').status, 0);
+	const closedText = fs.readFileSync(packet(dir), 'utf8').replace(/^closed: .*$/m, `closed: ${FIXED}`);
+	assert.match(closedText, /^closed: 2026-12-05T12:00:00Z$/m);
+	// parse: the closed line at lines[4] moves the git line to lines[5]; a packet with no closed line still reads its git line at lines[4].
+	const child = `
+import fs from 'node:fs';
+const m = await import(process.env.PACKET_URL);
+const out = { type: typeof m.parse };
+if (typeof m.parse === 'function') {
+	const shape = (t) => { const r = m.parse(t); return r === null ? null : { keys: Object.keys(r), git: r.git, files: [...r.files], closed: r.closed ?? null }; };
+	out.closed = shape(fs.readFileSync(process.env.CLOSED_FILE, 'utf8'));
+	out.plain = shape(fs.readFileSync(process.env.PLAIN_FILE, 'utf8'));
+}
+process.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');
+`;
+	const files = path.join(kitTemp.makeTemp('packet-parse-'), 'x');
+	fs.mkdirSync(path.dirname(files), { recursive: true });
+	fs.writeFileSync(`${files}.closed`, closedText);
+	fs.writeFileSync(`${files}.plain`, plain);
+	fs.writeFileSync(`${files}.mjs`, child);
+	const ran = spawnSync(process.execPath, [`${files}.mjs`], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, PACKET_URL: pathToFileURL(SCRIPT).href, CLOSED_FILE: `${files}.closed`, PLAIN_FILE: `${files}.plain` } });
+	const line = ran.stdout.split('\n').find((l) => l.startsWith(MARK));
+	const got = line ? JSON.parse(line.slice(MARK.length)) : null;
+	assert.ok(got, `the child printed no result: ${ran.stderr.slice(0, 300)}`);
+	assert.equal(got.type, 'function', 'resume-packet.mjs exports parse');
+	assert.ok(got.closed, 'a closed packet is one the script wrote');
+	assert.equal(got.closed.closed, FIXED, 'parse returns the closed time as written');
+	assert.deepEqual(got.closed.keys, ['git', 'files', 'closed']);
+	assert.equal(got.closed.git.branch, 'main');
+	assert.ok(got.plain, 'a packet with no closed line is still read');
+	assert.ok(!got.plain.closed, 'and it carries no closed time');
+	assert.deepEqual(got.closed.git, got.plain.git, 'the git line reads the same in both shapes');
+	assert.deepEqual(got.closed.files, got.plain.files, 'and so does the file list');
+	// check: a closed packet is read, not refused, and the one verdict line says to start fresh; a plain packet never says so.
+	fs.writeFileSync(packet(dir), closedText);
+	const c = run(dir, 'check');
+	assert.equal(c.status, 0, c.stderr);
+	assert.doesNotMatch(c.stdout, /not one this script wrote/);
+	assert.match(c.stdout, /start fresh/i, 'the check tells the session to start fresh');
+	verdict(c.stdout);
+	fs.writeFileSync(packet(dir), plain);
+	const p = run(dir, 'check');
+	assert.doesNotMatch(p.stdout, /start fresh/i, 'a packet that was not closed says nothing of it');
+});

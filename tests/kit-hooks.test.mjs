@@ -2465,3 +2465,119 @@ test('fail-closed: missing or tampered security user hook mid-session or unreada
   if (ok.decision !== '') faults.push(`a readable gate lock refused a read: ${ok.decision}`);
   assert.deepEqual(faults, []);
 });
+
+// Intake 14: a session that can reach a remote shell, a container escape, a unix socket or the cloud metadata address is
+// outside every other hold, so guard-outward names each of them. Plain docker reads (ps, images) stay free. The six
+// rule:pr-body tokens in the guard's text are another build's to move, so this one keeps them exactly.
+// why: catches a guard-outward that lets an ssh session, a docker escape, a unix socket or an IMDS address through, or one that loses a rule:pr-body token
+test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and six rule:pr-body', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const decide = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return out ? out.hookSpecificOutput.permissionDecision : 'pass';
+	};
+	const held = [
+		'ssh user@host',
+		'sftp user@host',
+		'docker run --privileged alpine',
+		'docker run --net=host alpine',
+		'podman run --cap-add=SYS_ADMIN alpine',
+		'docker run -u 0 alpine',
+		'docker run -v /var/run/docker.sock:/var/run/docker.sock alpine',
+		'curl --unix-socket /var/run/docker.sock http://localhost/info',
+		'curl http://169.254.169.254/latest/meta-data/',
+		'curl http://100.100.100.100/latest/meta-data/',
+		'curl http://100.64.0.1/',
+	];
+	const faults = [];
+	for (const command of held) if (decide(command) !== 'deny') faults.push(`${command}: ${decide(command)}`);
+	assert.deepEqual(faults, [], 'each of these is held');
+	for (const command of ['docker ps', 'docker images']) assert.equal(decide(command), 'pass', `${command} is a read and stays free`);
+	assert.equal((read(path.resolve('project/.claude/guard-outward.cjs')).match(/rule:pr-body/g) || []).length, 6, 'the six rule:pr-body tokens are untouched');
+});
+
+// Weekly item 12: the use check names the settings that turn the session's own limits off or move them out of range,
+// wherever the session tool reads them from: the project's files, the owner's own settings file in the config folder (the
+// project does not set auto compact, so a false there turns it off here), and the environment the session starts in.
+// why: catches a use check that passes autoCompactEnabled false, a bash output cap outside 15000 to 40000, or an env override of the output and compact limits
+test('use-check rejects autoCompactEnabled false and out-of-range bashOutputMaxChars settings', () => {
+	const KIT = path.resolve('.');
+	const LIMIT_ENV = ['BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT'];
+	const dir = makeTemp('use-limits-');
+	const home = makeTemp('use-limits-home-');
+	spawnSync('git', ['init', '-q', '-b', 'main', dir]);
+	install({ kit: KIT, home, target: 'user' });
+	install({ kit: KIT, home, target: 'project', projectDir: dir });
+	// The caller's own limits never decide a case: each is dropped from the environment unless the case sets it.
+	const run = (extra = {}) => {
+		const env = { ...process.env, KIT_CLAUDE_HOME: home };
+		for (const k of LIMIT_ENV) delete env[k];
+		const r = spawnSync(process.execPath, [path.join(dir, '.claude', 'use-check.mjs'), '--json'], { cwd: dir, encoding: 'utf8', env: { ...env, ...extra } });
+		return { code: r.status, out: r.stdout ? JSON.parse(r.stdout) : null, err: r.stderr };
+	};
+	const named = (r, word) => assert.match(JSON.stringify(r.out.parts), new RegExp(word), `${word} is named in a part's detail`);
+	const projectFile = path.join(dir, '.claude', 'settings.json');
+	const userFile = path.join(home, 'settings.json');
+	const projectOriginal = fs.readFileSync(projectFile, 'utf8');
+	const userOriginal = fs.readFileSync(userFile, 'utf8');
+	const project = JSON.parse(projectOriginal);
+	const user = JSON.parse(userOriginal);
+	const clean = run();
+	assert.deepEqual(clean.out.failing, [], `the installed settings pass: ${clean.err}`);
+	// Each place a setting can come from: the project file, the owner's file in the config folder.
+	for (const [label, file, original, base] of [['project settings.json', projectFile, projectOriginal, project], ['the config folder settings.json', userFile, userOriginal, user]]) {
+		const reject = [
+			['autoCompactEnabled', { autoCompactEnabled: false }],
+			['bashOutputMaxChars', { bashOutputMaxChars: 4000 }],
+			['bashOutputMaxChars', { bashOutputMaxChars: 50000 }],
+			...LIMIT_ENV.map((k) => [k, { env: { ...base.env, [k]: '1' } }]),
+		];
+		for (const [word, change] of reject) {
+			fs.writeFileSync(file, JSON.stringify({ ...base, ...change }));
+			const r = run();
+			assert.equal(r.code, 1, `${label}: ${JSON.stringify(change)} must fail the use check: ${r.err}`);
+			assert.ok(r.out.failing.length > 0, `${label}: ${JSON.stringify(change)} names a failing part`);
+			named(r, word);
+		}
+		fs.writeFileSync(file, original);
+	}
+	// The environment the session starts in: an override there beats every settings file.
+	for (const k of LIMIT_ENV) {
+		const r = run({ [k]: '1' });
+		assert.equal(r.code, 1, `${k} in the environment must fail the use check: ${r.err}`);
+		named(r, k);
+	}
+	// The personal file in the project counts too.
+	const local = path.join(dir, '.claude', 'settings.local.json');
+	fs.writeFileSync(local, JSON.stringify({ bashOutputMaxChars: 4000 }));
+	assert.equal(run().code, 1, 'an out-of-range cap in settings.local.json fails too');
+	fs.rmSync(local);
+	// The values the kit allows still pass: a cap inside the range, and auto compact on, in either file.
+	for (const [file, base] of [[projectFile, project], [userFile, user]]) {
+		for (const change of [{ bashOutputMaxChars: 30000, autoCompactEnabled: true }, { bashOutputMaxChars: 15000 }, { bashOutputMaxChars: 40000 }]) {
+			fs.writeFileSync(file, JSON.stringify({ ...base, ...change }));
+			const ok = run();
+			assert.deepEqual(ok.out.failing, [], `${JSON.stringify(change)} passes: ${JSON.stringify(ok.out.parts.filter((p) => p.wired && p.wired.ok === false))}`);
+		}
+		fs.writeFileSync(file, file === projectFile ? projectOriginal : userOriginal);
+	}
+});
+// K325 and K515: guard-delete reads a special parameter that is only an argument as a number, not a command, and
+// guard-outward lets the benign reads and a public ls-remote through; each hold that keeps a bypass out stays.
+// why: catches a guard-delete that asks on an argument PIPESTATUS or a guard-outward that holds a benign git or grep read, or either one that lets a command-position expansion or a ls-remote bypass through
+test('K325 K515 guard-delete and guard-outward allow argument PIPESTATUS and benign reads while denying bypasses', () => {
+	const dir = gitTree();
+	const del = require(path.resolve('project/.claude/guard-delete.cjs'));
+	const asks = (command) => Boolean(del.decide({ tool_name: 'Bash', session_id: '11111111-2222-3333-4444-555555555555', cwd: dir, tool_input: { command } }, { tmpdir: os.tmpdir(), projectDir: dir }));
+	const faults = [];
+	for (const command of ['node --test tests/a.test.mjs 2>&1 | tail -n 12; echo "EXIT=${PIPESTATUS[0]}"', 'echo "RC=$?"']) if (asks(command)) faults.push(`guard-delete asks on ${command}`);
+	for (const command of ['echo "rm -rf x; ${?}" | bash', "bash -c 'echo ${PIPESTATUS[0]}'", 'echo "EXIT=${PIPESTATUS[0]}" | xargs sh -c', '${PIPESTATUS[0]} foo']) if (!asks(command)) faults.push(`guard-delete lets ${command} through`);
+	const out = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const decide = (command) => {
+		const r = out.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return r ? r.hookSpecificOutput.permissionDecision : 'pass';
+	};
+	for (const command of ['git -C "$VAR" status', 'git -C /tmp/scratch checkout v1.55.1', 'echo "check gh status"', 'grep hooksPath .git/config', 'git ls-remote origin', 'git ls-remote https://github.com/org/repo.git']) if (decide(command) !== 'pass') faults.push(`guard-outward holds ${command}: ${decide(command)}`);
+	for (const command of ['git ls-remote https://github.com/org/*.git', 'git ls-remote --upload-pack=evil origin', 'git ls-remote -u evil origin', 'git ls-remote origin | bash']) if (decide(command) !== 'deny') faults.push(`guard-outward lets ${command} through: ${decide(command)}`);
+	assert.deepEqual(faults, []);
+});

@@ -1203,3 +1203,29 @@ test('fail-closed: installed launcher in an unrecorded repo denies Read of .env 
 	}
 	assert.deepEqual(faults, []);
 });
+
+// K527: the settings file's static deny rules for core.hooksPath matched the read as well as the write, so the read a
+// check or a person makes (git config core.hooksPath) was refused before guard-outward, which tells a read from a set,
+// could look at it. The two static entries go; the guard stays the one that holds a set or an unset, in both shells.
+// why: catches a static settings deny that blocks a read-only core.hooksPath read, or a guard-outward that lets a set or an unset of core.hooksPath through
+test('K527 settings.json allows read-only core.hooksPath while guard-outward denies set or unset', () => {
+	const text = fs.readFileSync(SETTINGS, 'utf8');
+	const settings = JSON.parse(text);
+	const deny = settings.permissions.deny;
+	const allow = settings.permissions.allow;
+	for (const entry of ['Bash(git config core.hooksPath *)', 'PowerShell(git config core.hooksPath *)']) {
+		assert.ok(!deny.includes(entry), `${entry} is no longer a static deny`);
+		assert.ok(!allow.includes(entry), `${entry} is not turned into an allow either`);
+	}
+	assert.ok(deny.includes('Edit(**/.git/config)'), 'an edit of .git/config is still denied');
+	assert.equal(require(LAUNCH).settingsProblem(text), '', 'the launcher still accepts the kit\'s own settings');
+	const { check } = require(path.join(KIT, 'project', '.claude', 'guard-outward.cjs'));
+	const decide = (tool, command) => {
+		const out = check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: KIT });
+		return out ? out.hookSpecificOutput.permissionDecision : 'pass';
+	};
+	for (const tool of ['Bash', 'PowerShell']) {
+		for (const read of ['git config core.hooksPath', 'git config --get core.hooksPath']) assert.equal(decide(tool, read), 'pass', `${tool}: ${read} is a read and passes`);
+		for (const write of ['git config core.hooksPath .evil', 'git config --unset core.hooksPath']) assert.equal(decide(tool, write), 'deny', `${tool}: ${write} is held`);
+	}
+});
