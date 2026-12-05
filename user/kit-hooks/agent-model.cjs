@@ -1005,7 +1005,7 @@ function fieldsOf(tool, call) {
 	}
 	if (!type && tool === 'swarm') type = text(call.name).replace(/-\d+$/, '').toLowerCase();
 	const model = text(call.model) || text(call.Model) || text(call.target && call.target.model) || null;
-	const raw = call.prompt ?? call.Prompt ?? call.task ?? call.brief;
+	const raw = call.prompt ?? call.Prompt ?? call.task ?? call.brief ?? (CROSS_SESSION_TOOLS.has(String(tool || '')) ? call.message : undefined);
 	return { type, model, prompt: raw == null ? '' : String(raw) };
 }
 
@@ -1152,7 +1152,7 @@ function check(input) {
 		// Validate Unit: on isolated worktree spawns before taking a lease slot or spend count.
 		const isolatedWorktree = call.isolation === 'worktree' || Boolean(call.workspaceStrategy && call.workspaceStrategy.type === 'worktree');
 		if (!refuse && spawnTool && isolatedWorktree) {
-			const rawUnit = lineValue(prompt, 'unit');
+			const rawUnit = lineValue(promptOf(input), 'unit');
 			if (rawUnit !== null && (!UNIT_RE.test(rawUnit) || rawUnit === '.' || rawUnit === '..')) {
 				refuse = deny(`invalid Unit: ${JSON.stringify(rawUnit)}; must match /^[A-Za-z0-9._-]{1,64}$/`);
 			}
@@ -1340,9 +1340,15 @@ function stageIsolatedUnitLock(input) {
 	const signed = api.signProofRow({
 		session: String(input.session_id || ''), crossSession, role, unit, promptSha256, listText, createdAtMs: Date.now(),
 	}, key);
-	const tmp = path.resolve(locks, `.${promptSha256}.json.tmp`);
-	fs.writeFileSync(tmp, `${JSON.stringify(signed)}\n`);
-	fs.renameSync(tmp, dest);
+	try {
+		fs.writeFileSync(dest, `${JSON.stringify(signed)}\n`, { flag: 'wx' });
+	} catch (err) {
+		if (err && err.code === 'EEXIST') {
+			openRow(cwd, `unit lock ${promptSha256}.json already exists (replay), so staging is refused`);
+			return { skipped: 'replay' };
+		}
+		throw err;
+	}
 	try { fs.unlinkSync(staged); } catch { /* already gone */ }
 	return { ok: true, file: dest };
 }
