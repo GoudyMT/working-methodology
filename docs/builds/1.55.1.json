@@ -148,7 +148,7 @@
     }
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to update hooks, templates, and tools. Note that K522 removes the `.kit/no-kit` bypass in `kit-launch.cjs`.",
-  "limits": "K521/K439 applies to tracked-kit repos (`.kit/tracking.json` `kit: tracked`); untracked repos fail closed per `keepKitLocal` (OD1). K523 keeps accepting legacy `kit-release-checks.jsonl` rows lacking a `full` key (OD3). T-C4 disk proofs activate only under a gate lock; HMAC `verifyProofRow` checks in `handoff-gate.cjs` and `canary.cjs` (OD5), three write-hook fences for `kit-planted-runs.jsonl` (mitigated by `owner-proof.cjs` wildcard), and remaining `RESULT.md` holds (OD6) wait for Build 5A, and `ci-test-integrity.mjs` twin unification waits for Build 5B.",
+  "limits": "K521/K439 applies to tracked-kit repos (`.kit/tracking.json` `kit: tracked`); untracked repos fail closed per `keepKitLocal` (OD1). K525 static YAML pin checks in `project/.githooks/pre-push` do not evaluate `branches:` or `types:` trigger filters, skipped `needs:` chains, or compound `if:` expressions (for example `if: false && x`). K523 keeps accepting legacy `kit-release-checks.jsonl` rows lacking a `full` key (OD3). T-C4 disk proofs activate only under a gate lock; HMAC `verifyProofRow` checks in `handoff-gate.cjs` and `canary.cjs` (OD5), three write-hook fences for `kit-planted-runs.jsonl` (mitigated by `owner-proof.cjs` wildcard), and remaining `RESULT.md` holds (OD6) wait for Build 5A, and `ci-test-integrity.mjs` twin unification waits for Build 5B.",
   "tests": {
     "before": 2845,
     "after": 2907,
@@ -176,7 +176,7 @@
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "20 new post-sweep tests and 6 post-sweep retest commits tighten parity, pin, release, and CRLF coverage."
+        "result": "20 new post-sweep tests and 7 post-sweep retest commits tighten parity, pin, release, and CRLF coverage."
       },
       {
         "name": "Alignment",
