@@ -402,7 +402,7 @@ test('F4.3 ci-fix.mjs keeps every ledger row inside 512 bytes, appends under kit
 	assert.match(busy.stderr, /kit-fix-rounds\.lock/, 'the refusal names the lock');
 	assert.equal(ciRows(held).length, 0, 'a refused diagnosis adds no ledger row');
 	assert.ok(fs.existsSync(lock), 'a live writer\'s lock is left alone');
-	const old = new Date(Date.now() - 10 * 60 * 1000);
+	const old = fs.statSync(lock).mtimeMs / 1000 - 600;
 	fs.utimesSync(lock, old, old);
 	assert.equal(diagnose(held.root, 1).status, 0, 'a stale lock is taken over');
 	assert.ok(!fs.existsSync(lock), 'the lock is removed when the diagnosis ends');
