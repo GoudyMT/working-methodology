@@ -1012,7 +1012,7 @@ test('K525 pre-push pin_re rejects mismatched owner case goudymt/working-methodo
 		commitAll(repo, 'test: edit an existing test');
 		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
 		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
-		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+		return r.status !== 0 && /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
 	};
 	const use = (slug, ref) => wf('    uses: ' + slug + '/.github/workflows/kit-policy.yml' + AT + ref);
 	assert.equal(verdict(use('GoudyMT/working-methodology', PIN)), 'passed', 'control: the exact slug and a 40-hex pin relax the hold');
