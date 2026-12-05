@@ -420,4 +420,6 @@ function main() {
 }
 
 // Only a direct run checks anything: a script that loads this file for its mask must not run the check or set an exit code.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Compared by real path, so a run through a symlinked or junctioned folder still counts as a direct run.
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();
