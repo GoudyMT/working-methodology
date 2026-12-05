@@ -692,9 +692,14 @@ test('K523 release-check writes full false for GoudyMT/working-methodology and l
 		for (const omitted of ['sha', 'result', 'installed', 'copy', 'plugin']) {
 			const opts = { ...every };
 			delete opts[omitted];
+			const start = t.lines.length;
 			const r = releaseCheck({ ...t.opts, repo: slug, ...opts }, deps);
+			const runLines = t.lines.slice(start);
 			runs++;
-			assert.equal(r.ok, true, `${slug} without ${omitted}: ${t.lines.join('\n')}`);
+			assert.equal(r.ok, false, `${slug} without ${omitted}: ${runLines.join('\n')}`);
+			assert.equal(r.full, false, `${slug} without ${omitted} returns full false`);
+			assert.ok(!runLines.some((l) => /RELEASE COMPLETE/.test(l)), `${slug} without ${omitted} prints no RELEASE COMPLETE: ${runLines.join('\n')}`);
+			assert.match(runLines.at(-1) || '', /^PARTIAL RELEASE CHECK \(\d+\/12 steps\):/, `${slug} without ${omitted} prints PARTIAL RELEASE CHECK: ${runLines.join('\n')}`);
 			assert.equal(rows().length, runs, `${slug} without ${omitted} logged one row`);
 			const row = rows().at(-1);
 			assert.equal(row.full, false, `${slug} without ${omitted} is not full: ${JSON.stringify(row)}`);
@@ -702,8 +707,12 @@ test('K523 release-check writes full false for GoudyMT/working-methodology and l
 		}
 	}
 	// Control: the same kit repo with nothing left out is full.
+	const wholeStart = t.lines.length;
 	const whole = releaseCheck({ ...t.opts, repo: 'goudymt/working-methodology', ...every }, deps);
-	assert.equal(whole.ok, true, t.lines.join('\n'));
+	const wholeLines = t.lines.slice(wholeStart);
+	assert.equal(whole.ok, true, wholeLines.join('\n'));
+	assert.equal(whole.full, true, '12-step kit run returns full true');
+	assert.equal(wholeLines.at(-1), 'RELEASE COMPLETE: every step of v1.1.0 is done.');
 	assert.equal(rows().at(-1).full, true, 'every step run is full, whatever the case of the slug');
 });
 
@@ -718,8 +727,12 @@ test('repeat: K523 release-check run twice on partial kit inputs logs identical 
 	const opts = { ...t.opts, repo: 'GoudyMT/working-methodology', copy: t.copy, installed: t.project };
 	const one = releaseCheck(opts, { ...t.deps, gh });
 	const two = releaseCheck(opts, { ...t.deps, gh });
-	assert.equal(one.ok, true, t.lines.join('\n'));
-	assert.equal(two.ok, true, t.lines.join('\n'));
+	assert.equal(one.ok, false, t.lines.join('\n'));
+	assert.equal(two.ok, false, t.lines.join('\n'));
+	assert.equal(one.full, false, t.lines.join('\n'));
+	assert.equal(two.full, false, t.lines.join('\n'));
+	assert.ok(!t.lines.some((l) => /RELEASE COMPLETE/.test(l)), t.lines.join('\n'));
+	assert.equal(t.lines.filter((l) => /^PARTIAL RELEASE CHECK \(7\/12 steps\):/.test(l)).length, 2, t.lines.join('\n'));
 	const rows = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 	assert.equal(rows.length, 2, 'each complete run logs one row');
 	// The stamp is the one volatile key: the rest of both rows is the same.

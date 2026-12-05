@@ -690,8 +690,13 @@ test('bypass: K523 state doneProof rejects full false beside another version row
 	const rows = () => fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 	// release-check: the kit slug in any case, with only its five required steps, is not full.
 	for (const slug of ['GoudyMT/Working-Methodology', 'goudymt/working-methodology']) {
+		const start = lines.length;
 		const r = releaseCheck({ tag: 'v1.35.0', pr: 5, project: dir, repo: slug }, deps);
-		assert.equal(r.ok, true, lines.join('\n'));
+		const runLines = lines.slice(start);
+		assert.equal(r.ok, false, runLines.join('\n'));
+		assert.equal(r.full, false, runLines.join('\n'));
+		assert.ok(!runLines.some((l) => /RELEASE COMPLETE/.test(l)), runLines.join('\n'));
+		assert.match(runLines.at(-1) || '', /^PARTIAL RELEASE CHECK \(5\/12 steps\):/, runLines.join('\n'));
 	}
 	const kitRows = rows();
 	assert.equal(kitRows.length, 2, 'each complete run logged a row');
