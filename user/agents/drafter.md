@@ -5,6 +5,7 @@ model: claude-haiku-5-5
 effort: high
 omitClaudeMd: true
 tools: Read, Grep, Glob
+disallowedTools: Agent, Workflow
 hooks:
   PreToolUse:
     - matcher: "SubagentHandback"

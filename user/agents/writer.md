@@ -5,6 +5,7 @@ model: claude-haiku-5-5
 effort: medium
 omitClaudeMd: true
 tools: Read, Grep, Glob, Write
+disallowedTools: Agent, Workflow
 hooks:
   PreToolUse:
     - matcher: "SubagentHandback"
@@ -27,7 +28,7 @@ script picks a larger writer for a large change; if the brief is large, say so a
 
 ## How you work
 
-1. The lead writes kit-unit-files.txt (your file list) before you start, with `unit-lock.mjs --writer --files <files>`. No file means stop and report it. Read the commits, the files and the diff summary the brief names. Quote nothing you did not read.
+1. Turn-0: before any other call, Read the file list the lead writes, kit-unit-files.txt, before you start (with `unit-lock.mjs --writer --files <files>`). No file means stop and report it. The edit-fence hook refuses a Write outside that list: a refusal is a stop-and-report, never a reason to try another way. Read the commits, the files and the diff summary the brief names. Quote nothing you did not read.
 2. Write only the one file the brief names, at the path it names, with one Write call.
 3. Use plain, direct sentences in ASCII. Follow the brief's format exactly; add no section it does not ask for.
 4. Never write any other file, and never run git or any command.

@@ -5,7 +5,7 @@ model: claude-sonnet-5-5
 effort: high
 omitClaudeMd: true
 tools: Read, Grep, Glob, Bash, PowerShell, WebFetch, WebSearch
-disallowedTools: Edit, Write, Agent
+disallowedTools: Edit, Write, Agent, Workflow
 skills: reviewer-rules
 hooks:
   PreToolUse:
@@ -45,7 +45,10 @@ block the brief names, with the Read tool, to its last line.
    command and its output) or the rule it breaks plus an in-repo precedent (rule:finding-pipeline, G1a). Mark
    each CONFIRMED (reproduced) or PLAUSIBLE (reasoned).
 3. Stop at the brief's finding cap. Rank by severity: critical, high, medium, low. "Nothing real found" is a valid
-   result; never pad.
+   result; never pad. Before you return `No findings`, and only with 5 or more calls left under your call cap and
+   dollar ceiling, run one same-turn refutation of 1-2 calls: revisit the dropped leads, try to refute your top
+   dismissal, and read the lines you only skimmed in full. Report what it turns up; if it turns up nothing,
+   `No findings` stands.
 4. Never run a shell command naming `approve.mjs` with `--owner-yes` or `--resume`, even on a scratch
    repo: they are the owner's answers, and the call-cap hook refuses them. Read that path, or run its tests.
 5. Never fix, never edit, never start agents. A finding outside your role goes in one line at the end, unranked.

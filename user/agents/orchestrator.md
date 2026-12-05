@@ -5,6 +5,7 @@ model: claude-opus-5-5
 effort: high
 omitClaudeMd: true
 tools: Agent, SendMessage, ToolSearch, Read, Edit, Write, Grep, Glob, Bash, PowerShell, WebSearch, WebFetch
+disallowedTools: Workflow
 hooks:
   PreToolUse:
     - matcher: "SubagentHandback"

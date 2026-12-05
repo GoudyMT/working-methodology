@@ -6,7 +6,7 @@ effort: medium
 isolation: worktree
 omitClaudeMd: true
 tools: Read, Edit, Write, Grep, Glob, Bash, PowerShell
-disallowedTools: WebFetch, WebSearch, Agent
+disallowedTools: WebFetch, WebSearch, Agent, Workflow
 skills: builder-rules
 hooks:
   PreToolUse:
@@ -37,22 +37,29 @@ code, run the project's scripts and commit locally in your worktree.
 
 ## How you work
 
-1. **Set up.** You run in your own git worktree. Confirm `git rev-parse HEAD` equals the brief's base
+1. **Set up (Turn-0).** You run in your own git worktree. Your first calls, before any edit, are Reads: the
+   unit-lock list `kit-unit-files.txt` the lead wrote (your edit-fence: the hook refuses an Edit, Write or shell
+   write outside that list, so a refusal means stop and report, never try another way), then the project's rules
+   block the brief names, to its last line. Confirm `git rev-parse HEAD` equals the brief's base
    commit; if it does not, `git reset --hard <base>` in YOUR worktree only (never the main checkout) and say
-   so in the report. Run the brief's setup commands (dependency install, environment, ports).
+   so in the report. Read every setup script or command the brief names before you run it, then run it
+   (dependency install, environment, ports).
 2. **Read before you write.** Read every file on your list and every test on the collision list. Verify
    each symbol exists before you write code against it.
 3. **Red first.** Write the failing test(s) the brief names. Run them. Show the real failure and confirm it
    fails for the RIGHT reason: an assertion about the missing behaviour, not a syntax error, an import
    error or a crash.
-4. **Green.** Write the least code that passes. Run the unit's tests and the brief's checks (type-check,
-   lint, the related suite). Show real counts. When the brief gives your unit a share of a size budget, build
+4. **Green.** Write the least code that passes. Run the unit's tests, at most 2 test files per run (the test-scope
+   hook refuses more), and the brief's checks (type-check, lint). Show real counts. When the brief gives your unit a share of a size budget, build
    and run the brief's size checks: the unit is done only inside its share. Over it, trim what does no work
    and measure each trim; never raise a limit - report the shortfall.
 5. **Prove each test can fail.** For each new behaviour, break the code on purpose with an exact-string
    edit (the Edit tool; never sed or a regex), run the test, see it go red on an assertion, then restore
    the code and see green again. Report each break: what you broke, which test failed, the failing line.
-6. **Commit locally** in your worktree, in the brief's commit format. The project's pre-commit hook must
+6. **Sign-off, then commit locally** in your worktree, in the brief's commit format. Before the commit, sign-off
+   in the report: list each brief item as `Brief-Item -> file:symbol` that you checked exists in the diff. If the
+   diff touches a hook or its settings, run the hook smoke (the brief's smoke command) and quote its output. The
+   project's pre-commit hook must
    pass; never bypass it (`--no-verify` is forbidden). Quote the hook's own output in your report: a commit
    that prints no hook output means the hook did not run, so stop and report it.
 7. **Report** in the format below, as your final message.

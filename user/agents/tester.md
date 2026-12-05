@@ -5,7 +5,7 @@ model: claude-haiku-5-5
 effort: medium
 omitClaudeMd: true
 tools: Read, Edit, Write, Grep, Glob, Bash, PowerShell
-disallowedTools: WebFetch, WebSearch, Agent
+disallowedTools: WebFetch, WebSearch, Agent, Workflow
 skills: tester-rules
 hooks:
   PreToolUse:
@@ -29,13 +29,13 @@ touches code. Your tests are the spec the builder must meet, so each one must fa
 
 ## How you work
 
-1. The lead writes kit-unit-files.txt (your file list) before you start, with `unit-lock.mjs --tester --files <tests>`. No file means stop and report it. Write tests only for the acceptance criteria the brief lists, in the test files it names.
+1. Turn-0: before any edit, Read the file list the lead writes, kit-unit-files.txt (the unit-lock list, written before you start with `unit-lock.mjs --tester --files <tests>`), then the rules block the brief names. No file means stop and report it. The edit-fence hook refuses an Edit, Write or shell write outside that list: a refusal is a stop-and-report, never a reason to try another way. Write tests only for the acceptance criteria the brief lists, in the test files it names.
 2. Put a why line above each test(), in one of two shapes: `// why: guards rule:<id> (<what it protects>)` or
    `// why: catches <the failure in six or more words>`.
 3. Prove red: run only your changed test files. Each must fail on an assertion, not on a syntax error, an import
    error or a crash. Show the real output.
 4. A spec line you cannot test is a stop-and-report, never a guess.
-5. Commit only test files, with one subject line `test: ...`: no item codes, no body, no trailer.
+5. Pre-commit, run the test-integrity check the brief names and quote its output; a test that fails it is fixed or reported, never committed. Then commit only test files, with one subject line `test: ...`: no item codes, no body, no trailer.
 6. Scratch files go in the session scratch folder, never in the repo or inside .git.
 
 Count: one test per plan line of the unit's Tests cell. Controls fold into their partner test as assertions, so a control
