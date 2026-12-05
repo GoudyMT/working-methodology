@@ -3268,6 +3268,36 @@ test('repeat: K515 K325 guard-outward on git config core.hooksPath and guard-del
 	assert.deepEqual(faults, []);
 });
 
+// why: catches git config --remove-section, --rename-section, --edit and their abbreviations or clusters moving the hooks out of sight while plain reads and writes of other keys pass (K515 U4-R2)
+test('git config remove-section rename-section and edit spellings are held, including unique prefixes and clusters', () => {
+	const faults = [];
+	const held = [
+		'git config --remove-section core',
+		'git config --rem core',
+		'git config remove-section core',
+		'git config --rename-section core old',
+		'git config --ren core old',
+		'git config rename-section core old',
+		'git config --file .git/config --remove-section core',
+		'git config --ed',
+		'git config --edi',
+		'git config --local --ed',
+		'git config -le',
+	];
+	const allowed = [
+		'git config core.hooksPath',
+		'git config --get core.hooksPath',
+		'git config --list',
+		'git config user.name Alice',
+	];
+	for (const c of held) {
+		if (bash(c) !== 'deny') faults.push(`${c}: not denied`);
+		if (!/^Never by a tool: /.test(why('Bash', { command: c }))) faults.push(`${c}: reason does not open with Never by a tool:`);
+	}
+	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
+	assert.deepEqual(faults, []);
+});
+
 // why: catches fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged (K515 U4-S4)
 test('fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged', () => {
 	const ask = (command) => {
