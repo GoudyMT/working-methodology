@@ -266,9 +266,10 @@ test('NEW-5 hook-error checkHookErrorStaleness catches stale marker before commi
 	const repo = kitTemp.makeTemp('hook-stale-repo-');
 	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
 	const log = path.join(repo, '.git', 'kit-guard-open.log');
-	const NOW = Date.parse('2026-12-05T12:00:00.000Z');
+	const NOW = 1796472000000;
 	const DAY = 86400000;
-	const row = (id, ageMs, kind = 'hook-error') => JSON.stringify({ kind, id, hook: `${id}.cjs`, tier: 'high', error: 'boom', at: new Date(NOW - ageMs).toISOString() });
+	const STAMP = { 1000: '2026-12-05T11:59:59.000Z', 86400000: '2026-12-04T12:00:00.000Z', 432000000: '2026-11-30T12:00:00.000Z', 86400001: '2026-12-04T11:59:59.999Z' };
+	const row = (id, ageMs, kind = 'hook-error') => JSON.stringify({ kind, id, hook: `${id}.cjs`, tier: 'high', error: 'boom', at: STAMP[ageMs] });
 	const verdict = (where = repo) => mod.checkHookErrorStaleness(where, NOW);
 	assert.deepEqual(verdict(), { ok: true, stale: [] }, 'no log: nothing is stale');
 	fs.writeFileSync(log, `${row('fresh', 1000)}\n${row('edge', DAY)}\n${row('old-contract-row', 5 * DAY, 'contract-hold')}\n`);

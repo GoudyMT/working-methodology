@@ -299,7 +299,7 @@ test('bypass: forged or unsigned row with red-run.key and compound sha256sum or 
 	fs.mkdirSync(keyDir, { recursive: true });
 	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
 	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
-	const base = () => ({ at: new Date().toISOString(), commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
+	const base = () => ({ at: '2026-12-05T12:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
 	const common = g(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
 	const rows = (...list) => fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), list.map((r) => `${JSON.stringify(r)}\n`).join(''));
 	const role = JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed });

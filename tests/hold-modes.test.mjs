@@ -657,7 +657,7 @@ test('agent-model stageIsolatedUnitLock skips share immediately and signs valid 
 	assert.equal(typeof mod.stageIsolatedUnitLock, 'function', 'agent-model.cjs exports stageIsolatedUnitLock');
 	const config = kitTemp.makeTemp('stage-config-');
 	const spawnCheck = (dir, prompt) => {
-		const script = "const m = require(process.env.KIT_STAGE_MODEL); const t0 = Date.now(); let out = null; let err = null; try { out = m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ out, err, ms: Date.now() - t0, exports: Object.keys(m) }));";
+		const script = "const m = require(process.env.KIT_STAGE_MODEL); const t0 = Date.now(); let out = null; let err = null; try { out = m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ out, err, ms: Date.now() - t0, now: Date.now(), exports: Object.keys(m) }));";
 		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: dir, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
 		assert.equal(r.status, 0, r.stderr);
 		return JSON.parse(r.stdout);
@@ -695,7 +695,7 @@ test('agent-model stageIsolatedUnitLock skips share immediately and signs valid 
 	assert.equal(row.unit, 'U1');
 	assert.equal(row.promptSha256, sha256(prompt));
 	assert.equal(row.listText, LIST);
-	assert.ok(Number.isInteger(row.createdAtMs) && Date.now() - row.createdAtMs >= -60000 && Date.now() - row.createdAtMs <= 86400000, `createdAtMs ${row.createdAtMs}`);
+	assert.ok(Number.isInteger(row.createdAtMs) && res.now - row.createdAtMs >= -60000 && res.now - row.createdAtMs <= 86400000, `createdAtMs ${row.createdAtMs}`);
 	assert.equal(row.alg, 'hmac-sha256');
 	assert.equal(contracts.verifyProofRow(row, key), true, 'the lock is signed with the red-run key');
 	assert.equal(contracts.verifyProofRow({ ...row, unit: 'U2' }, key), false, 'control: an edited lock no longer verifies');
