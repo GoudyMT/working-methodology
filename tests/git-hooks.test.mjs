@@ -1114,6 +1114,7 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 	assert.equal(verdict('name: CI\non: [pull_request]\njobs:\n  policy:\n' + line(KIT, '') + '\n'), 'passed', 'control: flow-array pull_request with valid pin relaxes the hold');
 	assert.equal(verdict('name: CI\non:\n  pull_request_target:\njobs:\n  policy:\n' + line(KIT, '') + '\n'), 'passed', 'control: pull_request_target with valid pin relaxes the hold');
 	assert.equal(verdict('name: Run kit-policy.yml\non:\n  pull_request:\n    branches: [main, \'release/*\']\njobs:\n  policy:\n    name: Run kit-policy.yml\n    if: github.event_name == \'pull_request\' && !cancelled()\n    uses: ' + KIT + '\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok && ls *.js\n'), 'passed', 'control: valid pin with name mention, glob, && if, and run step relaxes the hold');
+	assert.equal(verdict('name: Don\'t break CI\non: [pull_request]\nenv: {A: "ok"}\njobs:\n  policy:\n    uses: ' + KIT + '\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo don\'t fail\n'), 'passed', 'control: plain-scalar apostrophes and quoted flow value keep the pass');
 	const spoofs = [
 		['a fork slug whose trailing comment names the kit pin', line('evil/fork/.github/workflows/kit-policy.yml' + AT + PIN, ' # ' + KIT)],
 		['an owner with a prefix before the kit owner name', line('evil-' + KIT, '')],
@@ -1137,6 +1138,12 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 		['decoy_yaml_merge: job merges unpinned anchor with << beside valid pin', 'name: CI\non: [pull_request]\nx-job: &bad\n  uses: ' + UNPINNED + '\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    <<: *bad\n'],
 		['decoy_multiline_flow_job: multi-line flow-map job hides unpinned uses beside valid pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q: {\n    name: x, uses: ' + UNPINNED + '\n  }\n'],
 		['decoy_step_uses_beside_pin: step-level unpinned kit-policy.yml beside valid job pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ' + UNPINNED + '\n'],
+		['decoy_multiline_dq_alias: multiline double-quoted flow scalar hides yaml alias beside valid pin', 'name: CI\non: [pull_request]\nenv: {A: "a\n  b", B: &k ' + UNPINNED + '}\njobs:\n  p:\n    uses: ' + KIT + '\n  q: {name: "x\n    y", uses: *k}\n'],
+		['decoy_multiline_sq_alias: multiline single-quoted flow scalar hides yaml alias beside valid pin', 'name: CI\non: [pull_request]\nenv: {A: \'a\n  b\', B: &k ' + UNPINNED + '}\njobs:\n  p:\n    uses: ' + KIT + '\n  q: {name: \'x\n    y\', uses: *k}\n'],
+		['decoy_plain_apostrophe_alias: plain-scalar apostrophe in flow map hides yaml alias beside valid pin', 'name: CI\non: [pull_request]\nenv: {A: don\'t, B: &k ' + UNPINNED + '}\njobs:\n  p:\n    uses: ' + KIT + '\n  q: {name: it\'s, uses: *k}\n'],
+		['decoy_steps_flow_name_uses: multiline flow steps entry hides unpinned uses after name beside valid pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    runs-on: ubuntu-latest\n    steps: [\n      {\n        name: x, uses: ' + UNPINNED + '\n      }\n    ]\n'],
+		['decoy_yaml_alias_only: standalone yaml alias without anchor beside valid pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    uses: *k\n'],
+		['decoy_yaml_merge_only: standalone yaml merge key without anchor or alias beside valid pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    <<: {}\n'],
 	];
 	for (const [what, workflow] of decoys) assert.equal(verdict(workflow), 'held', what + ' keeps the hold');
 });
