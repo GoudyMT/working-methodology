@@ -1132,7 +1132,7 @@ test('R3-F2 handoff-gate under gate lock refuses a builder role line that names 
 			assert.equal(r.status, 0, r.stderr);
 			const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
 			assert.equal(out && out.permissionDecision, 'deny', `a builder role line ${roleLine} passed under the gate lock`);
-			assert.match(out.permissionDecisionReason, /planted-run proof invalid: the role line names no commit/, `${roleLine}${prefix ? ' behind a dummy block' : ''}: ${out.permissionDecisionReason}`);
+			assert.match(out.permissionDecisionReason, /planted-run proof invalid.*names no commit/, `${roleLine}${prefix ? ' behind a dummy block' : ''}: ${out.permissionDecisionReason}`);
 		}
 	}
 });

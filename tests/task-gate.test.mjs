@@ -269,7 +269,8 @@ test('bypass: git status --output or --ext-diff at 100% knee fence or during com
 	}
 });
 
-// why: catches a fence or a compact hold whose verdict changes between two runs on the same transcript, as a stale memory would
+// why: guard proof: task-gate compactHeld and warm.evaluateKneeFence keep identical verdicts and re-read a transcript whose mtime changes
+// planted: {"file":"project/.claude/task-gate.cjs","was":"hit.size === st.size && hit.mtimeMs === st.mtimeMs","to":"hit.size === st.size"}
 test('repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the same transcript return identical verdicts', async () => {
 	const warm = await import((await import('node:url')).pathToFileURL(path.resolve('user/kit-tools/warm.mjs')).href);
 	assert.equal(typeof warm.evaluateKneeFence, 'function', 'warm.mjs exports evaluateKneeFence');

@@ -365,7 +365,8 @@ test('F4.1 loop.mjs refuses ci-green with no green state and counts ci-fix again
 	assert.match(held.why, /kit-fix-rounds/, `the hold names the ledger: ${held.why}`);
 });
 
-// why: catches a ledger row a long or multi-byte item key pushes past 512 bytes, two diagnoses that both pass the cap check, and a cap that ignores the bounds file, so a CI-fix loop corrupts its own count or runs past its limit (F4.3)
+// why: guard proof: ci-fix.mjs caps ledger rows, takes over stale kit-fix-rounds.lock, and reads the ciFix cap from bounds.json (F4.3)
+// planted: {"file":"user/kit-tools/ci-fix.mjs","was":"{ fs.unlinkSync(lock); continue; }","to":"{ break; }"}
 test('F4.3 ci-fix.mjs keeps every ledger row inside 512 bytes, appends under kit-fix-rounds.lock, and reads the ciFix cap from bounds.json in ci-fix.mjs and the hook', async () => {
 	const { spawn } = await import('node:child_process');
 	const withKey = (repo, key) => {
