@@ -1106,11 +1106,13 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 		commitAll(repo, 'test: edit an existing test');
 		const after = g(repo, 'rev-parse', 'HEAD').stdout.trim();
 		const r = spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: 'refs/heads/feat/x ' + after + ' refs/heads/feat/x ' + before + '\n', timeout: 60000, env });
-		return /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
+		return r.status !== 0 && /holds a test change/.test(r.stderr) ? 'held' : r.status === 0 ? 'passed' : 'failed: ' + r.stderr;
 	};
 	const KIT = 'GoudyMT/working-methodology/.github/workflows/kit-policy.yml' + AT + PIN;
 	const line = (target, tail) => '    uses: ' + target + tail;
 	assert.equal(verdict(wf(line(KIT, ''))), 'passed', 'control: the exact kit slug and pin relax the hold');
+	assert.equal(verdict('name: CI\non: [pull_request]\njobs:\n  policy:\n' + line(KIT, '') + '\n'), 'passed', 'control: flow-array pull_request with valid pin relaxes the hold');
+	assert.equal(verdict('name: CI\non:\n  pull_request_target:\njobs:\n  policy:\n' + line(KIT, '') + '\n'), 'passed', 'control: pull_request_target with valid pin relaxes the hold');
 	const spoofs = [
 		['a fork slug whose trailing comment names the kit pin', line('evil/fork/.github/workflows/kit-policy.yml' + AT + PIN, ' # ' + KIT)],
 		['an owner with a prefix before the kit owner name', line('evil-' + KIT, '')],
@@ -1119,6 +1121,17 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 		['a repo name that only starts with the kit repo name', line('GoudyMT/working-methodology-fork/.github/workflows/kit-policy.yml' + AT + PIN, '')],
 	];
 	for (const [what, text] of spoofs) assert.equal(verdict(wf(text)), 'held', what + ' keeps the hold');
+	const decoys = [
+		['decoy_in_run: uses inside run block heredoc', 'name: CI\non: [pull_request]\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<\'EOF\'\n          uses: ' + KIT + '\n          EOF\n'],
+		['decoy_if_false: job disabled with if: false', 'name: CI\non: [pull_request]\njobs:\n  dead:\n    if: false\n    uses: ' + KIT + '\n'],
+		['decoy_if_false_expr: job disabled with if: ${{ false }}', 'name: CI\non: [pull_request]\njobs:\n  dead:\n    if: ${{ false }}\n    uses: ' + KIT + '\n'],
+		['decoy_if_false_quoted: job disabled with quoted false', 'name: CI\non: [pull_request]\njobs:\n  dead:\n    if: \'false\'\n    uses: ' + KIT + '\n'],
+		['decoy_if_zero: job disabled with if: 0', 'name: CI\non: [pull_request]\njobs:\n  dead:\n    if: 0\n    uses: ' + KIT + '\n'],
+		['decoy_dead_cron: schedule trigger only with no pull_request', 'name: CI\non:\n  schedule:\n    - cron: "0 0 31 2 *"\njobs:\n  dead:\n    uses: ' + KIT + '\n'],
+		['decoy_fake_sha_ones: all-ones 40-hex degenerate sha', wf(line('GoudyMT/working-methodology/.github/workflows/kit-policy.yml' + AT + '1'.repeat(40), ''))],
+		['decoy_fake_sha_a: all-a 40-hex degenerate sha', wf(line('GoudyMT/working-methodology/.github/workflows/kit-policy.yml' + AT + 'a'.repeat(40), ''))],
+	];
+	for (const [what, workflow] of decoys) assert.equal(verdict(workflow), 'held', what + ' keeps the hold');
 });
 
 // why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)

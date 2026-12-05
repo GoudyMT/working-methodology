@@ -112,7 +112,7 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 	// K439: project hook relaxes feature-branch test edits when origin main enforces test integrity (.claude/test-integrity.mjs or pinned kit-policy.yml).
 	for (const [caseName, extra] of [
 		['project hook + .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n' }],
-		['project hook + pinned kit-policy.yml', { '.github/workflows/ci.yml': `jobs:\n  policy:\n    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@${'a'.repeat(40)}\n` }],
+		['project hook + pinned kit-policy.yml', { '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  policy:\n    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@0123456789abcdef0123456789abcdef01234567\n' }],
 	]) {
 		const { dir, red, bare } = pushRepo(extra);
 		let was = red;
