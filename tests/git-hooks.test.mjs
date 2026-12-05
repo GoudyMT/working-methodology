@@ -1120,3 +1120,41 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 	];
 	for (const [what, text] of spoofs) assert.equal(verdict(wf(text)), 'held', what + ' keeps the hold');
 });
+
+// why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)
+test('R4-F4 ci-node and ci-python templates run the base ci-test-integrity.mjs when base .gitattributes export-ignores .claude and RUNNER_TEMP is native', async () => {
+	const { g, commitAll } = await import('./kit-helpers.mjs');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = g('.', '--exec-path').stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	for (const stack of ['node', 'python']) {
+		const lines = fs.readFileSync(path.resolve('project/_Templates/ci-' + stack + '.yml'), 'utf8').split('\r').join('').split('\n');
+		const at = lines.findIndex((l) => l.trim() === '- name: Check test-integrity');
+		assert.ok(at >= 0, stack + ': the template keeps its Check test-integrity step');
+		const indent = lines[at].search(/\S/);
+		let end = at + 1;
+		while (end < lines.length && (lines[end].trim() === '' || lines[end].search(/\S/) > indent)) end++;
+		const step = lines.slice(at, end);
+		const runAt = step.findIndex((l) => l.trim() === 'run: |');
+		assert.ok(runAt >= 0, stack + ': the step has a run block');
+		const runIndent = step[runAt].search(/\S/);
+		const script = step.slice(runAt + 1).map((l) => l.slice(runIndent + 2)).join('\n');
+		const dir = kitTemp.makeTemp('r4f4-export-ignore-');
+		const repo = path.join(dir, 'repo');
+		fs.mkdirSync(path.join(repo, '.claude'), { recursive: true });
+		g(repo, 'init', '-q', '-b', 'main');
+		g(repo, 'config', 'commit.gpgsign', 'false');
+		fs.writeFileSync(path.join(repo, '.gitattributes'), '.claude export-ignore\n');
+		fs.writeFileSync(path.join(repo, '.claude', 'ci-test-integrity.mjs'), 'console.log("RAN base-ci");\n');
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+		commitAll(repo, 'feat: base');
+		const base = g(repo, 'rev-parse', 'HEAD').stdout.trim();
+		fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+		commitAll(repo, 'feat: head');
+		const r = spawnSync(bash, ['-c', script], { cwd: repo, encoding: 'utf8', env: { ...process.env, BASE_SHA: base, RUNNER_TEMP: dir, GIT_NO_REPLACE_OBJECTS: '1' } });
+		assert.equal(r.status, 0, stack + ': the base script runs and the step passes: ' + r.stdout + r.stderr);
+		assert.match(r.stdout, /RAN base-ci/, stack + ': the base copy of ci-test-integrity.mjs is the one that ran: ' + r.stdout + r.stderr);
+	}
+});
