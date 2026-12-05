@@ -371,10 +371,46 @@ function lockStartOf(top, common) {
 	return null;
 }
 
-// planted <commit>: the green commit passes, and each test that a prior first-parent test: commit touched, and that still carries a
-// "// planted:" tag at the green commit, fails on an assertion with every planted bug (verifyPlantedForTest, in a temp tree). Only
-// test: commits are walked, so a builder's fix: or feat: commit that touches no test file still finds the unit's tags. One test that
-// passes, crashes, is skipped or does not run stops the row; with no key, no planted test or any stop, no row is written.
+// A temp checkout of a commit for the planted proof: a detached worktree made with core.autocrlf=false, so the tree holds the commit's own
+// bytes whatever the repo's autocrlf says (unit-check's withTree writes through it, and a CRLF tree hides every planted tag behind a
+// carriage return). The repo's node_modules is linked in when it has one. The worktree and its folder are removed after fn.
+async function withPlantedTree(top, sha, fn) {
+	kitTemp.sessionRoot();
+	const dir = kitTemp.makeTemp('flow-planted-');
+	const link = path.join(dir, 'node_modules');
+	let linked = false;
+	try {
+		const added = gitIn(top, ['-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', '--quiet', dir, sha]);
+		if (added.status !== 0) throw new Error(`cannot check out ${sha.slice(0, 12)}: ${String(added.stderr).trim()}`);
+		try {
+			if (fs.existsSync(path.join(top, 'node_modules')) && !fs.existsSync(link)) {
+				fs.symlinkSync(path.join(top, 'node_modules'), link, 'junction');
+				linked = true;
+			}
+		} catch { /* best effort: the proof runs without the link */ }
+		return await fn(dir);
+	} finally {
+		// The link goes first and alone: a recursive remove must never walk into the repo's own node_modules.
+		let safe = true;
+		if (linked) {
+			try { fs.unlinkSync(link); } catch { try { fs.rmSync(link, { force: true }); } catch { /* checked below */ } }
+			try { fs.lstatSync(link); safe = false; } catch { /* gone */ }
+		}
+		if (safe) {
+			gitIn(top, ['worktree', 'remove', '--force', dir]);
+			fs.rmSync(dir, { recursive: true, force: true });
+		} else {
+			process.stderr.write(`flow-check: could not unlink ${link}; ${dir} was left in place\n`);
+		}
+	}
+}
+
+// planted <commit>: the green commit passes, and each test that a first-parent test: commit in base..green (the green commit itself
+// included) touched, and that still carries a "// planted:" tag at the green commit, fails on an assertion with every planted bug
+// (verifyPlantedForTest, in a temp LF tree). A test counts as touched when the commit adds or changes a code line in it, or adds
+// a planted tag to it by comment lines alone. Only test: commits are walked, so a builder's fix: or feat: commit that touches no
+// test file still finds the unit's tags. One test that passes, crashes, is skipped or does not run stops the row; with no key, no
+// planted test or any stop, no row is written.
 async function plantedCmd(commitArg) {
 	const top = topOf(process.cwd());
 	if (top === null) return bad('planted: not inside a git repository');
@@ -384,33 +420,45 @@ async function plantedCmd(commitArg) {
 	const key = proofKey(top, common);
 	if (key === null) return fault(['planted: the proof key (red-run.key) cannot be read, so no row is signed']);
 	const { commitOf, testsIn } = await import('./count-gate.mjs');
-	const { parseTap, plantsOfTest, touchedTests, verifyPlantedForTest, withTree } = await import('./unit-check.mjs');
+	const { parseTap, plantsOfTest, touchedTests, verifyPlantedForTest } = await import('./unit-check.mjs');
 	const green = commitOf(top, full);
-	// The prior commits: the green commit's first-parent line down to the lock's start (or the root), the green commit itself left out.
+	// The commits to read: the green commit's first-parent line down to the lock's start (or the root), the green commit included.
 	const touched = new Map();
-	if (green.parent !== undefined) {
-		const base = lockStartOf(top, common);
-		const listed = gitIn(top, ['rev-list', '--first-parent', '--reverse', base === null ? `${full}^` : `${base}..${full}^`]);
-		if (listed.status !== 0) return bad(`planted: the commits before ${green.short} cannot be listed`);
-		for (const h of listed.stdout.split('\n').filter(Boolean)) {
-			const c = commitOf(top, h);
-			if (c.type !== 'test') continue;
-			for (const f of c.tests) {
-				const names = touchedTests(top, h, f);
-				if (names.size === 0) continue;
-				touched.set(f, new Set([...(touched.get(f) ?? []), ...names]));
+	const lf = (t) => String(t).replace(/\r\n/g, '\n');
+	// Each test's head-to-end text by name, CRLF read as LF.
+	const slices = (text) => {
+		const src = lf(text);
+		const rows = src.split('\n');
+		return new Map(testsIn(src).map((t) => [t.name, rows.slice(t.head, t.end + 1).join('\n')]));
+	};
+	const base = lockStartOf(top, common);
+	const listed = gitIn(top, ['rev-list', '--first-parent', '--reverse', base === null ? full : `${base}..${full}`]);
+	if (listed.status !== 0) return bad(`planted: the commits up to ${green.short} cannot be listed`);
+	for (const h of listed.stdout.split('\n').filter(Boolean)) {
+		const c = commitOf(top, h);
+		if (c.type !== 'test') continue;
+		for (const f of c.tests) {
+			const names = new Set(touchedTests(top, h, f));
+			// A planted tag added by comment lines alone is no changed code line: a test whose text now holds a tag it did not hold counts too.
+			const now = gitIn(top, ['show', `${h}:${f}`]);
+			if (now.status === 0) {
+				const was = gitIn(top, ['show', `${h}^:${f}`]);
+				const before = was.status === 0 ? slices(was.stdout) : new Map();
+				for (const [name, slice] of slices(now.stdout)) if (plantsOfTest(slice).length > 0 && before.get(name) !== slice) names.add(name);
 			}
+			if (names.size === 0) continue;
+			touched.set(f, new Set([...(touched.get(f) ?? []), ...names]));
 		}
 	}
 	const tests = [];
 	const stopped = [];
-	await withTree(top, full, async (dir) => {
+	await withPlantedTree(top, full, async (dir) => {
 		const targets = [];
 		for (const [f, names] of touched) {
 			const file = path.join(dir, f);
 			if (!fs.existsSync(file)) continue;
 			const text = readText(file);
-			const lines = text.split('\n');
+			const lines = text.split(/\r?\n/);
 			for (const t of testsIn(text)) {
 				if (!names.has(t.name)) continue;
 				const plants = plantsOfTest(lines.slice(t.head, t.end + 1).join('\n')).filter((p) => !p || !p.os || p.os === process.platform);

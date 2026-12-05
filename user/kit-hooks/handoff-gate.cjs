@@ -34,10 +34,13 @@ function recordIsCRLF(message) {
 	return at >= 0 && lines.slice(at).some((l) => l.endsWith('\r'));
 }
 
-// The RECORD's role line: the first JSON line after its RECORD: line, or null.
+// The RECORD's role line: the first JSON line after the message's LAST RECORD: line (as handoff.mjs and recordIsCRLF read it, so a
+// dummy earlier block never stands in for the real one), or null.
 function roleLineOf(message) {
 	const lines = message.split(/\r?\n/);
-	const at = lines.findIndex((l) => l.trim() === 'RECORD:');
+	let at = -1;
+	lines.forEach((l, i) => { if (l.trim() === 'RECORD:') at = i; });
+	if (at < 0) return null;
 	for (const l of lines.slice(at + 1)) {
 		if (!l.trim().startsWith('{')) continue;
 		try { return JSON.parse(l); } catch { return null; }
@@ -167,7 +170,7 @@ function redRequired(role, runs, common, cwd, locked) {
 // this platform plants. A tag that is not JSON counts, so it is never a way to hide a test; one tagged for another os does not.
 function plantCount(text) {
 	let n = 0;
-	for (const l of String(text).split('\n')) {
+	for (const l of String(text).split(/\r?\n/)) {
 		if (!/^\s*\/\//.test(l)) break;
 		const m = /^\s*\/\/ planted: (.*)$/.exec(l);
 		if (!m) continue;
@@ -190,9 +193,10 @@ function lockStart(cwd, files) {
 }
 
 /**
- * The tests a builder's commit must hold planted proof for: each test that a first-parent test: commit before it added or changed,
- * that carries a planted tag in its head, and that the commit's own tree still holds with a tag. Only test: commits are walked,
- * so a builder's fix: or feat: commit that touches no test file still finds the unit's tags.
+ * The tests a builder's commit must hold planted proof for: each test that a first-parent test: commit in base..sha (sha itself
+ * included, when it is a test: commit) added or changed, and that carries a planted tag in its head. A test the commit's own tree
+ * still holds with a tag needs proof; one it no longer holds, or holds without a tag, is stripped. CRLF text is read as LF. Only
+ * test: commits are walked, so a builder's fix: or feat: commit that touches no test file still finds the unit's tags.
  *
  * Args:
  *     cwd: a folder in the repo
@@ -200,13 +204,16 @@ function lockStart(cwd, files) {
  *     base: the commit the walk stops at (the gate lock's start), or null for the root
  *
  * Returns:
- *     { names } the test names, or { unreadable } when a git read failed
+ *     { notAfterBase: true } when base is set and sha is base itself or does not descend from it; { unreadable } when a git read
+ *     failed; else { names, stripped }: the test names that need proof, and those removed, renamed or stripped of tags
  */
 function plantedTests(cwd, sha, base) {
-	if (git(cwd, 'rev-parse', '--verify', '-q', `${sha}^`).status !== 0) return { names: [] };
-	const listed = git(cwd, 'log', '--first-parent', '--format=%H%x09%s', base ? `${base}..${sha}^` : `${sha}^`);
+	if (base && (sha === base || git(cwd, 'merge-base', '--is-ancestor', base, sha).status !== 0)) return { notAfterBase: true };
+	const lf = (t) => String(t).replace(/\r\n/g, '\n');
+	const listed = git(cwd, 'log', '--first-parent', '--format=%H%x09%s', base ? `${base}..${sha}` : sha);
 	if (listed.status !== 0) return { unreadable: true };
 	const names = new Set();
+	const stripped = new Set();
 	for (const line of String(listed.stdout || '').split(/\r?\n/).filter(Boolean)) {
 		const [h, ...subject] = line.split('\t');
 		if (!/^test(\([^)]*\))?!?:/.test(subject.join('\t'))) continue;
@@ -217,16 +224,17 @@ function plantedTests(cwd, sha, base) {
 			const now = git(cwd, 'show', `${h}:${file}`);
 			if (now.status !== 0) continue;
 			const was = parent.status === 0 ? git(cwd, 'show', `${parent.stdout.trim()}:${file}`) : null;
-			const before = was && was.status === 0 ? tests(was.stdout) : new Map();
+			const before = was && was.status === 0 ? tests(lf(was.stdout)) : new Map();
 			const final = git(cwd, 'show', `${sha}:${file}`);
-			const last = final.status === 0 ? tests(final.stdout) : new Map();
-			for (const [name, text] of tests(now.stdout)) {
+			const last = final.status === 0 ? tests(lf(final.stdout)) : new Map();
+			for (const [name, text] of tests(lf(now.stdout))) {
 				if (plantCount(text) === 0 || before.get(name) === text) continue;
 				if (last.has(name) && plantCount(last.get(name)) > 0) names.add(name);
+				else stripped.add(name);
 			}
 		}
 	}
-	return { names: [...names] };
+	return { names: [...names], stripped: [...stripped] };
 }
 
 /**
@@ -313,15 +321,21 @@ function run(input) {
 		const planted = recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl');
 		const commit = typeof role.commit === 'string' ? role.commit.trim() : '';
 		if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
-		else if (commit) {
+		else if (!commit) errors.push('planted-run proof invalid: the role line names no commit, so its planted tests cannot be checked');
+		else {
 			const full = HEX7.test(commit.toLowerCase()) ? git(cwd, 'rev-parse', '--verify', '-q', `${commit}^{commit}`) : null;
 			if (!full || full.status !== 0) errors.push(`planted-run proof invalid: commit ${commit} cannot be read, so its planted tests cannot be checked`);
 			else {
-				const found = plantedTests(cwd, full.stdout.trim(), lockStart(cwd, lockFiles));
+				const base = lockStart(cwd, lockFiles);
+				const found = plantedTests(cwd, full.stdout.trim(), base);
 				if (found.unreadable) errors.push(`planted-run proof invalid: the test: commits before ${commit} cannot be read`);
-				else if (found.names.length) {
-					const v = verifyPlanted(found.names, planted.rows);
-					if (!v.ok) errors.push(`planted-run proof invalid: ${v.reason}`);
+				else if (found.notAfterBase) errors.push(`planted-run proof invalid: commit ${commit} is not after the gate lock startedCommit ${base.slice(0, 7)}`);
+				else {
+					if (found.stripped.length) errors.push(`planted-run proof invalid: planted test(s) removed, renamed, or stripped of // planted: tags before ${commit}: ${found.stripped.join(', ')}`);
+					if (found.names.length) {
+						const v = verifyPlanted(found.names, planted.rows);
+						if (!v.ok) errors.push(`planted-run proof invalid: ${v.reason}`);
+					}
 				}
 			}
 		}
