@@ -176,7 +176,7 @@
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "20 new post-sweep tests and 8 post-sweep retest commits tighten parity, pin, release, and CRLF coverage."
+        "result": "20 new post-sweep tests and 9 post-sweep retest commits tighten parity, pin, release, and CRLF coverage."
       },
       {
         "name": "Alignment",
