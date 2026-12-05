@@ -995,3 +995,19 @@ test('agent-model enforces closed-unit, replay, crossSession, and toplevel-first
 	assert.equal(contracts.verifyProofRow(rowU5, keyTop), true, 'lock must sign with toplevel key before cwd key');
 	assert.equal(contracts.verifyProofRow(rowU5, keySub), false, 'lock must not pick nested cwd key ahead of toplevel key');
 });
+
+// why: catches cross-session worktree launches carrying an invalid Unit: in tool_input.message bypassing the upfront refusal and writing spend state
+test('agent-model refuses invalid Unit: in cross-session message before spendGate', () => {
+	const config = kitTemp.makeTemp('stage-xmsg-config-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const msg = 'Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.';
+	const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'mcp_t3-code_t3_thread_launch', session_id: 'sess-xmsg', cwd: process.env.KIT_STAGE_DIR, tool_input: { workspaceStrategy: { type: 'worktree' }, title: 'bad unit', message: process.env.KIT_STAGE_MSG } })));";
+	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_MSG: msg }), encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	const out = JSON.parse(r.stdout);
+	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: in cross-session message must be refused, got ${r.stdout}`);
+	assert.equal(fs.existsSync(path.join(common, 'kit-spend-state.json')), false, 'refused cross-session spawn must not write spend state');
+	assert.equal(fs.existsSync(path.join(common, 'kit-events.jsonl')), false, 'refused cross-session spawn must not write lease event');
+});
