@@ -3234,10 +3234,11 @@ test('K325 guard-delete allows piped echo test and exit using quoted PIPESTATUS 
 	];
 	for (const c of allowed) if (bash(c) !== 'allow') faults.push(`${c}: not allowed`);
 	for (const c of held) if (bash(c) === 'allow') faults.push(`${c}: not held`);
-	const src = fs.readFileSync(path.resolve('project/.claude/guard-delete.cjs'), 'utf8');
-	const route = "const ALIAS_ROUTE = /include\\.path|includeIf\\.|--rename-section|(^|[\\s;&|(:])(HOME|USERPROFILE|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)\\s*=/i;";
-	if (!src.includes(route)) faults.push('ALIAS_ROUTE definition changed');
-	if (!src.includes("if (runsGit && ALIAS_ROUTE.test(flat)) return 'a git alias defined from outside the command';")) faults.push('ALIAS_ROUTE use changed');
+	// The ALIAS_ROUTE verdicts, read from the guard's answers: a command-line include or a moved HOME is never a plain allow.
+	for (const c of ['git -c include.path=/tmp/x status', 'HOME=/tmp/x git status']) if (bash(c) === 'allow') faults.push(`${c}: alias route allowed`);
+	// The K325 regex holds an index that is not a number or a name that is not PIPESTATUS, and a positional at command position.
+	for (const c of ['test "${PIPESTATUS[abc]}" -eq 0', 'test "${FOO}" -eq 0', 'bash -c "${1}"']) if (bash(c) === 'allow') faults.push(`${c}: not held`);
+	if (bash('test "${PIPESTATUS[0]}" -eq 0') !== 'allow') faults.push('test "${PIPESTATUS[0]}" -eq 0: not allowed');
 	assert.deepEqual(faults, []);
 });
 
@@ -3298,19 +3299,14 @@ test('git config remove-section rename-section and edit spellings are held, incl
 	assert.deepEqual(faults, []);
 });
 
-// why: catches fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged (K515 U4-S4)
-test('fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with outcome logged', () => {
-	const ask = (command) => {
-		const r = spawnSync(process.execPath, [HOOKS[0]], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: proj } });
-		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
-		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
-		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
-	};
+// why: catches fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with a reason naming hooks or a plain read (K515 U4-S4)
+test('fail-closed: K515 K325 guard-outward refuses git config --show-origin core.hooksPath write and --get --unset with a reason', () => {
 	const faults = [];
 	for (const c of ['git config --show-origin core.hooksPath /tmp/x', 'git config --get --unset core.hooksPath']) {
-		const r = ask(c);
-		if (r.decision === 'allow') faults.push(`${c}: allowed`);
-		if (r.reason.trim() === '') faults.push(`${c}: refused with no logged reason`);
+		if (bash(c) === 'allow') faults.push(`${c}: allowed`);
+		const reason = why('Bash', { command: c });
+		if (reason.trim() === '') faults.push(`${c}: refused with no reason`);
+		else if (!/hooks|plain read/.test(reason)) faults.push(`${c}: reason names neither hooks nor a plain read: ${reason}`);
 	}
 	assert.deepEqual(faults, []);
 });
