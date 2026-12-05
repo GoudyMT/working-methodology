@@ -327,12 +327,12 @@ test('repeat: warm.evaluateKneeFence and task-gate compactHeld run twice on the 
 	const liftedText = jsonl([compact, ...readOf(path.join(a, '_Active Plan.md'))]);
 	assert.equal(Buffer.byteLength(heldText), Buffer.byteLength(liftedText), 'the two transcripts are the same size');
 	fs.writeFileSync(ta, heldText);
-	fs.utimesSync(ta, new Date(2026, 0, 1), new Date(2026, 0, 1));
+	fs.utimesSync(ta, 1767225600, 1767225600);
 	const callA = { tool_name: 'Write', tool_input: WRITE, transcript_path: ta, cwd: a };
 	assert.equal(inProcess(callA), 'deny', 'held: another file was read');
 	assert.equal(inProcess(callA), 'deny', 'held again, from memory');
 	fs.writeFileSync(ta, liftedText);
-	fs.utimesSync(ta, new Date(2026, 0, 2), new Date(2026, 0, 2));
+	fs.utimesSync(ta, 1767312000, 1767312000);
 	assert.equal(inProcess(callA), 'pass', 'the same-size rewrite with a new mtime is read again and lifts the hold');
 	// B: the same transcript path for another project root is that root's answer, never the first root's memory.
 	const b = project('hold-root-');
