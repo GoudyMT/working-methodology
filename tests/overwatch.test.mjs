@@ -793,3 +793,62 @@ test('R4-F3 flow-check planted signs a row for an existing test a test: commit g
 	assert.equal(rows.length, 1, 'one planted-run row');
 	assert.deepEqual(rows[0].tests.map((t) => [t.name, t.plantState]), [['adds two numbers', 'assertion-fail']]);
 });
+
+// why: catches flow-check planted leaving CRLF in the temp checkout so frozen unit-check verifyPlantedForTest finds zero planted tags and falsely signs a weak test (R4-F2)
+test('R4-F2 flow-check planted refuses a weak planted test in a CRLF-stored test file and signs a strong one', async () => {
+	const crypto = await import('node:crypto');
+	const { createRequire } = await import('node:module');
+	const { recordName } = createRequire(import.meta.url)('../user/kit-tools/kit-launch.cjs');
+	const git = (cwd, ...args) => {
+		const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\r\n\treturn a + b;\r\n}\r\n';
+	const runCase = (testName, testLine) => {
+		const home = path.join(kitTemp.makeTemp('overwatch-crlf-home-'), '.claude');
+		const dir = kitTemp.makeTemp('overwatch-crlf-');
+		git(dir, 'init', '-q', '-b', 'main');
+		git(dir, 'config', 'core.autocrlf', 'false');
+		const save = (msg, files) => {
+			for (const [rel, text] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+				fs.writeFileSync(path.join(dir, rel), text);
+			}
+			git(dir, 'add', '-A');
+			git(dir, 'commit', '-q', '-m', msg);
+			return git(dir, 'rev-parse', 'HEAD');
+		};
+		const testFile = [
+			"import { test } from 'node:test';",
+			"import assert from 'node:assert/strict';",
+			"import { add } from '../src/add.mjs';",
+			'// why: catches add returning the wrong sum',
+			`${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}`,
+			testLine,
+			''
+		].join('\r\n');
+		save('chore: base', { 'src/add.mjs': SRC });
+		save(`test: add ${testName}`, { 'tests/add.test.mjs': testFile });
+		const feat = save('feat: note sum', { 'src/add.mjs': `${SRC}// noop\r\n` });
+		assert.ok(git(dir, 'show', `${feat}:tests/add.test.mjs`).includes('\r\n'), 'test file must stay stored as CRLF in git');
+		const keyDir = path.join(home, 'kit-guard', recordName(dir));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), crypto.randomBytes(32), { mode: 0o600 });
+		const res = spawnSync(process.execPath, [FLOW, 'planted', feat], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		const rowFile = path.join(dir, '.git', 'kit-planted-runs.jsonl');
+		return { res, rowFile };
+	};
+	const weak = runCase('weak crlf sum', "test('weak crlf sum', () => { assert.equal(typeof add, 'function'); });");
+	assert.notEqual(weak.res.status, 0, `weak CRLF test must be refused: ${weak.res.stdout}${weak.res.stderr}`);
+	assert.match(`${weak.res.stdout}${weak.res.stderr}`, /passes with its planted bug/);
+	assert.equal(fs.existsSync(weak.rowFile), false, 'weak CRLF test must not write a planted-run row');
+
+	const strong = runCase('strong crlf sum', "test('strong crlf sum', () => { assert.equal(add(1, 2), 3); });");
+	assert.equal(strong.res.status, 0, `strong CRLF test must sign cleanly: ${strong.res.stdout}${strong.res.stderr}`);
+	assert.equal(fs.existsSync(strong.rowFile), true, 'strong CRLF test must write a planted-run row');
+	const rows = fs.readFileSync(strong.rowFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(rows.length, 1, 'one planted-run row');
+	assert.deepEqual(rows[0].tests.map((t) => [t.name, t.plantState]), [['strong crlf sum', 'assertion-fail']]);
+});
