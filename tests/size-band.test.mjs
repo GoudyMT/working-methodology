@@ -109,7 +109,15 @@ test('NEW-7 size-band isBandContained rejects bad band string and non-integer ba
 		assert.equal(cli(root, 'apply', [], { band: outAbs }).status, 2, 'a band named by an outside absolute path');
 		assert.equal(cli(root, 'apply', [], { band: '' }).status, 2, 'an empty band string');
 
-		// A whole-number baseline is read; anything else is refused with nothing written.
+		// A whole-number baseline is read and changes the margin; anything else is refused with nothing written.
+		fixture(root, { page: 20500, lazy: 16000, files: 80 });
+		const baseDefault = cli(root, 'apply', ['--raise', 'page=1500']);
+		const baseLowered = cli(root, 'apply', ['--baseline', 'page=15000', '--raise', 'page=1500']);
+		assert.equal(baseDefault.status, 0, baseDefault.all);
+		assert.equal(baseLowered.status, 0, baseLowered.all);
+		assert.equal(baseDefault.limits.page, 20650, 'default base 19000 gives 150 B margin on 20500');
+		assert.equal(baseLowered.limits.page, 21050, '--baseline page=15000 raises margin to 550 B on 20500');
+		fixture(root, { page: 19900, lazy: 16000, files: 80 });
 		assert.equal(cli(root, 'apply', ['--baseline', 'page=19000']).status, 0, 'a whole baseline override is accepted');
 		for (const bad of ['12.5', '-3', 'abc', 'NaN', '', '19000.0']) {
 			const r = cli(root, 'apply', ['--baseline', `page=${bad}`]);
