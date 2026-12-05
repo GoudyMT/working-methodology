@@ -200,12 +200,24 @@ function gitHooksOff(words, start, at) {
 	const mentioned = args.some(mentionsHooks);
 	if (words[at] !== 'config') { if (mentioned) return 'git with its hooks moved'; }
 	// A config call that names a read flag is read strictly too: git config --get --remove-section a is no read.
-	else if ((mentioned || args.some((w) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(w))) && !configReadOnly(args, !mentioned)) return mentioned ? 'git with its hooks moved' : 'git config that is not a plain read';
+	else if ((mentioned || args.some((w) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(w)) || args[0] === 'get' || args[0] === 'list') && !configReadOnly(args, !mentioned)) return mentioned ? 'git with its hooks moved' : 'git config that is not a plain read';
 	// Another git folder brings its own config, aliases, hooks and the programs its config names (a pager, fsmonitor):
 	// any git command that names one is held, reads too (S2, and the reviews on a192e1f and 46260d3).
 	if (words.slice(0, at).some((w) => /^(--git-dir(=|$)|git_dir=|git_common_dir=)/.test(w))) return 'git with its hooks moved';
-	// git config --edit opens the whole file, hooksPath included.
-	if (words[at] === 'config' && words.slice(at + 1).some((w) => w === '-e' || w === '--edit' || w === 'edit')) return 'git with its hooks moved';
+	// git config --edit opens the whole file, hooksPath included, and remove-section or rename-section drops or moves the
+	// core section that holds it. git takes a unique prefix of a long option (--ed, --rem, --ren), and -e rides in a cluster
+	// of short flags (-le) up to a flag that takes a value (-f, -t), so those spellings are held too (K515 U4-R2).
+	if (words[at] === 'config') {
+		for (const w of args) {
+			if (w === '--') break;
+			if (w === '-e' || w === 'edit' || w === 'remove-section' || w === 'rename-section') return 'git with its hooks moved';
+			if (/^-[a-z]*e/.test(w) && w.slice(1).split(/[ft]/)[0].includes('e')) return 'git with its hooks moved';
+			if (w.startsWith('--')) {
+				const base = w.split('=')[0];
+				if ((base.length >= 4 && '--edit'.startsWith(base)) || (base.length >= 5 && ('--remove-section'.startsWith(base) || '--rename-section'.startsWith(base)))) return 'git with its hooks moved';
+			}
+		}
+	}
 	return '';
 }
 
