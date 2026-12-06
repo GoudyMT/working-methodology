@@ -30,7 +30,7 @@ test('the git pre-push hook is executable, in the kit and where install writes i
   }
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:tdd
 test('the checker clean-tree stop sees a change in another worktree of the same repo', () => {
   const dir = gitTree();
   const other = path.join(path.dirname(dir), `${path.basename(dir)}-wt`);
@@ -605,7 +605,7 @@ test('the commit check runs in an agent worktree and reads that worktree\'s stag
 
 // M28: CI runs this audit on every PR, and it caught 1 of 13 logic breaks. Each case is a slip a writer really makes,
 // and must fail exactly its own row: a row that stops failing, or starts failing a good body, shows here.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the lean PR-body audit fails each real slip on its own row, and only that row, at each limit', () => {
   const dir = makeTemp('lean-');
   const lean = read(path.resolve('user/skills/pr-body/examples/lean.md'));
@@ -697,7 +697,7 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
   assert.match(last, new RegExp(`lines ${at}\\b`));
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the attribution check refuses every disguise in the corpus and passes prose about it', async () => {
   const { attributionFaults } = await import('../project/.claude/no-attribution.mjs');
   for (const body of [...CORPUS.mustFail, ...CORPUS.unclear.map((u) => u.s)]) assert.notDeepEqual(attributionFaults(body), [], JSON.stringify(body));
@@ -741,7 +741,7 @@ test('the PR-body canary reads the phrase from PR_BASE when one is set, and from
 });
 
 // Handoff item 15, for the Standard audit: a banned word or a dash spelled as an entity is the word on the page.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the Standard PR-body audit reads an entity as the character the page shows', () => {
   const dir = makeTemp('prb-');
   assert.equal(stdAudit(dir, honestBody()).status, 0);
@@ -755,7 +755,7 @@ test('the Standard PR-body audit reads an entity as the character the page shows
   assert.match(fails(line, line.replace(' the ', ' the `claude` ')).join('\n'), /no mechanism or AI words/);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('both PR-body audits fail on the attribution block at the top, in the middle, or either half alone', () => {
   const dir = makeTemp('prb-');
   const FAILED = /FAIL\s+no attribution block/;
@@ -776,7 +776,7 @@ test('both PR-body audits fail on the attribution block at the top, in the middl
   }
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the attribution check stays fast on a line of tick boxes', async () => {
   const { attributionFaults } = await import('../project/.claude/no-attribution.mjs');
   const start = Date.now();
@@ -784,14 +784,14 @@ test('the attribution check stays fast on a line of tick boxes', async () => {
   assert.ok(Date.now() - start < 1000);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the release notes audit fails on the attribution block, on the same corpus', () => {
   const dir = makeTemp('rna-');
   for (const body of [...CORPUS.mustFail, ...CORPUS.unclear.map((u) => u.s)]) assert.match(notesAudit(dir, body).stdout, /attribution block/, JSON.stringify(body));
   for (const body of CORPUS.mustPass) assert.doesNotMatch(notesAudit(dir, body).stdout, /attribution block/, JSON.stringify(body));
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the kit ships no way past the attribution check', () => {
   assert.equal(fs.existsSync(path.resolve('project/.claude/attribution.mjs')), false);
   for (const f of ['project/.claude/pr-body-audit.mjs', 'project/.claude/pr-body-audit-lean.mjs']) assert.doesNotMatch(read(path.resolve(f)), /stripAttribution|\.\/attribution\.mjs/);
@@ -912,7 +912,7 @@ test('the folder gate names a launcher node that is gone, and only that', () => 
   assert.equal(gate(localProject()).decision, 'block', 'settings with no hooks: a folder without the kit is still stopped');
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 // planted: {"file":"project/.claude/project-map.mjs","was":"if (!p.id || !p.name) faults.push(`part ${p.id || '?'}: needs an id and a name`);","to":"if (!p.id && !p.name) faults.push(`part ${p.id || '?'}: needs an id and a name`);"}
 test('the project map check passes a sound map and names every fault in a bad one', () => {
   assert.equal(mapRun(mapRepo(GOOD_MAP), ['check']).status, 0);
@@ -929,7 +929,7 @@ test('the project map check passes a sound map and names every fault in a bad on
   }
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 // planted: {"file":"project/.claude/project-map.mjs","was":"${(map.successBar || []).length ? `<h2>Success bar</h2><ul>${map.successBar.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}","to":"${(map.successBar && []).length ? `<h2>Success bar</h2><ul>${map.successBar.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}"}
 // planted: {"file":"project/.claude/project-map.mjs","was":"<table class=\"files\"><thead><tr><th>Part</th><th>Does</th><th>Files</th></tr></thead><tbody>${(map.parts || []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.does)}</td><td>${(p.files || []).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>","to":"<table class=\"files\"><thead><tr><th>Part</th><th>Does</th><th>Files</th></tr></thead><tbody>${(map.parts && []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.does)}</td><td>${(p.files || []).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>"}
 test('the project map renders one self-contained page with states as words, and refuses a map that fails its check', () => {
@@ -951,7 +951,7 @@ test('the project map renders one self-contained page with states as words, and 
   assert.equal(mapRun(dir, ['render', out]).status, 1);
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 test('the project map can be checked from a draft file outside the project, with paths still held to the project', () => {
   const dir = mapRepo(GOOD_MAP);
   const draft = path.join(makeTemp('draft-'), 'map.json');
@@ -1008,7 +1008,7 @@ test('the commit check accepts the retest type in both copies of the name check'
 
 // T13 (the owner, 2026-11-10: "type: subject"): the PR title is the squash commit's subject on main, so it is held to
 // the same rule, and a script can group the changelog from main's history.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the PR title check holds a title to the commit subject rule', () => {
   assert.equal(nameRun(['title', 'fix: guards that hold']).status, 0);
   for (const bad of ['Guards: hold the six holes', 'fix: guards that hold.', `feat: ${'x'.repeat(70)}`]) assert.equal(nameRun(['title', bad]).status, 1, bad);
@@ -1127,7 +1127,7 @@ test('snapshot keeps the vendor copy of a skill that is on standby (not on this 
   assert.ok(r.missing.includes('vendor-skill'));
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the tracking check measures the whole-file caps and names each file over its cap', () => {
   const dir = makeTemp('track-');
   const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n') + '\n';
@@ -2467,10 +2467,10 @@ test('fail-closed: missing or tampered security user hook mid-session or unreada
 });
 
 // Intake 14: a session that can reach a remote shell, a container escape, a unix socket or the cloud metadata address is
-// outside every other hold, so guard-outward names each of them. Plain docker reads (ps, images) stay free. The six
-// rule:pr-body tokens in the guard's text are another build's to move, so this one keeps them exactly.
-// why: catches a guard-outward that lets an ssh session, a docker escape, a unix socket or an IMDS address through, or one that loses a rule:pr-body token
-test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and six rule:pr-body', () => {
+// outside every other hold, so guard-outward names each of them. Plain docker reads (ps, images) stay free. The eight
+// rule:outward-acts tokens in the guard's text (including the six migrated PR-body guards) remain intact.
+// why: catches a guard-outward that lets an ssh session, a docker escape, a unix socket or an IMDS address through, or one that loses a rule:outward-acts token
+test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and eight rule:outward-acts', () => {
 	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
 	const decide = (command, tool = 'Bash') => {
 		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
@@ -2493,7 +2493,9 @@ test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping
 	for (const command of held) if (decide(command) !== 'deny') faults.push(`${command}: ${decide(command)}`);
 	assert.deepEqual(faults, [], 'each of these is held');
 	for (const command of ['docker ps', 'docker images']) assert.equal(decide(command), 'pass', `${command} is a read and stays free`);
-	assert.equal((read(path.resolve('project/.claude/guard-outward.cjs')).match(/rule:pr-body/g) || []).length, 6, 'the six rule:pr-body tokens are untouched');
+	const src = read(path.resolve('project/.claude/guard-outward.cjs'));
+	assert.equal((src.match(/rule:outward-acts/g) || []).length, 8, 'all eight rule:outward-acts tokens are present');
+	assert.equal((src.match(new RegExp('rule:' + 'pr-body', 'g')) || []).length, 0, 'zero retired pr-body tokens remain');
 });
 
 // Weekly item 12: the use check names the settings that turn the session's own limits off or move them out of range,

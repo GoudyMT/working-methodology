@@ -139,7 +139,7 @@ test('P11 spec 2: the batch-plan template with its example row filled passes pla
 });
 
 
-// why: guards rule:agent-team-adapter (SKILL.md drops the every-build-has-a-plan rule)
+// why: guards rule:swarm-contract (SKILL.md drops the every-build-has-a-plan rule)
 test('P13 spec 3: SKILL.md has one paragraph that says every build has a written plan file every agent reads', () => {
 	const paragraphs = fs.readFileSync(SKILL, 'utf8').split(/\r?\n\s*\r?\n/);
 	const hit = paragraphs.some((p) => /every build/i.test(p) && /plan file/i.test(p) && /every agent/i.test(p) && /\bread/i.test(p));
