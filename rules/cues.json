@@ -39,7 +39,7 @@
       "when": "\\bsweep\\b|\\breview\\b[^.?!]*\\bbefore\\b[^.?!]*\\b(PRs?|pull requests?|merg\\w*)\\b",
       "quotes": [
         "No feature / sub-project PR opens for review or merges to `main` without a deep multi-agent sweep",
-        "an adversarial vulnerability swarm + the 6 Milestone-Sweep dimensions (incl. version-goal alignment) - under an approved Swarm Contract, with its report recorded and summarized in the PR.",
+        "an adversarial vulnerability swarm (security agents with distinct angles) + the 6 Milestone-Sweep dimensions (incl. version-goal alignment) - under an approved Swarm Contract, with its report recorded and summarized in the PR.",
         "Satisfied ONLY by the agents actually running this session + the report existing - NEVER by a self-review, a recalled prior sweep, or \"it looks fine\"."
       ]
     },

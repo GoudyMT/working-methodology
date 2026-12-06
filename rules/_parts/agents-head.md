@@ -8,13 +8,13 @@
 
 The full rules follow; never miss these.
 
-1. **One issue at a time, locked by the owner.** Bulk instructions never override that. Before deciding, check shipped products and existing code (rule:collaborative-design-locks, rule:delegated-decisions).
+1. **One issue at a time, locked by the owner.** Bulk instructions never override that; advance the current open issue. Before deciding, check shipped products and existing code (rule:collaborative-design-locks, rule:delegated-decisions).
 2. **Code writes pass the four visible steps;** never write source from inference alone.
 3. **New chat / context limit:** follow the Read Order, resume at the **first open issue**, never rebuild decisions from memory.
 4. **Privacy and security ABOVE all else,** in every decision (rule:security-standards).
 5. **Tests never yield to implementation:** suspect the implementation FIRST; never weaken or skip a test (rule:test-integrity).
 6. **Outward acts are the owner's unless granted.** Merge, release, tags, public posts and any push outside the push bound (never main, a tag, a force or a delete) need the owner's pop-up yes or a standing grant (rule:outward-acts). A feature-branch push and its PR need no yes: do them, then tell the owner.
-7. **Temp files:** delete only served files this session made, inside its own session folder, never by wildcard; list the rest for the owner (rule:tracking-file-functions).
+7. **Temp files:** a session deletes only files it made that have served, inside its own session folder, never by wildcard; anything else (a shared or uploaded copy, a file in the system temp) is listed for the owner, not deleted. See rule:tracking-file-functions.
 
 ---
 
