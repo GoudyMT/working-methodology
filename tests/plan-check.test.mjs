@@ -1836,31 +1836,38 @@ test('build-record --draft-tests enforces full-plan ownership, close-log HMAC an
 	]);
 });
 
+// The retired rule tags left in a text, read from the migration map. results/t12/RESULT.md sits outside the pre-grade
+// scan, so these cases are what holds it.
+function retiredTags(root, text) {
+	const ids = JSON.parse(fs.readFileSync(path.join(root, 'docs/migrations/2.0.0-retired.json'), 'utf8')).retired.map((e) => e.id);
+	assert.ok(ids.length > 0, 'the migration map lists retired ids');
+	return text.match(new RegExp(`\\brule:(${ids.join('|')})(?![a-z0-9-])`, 'g'));
+}
+
 // why: catches missing or truncated retired-rule move destination files, unbalanced code fences, or leftover retired tags
 test('U2 move destinations receive tiers craft-floor diagrams handoff-template and patterns-and-dispatch with balanced fences', () => {
 	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
-	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
 	const required = [
-		['user/skills/pre-pr-sweep/references/tiers.md', /Sweep Tiers/],
-		['user/skills/ui-craft/references/craft-floor.md', /Craft Floor/],
-		['user/skills/ui-craft/references/diagrams.md', /Diagrams That Explain/],
-		['user/skills/closeout/references/handoff-template.md', /Handoff Message Structure/],
-		['user/skills/agent-team-build/references/patterns-and-dispatch.md', /Parallel read-only agents/],
+		['user/skills/pre-pr-sweep/references/tiers.md', /Sweep Tiers/, /After the sweep:/],
+		['user/skills/ui-craft/references/craft-floor.md', /Craft Floor/, /"looks fine" is not a bar/],
+		['user/skills/ui-craft/references/diagrams.md', /Diagrams That Explain/, /a figure that names parts without showing/],
+		['user/skills/closeout/references/handoff-template.md', /Handoff Message Structure/, /How: the closeout skill/],
+		['user/skills/agent-team-build/references/patterns-and-dispatch.md', /Parallel read-only agents/, /Direct default & one session per prong/],
 	];
 	const faults = [];
-	for (const [rel, pattern] of required) {
+	for (const [rel, pattern, last] of required) {
 		const abs = path.join(root, rel);
 		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
 		const text = fs.readFileSync(abs, 'utf8');
 		if (!pattern.test(text)) faults.push(`${rel} missing expected moved content`);
+		if (!last.test(text)) faults.push(`${rel} is cut short: its last section is gone`);
 		if (!/^[\x00-\x7f]*$/.test(text)) faults.push(`${rel} has non-ASCII bytes`);
 		const fences = text.split(/\r?\n/).filter((l) => /^\s*```/.test(l)).length;
 		if (fences % 2 !== 0) faults.push(`${rel} has unbalanced code fences (${fences})`);
 		if (rel.endsWith('handoff-template.md') && (text.split(/\r?\n/).length < 20 || fences < 2)) {
 			faults.push(`handoff-template.md truncated (${text.split(/\r?\n/).length} lines, ${fences} fences)`);
 		}
-		const left = text.match(retiredRe);
+		const left = retiredTags(root, text);
 		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
 	}
 	assert.deepEqual(faults, []);
@@ -1869,8 +1876,6 @@ test('U2 move destinations receive tiers craft-floor diagrams handoff-template a
 // why: catches missing moved PR-body, release-notes, or engineering-decisions guidance or leftover retired tags in FORMAT_SKILLS
 test('U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guidance cleanly', () => {
 	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
-	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
 	const targets = [
 		['user/skills/pr-body/SKILL.md', 'Every outward piece starts from its format'],
 		['user/skills/release-notes/SKILL.md', 'Tag the full SHA CI tested'],
@@ -1882,7 +1887,7 @@ test('U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guid
 		const text = fs.readFileSync(abs, 'utf8');
 		if (!text.includes(needle)) faults.push(`${rel} missing ${JSON.stringify(needle)}`);
 		if (Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} exceeds 14000 B`);
-		const left = text.match(retiredRe);
+		const left = retiredTags(root, text);
 		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
 	}
 	assert.deepEqual(faults, []);
@@ -1891,8 +1896,6 @@ test('U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guid
 // why: catches leftover retired rule tags in memory/agent-teams.md, reviewer.md, or non-rules U2 docs, or skill files exceeding 14000 B
 test('U2 memory/agent-teams.md and non-rules docs repoint all retired tags preserving G3-10..G3-24 G3-38 pins', () => {
 	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
-	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
 	const docs = [
 		'memory/agent-teams.md', 'user/agents/reviewer.md', 'standards/agent-team-adapter.md',
 		'NEW-PROJECT.md', 'TRIALS.md', 'EXISTING-PROJECT.md', 'results/t12/RESULT.md',
@@ -1915,7 +1918,7 @@ test('U2 memory/agent-teams.md and non-rules docs repoint all retired tags prese
 	for (const rel of docs) {
 		const abs = path.join(root, rel);
 		const text = fs.readFileSync(abs, 'utf8');
-		const left = text.match(retiredRe);
+		const left = retiredTags(root, text);
 		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
 		if (rel.endsWith('SKILL.md') && Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} > 14000 B`);
 	}
@@ -1927,8 +1930,6 @@ test('U2 memory/agent-teams.md and non-rules docs repoint all retired tags prese
 // why: catches drift between exact-copy twins canary-phrase.mjs and visuals.mjs or leftover retired rule tags in U2 scripts
 test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts stay identical and base-compatible', () => {
 	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
-	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
 	const faults = [];
 	for (const [a, b] of [
 		['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'],
@@ -1948,7 +1949,7 @@ test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts st
 	];
 	for (const rel of scripts) {
 		const text = fs.readFileSync(path.join(root, rel), 'utf8');
-		const left = text.match(retiredRe);
+		const left = retiredTags(root, text);
 		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
 	}
 	assert.deepEqual(faults, []);

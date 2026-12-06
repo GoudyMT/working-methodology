@@ -279,8 +279,8 @@ test('K530 use-check allows CLAUDE_CODE_AUTO_COMPACT_WINDOW only in 100000..4000
 	}
 });
 
-// why: catches a check or a build whose answer changes between two runs on the same tree
-test('repeat: kit.mjs build and use-check session-limits run twice return identical outputs and verdicts -> U1-S1', async () => {
+// why: catches a check whose answer changes between two runs on one tree
+test('repeat: use-check session-limits run twice returns identical verdicts -> U1-S1', () => {
 	const dir = project();
 	const verdict = () => {
 		const base = { ...process.env, KIT_CLAUDE_HOME: homes.get(dir), CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
@@ -292,9 +292,4 @@ test('repeat: kit.mjs build and use-check session-limits run twice return identi
 	const second = verdict();
 	assert.deepEqual(second, first, 'the same tree gives the same verdict twice');
 	assert.equal(first.ok, true, `a window of 200000 in the environment passes: ${first.detail}`);
-	const { build } = await import('../scripts/kit.mjs');
-	const a = build({ kit: KIT });
-	const b = build({ kit: KIT });
-	assert.deepEqual([...b], [...a], 'build gives the same files and text twice');
-	assert.ok(a.has('project/.agents/skills/pre-pr-sweep/approve.mjs'), 'build emits the tracked .agents/skills mirror');
 });

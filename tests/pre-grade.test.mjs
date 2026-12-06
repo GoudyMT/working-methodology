@@ -50,8 +50,18 @@ async function grader() {
 }
 
 // A throwaway tree the pre-grade check reads: a config with the skill cap, a retired map of three rules, one rule file,
-// and the one destination the map points a rule to. A null entry in `over` leaves that file out.
-function fixture(over = {}) {
+// and the one destination the map points a rule to. A null entry in `over` leaves that file out. The tree is a git repo
+// with one commit, so HEAD is a ref the check can read; { repo: false } leaves it a plain folder.
+const gitIn = (root, ...args) => {
+	const r = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8' });
+	assert.equal(r.status, 0, `git ${args[0]}: ${r.stderr}`);
+};
+function commitAll(root) {
+	gitIn(root, 'init', '-q', '-b', 'main');
+	gitIn(root, 'add', '-A');
+	gitIn(root, 'commit', '-q', '-m', 'fixture');
+}
+function fixture(over = {}, { repo = true } = {}) {
 	const root = kitTemp.makeTemp('pregrade-');
 	const entry = (id, action, preservedIn) => ({ id, action, decisionRef: 'D-1', approvalStatus: 'approved', preservedIn });
 	const files = {
@@ -66,6 +76,7 @@ function fixture(over = {}) {
 		fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
 		fs.writeFileSync(path.join(root, rel), text);
 	}
+	if (repo) commitAll(root);
 	return root;
 }
 const faultsOf = (res) => (res && Array.isArray(res.faults) ? res.faults : assert.fail('the check returns {ok, faults}'));
@@ -98,13 +109,17 @@ test('K349 K402 rules/code.md carries W2.8 added-lines scan and code-wins vs Tie
 
 // why: catches K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restore all v12 R2F-1 clauses (U3 U3-S1)
 // planted: {"file":"rules/project-adapter.md","was":"cloudPush defaults to off","to":"cloudPush defaults to on"}
+// planted: {"file":"rules/agent-teams.md","was":"no agent runs until the contract is approved","to":"no agent runs until the contract is drafted"}
 test('K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restore all v12 R2F-1 clauses -> U3-S1', () => {
 	const adapter = need('rules/project-adapter.md');
 	assert.equal(count(adapter, 'cloudPush defaults to off'), 1, 'cloudPush defaults to off, stated once');
 	const all = [...ruleFiles(), 'rules/_parts/agents-head.md'].map((f) => need(f)).join('\n');
 	// One clause per v12 recall key the rules diet must keep: Q3, Q5, Q6, Q7, Q8, Q11, Q13.
-	const clauses = { Q3: /resume packet/, Q5: /rendered wireframe/, Q6: /hypothes/i, Q7: /swarm contract/i, Q8: /measuring each saving/i, Q11: /never by wildcard/, Q13: /starts on its own/ };
+	const clauses = { Q3: /resume packet/, Q5: /rendered wireframe/, Q6: /hypothes/i, Q8: /measuring each saving/i, Q11: /never by wildcard/, Q13: /starts on its own/ };
 	for (const [q, re] of Object.entries(clauses)) assert.match(all, re, `the rules keep the v12 ${q} clause`);
+	// Q7's words are looked for in the rule that holds them: a heading or an index line that names the contract is not it.
+	const teams = need('rules/agent-teams.md');
+	for (const re of [/no agent runs until the contract is approved/, /\(ASK: show the table and reasons\)/, /\| Role \| The distinct question ONLY this role asks \|/]) assert.match(teams, re, 'the rules keep the v12 Q7 clause');
 	assert.ok(all.includes(kit.CLOSEOUT_RULE), 'the closeout rule text the cue quotes is kept word for word');
 	assert.ok(need('rules/tracking-and-handoff.md').includes(kit.CLOSEOUT_RULE), 'CLOSEOUT_RULE stays in tracking-and-handoff.md');
 });
@@ -314,11 +329,12 @@ test('bypass: pre-grade-check rejects unallowlisted retired tag missing baseRef 
 	const res = preGradeCheck(tagged, { baseRef: 'HEAD' });
 	assert.equal(res.ok, false, 'a retired tag outside the allowlist fails the check');
 	assert.match(faultsOf(res).join('\n'), new RegExp(`${RETIRED_TAG}[^\\n]*rules/code\\.md`), 'the fault names the tag and the file');
-	for (const bad of [undefined, '', null, 7]) assert.match(faultsOf(preGradeCheck(clean, { baseRef: bad })).join('\n'), /baseRef/, `baseRef ${JSON.stringify(bad)} fails closed`);
-	assert.match(faultsOf(preGradeCheck(clean, {})).join('\n'), /baseRef/, 'no options fails closed on baseRef');
-	const repo = fixture();
-	spawnSync('git', ['init', '-q', '-b', 'main', repo]);
-	assert.match(faultsOf(preGradeCheck(repo, { baseRef: 'no-such-ref' })).join('\n'), /baseRef/, 'a baseRef git cannot resolve fails closed');
+	for (const bad of [undefined, '', null, 7]) assert.match(faultsOf(preGradeCheck(clean, { baseRef: bad })).join('\n'), /baseRef is missing/, `baseRef ${JSON.stringify(bad)} fails closed`);
+	assert.match(faultsOf(preGradeCheck(clean, {})).join('\n'), /baseRef is missing/, 'no options fails closed on baseRef');
+	for (const bad of ['-x', 'a b']) assert.match(faultsOf(preGradeCheck(clean, { baseRef: bad })).join('\n'), /not a usable git ref/, `baseRef ${JSON.stringify(bad)} never reaches git`);
+	assert.match(faultsOf(preGradeCheck(clean, { baseRef: 'no-such-ref' })).join('\n'), /does not resolve/, 'a baseRef git cannot resolve fails closed');
+	const plain = fixture({}, { repo: false });
+	for (const ref of ['HEAD', 'no-such-ref']) assert.match(faultsOf(preGradeCheck(plain, { baseRef: ref })).join('\n'), /cannot verify baseRef: root is not a git repository/, `a folder that is no repo fails closed on ${ref}`);
 	const skill = (n) => ({ 'user/skills/big/SKILL.md': `# big\n${'x'.repeat(n)}`.slice(0, n) });
 	for (const caps of [{ module: 14000 }, { module: 14000, skill: 0 }, { module: 14000, skill: -1 }]) {
 		const root = fixture({ 'kit.config.json': JSON.stringify({ caps }), ...skill(100) });
@@ -368,4 +384,105 @@ test('fail-closed: pre-grade-check given corrupt 2.0.0-retired.json or deleted g
 	assert.match(fs.readFileSync(cliLog, 'utf8'), /graded file missing/, 'the command logs the fault');
 	const ok = spawnSync(process.execPath, [abs('scripts/pre-grade-check.mjs'), '--root', fixture(), '--base', 'HEAD'], { encoding: 'utf8', timeout: 60000 });
 	assert.equal(ok.status, 0, `the command exits 0 on a clean tree: ${ok.stderr}`);
+});
+
+// why: catches a graded file dropped from git but left on disk, which only the diff against the base shows
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"if (m) missing(m[1]);","to":"if (m) void m[1];"}
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"if (!gone.ok) faults.add(","to":"if (!gone) faults.add("}
+test('fail-closed: a graded file removed from the index, or a diff git cannot run, fails the check', async () => {
+	const { preGradeCheck } = await grader();
+	const root = fixture();
+	gitIn(root, 'rm', '--cached', '-q', 'user/skills/pr-body/SKILL.md');
+	assert.equal(fs.existsSync(path.join(root, 'user/skills/pr-body/SKILL.md')), true, 'the file is still on disk');
+	assert.deepEqual(faultsOf(preGradeCheck(root, { baseRef: 'HEAD' })), ['graded file missing: user/skills/pr-body/SKILL.md'], 'the diff against the base names it');
+	const broken = fixture();
+	fs.writeFileSync(path.join(broken, '.git', 'index'), 'not an index');
+	assert.match(faultsOf(preGradeCheck(broken, { baseRef: 'HEAD' })).join('\n'), /git diff failed for graded files/, 'a failed diff is never read as nothing deleted');
+});
+
+// why: catches a hollow or self-contradicting retired map that skips the tag scan and passes clean
+test('fail-closed: a retired map with empty lists, bad ids, overlaps or a lost destination is unreadable', async () => {
+	const { preGradeCheck } = await grader();
+	const dest = 'rules/code.md#code-standards';
+	const entry = (id, action, preservedIn) => ({ id, action, preservedIn });
+	const good = [entry('pr-body', 'fold', dest)];
+	const verdict = (surviving, retired) => faultsOf(preGradeCheck(fixture({ 'docs/migrations/2.0.0-retired.json': JSON.stringify({ surviving, retired }) }), { baseRef: 'HEAD' }));
+	assert.deepEqual(verdict(['code-standards'], good), [], 'the control map is clean');
+	const cases = {
+		'no retired entry': [['code-standards'], []],
+		'no surviving rule': [[], good],
+		'a surviving entry that is no string': [['code-standards', 1], good],
+		'an empty surviving id': [['code-standards', ''], good],
+		'a surviving id twice': [['code-standards', 'code-standards'], good],
+		'a null retired entry': [['code-standards'], [null]],
+		'a retired id twice': [['code-standards'], [...good, ...good]],
+		'an id in both lists': [['code-standards'], [entry('code-standards', 'fold', dest)]],
+		'a destination that is no string': [['code-standards'], [entry('pr-body', 'fold', 42)]],
+		'an empty destination': [['code-standards'], [entry('pr-body', 'remove', '')]],
+		'a fold that keeps nowhere': [['code-standards'], [entry('pr-body', 'fold', null)]],
+		'an entry with no destination key': [['code-standards'], [{ id: 'pr-body', action: 'remove' }]],
+	};
+	for (const [what, [surviving, retired]] of Object.entries(cases)) assert.match(verdict(surviving, retired).join('\n'), /retired map unreadable/, what);
+});
+
+// why: catches a rule dropped or added without the migration map saying where it went
+test('fail-closed: rule anchors at the head and at the base must match the retired map', async () => {
+	const { preGradeCheck } = await grader();
+	const two = '# Code\n\n## Code Standards {#code-standards}\n\n## Extra {#extra-rule}\n';
+	assert.match(faultsOf(preGradeCheck(fixture({ 'rules/code.md': two }), { baseRef: 'HEAD' })).join('\n'), /not in the surviving list: extra-rule/, 'a head anchor the map does not list');
+	const none = fixture({ 'rules/code.md': '# Code\n' });
+	assert.match(faultsOf(preGradeCheck(none, { baseRef: 'HEAD' })).join('\n'), /no heading in rules\/\*\.md: code-standards/, 'a surviving rule with no heading');
+	const fenced = '# Code\n\n## Code Standards {#code-standards}\n\n````md\n```\n## Example {#example-only}\n```\n````\n\n~~~\n## Other {#other-example}\n~~~\n';
+	assert.deepEqual(faultsOf(preGradeCheck(fixture({ 'rules/code.md': fenced }), { baseRef: 'HEAD' })), [], 'a heading inside a code block is an example');
+	const dropped = fixture({ 'rules/code.md': two });
+	fs.writeFileSync(path.join(dropped, 'rules/code.md'), '# Code\n\n## Code Standards {#code-standards}\n');
+	assert.match(faultsOf(preGradeCheck(dropped, { baseRef: 'HEAD' })).join('\n'), /base rule extra-rule .*neither surviving nor retired/, 'a base rule that vanished without an entry');
+});
+
+// why: catches a retired tag hidden by UTF-16, a stray NUL byte, size, case or a space
+test('bypass: pre-grade-check reads UTF-16 and NUL-holding files, faults an oversized one and ignores tag case', async () => {
+	const { preGradeCheck } = await grader();
+	const wide = Buffer.from(`\ufeffsee ${RETIRED_TAG}\n`, 'utf16le');
+	const hidden = {
+		'little.md': wide,
+		'big-endian.md': Buffer.from(wide).swap16(),
+		'zero-byte.md': Buffer.from(`\0 ${RETIRED_TAG}\n`),
+		'case.md': `see ${RETIRED_TAG.replace('rule', 'Rule').replace('pr-body', 'PR-Body')}\n`,
+		'space.md': `see ${RETIRED_TAG.replace(':', ': ')}\n`,
+	};
+	for (const [rel, body] of Object.entries(hidden)) {
+		const root = fixture({ [rel]: body });
+		assert.deepEqual(faultsOf(preGradeCheck(root, { baseRef: 'HEAD' })), [`retired tag ${RETIRED_TAG} in ${rel}`], rel);
+	}
+	const huge = fixture({ 'huge.md': 'x'.repeat(5 * 1024 * 1024 + 1) });
+	assert.match(faultsOf(preGradeCheck(huge, { baseRef: 'HEAD' })).join('\n'), /cannot scan huge\.md/, 'an oversized text file is a fault');
+	const binary = fixture({ 'shot.PNG': Buffer.from(`\0 ${RETIRED_TAG}`), 'blob.dat': Buffer.from(`\0 ${RETIRED_TAG}`), '.gitattributes': 'blob.dat binary\n' });
+	assert.deepEqual(faultsOf(preGradeCheck(binary, { baseRef: 'HEAD' })), [], 'a known binary extension and a file git marks binary are skipped');
+});
+
+// why: catches a skill folder or a skill cap that slips the size check unmeasured
+test('fail-closed: a missing user/skills, a skill folder with no SKILL.md or a raised caps.skill fails', async () => {
+	const { preGradeCheck } = await grader();
+	const bare = fixture({ 'user/skills/big/README.md': 'x'.repeat(20000) });
+	assert.match(faultsOf(preGradeCheck(bare, { baseRef: 'HEAD' })).join('\n'), /user\/skills\/big has no SKILL\.md/, 'a folder with no SKILL.md');
+	const gone = fixture({ 'user/skills/pr-body/SKILL.md': null });
+	assert.match(faultsOf(preGradeCheck(gone, { baseRef: 'HEAD' })).join('\n'), /user\/skills is missing or unreadable/, 'no user/skills folder');
+	for (const skill of [14001, 1e300, '14000']) {
+		const root = fixture({ 'kit.config.json': JSON.stringify({ caps: { module: 14000, skill } }) });
+		assert.match(faultsOf(preGradeCheck(root, { baseRef: 'HEAD' })).join('\n'), /caps\.skill/, `caps.skill ${JSON.stringify(skill)}`);
+	}
+});
+
+// why: catches a standing-rule file grown past its byte cap with no gate reading the baseline
+test('fail-closed: pre-grade-check holds every size-baseline file to the cap, counted with LF line ends', async () => {
+	const { preGradeCheck } = await grader();
+	const BASE = 'project/.kit/size-baseline.json';
+	const verdict = (baseline, over = {}) => faultsOf(preGradeCheck(fixture({ [BASE]: typeof baseline === 'string' ? baseline : JSON.stringify(baseline), ...over }), { baseRef: 'HEAD' })).join('\n');
+	const held = { capBytes: 22000, files: { 'project/AGENTS.md': 1 } };
+	assert.equal(verdict(held, { 'project/AGENTS.md': 'abcdefghi\r\n'.repeat(2200) }), '', '22,000 B once CRLF is read as LF');
+	assert.match(verdict(held, { 'project/AGENTS.md': 'x'.repeat(22001) }), /project\/AGENTS\.md is 22001 B/, 'a file over the cap');
+	assert.match(verdict(held), /size baseline file project\/AGENTS\.md is missing or unreadable/, 'a listed file that is gone');
+	for (const bad of ['{', 'null', '[]']) assert.match(verdict(bad), /size baseline/, `a baseline of ${bad}`);
+	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/AGENTS.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
+	for (const files of [undefined, {}, []]) assert.match(verdict({ capBytes: 22000, files }), /names no files/, `files ${JSON.stringify(files)}`);
 });
