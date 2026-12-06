@@ -1,7 +1,7 @@
 # Keyboard and Focus
 
 Load at step 3 or 5 for any interactive screen, overlay, composite widget or shortcut. Visible focus is part of
-rule:craft-floor's state list; this file says how to build and prove it.
+rule:visual-design-collaboration's state list; this file says how to build and prove it.
 
 Why: keyboard and screen-reader users, and anyone in a hurry, depend on focus being visible and predictable.
 
@@ -69,4 +69,4 @@ Why: keyboard and screen-reader users, and anyone in a hurry, depend on focus be
 - [ ] Focus returns to the trigger after every overlay closes.
 - [ ] Shortcuts do nothing while typing.
 - [ ] An automated accessibility scan runs after this manual pass, and both results are merged
-      (rule:craft-floor: judgment before the tools).
+      (rule:visual-design-collaboration: judgment before the tools).

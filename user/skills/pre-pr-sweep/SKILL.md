@@ -1,22 +1,22 @@
 ---
 name: pre-pr-sweep
-description: Run the sweep a branch needs before its pull request, at the tier its change calls for (feature, fix, triage or launch gate), and write the report the tier requires. Use before opening any PR (a draft after the first commit included) and before marking one ready, when a plan needs its sweep tier set, or when the owner asks for a sweep, a review or a security check. Serves rule:sweep-tiers.
+description: Run the sweep a branch needs before its pull request, at the tier its change calls for (feature, fix, triage or launch gate), and write the report the tier requires. Use before opening any PR (a draft after the first commit included) and before marking one ready, when a plan needs its sweep tier set, or when the owner asks for a sweep, a review or a security check. Serves rule:pre-pr-deep-sweep.
 ---
 
 # Pre-PR Sweep
 
-Serves rule:sweep-tiers, rule:pre-pr-deep-sweep and rule:milestone-sweep. The project's adapter row A22 names
+Serves rule:pre-pr-deep-sweep, rule:pre-pr-deep-sweep and rule:pre-pr-deep-sweep. The project's adapter row A22 names
 the sweep folder; rule:finding-pipeline sets the passes.
 
 ## The rule
 
-Read rule:sweep-tiers, rule:pre-pr-deep-sweep and rule:milestone-sweep in full first (the project's
+Read rule:pre-pr-deep-sweep, rule:pre-pr-deep-sweep and rule:pre-pr-deep-sweep in full first (the project's
 reviews-and-findings rules): the tiers, the modifiers that add roles, the six dimensions and when a report counts
 as done. This skill adds the steps, the examples and the audit; it never restates the rules.
 
 ## Steps
 
-1. **Set the tier at plan approval:** feature, fix, triage, launch gate or first push, from rule:sweep-tiers; when unsure, the
+1. **Set the tier at plan approval:** feature, fix, triage, launch gate or first push, from rule:pre-pr-deep-sweep; when unsure, the
    higher one. List the modifiers the change hits (security-sensitive, a new dependency or data flow, public or
    legal text, data the user keeps); each adds its role.
    Before the contract, `node .claude/tracking-check.mjs parking <plan>` passes (rule:parking-lot).
@@ -27,7 +27,7 @@ as done. This skill adds the steps, the examples and the audit; it never restate
    sets `calls`, its call cap, 15 unless it names why it needs more: the script computes the budget from it; a budget over a
    `maxRoleBudget` or `maxTotalBudget` in the project's `.kit/sweep-approval.json` asks the owner);
    (c) from the branch's own checkout, run `node <this skill's folder>/approve.mjs <contract.json>`
-   (rule:sweep-auto-approval; its log is `kit-sweep-approvals.jsonl` in the repo's git folder). (d) APPROVED: post
+   (rule:swarm-contract; its log is `kit-sweep-approvals.jsonl` in the repo's git folder). (d) APPROVED: post
    the start notice it printed, as is, and go on; never restate counts by hand. FIX THE CONTRACT (exit 3): the mistake is
    yours; add what it named and run it again, the owner is not asked (going lighter at that HEAD asks the owner). ASK THE OWNER: show the table and
    the reasons it printed, in one AskUserQuestion pop-up whose question quotes the act it printed (`sweep yes <code>`)
@@ -64,7 +64,7 @@ as done. This skill adds the steps, the examples and the audit; it never restate
    commit the sweep read, and each fix is listed by its commit. In a project with a build record, each fix is
    a `sweep.fixes` row (id, severity, text, commit, test): the test that fails first, or `no test: no real input` for
    a low or medium no real input shows; CI's test check states each named test's verdict, and the PR claims only that. Summarize the result in the PR body by dimension and verdict, never by agent
-   (rule:pr-body).
+   (rule:outward-acts).
    Optional save: write the lanes.mjs lane rows to `<plan dir>/lanes.jsonl`. Pass `--dispatch` only when the lead wants the dispatch lines on the side; do not store those lines in the lane file. Format contract for lanes.jsonl, keys lane, findings, files, plus an optional nofile boolean. allow: one JSON object per line from lanes.mjs, a string lane matching 'L<positive integer>', a non-empty findings array, and a files path array. deny: a malformed JSON line, a DISPATCH_MODE control line written into a lane row, or one file path on two distinct lanes. If a reviewer would return "No findings" with calls still left, spend one or two calls on a same-turn refutation first; "No findings" stays a valid result. An S2 acceptance row may name ownerName for the person who accepts a low or medium.
 6. **Log the outcome** for the trial: `node approve.mjs <contract.json> --outcome --agents <id,...> --findings <n>
    --real <n after triage> --duplicates <n repeated between roles>` (`--agents auto` finds each reviewer from its brief's Sweep tag, so ids lost to a compaction do not end a sweep; or each reviewer's agent id, one per

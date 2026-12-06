@@ -23,6 +23,10 @@ over anything here.
    `superseded by ADR-NNN` and link both ways; mark every stale location (rule:sdd-triangle, drift markers).
 7. **Lock it with the owner** before its status is `accepted` (rule:collaborative-design-locks).
 
+## Engineering Decisions Documents (Optional, Public Repos)
+
+One outward doc per major phase on WHY its tools and conventions were chosen: Overview / Stack at a Glance / Decisions and Reasoning (per tool: what, why, alternatives, trade-offs, ADR link) / How the Pieces Fit / Standards Adopted / Further Reading / Revision Notes. A hard word cap counted by ONE named tool; trim narrative, never a fact; honest trade-offs; no AI tool references; link, don't restate. Why: unwritten judgment is invisible. <!-- PROJECT ADAPTER A22: location, cap, counter, public style. -->
+
 ## The audit
 
 `audit.mjs` checks the shape: the `# ADR-NNN: <title>` form, a valid status and a date, the MADR sections, a

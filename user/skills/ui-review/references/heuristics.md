@@ -63,14 +63,14 @@ Ask each prompt on every screen in scope. A "no" is a candidate finding; name th
   boilerplate copy that already appears elsewhere.
 - Does emphasis carry rank? If more than about 40% of the text is semibold or heavier, weight has stopped
   meaning anything.
-- Check the refusal list in rule:craft-floor.
+- Check the refusal list in rule:visual-design-collaboration.
 
 **H9 Recognize, diagnose and recover from errors**
 - Does each error say what happened and what to do next, in plain words, without blaming the person?
 - Is the error shown next to the field, in text, not color alone (WCAG 3.3.1, 1.4.1)?
 - Does every empty state carry its next step? An empty state with no action is a dead end, and new users meet
   these first.
-- Exact-entry fields: see rule:design-for-human-error.
+- Exact-entry fields: see rule:visual-design-collaboration.
 
 **H10 Help and documentation**
 - Where a meaning is not obvious, is there helper text at the point of need?

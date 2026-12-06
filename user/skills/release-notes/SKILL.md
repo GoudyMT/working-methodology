@@ -1,17 +1,17 @@
 ---
 name: release-notes
-description: Draft the release notes that follow a merge that changes what users get, sized by semver, audited claim by claim, and published only on the owner's yes. Use after a user-facing merge, when the owner asks for a release, a changelog entry or release notes, or before creating a git tag for a release. Serves rule:release-notes.
+description: Draft the release notes that follow a merge that changes what users get, sized by semver, audited claim by claim, and published only on the owner's yes. Use after a user-facing merge, when the owner asks for a release, a changelog entry or release notes, or before creating a git tag for a release. Serves rule:post-merge-check.
 ---
 
 # Release Notes
 
-Serves rule:release-notes. The project's adapter row A17 names its release kinds and audit; the project's own
+Serves rule:post-merge-check. The project's adapter row A17 names its release kinds and audit; the project's own
 release format wins over anything here.
 
 ## Steps
 
 1. **Run the Post-Merge Check first** (rule:post-merge-check); a release follows a live system that answers.
-2. **Read the sources** (rule:pr-body, "Every outward piece starts from its format"): the latest release of the
+2. **Read the sources** (rule:outward-acts, "Every outward piece starts from its format"): the latest release of the
    same kind (`gh release list --limit 6`, then `gh release view <tag>`), the merged PR bodies it covers, and
    the examples below.
 3. **Size the version** by semver against the version plan, and say why.
@@ -31,9 +31,18 @@ release format wins over anything here.
 
 ## The rule
 
-Read rule:release-notes in full first (the project's git-and-release rules): matching the latest release of the
-same kind, leading with value, semver, public prose, the owner's publish, the version bump, and the tag. This
-skill adds the steps, the examples and the audit; it never restates the rule.
+**After every merge that changes what users get, a release follows** the Post-Merge Check.
+**How: the release-notes skill** (steps, two examples, the audit).
+- **Match the latest release of the same kind** (feature vs quality) - read it first. <!-- PROJECT ADAPTER A17 -->
+- **Visuals:** a release whose PR carried a Visuals section carries it too, as `## Visuals` after the known limits; the audit checks it.
+- **Lead with this release's value**, not the last post's pattern; describe the change from the last release, not unshipped mid-branch states; check every date.
+- **Semver:** patch = fixes; minor = new user-facing features; major = breaking; state the reasoning against the version plan (roadmap labels are names, not tags); ask when a run's mix is unclear. One release may cover two same-day merges.
+- **Public prose:** plain words - what a user gets, honest limits beside the claims they limit; no tests, tooling, bumps, AI references or vault links (summary, not tallies); each claim audited to the file, test or measurement proving it (a "used to" claim names only states a person could reach; a third-party app claim needs a measurement per app).
+- **The owner publishes or approves each publish;** Claude drafts and publishes only on an explicit go. A post accompanies a feature release only, when the owner says so.
+- **The work PR carries the version bump** - never a bump-only PR; with several PRs the last to merge carries it; the bump is on the branch before the PR opens; the PR-body audits check it (shipped paths in `.kit/version-bump.json`).
+- **Tag the full SHA CI tested,** never a branch or short SHA. An existing tag: compare its body with the audited draft. After publishing, audit the live body: `merge-gate.mjs live release <tag>` (its command is in the start-up line "Kit tools this session"; a PR body: `live pr <n>`).
+
+Why: a release is a public claim, drafted from format and code and published only by the owner.
 
 ## The audit
 

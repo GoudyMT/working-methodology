@@ -6,7 +6,7 @@
 //   node scripts/pr-scope.mjs <base>     prints "scope=changed" or "scope=full", and "why=<reason>" (GITHUB_OUTPUT lines)
 // The whole suite, when: no map for the base commit; a deleted file; or a change to what the selection itself rests
 // on or what every test reads (the workflows, the runner, the harness, the map tracer, a package file, the kit config,
-// git attributes). The kit teaches the same rule for a commit hook (rule:test-and-review-cadence).
+// git attributes). The kit teaches the same rule for a commit hook (rule:ci-gate).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';

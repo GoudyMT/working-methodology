@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Tracking checks that were counted by hand (rule:tracking-file-size-caps, rule:parking-lot, rule:tracking-file-functions),
+// Tracking checks that were counted by hand (rule:tracking-file-functions, rule:parking-lot, rule:tracking-file-functions),
 // as a script: the same answer every time, at no token cost. The closeout runs `caps`; the sweep runs `parking` first;
 // a plan's Progress block passes `progress` before a tick is trusted.
 //
@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 
-// The whole-file rows of rule:tracking-file-size-caps.
+// The whole-file rows of rule:tracking-file-functions.
 const CAPS = [
 	{ file: '_Working Memory.md', unit: 'lines', cap: 60, count: (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length },
 	{ file: '_Active Plan.md', unit: 'lines', cap: 70, count: (t) => t.split('\n').filter((l, i, a) => i < a.length - 1 || l).length },
@@ -98,7 +98,7 @@ function main([mode, file]) {
 			if (n > c.cap) over++;
 			console.log(`| ${c.file} | ${n} ${c.unit} | ${c.cap} | ${n > c.cap ? 'OVER' : 'ok'} |`);
 		}
-		if (over) console.log(`${over} file(s) OVER: move the oldest content to _Archive/ (rule:tracking-file-size-caps), never delete.`);
+		if (over) console.log(`${over} file(s) OVER: move the oldest content to _Archive/ (rule:tracking-file-functions), never delete.`);
 		process.exitCode = over ? 1 : 0;
 		return;
 	}

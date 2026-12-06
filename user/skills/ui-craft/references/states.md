@@ -1,6 +1,6 @@
 # States: Empty, Loading, Error, Done
 
-Load at step 3 or 5 for every view that fetches, filters, saves or can be empty. rule:craft-floor requires each
+Load at step 3 or 5 for every view that fetches, filters, saves or can be empty. rule:visual-design-collaboration requires each
 state to exist; this file says what each one contains. Wording rules are in [copy-and-labels.md](copy-and-labels.md).
 
 Why: the states between "nothing" and "everything worked" are where people decide whether to trust the product.

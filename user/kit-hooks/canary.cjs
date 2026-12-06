@@ -13,7 +13,7 @@ const git = (cwd, ...a) => safeSpawn.gitRead(cwd, a, { encoding: 'utf8' });
 // One spelling for comparing: lower case letters and digits, other runs as one space.
 const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 
-// The phrase: the rule index's file for rule:agent-team-adapter, else standards/agent-teams.md, from the main checkout.
+// The phrase: the rule index's file for rule:swarm-contract, else standards/agent-teams.md, from the main checkout.
 function findPhrase(cwd) {
 	const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
 	if (common.status !== 0) return null;

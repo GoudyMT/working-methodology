@@ -2,7 +2,7 @@
 
 Load at step 2 (direction) or step 3 when a screen picks colors, surfaces, borders, shadows or a dark theme.
 Contrast is gated by rule:visual-design-collaboration (the rendered pair, fixed at the token); secondary text on
-a colored surface and the refuse list (glass, gradient text, side stripes) are in rule:craft-floor.
+a colored surface and the refuse list (glass, gradient text, side stripes) are in rule:visual-design-collaboration.
 
 Why: depth that comes from quiet borders and one accent tells the eye where to act; loud fills and heavy
 shadows tell it nothing.
@@ -19,7 +19,7 @@ shadows tell it nothing.
   text on the canvas) fails; accent well over 10% fails.
 - **Structure differs from canvas by one neutral step,** never a new hue.
 - **Status colors** (error, warning, success) are separate from the accent and never the only signal: a word or
-  an icon carries the meaning too (forced colors and color-blind readers; rule:diagrams says the same of figures).
+  an icon carries the meaning too (forced colors and color-blind readers; rule:visual-design-collaboration says the same of figures).
 - **Tokens, not values:** every color is a named token. Dark mode flips the tokens (a numbered neutral scale,
   1 = lightest in light mode, swapped in dark), not per-component overrides.
 

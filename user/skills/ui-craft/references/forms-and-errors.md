@@ -1,7 +1,7 @@
 # Forms and Field Errors
 
 Load at step 3 or 5 for any input, form, wizard or setting. Exact-entry fields (codes, keys, passphrases) and
-any hurdle follow rule:design-for-human-error and the human-factor skill first. Error wording is in
+any hurdle follow rule:visual-design-collaboration and the human-factor skill first. Error wording is in
 [copy-and-labels.md](copy-and-labels.md); where an error appears outside a field is in [states.md](states.md).
 
 Why: a form that scolds early, hides its labels or blocks its own button loses people who were trying to finish.

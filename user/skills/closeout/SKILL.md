@@ -1,11 +1,11 @@
 ---
 name: closeout
-description: Run the pre-compact closeout - capture corrections, run the pre-compact scan, batch the tracking files, verify git, and write the continuation handoff. Use when the owner says "begin pre-compact", when the compact ritual starts it on its own, before a compact or a session end, or when a handoff for the next session is needed. Serves rule:pre-compact-scan.
+description: Run the pre-compact closeout - capture corrections, run the pre-compact scan, batch the tracking files, verify git, and write the continuation handoff. Use when the owner says "begin pre-compact", when the compact ritual starts it on its own, before a compact or a session end, or when a handoff for the next session is needed. Serves rule:compact-ritual.
 ---
 
 # Closeout
 
-Serves rule:pre-compact-scan and the ritual in rule:compact-ritual, which lists the closeout's five parts. The
+Serves rule:compact-ritual and the ritual in rule:compact-ritual, which lists the closeout's five parts. The
 next session starts from what this writes down, so every line must be true when it is written.
 
 It starts on its own only as rule:compact-ritual says.
@@ -17,7 +17,7 @@ It starts on its own only as rule:compact-ritual says.
    session's folder and lists anything else it made for the owner. Probe folders the thread made with
    `node <kit>/scripts/kit.mjs scratch new <thread> <label>` go with `scratch clean <thread>`, no ask: each to the
    bin with its guard record; one marked `scratch keep <folder> "<why>"` stays and is named; strays are listed.
-3. **Batch the tracking files** at the session end (rule:tracking-file-batching). The next action, what blocks on
+3. **Batch the tracking files** at the session end (rule:tracking-file-functions). The next action, what blocks on
    the owner, what only waits for the owner's eyes, the carry-overs, the phase, the kit version and the last session
    are data: change them with `node .claude/state.mjs set | add | done`, one command per call. Record each owner
    decision with `state.mjs decide --from <file.json>`: its words are the owner's exact words from this session,
@@ -39,7 +39,7 @@ It starts on its own only as rule:compact-ritual says.
    whole-file rows of the size-cap table; an OVER row is fixed before the handoff. The plan's Progress block passes
    `node .claude/tracking-check.mjs progress <plan>`. Where the project keeps
    `.kit/project-map.json`, update its progress from the plan, run `node .claude/project-map.mjs check` until it
-   passes, then `render` the page and republish it to the same link (rule:diagrams).
+   passes, then `render` the page and republish it to the same link (rule:visual-design-collaboration).
 4. **Verify git:** branch, HEAD, clean, ahead or behind, local and remote branches, finished agent worktrees
    removed (rule:compact-ritual, part 4).
    A closeout after a release runs `node .claude/release-check.mjs <tag> --pr <n>` until it prints RELEASE
@@ -70,14 +70,14 @@ It starts on its own only as rule:compact-ritual says.
 
 ## The scan
 
-Run every step of rule:pre-compact-scan (the project's tracking-and-handoff rules), each shown pass or fail.
+Run every step of rule:compact-ritual (the project's tracking-and-handoff rules), each shown pass or fail.
 
 ## The handoff
 
-Write it in the shape rule:handoff-message-structure gives: one self-contained message, any command the owner
+Write it in the shape rule:post-compact-orientation gives: one self-contained message, any command the owner
 must run first in its own code block, then one copyable text block with its fixed sections.
 
-It carries the self-audit count (rule:pre-compact-scan 5c) as one line, `Feature builds since the last self-audit: <n>
+It carries the self-audit count (rule:compact-ritual 5c) as one line, `Feature builds since the last self-audit: <n>
 (last: <version>)`, read from the last handoff and raised by one when this closeout ends a feature-focus build. At 10,
 the handoff's first action is the self-audit; the method is the project's own (for the kit: the token audit method the
 workbench keeps), and a project with none says so in that line.

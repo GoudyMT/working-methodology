@@ -45,10 +45,10 @@ owns that code. An empty section means "checked, none found".>
 
 ## Execution approach
 <Per phase: inline, an agent team (which mode), or separate sessions - with the reason, its source, and the
-expected time and cost (rule:patterns-and-dispatch).>
+expected time and cost (rule:swarm-contract).>
 
 ## Sweep tier
-<feature | fix | triage | ..., and the modifiers it hits (rule:sweep-tiers).>
+<feature | fix | triage | ..., and the modifiers it hits (rule:pre-pr-deep-sweep).>
 
 ## Can main's checks read this branch?
 <Yes, or the check change it needs. CI judges a PR with main's copy of the checks, so a new test or helper kind,

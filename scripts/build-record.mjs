@@ -146,7 +146,7 @@ export function problems(rec) {
 	need(!Array.isArray(rec.verification) || rec.verification.length <= 3, 'verification has more than 3 lines (the body adds the tests line; the audit shows 4)');
 	need(!s || (s.dimensions || []).some((d) => /^code security$/i.test(d.name || '')), 'sweep has no Code security dimension');
 	// Build 20 (the 1.45.0 record named four, so PR 58's review lost Supply chain and Legal): a Feature, First push or
-	// Launch gate review names all six dimensions (rule:sweep-tiers).
+	// Launch gate review names all six dimensions (rule:pre-pr-deep-sweep).
 	const deep = s && text(s.tier) && /^(Feature|First push|Launch gate)\b/.exec(s.tier);
 	if (deep && Array.isArray(s.dimensions)) {
 		const lack = SIX_DIMENSIONS.filter((n) => !s.dimensions.some((d) => d && String(d.name || '').toLowerCase().startsWith(n.split(',')[0].toLowerCase())));
@@ -214,7 +214,7 @@ export function changelog(rec) {
 	return lines.join('\n');
 }
 
-/** The Standard PR body (rule:pr-body), written from the record. */
+/** The Standard PR body (rule:outward-acts), written from the record. */
 export function prBody(rec) {
 	const subject = rec.title.replace(/^[a-z]+: /, '');
 	const rows = rec.items.filter((it) => it.where);

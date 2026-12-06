@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Release notes audit (rule:release-notes): the checks a script can see in public prose. It cannot tell whether a
+// Release notes audit (rule:post-merge-check): the checks a script can see in public prose. It cannot tell whether a
 // claim is true; each claim is still audited by hand to the file, test or measurement that proves it.
 //
 // Usage: node audit.mjs <notes.md> <version>   (run from the project folder, so package.json is found)
@@ -102,7 +102,7 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
   if (phrases.some((p) => hay.includes(words(p)))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
 }
 
-// No attribution block in public notes (rule:pr-body). This skill is user level, so it keeps its own copy of the
+// No attribution block in public notes (rule:outward-acts). This skill is user level, so it keeps its own copy of the
 // project's .claude/no-attribution.mjs check; a test holds both to one corpus.
 const ENTITIES = { nbsp: ' ', lt: '<', gt: '>', amp: '&', quot: '"' };
 const BY = 'requested(?:[\\s*_~-]|<[^>\\n]*>)*by(?![a-z0-9])';

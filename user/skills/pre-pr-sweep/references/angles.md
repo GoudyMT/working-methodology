@@ -6,10 +6,10 @@ role with its own question finds what the others cannot; one without is a clone.
 ## How to use an angle
 
 - **A candidate, not a quota.** The count comes from the change's risk regions (rule:swarm-contract,
-  rule:sweep-tiers). Pick an angle only when the diff enters its region ("Skip when" says when it does not).
-- **Each feeds a dimension** of rule:milestone-sweep; the report groups by dimension, never by angle.
+  rule:pre-pr-deep-sweep). Pick an angle only when the diff enters its region ("Skip when" says when it does not).
+- **Each feeds a dimension** of rule:pre-pr-deep-sweep; the report groups by dimension, never by angle.
 - **Security is not an angle here.** The security swarm (rule:pre-pr-deep-sweep), the security-sensitive modifier
-  (rule:sweep-tiers) and rule:mid-design-red-team own injection, auth, secrets, path traversal and data exposure.
+  (rule:pre-pr-deep-sweep) and rule:mid-design-red-team own injection, auth, secrets, path traversal and data exposure.
   An angle meeting one names it for that role.
 - **Every brief also carries:** (1) *spec silence is not permission* - where the plan is silent, judge by what a
   reasonable person using the code expects, graded by the effect on them; (2) a *Declined to judge* list - one
@@ -53,7 +53,7 @@ role with its own question finds what the others cannot; one without is a clone.
     targets in rule:code-standards growing further.
   - *Change propagation:* one likely requirement change - how many files move?
   - *Abstraction level:* an if/else where the project has a seam (rule:dual-horizon), or a new abstraction for
-    one caller (rule:simplicity-lens).
+    one caller (rule:dual-horizon).
   - *Shared modules* keep their contract or name every caller.
 - **Skip when:** one file changes and no import, export or boundary moves.
 - **Finding:** "`search/panel.svelte:12` imports the worker client; other panels use `lib/search-service`."
@@ -82,7 +82,7 @@ role with its own question finds what the others cannot; one without is a clone.
 
 - **Question:** will the next person who runs, configures or debugs this - the owner, a contributor, CI - know
   what happened, why, and what to do, without reading the source?
-- **Feeds:** dimension 5. App end users: rule:design-for-human-error.
+- **Feeds:** dimension 5. App end users: rule:visual-design-collaboration.
 - **Look at:** scripts, CLIs, build and gate output, config files, developer-facing errors.
   - *Errors* say what failed, where (file, step) and the next action ("run `<cmd>` to create it"); network,
     permission and missing-file failures read differently. The top level maps a static code to this text.
@@ -100,7 +100,7 @@ role with its own question finds what the others cannot; one without is a clone.
 
 - **Question:** what happens when this meets the real environment over time - a deploy, a crash midway, a slow
   or absent dependency, ten times the data, an upgrade from the last release, a rollback?
-- **Feeds:** dimensions 5 and 2. When the "data the user keeps" modifier role runs (rule:sweep-tiers), it takes
+- **Feeds:** dimensions 5 and 2. When the "data the user keeps" modifier role runs (rule:pre-pr-deep-sweep), it takes
   the data-integrity line and this angle drops it.
 - **Look at:** trace one full path (input -> processing -> storage -> read back -> display); list every outside
   dependency (network, storage, worker, model, process); ask of each: slow? down? garbage?

@@ -1,6 +1,6 @@
 // The project's agent confirmation phrase (rule:agent-canary), for the audits that keep it out of outward text.
 // It lives on one line of the rules every brief carries, in the file the rule index names for
-// rule:agent-team-adapter (else standards/agent-teams.md); this reads it from the main checkout, so a worktree
+// rule:swarm-contract (else standards/agent-teams.md); this reads it from the main checkout, so a worktree
 // finds it. The canary hook reads it the same way.
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';

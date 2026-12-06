@@ -14,7 +14,7 @@ reader, zoom and forced-colors PROCESS lives in persona-walks.md; this file hold
 | 1.4.1 Use of Color | state or meaning shown by color alone | fail: add text, shape or icon |
 
 - Measure the pair the browser renders: the text color on the composited background at its real size, in every
-  theme (rule:craft-floor; rule:visual-design-collaboration "Contrast is an a11y primitive").
+  theme (rule:visual-design-collaboration; rule:visual-design-collaboration "Contrast is an a11y primitive").
 - Text over a gradient, image or translucent surface cannot be computed from styles: check the worst spot by eye
   and label the ratio approximate. "Could not compute" is not a pass.
 - Exempt: disabled controls, pure decoration, logos.

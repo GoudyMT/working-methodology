@@ -34,7 +34,7 @@ to the owner. Short beats complete; every section earns its place.
    the error and empty states, the boundaries, and what must NOT happen. Each is independently testable. No
    vague words ("fast", "intuitive", "seamless") - put a number or an observable behaviour in their place.
    These become the plan's tests (rule:tdd: acceptance criteria as test specs first).
-9. **Success criteria** - from the Success Charter when one was written (rule:success-charter); honest
+9. **Success criteria** - from the Success Charter when one was written (rule:dual-horizon); honest
    qualitative bars where a number would be invented.
 10. **Risks and open questions** - each tagged blocking (answer before building) or non-blocking, and who can
     answer it (the owner, a probe, a source). Do not list a question the records already answer.
@@ -48,7 +48,7 @@ Answer only the lines the work touches:
 - **Non-functional:** size, speed, offline behaviour, storage limits, cost (adapter: zero operator cost where
   it applies), accessibility.
 - **Parts and flow:** the components and how data moves between them - draw it if a picture is clearer
-  (rule:diagrams: every arrow gets a verb).
+  (rule:visual-design-collaboration: every arrow gets a verb).
 - **Contracts:** each interface between parts - names, inputs, outputs, errors.
 - **Data:** the shape stored, where it lives (rule:security-standards and adapter A4 decide where personal
   data may go), how it migrates from the last release, how it is deleted.

@@ -69,4 +69,4 @@ optional short PIN with honest copy and a backup as recovery. An earlier rule fr
 cannot see whether they typed the right thing and keeps failing, they stop and never try again.
 
 Related standards: "Design for Human Error" and "Visual Design Collaboration" in the project's rules
-(rule:design-for-human-error, rule:visual-design-collaboration).
+(rule:visual-design-collaboration, rule:visual-design-collaboration).

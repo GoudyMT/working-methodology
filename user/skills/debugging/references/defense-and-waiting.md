@@ -15,7 +15,7 @@ layers first (step 6 gave you the chain), then add checks where each earns its p
 4. **Forensics:** log enough context before the risky act to explain a future miss.
 
 Test the layers: bypass layer 1 in a test and confirm layer 2 catches it. Scope this to real risk: do not
-add layers where no realistic path reaches (rule:simplicity-lens). Security checks are never removed to
+add layers where no realistic path reaches (rule:dual-horizon). Security checks are never removed to
 simplify.
 
 ## Condition-based waiting

@@ -8,7 +8,7 @@ components first, so "consistent" means consistent with THIS codebase. Framework
 | Element | Hover | Focus | Active | Disabled | Loading | Empty | Error | Success | Each theme |
 |---|---|---|---|---|---|---|---|---|---|
 
-- Fill each cell: present, missing, or n/a. rule:craft-floor names the floor; this table is how to record it.
+- Fill each cell: present, missing, or n/a. rule:visual-design-collaboration names the floor; this table is how to record it.
 - A screenshot shows one state. Whether a `:disabled` or `:active` rule exists at all is read from the
   stylesheet: zero `:active` rules means no press feedback anywhere.
 - Loading and empty are the states plans forget most; long and missing data (a 3-line name, a null field) are

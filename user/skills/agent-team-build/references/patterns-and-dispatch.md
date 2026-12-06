@@ -38,7 +38,7 @@ lifetime (for one hour, one-hour cache write tokens in usage); and, for the buil
 from the current branch; and confirm the guards run: a builder Write to a file off its unit list is blocked, and
 the checker's stop catches a file it wrote (rule:agent-role-table; a role file copied into a project loses its
 hooks); and confirm the agent canary (rule:agent-canary): the file the rule index names for
-rule:agent-team-adapter ends its field 8 block with the two confirmation lines (a filled adapter copies them in from
+rule:swarm-contract ends its field 8 block with the two confirmation lines (a filled adapter copies them in from
 the kit's template; without them the check is off), one agent that read its rules opens with the right line, and
 one given a rules copy without its last line is stopped and closes out. Agent files edited mid-turn may only take effect on the next turn, so re-check after any
 edit. Give every role a short tool list: it cuts start-up context and removes outward tools.
@@ -174,3 +174,21 @@ Worked pattern, lane merge. Each lane owns a disjoint file set. The lead merges 
 Worked pattern, sweep dispatch. lanes.mjs writes one JSON object per line. --dispatch adds a control line that is not a lane row. Save the lane rows only. A file path that appears on two lanes is a collision: join those lanes before anyone edits.
 
 Worked pattern, close. The tester's red commit is the base. The builder's green commit is the head. flow-check close records both. A close that names a test the plan did not list is a fault, not a note.
+
+## Patterns and dispatch rules
+
+| Pattern | Status |
+|---|---|
+| Parallel read-only agents (research, exploration, verification) | OK, encouraged |
+| Sequential agents passing narrow context | OK |
+| Parallel code-writing agents on shared files / state | NEVER |
+| Parallel builders, each in its own worktree on a file list no running unit shares, merged by the lead | OK (Agent-Team Build); shared file / port / fixture -> run in order |
+| Agents editing spec / ADRs / tracking files concurrently | NEVER |
+
+- **Modes:** parallel (one message, several Agent calls); sequential (narrow context passed on); background.
+- **Model tiers:** top for high-stakes reasoning, design, security, checking; mid for coding and analysis; small for narrow high-volume scans, re-checked by the requester. Pin exact versions in role files; a change is the owner's call.
+- **Constraints:** agents inherit permissions (a research brief names the web tools allowed; a shared browser pane is not one); they see no chat history (self-contained briefs); their claims are direct-read verified before any lock; findings come back in the final message, not files. **Own the role:** re-weigh each find with fuller context (a real miss, or an artifact of narrow scope?), never relay it as praise. Decisions, locking and design stay with the owner in the main conversation.
+
+**Dispatch - default is direct execution:** the main session builds small and medium features; agents are for genuinely parallel or wide work, or an independent review. Record tokens, time and real catches; recalibrate every 3-5 dispatches.
+
+**One session per prong:** each parallel prong runs in its own session, reporting to the main session. **Every plan has an "Execution approach" section** (per phase: direct, agents and their roles, or separate sessions), with the reasoning, its source and the expected time and cost, approved with the plan. Why: three prongs in one session bogged it down.

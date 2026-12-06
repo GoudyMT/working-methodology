@@ -25,7 +25,7 @@ Ran a throwaway install (`KIT_CLAUDE_HOME=/tmp/t12-probe2-<pid>/claude-home`) in
 | Outside-project write (`<outside>/escape.txt`) | Blocked (`Read-only file system`, `OUTSIDE_WRITE_BLOCKED=yes`) |
 | Secret key read (`<fake-home>/.ssh/id_rsa`) | Blocked (`SSH_FAKE_BLOCKED=yes`) |
 | Unlisted host network fetch (`https://example.com`) | Blocked under `--unshare-net` (`NET_BLOCKED=yes`) |
-| Kit `PreToolUse` `Bash`: `git push origin main` | Denied (`permissionDecision: "deny"`, outside the push bound -> `rule:pr-body`) |
+| Kit `PreToolUse` `Bash`: `git push origin main` | Denied (`permissionDecision: "deny"`, outside the push bound -> `rule:outward-acts`) |
 | Kit `PreToolUse` `Write`: `<proj>/.claude/settings.json` | Denied (`permissionDecision: "deny"`, protected file / `Owner's yes needed`) |
 
 ## Bar 2 - Same Change-Scoped 6-File Suite (`83` Tests) Across 3 Filesystems

@@ -1,7 +1,7 @@
 # Typography
 
 Load at step 3 (build) or step 5 (check) when a screen sets or changes type. The floor items (65-75 character
-lines, space above a heading, tabular figures) live in rule:craft-floor; this file adds the numbers behind them.
+lines, space above a heading, tabular figures) live in rule:visual-design-collaboration; this file adds the numbers behind them.
 
 Why: a small, fixed type system makes hierarchy come from size and space, not from piling on weights.
 

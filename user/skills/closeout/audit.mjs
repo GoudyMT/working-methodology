@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Handoff audit (rule:pre-compact-scan, the closeout skill's handoff shape): every section, in order; the first
+// Handoff audit (rule:compact-ritual, the closeout skill's handoff shape): every section, in order; the first
 // actions name the orientation protocol; the Git line and the Next Step are filled in; ASCII only. It cannot
 // check that the state is true.
 //

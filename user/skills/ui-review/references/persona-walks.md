@@ -1,6 +1,6 @@
 # Persona walks
 
-Used in step 4. rule:craft-floor asks for 2-3 people to walk the screen: a first-timer, someone who relies on
+Used in step 4. rule:visual-design-collaboration asks for 2-3 people to walk the screen: a first-timer, someone who relies on
 accessibility, and a distracted phone user. Each walk tries to finish the screen's main task from a cold start
 and names the element where it failed. A walk is not a checklist run; it is one person trying to get something
 done.
@@ -59,7 +59,7 @@ At the project's narrowest width, one thumb, half attention.
 
 ## What the walks do not replace
 
-- The break-it testers of rule:pre-push-op-test (input order, rapid taps, tabs, reloads, offline), which run
+- The break-it testers of rule:preview-test (input order, rapid taps, tabs, reloads, offline), which run
   on the production build before push.
 - A real device: emulation cannot prove a device's fonts, keyboard or screen reader. Where the stakes call for a
   device, rule:preview-test says who tests it.
