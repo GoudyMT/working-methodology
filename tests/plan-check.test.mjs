@@ -1835,3 +1835,121 @@ test('build-record --draft-tests enforces full-plan ownership, close-log HMAC an
 		{ id: 'F2', finding: 'F2', test: 'tests/fix.test.mjs::covers F1 and F2 together' },
 	]);
 });
+
+// why: catches missing or truncated retired-rule move destination files, unbalanced code fences, or leftover retired tags
+test('U2 move destinations receive tiers craft-floor diagrams handoff-template and patterns-and-dispatch with balanced fences', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
+	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
+	const required = [
+		['user/skills/pre-pr-sweep/references/tiers.md', /Sweep Tiers/],
+		['user/skills/ui-craft/references/craft-floor.md', /Craft Floor/],
+		['user/skills/ui-craft/references/diagrams.md', /Diagrams That Explain/],
+		['user/skills/closeout/references/handoff-template.md', /Handoff Message Structure/],
+		['user/skills/agent-team-build/references/patterns-and-dispatch.md', /Parallel read-only agents/],
+	];
+	const faults = [];
+	for (const [rel, pattern] of required) {
+		const abs = path.join(root, rel);
+		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
+		const text = fs.readFileSync(abs, 'utf8');
+		if (!pattern.test(text)) faults.push(`${rel} missing expected moved content`);
+		if (!/^[\x00-\x7f]*$/.test(text)) faults.push(`${rel} has non-ASCII bytes`);
+		const fences = text.split(/\r?\n/).filter((l) => /^\s*```/.test(l)).length;
+		if (fences % 2 !== 0) faults.push(`${rel} has unbalanced code fences (${fences})`);
+		if (rel.endsWith('handoff-template.md') && (text.split(/\r?\n/).length < 20 || fences < 2)) {
+			faults.push(`handoff-template.md truncated (${text.split(/\r?\n/).length} lines, ${fences} fences)`);
+		}
+		const left = text.match(retiredRe);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches missing moved PR-body, release-notes, or engineering-decisions guidance or leftover retired tags in FORMAT_SKILLS
+test('U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guidance cleanly', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
+	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
+	const targets = [
+		['user/skills/pr-body/SKILL.md', 'Every outward piece starts from its format'],
+		['user/skills/release-notes/SKILL.md', 'Tag the full SHA CI tested'],
+		['user/skills/adr/SKILL.md', 'Engineering Decisions Documents'],
+	];
+	const faults = [];
+	for (const [rel, needle] of targets) {
+		const abs = path.join(root, rel);
+		const text = fs.readFileSync(abs, 'utf8');
+		if (!text.includes(needle)) faults.push(`${rel} missing ${JSON.stringify(needle)}`);
+		if (Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} exceeds 14000 B`);
+		const left = text.match(retiredRe);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches leftover retired rule tags in memory/agent-teams.md, reviewer.md, or non-rules U2 docs, or skill files exceeding 14000 B
+test('U2 memory/agent-teams.md and non-rules docs repoint all retired tags preserving G3-10..G3-24 G3-38 pins', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
+	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
+	const docs = [
+		'memory/agent-teams.md', 'user/agents/reviewer.md', 'standards/agent-team-adapter.md',
+		'NEW-PROJECT.md', 'TRIALS.md', 'EXISTING-PROJECT.md', 'results/t12/RESULT.md',
+		'user/skills/plan-feature/SKILL.md', 'user/skills/plan-feature/SOURCES.md',
+		'user/skills/plan-feature/references/design-doc.md', 'user/skills/plan-feature/references/executing.md',
+		'user/skills/plan-feature/references/plan-format.md', 'user/skills/pre-pr-sweep/SKILL.md',
+		'user/skills/pre-pr-sweep/references/angles.md', 'user/skills/pre-pr-sweep/references/SOURCES.md',
+		'user/skills/agent-team-build/SKILL.md', 'user/skills/agent-team-build/orchestrated.md',
+		'user/skills/agent-team-build/references/SOURCES.md', 'user/skills/agent-team-build/references/finishing-a-branch.md',
+		'user/skills/agent-team-build/references/parallel-dispatch.md', 'user/skills/agent-team-build/references/worktrees.md',
+		'user/skills/agent-team-build/templates/builder-brief.md', 'user/skills/agent-team-build/templates/checker-brief.md',
+		'user/skills/agent-team-build/templates/orchestrator-brief.md', 'user/skills/agent-team-build/templates/project-adapter.md',
+		'user/skills/agent-team-build/templates/tester-brief.md', 'user/skills/brainstorm/SKILL.md',
+		'user/skills/closeout/SKILL.md', 'user/skills/debugging/SKILL.md', 'user/skills/debugging/references/defense-and-waiting.md',
+		'user/skills/human-factor/SKILL.md', 'user/skills/methodology-kit/SKILL.md',
+		'user/skills/ui-craft/SKILL.md', 'user/skills/ui-craft/SOURCES.md',
+		'user/skills/ui-review/SKILL.md', 'user/skills/ui-review/SOURCES.md',
+	];
+	const faults = [];
+	for (const rel of docs) {
+		const abs = path.join(root, rel);
+		const text = fs.readFileSync(abs, 'utf8');
+		const left = text.match(retiredRe);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+		if (rel.endsWith('SKILL.md') && Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} > 14000 B`);
+	}
+	const reviewer = fs.readFileSync(path.join(root, 'user/agents/reviewer.md'), 'utf8');
+	if (!/rule:pre-pr-deep-sweep/.test(reviewer)) faults.push('user/agents/reviewer.md missing rule:pre-pr-deep-sweep');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches drift between exact-copy twins canary-phrase.mjs and visuals.mjs or leftover retired rule tags in U2 scripts
+test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts stay identical and base-compatible', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const retired = ['agent-team-adapter', 'autonomous-fixes', 'craft-floor', 'design-for-human-error', 'diagrams', 'edit-discipline', 'enumerate-before-you-count', 'fact-check', 'goal-before-mechanism', 'handoff-message-structure', 'milestone-sweep', 'patterns-and-dispatch', 'pr-body', 'pre-compact-scan', 'pre-push-op-test', 'release-notes', 'simplicity-lens', 'snag-response', 'sub-agent-verification', 'success-charter', 'sweep-auto-approval', 'sweep-tiers', 'test-and-review-cadence', 'tracking-file-batching', 'tracking-file-size-caps', 'visible-tracking'];
+	const retiredRe = new RegExp(`\\brule:(${retired.join('|')})\\b`, 'g');
+	const faults = [];
+	for (const [a, b] of [
+		['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'],
+		['project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs'],
+	]) {
+		if (!fs.readFileSync(path.join(root, a)).equals(fs.readFileSync(path.join(root, b)))) {
+			faults.push(`twin mismatch: ${a} vs ${b}`);
+		}
+	}
+	const scripts = [
+		'project/.claude/tracking-check.mjs', 'project/.claude/project-map.mjs', 'project/.claude/release-check.mjs',
+		'project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs', 'project/.claude/canary-phrase.mjs',
+		'user/kit-tools/audits/canary-phrase.mjs', 'scripts/build-record.mjs', 'scripts/pr-scope.mjs',
+		'user/skills/closeout/audit.mjs', 'user/skills/pre-pr-sweep/audit.mjs', 'user/skills/release-notes/audit.mjs',
+		'user/skills/pre-pr-sweep/approve.mjs', 'user/kit-hooks/canary.cjs', 'user/kit-hooks/call-cap.cjs',
+		'user/kit-hooks/sweep-guard.cjs',
+	];
+	for (const rel of scripts) {
+		const text = fs.readFileSync(path.join(root, rel), 'utf8');
+		const left = text.match(retiredRe);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
+});

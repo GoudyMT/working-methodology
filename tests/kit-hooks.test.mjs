@@ -2864,3 +2864,226 @@ test('guard-delete catches wrapped braced vars, Windows drive-relative git -C, a
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: catches guard-outward allowing unquoted, quoted, or attached git submodule foreach, bisect run, or rebase exec egress payloads (K531)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (sub === 'bisect') {","to":"if (sub === 'bisect_disabled') {"}
+test('K531 guard-outward holds unquoted quoted and attached git rebase --exec=/-x egress in submodule bisect rebase', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const mustDeny = [
+		'git submodule foreach ssh user@host',
+		"git submodule foreach 'ssh user@host'",
+		'git submodule foreach --recursive ssh user@host',
+		'git bisect run ssh user@host',
+		'git bisect run docker run --privileged alpine',
+		'git rebase -x ssh HEAD~1',
+		'git rebase --exec="ssh user@host" HEAD~1',
+		'git rebase -x"git push" HEAD~1',
+		'git rebase -x"ssh user@host" HEAD~1',
+		"git rebase -x'ssh user@host' HEAD~1",
+		'git rebase -ix"ssh user@host" HEAD~1',
+		'git rebase --exec=ssh HEAD~1',
+		'git -C repo rebase --exec="ssh user@host" HEAD~1',
+		'git rebase --exec="curl http://169.254.169.254/latest/meta-data/" HEAD~1',
+	];
+	const faults = [];
+	for (const cmd of mustDeny) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny') faults.push(`missed egress: ${cmd} -> ${got.decision}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward either blocking benign git bisect/submodule/rebase commands or failing to hold their adjacent egress counterparts (K531)
+test('K531 guard-outward allows safe git bisect run ./test.sh submodule status and rebase echo', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	const mustPass = [
+		'git bisect run ./test.sh',
+		'git submodule foreach git status',
+		"git rebase -x 'echo hi' HEAD~1",
+		'git rebase --exec="echo hi" HEAD~1',
+		'git rebase -X ours HEAD~1',
+		'git commit -m "--exec=ssh user@host"',
+	];
+	for (const cmd of mustPass) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of ['git bisect run ssh user@host', 'git submodule foreach ssh user@host', 'git rebase --exec="ssh user@host" HEAD~1']) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny') faults.push(`contrast missed: ${cmd} -> ${got.decision}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward allowing Windows drive, WSL, MSYS, UNC, home, or POSIX host bind mounts, or losing docker.sock priority or /workspace freedom (K533)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/^[a-z]:[\\\\/]/.test(raw)) return true;","to":"if (/^[a-z]:[\\\\/]/.test(raw)) return false;"}
+test('K533 guard-outward holds Windows drive UNC home POSIX host bind mounts keeping docker.sock first and workspace free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const homeDir = '/' + 'home' + '/alice';
+	const usersDir = '/' + 'Users' + '/alice';
+	const hostMounts = [
+		['docker run -v C:/work:/dst alpine', 'Bash'],
+		["docker run -v 'C:\\work:/dst' alpine", 'Bash'],
+		['docker run -v C:\\work:/dst alpine', 'PowerShell'],
+		['docker run --volume=D:/data:/dst alpine', 'Bash'],
+		['docker run --mount type=bind,src=C:/work,dst=/dst alpine', 'Bash'],
+		['docker run --mount "type=bind,src=C:/work,dst=/dst" alpine', 'Bash'],
+		['docker run -v /mnt/c:/dst alpine', 'Bash'],
+		['docker run -v /mnt/d/work:/dst alpine', 'Bash'],
+		['docker run -v /c/work:/dst alpine', 'Bash'],
+		['docker run -v //server/share:/dst alpine', 'Bash'],
+		["docker run -v '\\\\server\\share:/dst' alpine", 'Bash'],
+		['docker run -v ~:/dst alpine', 'Bash'],
+		['docker run -v ~/.ssh:/dst alpine', 'Bash'],
+		[`docker run -v ${homeDir}:/dst alpine`, 'Bash'],
+		[`docker run -v ${usersDir}:/dst alpine`, 'Bash'],
+		['docker run -v /root:/dst alpine', 'Bash'],
+		['docker run -v /sys:/dst alpine', 'Bash'],
+		['docker run -v /dev:/dst alpine', 'Bash'],
+		['docker run -v /boot:/dst alpine', 'Bash'],
+		['docker run -v /lib:/dst alpine', 'Bash'],
+		['docker run -v /usr:/dst alpine', 'Bash'],
+		['docker run -v /var/lib:/dst alpine', 'Bash'],
+	];
+	const faults = [];
+	for (const [cmd, tool] of hostMounts) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) {
+			faults.push(`host mount missed (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	for (const sockCmd of [
+		'docker run -v /var/run/docker.sock:/var/run/docker.sock alpine',
+		'docker run --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine',
+	]) {
+		const got = ask(sockCmd, 'Bash');
+		if (got.decision !== 'deny' || !/docker socket/.test(got.reason)) {
+			faults.push(`docker.sock priority broken: ${sockCmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	for (const okCmd of [
+		'docker run -v /workspace:/app alpine',
+		'docker run --mount type=bind,ro,src=/workspace,dst=/app alpine',
+	]) {
+		const got = ask(okCmd, 'Bash');
+		if (got.decision !== 'pass') faults.push(`workspace held: ${okCmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward allowing --device, unsafe --security-opt, or --userns host escapes, or holding benign docker commands (K533)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"return 'a container run with a host device';","to":"return '';"}
+test('K533 guard-outward holds container --device unsafe --security-opt and --userns=host keeping benign flags free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const escapes = [
+		['docker run --device /dev/sda alpine', /host device/],
+		['docker run --device=/dev/kmsg alpine', /host device/],
+		['podman run --device /dev/fuse alpine', /host device/],
+		['docker run --security-opt seccomp=unconfined alpine', /security options/],
+		['docker run --security-opt=seccomp=unconfined alpine', /security options/],
+		['docker run --security-opt apparmor=unconfined alpine', /security options/],
+		['docker run --security-opt=apparmor=unconfined alpine', /security options/],
+		['docker run --security-opt label=disable alpine', /security options/],
+		['docker run --security-opt=label=disable alpine', /security options/],
+		['docker run --security-opt no-new-privileges=false alpine', /security options/],
+		['docker run --security-opt no-new-privileges:false alpine', /security options/],
+		['docker run --userns=host alpine', /user namespace/],
+		['docker run --userns host alpine', /user namespace/],
+	];
+	const faults = [];
+	for (const [cmd, re] of escapes) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) {
+			faults.push(`escape missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	const benign = [
+		'docker ps',
+		'docker images',
+		'docker pull alpine',
+		'docker build .',
+		'docker run --privileged=false alpine',
+		'docker run -u 1000:1000 alpine',
+		'docker run -v myvol:/data alpine',
+		'docker run --security-opt no-new-privileges:true alpine',
+	];
+	for (const cmd of benign) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches combined bypasses using quoted git bisect/rebase egress or Windows host bind mounts paired with --userns host
+test('bypass: guard-outward blocks quoted git bisect egress and C:/work:/dst host bind mount with --userns host', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return out ? out.hookSpecificOutput.permissionDecision : 'pass';
+	};
+	const faults = [];
+	for (const cmd of [
+		'git bisect run bash -c "ssh user@host"',
+		'git -C repo bisect run ssh user@host',
+		'docker run -itv C:/work:/dst --userns host alpine',
+		'docker run --mount "type=bind,source=C:/work,target=/dst" --device=/dev/kmsg alpine',
+	]) {
+		if (ask(cmd) !== 'deny') faults.push(`bypass missed: ${cmd}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting malformed container mounts or invalid hook payloads pass unlogged, or call-cap letting negative cached counts lower spend
+test('fail-closed: guard-outward given malformed container mount and call-cap given negative cached count fail closed and error is logged', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const faults = [];
+	for (const cmd of [
+		'docker run --mount malformed alpine',
+		'docker run --mount type=bind,src=C:/work alpine',
+	]) {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd }, cwd: path.resolve('.') });
+		const dec = out ? out.hookSpecificOutput.permissionDecision : 'pass';
+		if (dec !== 'deny') faults.push(`malformed mount not held: ${cmd} -> ${dec}`);
+	}
+	const repo = gitTree();
+	const badInputOut = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo });
+	if (!badInputOut || badInputOut.hookSpecificOutput.permissionDecision !== 'deny') {
+		faults.push('missing tool_input did not fail closed');
+	}
+	const openLog = path.join(repo, '.git', 'kit-guard-open.log');
+	if (!fs.existsSync(openLog) || !/guard-outward/.test(fs.readFileSync(openLog, 'utf8'))) {
+		faults.push('missing tool_input error was not logged to kit-guard-open.log');
+	}
+	const dir = makeTemp('cap-neg-cached-');
+	const runGemini = (name, usageMetadata) => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata }) + '\n');
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+	};
+	if (runGemini('neg', { promptTokenCount: 334000, cachedContentTokenCount: -500000, candidatesTokenCount: 0 }) !== 'deny') {
+		faults.push('negative cachedContentTokenCount prevented prompt ceiling deny');
+	}
+	if (runGemini('over', { promptTokenCount: 100, cachedContentTokenCount: 500000, candidatesTokenCount: 62000 }) !== 'deny') {
+		faults.push('oversized cachedContentTokenCount failed to hold combined cached+output dollar ceiling');
+	}
+	assert.deepEqual(faults, []);
+});
