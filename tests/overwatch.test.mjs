@@ -428,14 +428,15 @@ test('flow-check.mjs red, close --reexec, next --order --build-base, checklist r
 			assert.equal(res.status, 1, `next refuses a ${name} row${env.KIT_MANUAL ? ' under KIT_MANUAL' : ''}: ${res.stdout}${res.stderr}`);
 		}
 	}
-	// checklist takes --require-close; in this release it is passed on and changes no verdict.
+	// checklist takes --require-close; a merged unit without a prior close step fails with exit 1.
 	const dir = kitTemp.makeTemp('overwatch-require-');
 	const plan = path.join(dir, 'plan.md');
 	const log = path.join(dir, 'checklist.jsonl');
 	fs.writeFileSync(plan, planText(CLEAN));
 	fs.writeFileSync(log, [step(T(1), 'U1', 'tests'), step(T(2), 'U1', 'review'), step(T(3), 'U1', 'build'), step(T(4), 'U1', 'merged'), step(T(5), 'U2', 'build')].join('\n') + '\n');
 	const required = spawnSync(process.execPath, [FLOW, 'checklist', log, '--plan', plan, '--require-close'], { cwd: dir, encoding: 'utf8' });
-	assert.equal(required.status, 0, `checklist --require-close: ${out(required)}`);
+	assert.equal(required.status, 1, `checklist --require-close: ${out(required)}`);
+	assert.match(out(required), /close/);
 	// The legacy manual subcommands keep their KIT_MANUAL stamp.
 	assert.match(fs.readFileSync(FLOW, 'utf8'), /KIT_MANUAL/);
 });
