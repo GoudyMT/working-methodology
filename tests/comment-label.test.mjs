@@ -127,3 +127,103 @@ test('R1: comment-label-check handles nested template braces, postfix ops, and c
 	if (clean.status !== 0) faults.push(`clean control failed: status=${clean.status} out=${JSON.stringify(clean.out)}`);
 	assert.deepEqual(faults, []);
 });
+
+// why: catches comment-label-check scanning non-JS/TS files, failing on non-ASCII paths, missing added labels across five lexer edge cases, or pre-commit failing when the label script is absent
+test('comment-label-check filters JS/TS extensions, disables quotepath, fixes five lexer cases, and pre-commit guards missing script', () => {
+	const dir = repo();
+	const faults = [];
+	// Non-JS/TS files must be skipped even when they carry comment-shaped markers.
+	for (const ext of ['md', 'json', 'sh', 'txt']) {
+		const r = staged(dir, { [`note.${ext}`]: '// Phase 2: docs or data\n' });
+		if (r.status !== 0) faults.push(`non-JS .${ext} was held: status=${r.status} out=${JSON.stringify(r.out)}`);
+	}
+	// Every JS/TS extension is scanned and rejects added build markers.
+	for (const ext of ['js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx']) {
+		const r = staged(dir, { [`bad.${ext}`]: '// Phase 2: marker\nconst x = 1;\n' });
+		if (r.status !== 1 || !/Phase 2/.test(r.out) || !r.out.includes(`bad.${ext}`)) {
+			faults.push(`JS/TS .${ext} missed: status=${r.status} out=${JSON.stringify(r.out)}`);
+		}
+	}
+	// Non-ASCII path must be checked cleanly via -c core.quotepath=false (not fail with exit 2).
+	const nonAscii = staged(dir, { 'caf\u00e9.js': '// Phase 2: non-ascii\nconst a = 1;\n' });
+	if (nonAscii.status !== 1 || !/Phase 2/.test(nonAscii.out)) {
+		faults.push(`non-ASCII path failed: status=${nonAscii.status} out=${JSON.stringify(nonAscii.out)}`);
+	}
+	const nonAsciiClean = staged(dir, { 'caf\u00e9-ok.js': '// plain note\nconst a = 1;\n' });
+	if (nonAsciiClean.status !== 0) {
+		faults.push(`clean non-ASCII path failed: status=${nonAsciiClean.status} out=${JSON.stringify(nonAsciiClean.out)}`);
+	}
+	const source = read('scripts/comment-label-check.mjs');
+	if (!/core\.quotepath=false/.test(source)) faults.push('comment-label-check.mjs missing -c core.quotepath=false');
+	// Five lexer edge cases: block-comment */ preserving state.last, newline division without unconditional op reset,
+	// block vs expression closing brace, dotted keyword property names, and non-for vs for-of.
+	const denyCases = [
+		['block-last.js', "return /* ok */ /'/; // Phase 2: leak\n"],
+		['block-assign.js', "const r = /* ok */ /'/; // Phase 2: leak\n"],
+		['nl-div.js', "const x = a\n  / b + \"'\"; // Phase 2: leak\n"],
+		['nl-comment-div.js', "const x = a // ok\n  / b + \"'\"; // Phase 2: leak\n"],
+		['block-brace.js', "if (x) { foo(); } /'/; // Phase 2: leak\n"],
+		['fn-brace.js', "function f() { return 1; } /'/; // Phase 2: leak\n"],
+		['expr-brace.js', "const n = ({ a: 1 } / 2) + \"'\"; // Phase 2: leak\n"],
+		['dot-kw.js', "const x = obj.return / 2 + \"'\"; // Phase 2: leak\n"],
+		['dot-if.js', "const x = obj.if(a) / 2 + \"'\"; // Phase 2: leak\n"],
+		['nonfor-of.js', "const n = of / 2 + \"'\"; // Phase 2: leak\n"],
+		['for-of-re.js', "for (const x of /'/g) {} // Phase 2: leak\n"],
+	];
+	for (const [name, src] of denyCases) {
+		const r = staged(dir, { [name]: src });
+		if (r.status !== 1 || !/Phase 2/.test(r.out) || !r.out.includes(name)) {
+			faults.push(`deny ${name} missed: status=${r.status} out=${JSON.stringify(r.out)}`);
+		}
+	}
+	// Template literal backslash-newline continuation must keep the line counter accurate on later added lines.
+	const tplRepo = repo();
+	fs.writeFileSync(path.join(tplRepo, 'tpl-cont.js'), 'const s = `hello \\\nworld`;\nconst ok = 1;\n');
+	git(tplRepo, 'add', 'tpl-cont.js');
+	git(tplRepo, 'commit', '-q', '-m', 'chore: tpl base');
+	const tplDeny = staged(tplRepo, { 'tpl-cont.js': 'const s = `hello \\\nworld`;\nconst ok = 1;\n// Phase 2: after tpl\n' });
+	if (tplDeny.status !== 1 || !/tpl-cont\.js:4:/.test(tplDeny.out) || !/Phase 2/.test(tplDeny.out)) {
+		faults.push(`template continuation line count missed: status=${tplDeny.status} out=${JSON.stringify(tplDeny.out)}`);
+	}
+	const tplClean = staged(tplRepo, { 'tpl-cont.js': 'const s = `hello \\\nworld`;\nconst ok = 1;\n// plain note\n' });
+	if (tplClean.status !== 0) {
+		faults.push(`template continuation clean control failed: status=${tplClean.status} out=${JSON.stringify(tplClean.out)}`);
+	}
+	// Benign allow controls for all five lexer cases.
+	const allowCases = [
+		['ok-block-div.js', 'const d = a /* ok */ / b; // plain note\n'],
+		['ok-block-re.js', 'return /* ok */ /\\/\\/ Phase 2: inside regex/;\n'],
+		['ok-nl-div.js', "const x = a\n  / b + \"'\"; // plain note\n"],
+		['ok-block-brace-re.js', 'if (x) { foo(); } /\\/\\/ Phase 2: inside regex/;\n'],
+		['ok-expr-brace.js', "const n = ({ a: 1 } / 2) + \"'\"; // plain note\n"],
+		['ok-dot-kw.js', "const x = obj.return / 2 + \"'\"; // plain note\n"],
+		['ok-nonfor-of.js', "const n = of / 2 + \"'\"; // plain note\n"],
+		['ok-for-of-re.js', 'for (const x of /\\/\\/ Phase 2: inside regex/g) {}\n'],
+	];
+	for (const [name, src] of allowCases) {
+		const r = staged(dir, { [name]: src });
+		if (r.status !== 0) faults.push(`benign ${name} held: status=${r.status} out=${JSON.stringify(r.out)}`);
+	}
+	// .githooks/pre-commit guards scripts/comment-label-check.mjs with [ -f scripts/comment-label-check.mjs ] and stays 100755.
+	const hook = read('.githooks/pre-commit');
+	if (!hook.includes('[ -f scripts/comment-label-check.mjs ]')) {
+		faults.push('.githooks/pre-commit missing [ -f scripts/comment-label-check.mjs ] guard');
+	}
+	if (!/^100755 /.test(spawnSync('git', ['ls-files', '-s', '.githooks/pre-commit'], { encoding: 'utf8' }).stdout)) {
+		faults.push('.githooks/pre-commit lost 100755 executable mode');
+	}
+	const minRepo = repo();
+	fs.mkdirSync(path.join(minRepo, '.githooks'), { recursive: true });
+	fs.mkdirSync(path.join(minRepo, 'project', '.claude'), { recursive: true });
+	fs.copyFileSync(path.resolve('.githooks/pre-commit'), path.join(minRepo, '.githooks', 'pre-commit'));
+	for (const f of ['secret-shapes.mjs', 'secret-patterns.mjs', 'safe-spawn.cjs']) {
+		fs.copyFileSync(path.resolve('project/.claude', f), path.join(minRepo, 'project', '.claude', f));
+	}
+	fs.writeFileSync(path.join(minRepo, 'clean.js'), 'const ok = 1;\n');
+	git(minRepo, 'add', 'clean.js');
+	const hookRun = spawnSync('sh', [path.join(minRepo, '.githooks', 'pre-commit')], { cwd: minRepo, encoding: 'utf8' });
+	if (hookRun.status !== 0) {
+		faults.push(`pre-commit failed when scripts/comment-label-check.mjs is absent: status=${hookRun.status} err=${hookRun.stderr}`);
+	}
+	assert.deepEqual(faults, []);
+});

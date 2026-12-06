@@ -2658,3 +2658,209 @@ test('guard-delete holds git -C path translations chaining tilde and grouped or 
 	if (asks('node --test tests/a.test.mjs 2>&1 | tail -n 12; echo "EXIT=${PIPESTATUS[0]}"')) faults.push('benign PIPESTATUS asked');
 	assert.deepEqual(faults, []);
 });
+
+// why: catches guard-outward bypasses on -C quoting/sub-undefined, comma-split includeIf/hooksPath, ls-remote exec/options/colons, wrappers/Start-Process/paren quotes, searcher env/paginate, and container/network escapes while keeping benign reads free
+test('guard-outward hardens -C builtAt, comma-split hooks, ls-remote, wrappers, searchers, and container/net escapes', () => {
+	const out = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const r = out.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		const h = (r && r.hookSpecificOutput) || {};
+		return { decision: h.permissionDecision || 'pass', reason: String(h.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	const mustDeny = [
+		// -C arg exemption restricted to double-quoted non-bare Bash word, and builtAt runs when sub is undefined
+		['git -C $DIR status', 'Bash', /option word built at run time/],
+		['git -C "a"$DIR status', 'Bash', /option word built at run time/],
+		['git -C "$(echo x)" status', 'Bash', /option word built at run time/],
+		['git -C "`echo x`" status', 'Bash', /option word built at run time/],
+		['git -C "$DIR" status', 'PowerShell', /option word built at run time/],
+		['git -C @splat status', 'PowerShell', /option word built at run time/],
+		['git -C %DIR% status', 'Bash', /option word built at run time/],
+		['git -c "$X"', 'Bash', /option word built at run time/],
+		['git -C $DIR', 'Bash', /option word built at run time/],
+		['git -C "$(echo x)"', 'Bash', /option word built at run time/],
+		['git -C "$DIR"', 'PowerShell', /option word built at run time/],
+		['git --namespace -C "-$X" status', 'Bash', /option word built at run time/],
+		// Unsplit raw/plainText check for hookspath and includeif. before comma-splitting
+		['git -c includeIf.gitdir:a,b.path=/tmp/evil.cfg status', 'Bash', /Never by a tool.*moving the git hooks path/],
+		['git -c includeIf.gitdir:a,b.path=/tmp/evil.cfg push origin feat/x', 'Bash', /Never by a tool.*moving the git hooks path/],
+		['git config includeIf.gitdir:a,b.path /tmp/evil.cfg', 'Bash', /Never by a tool.*moving the git hooks path/],
+		['git -c core.hooks{P,p}ath=/dev/null push origin feat/x', 'Bash', /Never by a tool.*moving the git hooks path/],
+		['git -c core.hooks{P,p}ath=/dev/null status', 'Bash', /Never by a tool.*moving the git hooks path/],
+		// lsRemoteHold: --exec prefixes, value-taking flags, -- end-of-options, positional colons
+		['git ls-remote --exec=evil origin', 'Bash', /pack program/],
+		['git ls-remote --exec evil origin', 'Bash', /pack program/],
+		['git ls-remote --exe=evil origin', 'Bash', /pack program/],
+		['git ls-remote --ex=evil origin', 'Bash', /pack program/],
+		['git ls-remote --e=evil origin', 'Bash', /pack program/],
+		['git ls-remote --sort refname host:repo', 'Bash', /remote the guard cannot read/],
+		['git ls-remote -o foo host:repo', 'Bash', /remote the guard cannot read/],
+		['git ls-remote --server-option foo host:repo', 'Bash', /remote the guard cannot read/],
+		['git ls-remote -- -evil', 'Bash', /remote the guard cannot read/],
+		['git ls-remote origin host:repo', 'Bash', /remote the guard cannot read/],
+		['git ls-remote origin ext::sh', 'Bash', /remote the guard cannot read/],
+		// Wrappers, timeout spellings, paren tail quote stripping, Start-Process -ArgumentList
+		['eval ssh user@host', 'Bash', /ssh to another host/],
+		['cmd /c ssh user@host', 'Bash', /ssh to another host/],
+		['wsl ssh user@host', 'Bash', /ssh to another host/],
+		['winpty ssh user@host', 'Bash', /ssh to another host/],
+		['runas /user:admin ssh user@host', 'Bash', /ssh to another host/],
+		['. ssh user@host', 'Bash', /ssh to another host/],
+		['find . -exec ssh user@host \\;', 'Bash', /ssh to another host/],
+		['find . -execdir docker run --privileged alpine \\;', 'Bash', /host privileges/],
+		['timeout .5 ssh user@host', 'Bash', /ssh to another host/],
+		['timeout +5 ssh user@host', 'Bash', /ssh to another host/],
+		['timeout inf ssh user@host', 'Bash', /ssh to another host/],
+		['curl ("http://localhost/") "--unix-socket" "/var/run/docker.sock"', 'PowerShell', /unix socket/],
+		['irm ("https://example.com") "-Method" "Post"', 'PowerShell', /HTTP write/],
+		['Start-Process docker -ArgumentList "run --privileged alpine"', 'PowerShell', /host privileges/],
+		['Start-Process docker -ArgumentList @("run", "--privileged", "alpine")', 'PowerShell', /host privileges/],
+		['Start-Process curl -ArgumentList "--unix-socket /var/run/docker.sock http://localhost/"', 'PowerShell', /unix socket/],
+		['Start-Process git -ArgumentList "push origin main"', 'PowerShell', /push/],
+		// plainSearcher leading env assignments, env overrides, and -p/--paginate
+		['FOO="git push origin main" grep x README.md', 'Bash', /push/],
+		['FOO="git config core.hooksPath /dev/null" grep x README.md', 'Bash', /Never by a tool.*moving the git hooks path/],
+		['GIT_PAGER="sh -c \'git push\'" git grep x', 'Bash', /push/],
+		['PAGER="sh -c \'git push\'" git grep x', 'Bash', /push/],
+		['GIT_EXTERNAL_DIFF="sh -c \'git push\'" git grep x', 'Bash', /push/],
+		['GIT_CONFIG_PARAMETERS="\'core.pager=sh -c \\"git push\\"\'" git grep x', 'Bash', /config from the environment|push/],
+		['RIPGREP_CONFIG_PATH=/tmp/rc rg \'git push\'', 'Bash', /push/],
+		['git -p grep \'git push\'', 'Bash', /push/],
+		['git --paginate grep \'git push\'', 'Bash', /push/],
+		// containerEscape hardening
+		['docker run --privileged=1 alpine', 'Bash', /host privileges/],
+		['docker run --privileged=yes alpine', 'Bash', /host privileges/],
+		['docker run --mount type=bind,ro,src=/var/run/docker.sock,dst=/x alpine', 'Bash', /socket/],
+		['docker run --mount type=bind,readonly,src=/var/run/docker.sock,dst=/x alpine', 'Bash', /socket/],
+		['docker run --mount type=bind,bind-nonrecursive,src=/var/run/docker.sock,dst=/x alpine', 'Bash', /socket/],
+		['docker run -u 00 alpine', 'Bash', /as root/],
+		['docker run --user=000:0 alpine', 'Bash', /as root/],
+		['podman run -v /run/podman/podman.sock:/run/podman/podman.sock alpine', 'Bash', /socket/],
+		['docker run -v /:/host alpine', 'Bash', /host/],
+		['docker run -v /var/run:/host-run alpine', 'Bash', /host/],
+		['docker run -v /run:/host-run alpine', 'Bash', /host/],
+		['docker run -v /etc:/host-etc alpine', 'Bash', /host/],
+		['docker run -v /proc:/host-proc alpine', 'Bash', /host/],
+		['docker run --mount type=bind,src=/etc,dst=/host-etc alpine', 'Bash', /host/],
+		['docker run --pid=host alpine', 'Bash', /pid/i],
+		['docker run --pid host alpine', 'Bash', /pid/i],
+		['docker run --ipc=host alpine', 'Bash', /ipc/i],
+		['docker run --ipc host alpine', 'Bash', /ipc/i],
+		['docker run --cap-add=SYS_PTRACE alpine', 'Bash', /host capability/],
+		['docker run --cap-add=cap_sys_module alpine', 'Bash', /host capability/],
+		['docker run --cap-add DAC_READ_SEARCH alpine', 'Bash', /host capability/],
+		// netEscape & unsafeHost hardening
+		['curl http://2852039166/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://0xa9fea9fe/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://0251.0376.0251.0376/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://169.254.43518/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://169.16689662/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://1684300900/', 'Bash', /tailscale/],
+		['curl http://0x64400001/', 'Bash', /carrier-grade/],
+		['curl http://[fd00:ec2::254]/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://[fd7a:115c:a1e0::53]/', 'Bash', /tailscale/],
+		['curl http://[::ffff:169.254.169.254]/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://[::ffff:a9fe:a9fe]/latest/meta-data/', 'Bash', /metadata/],
+		['curl http://[::ffff:6440:1]/', 'Bash', /carrier-grade/],
+		['curl http://metadata.google.internal/computeMetadata/v1/', 'Bash', /metadata/],
+		["curl 'http://169.254.[169-169].254/'", 'Bash', /glob/],
+		["curl 'http://169.254.{169}.254/'", 'Bash', /glob/],
+		['curl http://169.254.{169}.254/', 'Bash', /glob/],
+		['git ls-remote https://0xa9fea9fe/repo.git', 'Bash', /remote the guard cannot read/],
+		['git ls-remote https://2852039166/repo.git', 'Bash', /remote the guard cannot read/],
+		['git ls-remote https://metadata.google.internal/repo.git', 'Bash', /remote the guard cannot read/],
+	];
+	for (const [cmd, tool, re] of mustDeny) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !re.test(got.reason)) {
+			faults.push(`deny mismatch (${tool}) ${cmd}: decision=${got.decision} reason=${got.reason.slice(0, 140)}`);
+		}
+	}
+	const mustPass = [
+		['git -C "$DIR" status', 'Bash'],
+		["git -C '$DIR' status", 'Bash'],
+		['git -C "C:/x y/repo" status', 'PowerShell'],
+		['git --version', 'Bash'],
+		['git config --get core.hooksPath', 'Bash'],
+		['git grep hooksPath', 'Bash'],
+		['echo "includeIf.gitdir:a,b.path=/x"; git status', 'Bash'],
+		['git ls-remote --exit-code origin', 'Bash'],
+		['git ls-remote --exit-code origin refs/heads/main', 'Bash'],
+		['git ls-remote --sort -v:refname origin', 'Bash'],
+		['git ls-remote -o foo origin', 'Bash'],
+		['git ls-remote --server-option foo origin', 'Bash'],
+		['git ls-remote -- origin refs/heads/main', 'Bash'],
+		['find . -name ssh', 'Bash'],
+		['echo ssh user@host', 'Bash'],
+		['which ssh', 'Bash'],
+		['command -v ssh', 'Bash'],
+		['irm ("https://example.com") -Method "Get"', 'PowerShell'],
+		['Start-Process docker -ArgumentList "ps"', 'PowerShell'],
+		['Start-Process git -ArgumentList "status"', 'PowerShell'],
+		["git --no-pager grep 'git push'", 'Bash'],
+		["rg 'git push' README.md", 'Bash'],
+		['docker run --privileged=false alpine', 'Bash'],
+		['docker run --privileged=0 alpine', 'Bash'],
+		['docker run --privileged=f alpine', 'Bash'],
+		['docker run -u 1000:1000 alpine', 'Bash'],
+		['docker run -v /workspace:/app alpine', 'Bash'],
+		['docker run --mount type=bind,ro,src=/workspace,dst=/app alpine', 'Bash'],
+		['docker run --cap-add=NET_BIND_SERVICE alpine', 'Bash'],
+		["curl -s -o /dev/null -w '%{http_code}' https://example.com", 'Bash'],
+		['curl --max-time 10 https://example.com', 'Bash'],
+		['curl https://[2606:2800:220:1:248:1893:25c8:1946]/', 'Bash'],
+	];
+	for (const [cmd, tool] of mustPass) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'pass') {
+			faults.push(`benign held (${tool}) ${cmd}: decision=${got.decision} reason=${got.reason.slice(0, 140)}`);
+		}
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-delete missing wrapped braced variable commands, drive-relative git -C paths, or symlink traversal through git -C while keeping benign reads free
+test('guard-delete catches wrapped braced vars, Windows drive-relative git -C, and symlinked git -C traversal', () => {
+	const dir = gitTree();
+	const outside = makeTemp('del-outside-');
+	const outSub = path.join(outside, 'sub');
+	fs.mkdirSync(outSub, { recursive: true });
+	fs.writeFileSync(path.join(outside, 'victim.txt'), 'secret\n');
+	fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+	let linked = false;
+	try {
+		fs.symlinkSync(outSub, path.join(dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+		linked = true;
+	} catch { /* no link privilege */ }
+	const del = require(path.resolve('project/.claude/guard-delete.cjs'));
+	const decide = (command, where = { tmpdir: os.tmpdir(), projectDir: dir }, cwd = dir) => del.decide(
+		{ tool_name: 'Bash', session_id: '11111111-2222-3333-4444-555555555555', cwd, tool_input: { command } },
+		where,
+	);
+	const faults = [];
+	for (const cmd of ['sudo ${X} -rf /', 'env ${X} -rf /', 'timeout 5 ${X} -rf /', 'A=1 ${X} -rf /', 'sudo ${PIPESTATUS[0]} foo']) {
+		const r = decide(cmd);
+		if (!/program held in a variable/.test(r)) faults.push(`wrapped braced var missed: ${cmd} -> ${JSON.stringify(r)}`);
+	}
+	const winWhere = { tmpdir: 'C:\\tmp', projectDir: 'C:\\proj' };
+	for (const [cmd, re] of [
+		['git -C D:rel checkout v1.55.1', /work-loss/],
+		['git -C D:rel rm foo.txt', /change of folder/],
+	]) {
+		const r = decide(cmd, winWhere, 'C:\\proj');
+		if (!re.test(r)) faults.push(`drive-relative git -C missed: ${cmd} -> ${JSON.stringify(r)}`);
+	}
+	if (linked) {
+		const r1 = decide('git -C link/.. checkout victim.txt');
+		if (!/work-loss/.test(r1)) faults.push(`symlinked git -C checkout missed: ${JSON.stringify(r1)}`);
+		const r2 = decide('git -C link/.. rm victim.txt');
+		if (!r2) faults.push(`symlinked git -C rm missed: ${JSON.stringify(r2)}`);
+	}
+	// Benign controls
+	for (const cmd of ['echo "$X"', 'sudo ls foo', 'git -C sub checkout v1.55.1']) {
+		const r = decide(cmd);
+		if (r) faults.push(`benign guard-delete held: ${cmd} -> ${JSON.stringify(r)}`);
+	}
+	assert.deepEqual(faults, []);
+});

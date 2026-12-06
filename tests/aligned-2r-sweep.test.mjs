@@ -135,41 +135,51 @@ test('repeat: approve resolvePool cross-family spread and K325 literal-prefix ch
 test('R1: guard-outward and guard-delete block wrapper, docker, ls-remote, and pipe bypasses while allowing K515', () => {
 	const dir = gitTree();
 	const outward = require(path.resolve('project/.claude/guard-outward.cjs'));
-	const outDecide = (command, tool = 'Bash') => {
+	const outCheck = (command, tool = 'Bash') => {
 		const r = outward.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: dir });
-		return (r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision) || 'pass';
+		const h = (r && r.hookSpecificOutput) || {};
+		return { decision: h.permissionDecision || 'pass', reason: String(h.permissionDecisionReason || '') };
 	};
 	const del = require(path.resolve('project/.claude/guard-delete.cjs'));
 	const delAsks = (command) => Boolean(del.decide({ tool_name: 'Bash', session_id: '11111111-2222-3333-4444-555555555555', cwd: dir, tool_input: { command } }, { tmpdir: os.tmpdir(), projectDir: dir }));
 	const faults = [];
 	const outHeld = [
-		['env ssh user@host', 'Bash'],
-		['sudo docker run --privileged alpine', 'Bash'],
-		['env curl http://169.254.169.254/latest/meta-data/', 'Bash'],
-		['docker run --privileged=true alpine', 'Bash'],
-		['docker run -u 0:0 alpine', 'Bash'],
-		['docker run -u root alpine', 'Bash'],
-		['docker run --cap-add=cap_sys_admin alpine', 'Bash'],
-		['docker run -itv /var/run/docker.sock:/var/run/docker.sock alpine', 'Bash'],
-		['docker run --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash'],
-		['curl --abstract-unix-socket /tmp/sock http://localhost/', 'Bash'],
-		['irm ("http://169.254.169.254/")', 'PowerShell'],
-		['git ls-remote -uevil origin', 'Bash'],
-		['git ls-remote --upload-pa=evil origin', 'Bash'],
-		['git ls-remote -u git-upload-pack origin', 'Bash'],
-		['git ls-remote origin | head', 'Bash'],
-		['git ls-remote origin > out.txt', 'Bash'],
-		['git ls-remote https://169.254.169.254/repo.git', 'Bash'],
-		['git ls-remote https://tok@github.com/org/repo.git', 'Bash'],
-		['git diff -C "$EVIL"', 'Bash'],
+		['env ssh user@host', 'Bash', /ssh to another host/],
+		['sudo docker run --privileged alpine', 'Bash', /host privileges/],
+		['env curl http://169.254.169.254/latest/meta-data/', 'Bash', /metadata/],
+		['docker run --privileged=true alpine', 'Bash', /host privileges/],
+		['docker run -u 0:0 alpine', 'Bash', /as root/],
+		['docker run -u root alpine', 'Bash', /as root/],
+		['docker run --cap-add=cap_sys_admin alpine', 'Bash', /host capability/],
+		['docker run -itv /var/run/docker.sock:/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['docker run --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['curl --abstract-unix-socket /tmp/sock http://localhost/', 'Bash', /unix socket/],
+		['irm ("http://169.254.169.254/")', 'PowerShell', /metadata/],
+		['git ls-remote -uevil origin', 'Bash', /pack program/],
+		['git ls-remote --upload-pa=evil origin', 'Bash', /pack program/],
+		['git ls-remote -u git-upload-pack origin', 'Bash', /pack program/],
+		['git ls-remote origin | head', 'Bash', /remote the guard cannot read/],
+		['git ls-remote origin > out.txt', 'Bash', /remote the guard cannot read/],
+		['git ls-remote https://169.254.169.254/repo.git', 'Bash', /remote the guard cannot read/],
+		['git ls-remote https://tok@github.com/org/repo.git', 'Bash', /remote the guard cannot read/],
+		['git diff -C "$EVIL"', 'Bash', /option word built at run time/],
 	];
-	for (const [cmd, tool] of outHeld) {
-		const got = outDecide(cmd, tool);
-		if (got !== 'deny') faults.push(`guard-outward allowed ${tool} ${cmd}: ${got}`);
+	for (const [cmd, tool, re] of outHeld) {
+		const got = outCheck(cmd, tool);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`guard-outward mismatch ${tool} ${cmd}: ${got.decision} ${got.reason.slice(0, 120)}`);
 	}
-	for (const cmd of ['echo "gh pr create --title x"', 'git grep hooksPath', 'grep "git config core.hooksPath x" README.md']) {
-		const got = outDecide(cmd, 'Bash');
-		if (got !== 'pass') faults.push(`guard-outward held benign ${cmd}: ${got}`);
+	const outBenign = [
+		['echo "gh pr create --title x"', 'Bash'],
+		['git grep hooksPath', 'Bash'],
+		['grep "git config core.hooksPath x" README.md', 'Bash'],
+		['docker run --privileged=false alpine', 'Bash'],
+		['docker run -u 1000:1000 alpine', 'Bash'],
+		['git ls-remote --exit-code origin', 'Bash'],
+		['irm ("https://example.com") -Method "Get"', 'PowerShell'],
+	];
+	for (const [cmd, tool] of outBenign) {
+		const got = outCheck(cmd, tool);
+		if (got.decision !== 'pass') faults.push(`guard-outward held benign ${tool} ${cmd}: ${got.decision} ${got.reason.slice(0, 120)}`);
 	}
 	for (const cmd of ['echo "${1}" | bash', 'printf -v x "${1}"']) {
 		if (!delAsks(cmd)) faults.push(`guard-delete allowed ${cmd}`);
