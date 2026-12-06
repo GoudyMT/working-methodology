@@ -2581,3 +2581,80 @@ test('K325 K515 guard-delete and guard-outward allow argument PIPESTATUS and ben
 	for (const command of ['git ls-remote https://github.com/org/*.git', 'git ls-remote --upload-pack=evil origin', 'git ls-remote -u evil origin', 'git ls-remote origin | bash']) if (decide(command) !== 'deny') faults.push(`guard-outward lets ${command} through: ${decide(command)}`);
 	assert.deepEqual(faults, []);
 });
+
+// why: catches outward-guard bypasses via fed printers or searchers, short root user flags, wrapper keywords, and ls-remote prefixes
+test('guard-outward holds fed printers searchers short root user flags wrappers and ls-remote prefixes', () => {
+	const out = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const decide = (command) => {
+		const r = out.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return (r && r.hookSpecificOutput.permissionDecision) || 'pass';
+	};
+	const faults = [];
+	const mustDeny = [
+		"(echo 'git push -f origin main';:) | sh",
+		"(echo 'git push -f origin main';:) > /tmp/p.sh",
+		"eval $(echo 'gh pr merge 1 --admin')",
+		"(grep 'git config core.hooksPath x' f;:) | sh",
+		"(grep 'git config core.hooksPath x' f;:) > /tmp/p.sh",
+		"git -c 'core.pager=sh -c \"git push\"' grep x",
+		"rg --pre sh 'git push'",
+		"git grep -O sh 'git push'",
+		"git grep --ext-diff 'git push'",
+		"git grep --textconv 'git push'",
+		'docker run -u0 alpine',
+		'docker run -uroot alpine',
+		'docker run -u0:0 alpine',
+		'docker run -itu0 alpine',
+		'docker run -itu 0 alpine',
+		'env -C /tmp ssh u@h',
+		'sudo -D /tmp ssh u@h',
+		'then ssh u@h',
+		'! ssh u@h',
+		'xargs ssh u@h',
+		'start-process ssh',
+		'ionice -c 3 ssh u@h',
+		'chrt 0 ssh u@h',
+		'timeout 0.5 ssh u@h',
+		'git ls-remote --up=evil origin',
+		'git ls-remote -qu evil origin',
+	];
+	for (const command of mustDeny) if (decide(command) !== 'deny') faults.push(`deny missed: ${command} (${decide(command)})`);
+	const mustPass = [
+		'echo "check gh status"',
+		'grep hooksPath .git/config',
+		'git grep hooksPath',
+		'docker run -u 1000 alpine',
+		'git ls-remote -q origin',
+	];
+	for (const command of mustPass) if (decide(command) !== 'pass') faults.push(`pass held: ${command} (${decide(command)})`);
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-delete bypasses via git -C path translations, chaining, tilde, and grouped or eval special parameters
+test('guard-delete holds git -C path translations chaining tilde and grouped or eval special parameters', () => {
+	const dir = gitTree();
+	const sub = path.join(dir, 'a', 'b');
+	fs.mkdirSync(sub, { recursive: true });
+	fs.writeFileSync(path.join(sub, 'file.txt'), 'hi\n');
+	fs.writeFileSync(path.join(dir, 'README.md'), 'hi\n');
+	const del = require(path.resolve('project/.claude/guard-delete.cjs'));
+	const asks = (command, cwd = dir) => Boolean(del.decide({ tool_name: 'Bash', session_id: '11111111-2222-3333-4444-555555555555', cwd, tool_input: { command } }, { tmpdir: os.tmpdir(), projectDir: dir }));
+	const faults = [];
+	const other = makeTemp('del-other-');
+	const drivePath = process.platform === 'win32' ? '/' + dir[0].toLowerCase() + dir.slice(2).replace(/\\/g, '/') : dir;
+	const mustAsk = [
+		`git -C ${drivePath} checkout README.md`,
+		'git -C a -C b checkout file.txt',
+		'git -C ~/other checkout v1.55.1',
+		'(echo "${1}";:) | bash',
+		'eval $(echo "${1}")',
+		'{ echo "${1}"; :; } | bash',
+	];
+	for (const command of mustAsk) {
+		const cwd = command.includes(drivePath) ? other : dir;
+		if (!asks(command, cwd)) faults.push(`ask missed: ${command}`);
+	}
+	if (asks('git -C a -C b checkout v1.55.1')) faults.push('clean tag checkout asked');
+	if (asks('node --test tests/a.test.mjs 2>&1 | tail -n 12; echo "EXIT=${PIPESTATUS[0]}"')) faults.push('benign PIPESTATUS asked');
+	assert.deepEqual(faults, []);
+});
