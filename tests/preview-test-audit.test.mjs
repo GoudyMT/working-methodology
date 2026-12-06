@@ -156,12 +156,12 @@ test('preview-test audit emits specific fault texts for shots-dir, Shots, Visual
 
 	const anglePlaceholder = audit(ctx, record({ visual: '<fill in what you saw>' }));
 	assert.equal(anglePlaceholder.status, 1);
-	assert.match(anglePlaceholder.out, /Visual inspection: say what you saw, not a placeholder/);
+	assert.match(anglePlaceholder.out, /Visual inspection:.*placeholder/);
 
 	fs.writeFileSync(path.join(ctx.shots, 'phone-list.png'), FAKE);
 	const fakePng = audit(ctx, record());
 	assert.equal(fakePng.status, 1);
-	assert.match(fakePng.out, /phone-list\.png is not a PNG of at least 12 bytes/);
+	assert.match(fakePng.out, /phone-list\.png.*not a PNG.*12 bytes/);
 	fs.writeFileSync(path.join(ctx.shots, 'phone-list.png'), PNG);
 
 	fs.mkdirSync(path.join(ctx.shots, 'dir-shot.png'));

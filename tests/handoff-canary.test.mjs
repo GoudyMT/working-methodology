@@ -259,6 +259,7 @@ test('K422 canary-phrase twins and release-notes audit share unified four-step l
 			assert.equal(r.status, 0, r.stderr);
 			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
 		};
+		// pin: 2 a stop's order
 		assert.match(String((gate('Agent', { prompt: 'x' }, []) || {}).permissionDecisionReason), /Held: before an agent fan-out, read standards\/agent-teams\.md/, 'control: an Agent fan-out waits for the agent-teams rules');
 		const open = [];
 		const shut = [];
@@ -387,6 +388,7 @@ test('repeat: lanes --dispatch and four-step canary lookup run twice return iden
 	const lanes = () => spawnSync(process.execPath, [path.resolve('user/kit-tools/lanes.mjs'), findings, '--dispatch'], { cwd: dir, encoding: 'utf8' });
 	const first = lanes();
 	assert.equal(first.status, 0, `lanes.mjs takes --dispatch: ${first.stderr}`);
+	// pin: 1 a machine reads it
 	assert.ok(first.stdout.split('\n').includes('DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)'), first.stdout);
 	const second = lanes();
 	assert.equal(second.status, first.status);

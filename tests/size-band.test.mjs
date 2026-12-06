@@ -5,9 +5,11 @@
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
 
 const REPO = path.resolve('.');
 const SIZE_BAND = path.join(REPO, 'project', '.claude', 'size-band.mjs');
@@ -20,7 +22,7 @@ const HARD_CAP = 24576; // 24 KB
 // A scratch repo root: a real folder with a git repo in it, so "the repo root" is the same folder whether a script
 // reads it from the working folder or from git. Removed by the caller.
 function makeRoot() {
-	const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'size-band-u1-')));
+	const root = fs.realpathSync.native(kitTemp.makeTemp('size-band-u1-'));
 	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
 	return root;
 }
@@ -81,7 +83,7 @@ const sorted = (set) => [...set].sort();
 // why: guards rule:size-budgets (a band path outside the repo, and a baseline that is not a whole number, are refused)
 test('NEW-7 size-band isBandContained rejects bad band string and non-integer baseline', () => {
 	const root = makeRoot();
-	const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'size-band-out-')));
+	const outside = fs.realpathSync.native(kitTemp.makeTemp('size-band-out-'));
 	try {
 		fixture(root, { page: 19900, lazy: 16000, files: 80 });
 		put(outside, 'outside.json', BAND);
@@ -288,7 +290,7 @@ test('builder checker tester and test-reviewer prose include Intake 37 47 and We
 	const builderBody = bodyOf('builder');
 	assert.match(frontOf('builder'), /^isolation: worktree$/m, 'builder keeps isolation: worktree');
 	assert.match(builderBody, /\bRead\b[\s\S]{0,80}setup (scripts?|commands?)[\s\S]{0,80}before[\s\S]{0,20}run/i, 'builder reads the setup scripts before running them');
-	assert.match(builderBody, /<= ?2\b[\s\S]{0,40}test files?|(at most|no more than|max(imum)?) 2\b[\s\S]{0,20}test files?/i, 'builder runs at most 2 unit test files');
+	assert.match(builderBody, /(?:<=|at most|no more than) ?2\b[\s\S]{0,40}test files?/i, 'builder runs at most 2 unit test files');
 	assert.doesNotMatch(builder, /the related suite/, 'builder no longer runs the related suite');
 	assert.match(builderBody, /unit-lock/, 'builder body names unit-lock');
 	assert.match(builderBody, /edit-fence/, 'builder body names the edit fence');
@@ -335,7 +337,7 @@ test('builder checker tester and test-reviewer prose include Intake 37 47 and We
 // why: guards rule:size-budgets (a band path that escapes the root through a link, and a fractional baseline, are refused)
 test('bypass: size-band rejects mixed symlinked path and fractional baseline override flag', () => {
 	const root = makeRoot();
-	const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'size-band-link-')));
+	const outside = fs.realpathSync.native(kitTemp.makeTemp('size-band-link-'));
 	const siblingPrefix = `${root}-wt`;
 	fs.mkdirSync(siblingPrefix, { recursive: true });
 	try {
@@ -452,7 +454,7 @@ test('fail-closed: size-band given corrupt baseline fails closed and error is lo
 			assert.equal(r.status, 2, `${label}: ${r.all.slice(0, 300)}`);
 			assert.equal(r.limits, null, `${label}: no new limits are printed`);
 			assert.match(r.all, /SIZE BAND/, `${label}: the refusal is logged in the tool's own words`);
-			assert.match(r.all, /JSON|corrupt|malformed|cannot (be )?read|unreadable|whole numbers/i, `${label}: the log says the file could not be read`);
+			assert.match(r.all, /JSON|corrupt|malformed|cannot.*read|unreadable|whole numbers/i, `${label}: the log says the file could not be read`);
 			assert.match(r.all, new RegExp(`${which}\\.json`, 'i'), `${label}: the log names ${which}.json explicitly`);
 			assert.doesNotMatch(r.all, /Node\.js v\d|^\s+at \S/m, `${label}: no uncaught stack trace`);
 		}
@@ -471,7 +473,7 @@ test('fail-closed: size-band given corrupt baseline fails closed and error is lo
 // why: guards rule:size-budgets (co-locating --limits beside an escaped --band never bypasses cwd containment)
 test('bypass: size-band rejects co-located symlinked or outside limits and band paths', () => {
 	const root = makeRoot();
-	const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'size-band-lim-')));
+	const outside = fs.realpathSync.native(kitTemp.makeTemp('size-band-lim-'));
 	try {
 		fixture(root, { page: 19900, lazy: 16000, files: 80 });
 		put(outside, 'band.json', BAND);

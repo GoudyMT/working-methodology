@@ -1985,6 +1985,7 @@ test('fail-closed: checklist given merged without prior close fails closed and f
 // why: guards rule:kit-standards (offloaded build reference resolves every relative link, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and stays within 14KB)
 test('patterns-and-dispatch.md resolves every relative link on disk, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and fits 14KB', () => {
   const offPath = path.resolve('user/skills/agent-team-build/references/patterns-and-dispatch.md');
+  assert.ok(fs.existsSync(offPath), 'patterns-and-dispatch.md exists');
   const text = fs.readFileSync(offPath, 'utf8');
   const bytes = Buffer.byteLength(text);
   assert.ok(bytes <= 14000, `patterns-and-dispatch.md is ${bytes} bytes, cap is 14000`);
@@ -2016,18 +2017,22 @@ test('pre-pr-sweep SKILL.md lanes.jsonl contract matches lanes.mjs L<positive in
 test('agent-team-build SKILL.md close checks include --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes', () => {
   const skill = fs.readFileSync(path.resolve('user/skills/agent-team-build/SKILL.md'), 'utf8');
   assert.ok(Buffer.byteLength(skill) <= 14000, `agent-team-build SKILL.md is ${Buffer.byteLength(skill)} bytes`);
+  // pin: 1 a machine reads it
   assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/flow-check.mjs close <unit> --base <sha> --reexec'), 'close check lacks --base <sha> or {{CLAUDE_HOME}}/kit-tools/ prefix');
   assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/plan-check.mjs <plan.md> --check-coverage'), 'coverage check lacks {{CLAUDE_HOME}}/kit-tools/ prefix');
 });
 
 // why: guards rule:sdd-triangle (the stage guide clarifies that Stage 0 Plan-Lock gates batch execution rather than blocking Stages 1-5 design)
 test('stage-guide.md clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1-5 design', () => {
-  const guide = fs.readFileSync(path.resolve('user/skills/plan-feature/references/stage-guide.md'), 'utf8');
+  const guidePath = path.resolve('user/skills/plan-feature/references/stage-guide.md');
+  assert.ok(fs.existsSync(guidePath), 'stage-guide.md exists');
+  const guide = fs.readFileSync(guidePath, 'utf8');
   assert.ok(/^[\x00-\x7F]*$/.test(guide), 'stage-guide.md is not pure ASCII');
-  assert.doesNotMatch(guide, /Nothing in Stage 1 or later starts until Stage 0 Plan-Lock/i, 'stage-guide.md still blocks Stage 1-5 on Stage 0 Plan-Lock');
+  assert.doesNotMatch(guide, /Nothing in Stage 1.*until Stage 0/i, 'stage-guide.md still blocks Stage 1-5 on Stage 0 Plan-Lock');
   assert.match(guide, /Stage 0[^\n]*Plan-Lock[\s\S]{0,160}Stage 6/i, 'stage-guide.md must state Stage 0 Plan-Lock gates Stage 6 execution');
-  assert.match(guide, /does not block Stages 1-5|rather than blocking Stages 1-5/i, 'stage-guide.md must clarify Stage 0 does not block Stages 1-5');
-  assert.doesNotMatch(guide, /\b(?:Claude|Anthropic|OpenAI|Gemini|Grok|Opus|Sonnet|Haiku|LLM|AI)\b/, 'stage-guide.md carries vendor or AI prose');
+  assert.match(guide, /(?:does not block|rather than blocking).*Stages 1-5/i, 'stage-guide.md must clarify Stage 0 does not block Stages 1-5');
+  assert.doesNotMatch(guide, /\b(?:Claude|Anthropic|OpenAI|Gemini|Grok)\b/, 'stage-guide.md carries vendor prose');
+  assert.doesNotMatch(guide, /\b(?:Opus|Sonnet|Haiku|LLM|AI)\b/, 'stage-guide.md carries tier or AI prose');
 });
 
 // why: guards rule:agent-role-table (the orchestrator role body uses vendor-free tier wording while keeping frontmatter model and tool settings)

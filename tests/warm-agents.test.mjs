@@ -911,9 +911,8 @@ process.stdout.write(JSON.stringify(out));`], { cwd: dirOf, encoding: 'utf8', en
 });
 
 // why: catches lanes.mjs missing path normalization, ignoring files-only 5x1 packing cap, accepting bad flags, or miscounting workers on combined dispatch+packing
-test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines --dispatch with packing', async () => {
+test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines --dispatch with packing', () => {
 	const LANES = path.resolve('user/kit-tools/lanes.mjs');
-	const mod = await import(pathToFileURL(LANES).href);
 	const dir = kitTemp.makeTemp('lanes-hard-');
 	const finding = (id, where, severity = 'high') => ({ id, severity, status: 'open', where, claim: 'c', proof: 'p', fix: 'f' });
 	const cli = (findings, ...flags) => {
@@ -923,12 +922,20 @@ test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad 
 	};
 
 	// 1. normLaneFile via dispatchForLanes folds ../, ././, //, and backslashes into one canonical path.
-	const collapsed = mod.dispatchForLanes([
+	const normLanes = [
 		{ lane: 'L1', findings: ['F1'], files: ['src/a.js'] },
 		{ lane: 'L2', findings: ['F2'], files: ['src/sub/../a.js'] },
 		{ lane: 'L3', findings: ['F3'], files: ['././src//A.js'] },
 		{ lane: 'L4', findings: ['F4'], files: ['src\\sub\\..\\a.js'] },
-	]);
+	];
+	const probe = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(LANES).href)});
+const out = { type: typeof m.dispatchForLanes };
+if (out.type === 'function') out.collapsed = m.dispatchForLanes(JSON.parse(process.env.KIT_LANES_NORM));
+process.stdout.write(JSON.stringify(out));`], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_LANES_NORM: JSON.stringify(normLanes) } });
+	assert.equal(probe.status, 0, `lanes.mjs must import cleanly without CLI exit: ${probe.stderr}`);
+	const parsed = JSON.parse(probe.stdout);
+	assert.equal(parsed.type, 'function', 'lanes.mjs must export dispatchForLanes');
+	const collapsed = parsed.collapsed;
 	assert.equal(collapsed.mode, 'DIRECT_SERIAL', `equivalent paths must collide into one lane: ${JSON.stringify(collapsed)}`);
 	assert.equal(collapsed.fileLanes, 1);
 
@@ -951,6 +958,7 @@ test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad 
 	assert.equal(combined.status, 0, combined.stderr);
 	const lines = combined.stdout.split('\n').filter(Boolean);
 	assert.equal(lines.filter((l) => l.startsWith('{')).length, 2);
+	// pin: 1 a machine reads it
 	assert.equal(lines[lines.length - 1], 'DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)');
 
 	// 4. Bad flags exit 2 with empty stdout.
@@ -975,6 +983,8 @@ test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad 
 // why: catches warmContinue and rolloverEligible failing open on missing, empty, non-finite, or malformed inputs
 test('warm.mjs warmContinue and rolloverEligible fail closed on missing, non-finite, or malformed fields', async () => {
 	const warm = await import(pathToFileURL(WARM).href);
+	assert.equal(typeof warm.warmContinue, 'function', 'warm.mjs exports warmContinue');
+	assert.equal(typeof warm.rolloverEligible, 'function', 'warm.mjs exports rolloverEligible');
 	const HEAD = 'a'.repeat(40);
 	const baseAgent = { role: 'tester', lane: 'A', unit: 'U3', tokens: 10000, head: HEAD };
 	const baseNext = { role: 'tester', lane: 'A', unit: 'U4' };

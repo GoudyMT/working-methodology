@@ -1385,6 +1385,7 @@ test('the call-cap hook reads a real transcript: other lines, a half-written lin
   assert.equal(hook({ agent_type: 'Reviewer' }), 'deny');
   assert.equal(hook({ agent_type: 'not-a-reviewer' }), 'allow');
   const said = runHook('user/kit-hooks/call-cap.cjs', { transcript_path: `${session}.jsonl`, agent_id: 'r1', agent_type: 'reviewer', tool_name: 'Bash' });
+  // pin: 2 a stop's order
   assert.match(JSON.parse(said.stdout).hookSpecificOutput.permissionDecisionReason, /^Call cap reached \(5 of 6\)\. hand in your report\.$/);
 });
 

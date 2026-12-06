@@ -270,6 +270,7 @@ test('K405 K404 K407 lanes warm and merge-on-green enforce closeout caps and rea
 // why: catches readyMergePlan silently dropping unmapped units without flagging them or mergeOnGreen ignoring explicit cloudPush overrides
 test('readyMergePlan flags unmapped units and mergeOnGreen respects explicit cloudPush true and false overrides', async () => {
 	const mod = await import('../scripts/merge-on-green.mjs');
+	assert.equal(typeof mod.readyMergePlan, 'function', 'merge-on-green exports readyMergePlan');
 	const map = {
 		'src/a.mjs': ['tests/a.test.mjs'],
 		'src/empty.mjs': [],
