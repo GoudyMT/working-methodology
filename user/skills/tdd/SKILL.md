@@ -68,8 +68,8 @@ Done when: the test failed before the fix and passes after.
 ### 7. Break check and review
 Mutate the code as a real bug would (wrong constant, wrong branch, missing side effect, empty return, missing
 validation for empty, zero or malformed input) and show the test that turns red. A plausible break nothing catches
-gets a test; a test no plausible break reddens is cut (rule:test-value). Substantive logic also gets the
-sub-agent verification in the testing rules.
+gets a test; a test no plausible break reddens is cut (rule:test-value). Substantive logic also gets
+fresh-checker verification (rule:agent-role-table).
 Done when: each realistic mutation has a red row, named.
 
 ### 8. Verify before you claim

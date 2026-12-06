@@ -33,11 +33,13 @@ Before any swarm (a sweep, a red-team, any fanout) write this table as a contrac
 
 **Dispatch:** the default is direct execution; agents are for genuinely parallel or wide work, or an independent review. Parallel read-only agents are fine; parallel writers on shared files, and agents editing spec, ADRs or tracking files at once, never; parallel builders each run in their own worktree on a file list no running unit shares, merged by the lead. Agents inherit permissions, see no chat history (self-contained briefs) and return findings in the final message; their claims are direct-read verified before any lock, and the lead re-weighs each find with fuller context. The patterns, modes and model tiers are in the `agent-team-build` skill's references. **For read-only lookups prefer scanner, researcher or Explore over general-purpose:** they omit CLAUDE.md, so a spawn writes a far smaller prefix to the cache (a measured median of about 5K tokens against 62K); general-purpose stays allowed.
 
-**Before a builder is spawned,** run `node unit-lock.mjs --stage <unit> <red sha> --files <list>` (its command is in the start-up line "Kit tools this session"): a foreground spawn blocks the lead from locking after it, and the staged list in the git common dir is what the builder's edit fence reads. Parallel units each get their own staged list, so one cannot take another's lock.
+**Team mode:** batch (the main session leads) under about 5 units, orchestrated above. **One review lead** runs the whole tail (sweep, fixes, fix check, op-test, design calls) with one stop.
+
+**Before a builder is spawned,** run `node <Claude folder>/kit-tools/unit-lock.mjs --stage <unit> <red sha> --files <list>` (in the Claude folder's `kit-tools/`, the same path pattern `agent-team-build` uses): a foreground spawn blocks the lead from locking after it, and the staged list in the git common dir is what the builder's edit fence reads. Parallel units each get their own staged list, so one cannot take another's lock.
 
 **Velocity (Golden River study, the owner's lock):** speed comes from small units and fewer waits, never from weaker gates. A unit holds at most 8 production files, or carries `stepUp: true` and a folder split, and `plan-check.mjs` fails closed otherwise (SB1); a builder's record carries `selfCheck` and a tester's `testIntegrity: "pass"`, and a checker's first round is adversarial while later rounds only verify, with unrelated non-P0 findings written to `sweep.deferred` (SB2); the unit scorecard (rework at most 1, no escaped finding) holds the next stage on an escape (SB3). SB1-3 never drop the cross-family first round, test-integrity, the break check, the collision search, CI or the sweep.
 
-**Rules every brief carries** (one home: every kit-role brief tells the agent to read this block here, to its last line, never a pasted copy; a project fills the slots when the kit is installed, and the agent-team-build skill's `templates/project-adapter.md` holds the other adapter fields):
+**Rules every brief carries** (one home: every kit-role brief tells the agent to read this block here, to its last line, never a pasted copy; a project fills the slots when the kit is installed, and the agent-team-build skill's `templates/project-adapter.md` holds the other adapter fields, and a "field N" named here is one of them):
    ```
    <PROJECT NAME> - RULES EVERY AGENT FOLLOWS
    Privacy + security: <data boundary>; <baseline>; no secrets in client code or commits; never print
@@ -69,7 +71,7 @@ Before any swarm (a sweep, a red-team, any fanout) write this table as a contrac
 
 ## Where Work Runs {#where-work-runs}
 
-A cloud worker does only fixed jobs: tests, builds, gate checks, research, read-only review. A cloud build thread may push its own feature branch once `node .claude/secret-shapes.mjs` passes. Installs, sweeps, the PR and release verification stay on the owner's PC. A worker runs only through `worker.mjs`, on the owner's branch, from `_Templates/_Worker Brief Template.md`. Why: a cloud thread loads no repo hooks.
+A cloud worker does only fixed jobs: tests, builds, gate checks, research, read-only review. Only where the owner has turned cloud push on (off by default, rule:project-adapter), a cloud build thread may push its own feature branch once `node .claude/secret-shapes.mjs` passes. Installs, sweeps, the PR and release verification stay on the owner's PC. A worker runs only through `worker.mjs`, on the owner's branch, from `_Templates/_Worker Brief Template.md`. Why: a cloud thread loads no repo hooks.
 
 ## Agent Role Table {#agent-role-table}
 
@@ -83,7 +85,7 @@ A builder never edits a locked test. A change to one after its red commit is a `
 
 ## Agent Canary {#agent-canary}
 
-Every kit-role agent opens each message to whoever started it with the phrase on the last line of field 8's block, which it finds only by opening that block with Read (role files and preloaded rules are injected, so never there). Why: an agent that skipped or lost its rules does not know it drifted.
+Every kit-role agent opens each message to whoever started it with the phrase on the last line of the "Rules every brief carries" block (rule:swarm-contract), which it finds only by opening that block with Read (role files and preloaded rules are injected, so never there). Why: an agent that skipped or lost its rules does not know it drifted.
 
 - **The tasker never asks for, writes or quotes the phrase**, anywhere (a guard and the audits refuse it).
 - **A hook checks it** (`canary.cjs`). A miss voids the run, and the hook sends the close-out steps.

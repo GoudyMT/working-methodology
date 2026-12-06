@@ -6,7 +6,7 @@ Use this format for every new component design doc in `<docs/components/>`.
 
 ---
 
-```markdown
+````markdown
 # Component Spec: [Component Name]
 
 - **Version target:** [vX.Y]
@@ -121,7 +121,7 @@ export function buildItems(input: Input): Item[];
 
 - YYYY-MM-DD - Created
 - YYYY-MM-DD - Status -> implementing
-```
+````
 
 ---
 

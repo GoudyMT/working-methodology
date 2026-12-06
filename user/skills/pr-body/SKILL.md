@@ -1,16 +1,16 @@
 ---
 name: pr-body
-description: Write a pull request body in the project's Standard or Lean format, audit it before the PR command, and give it to the owner after. Use whenever a pull request is about to be opened or its body edited, or the owner asks for a PR body or PR description. Serves rule:outward-acts.
+description: Write a pull request body in the project's Standard or Lean format, audit it before the PR command, and give it to the owner after. Use whenever a pull request is about to be opened or its body edited, or the owner asks for a PR body or PR description. Serves rule:post-merge-check.
 ---
 
 # PR Body
 
-Serves rule:outward-acts. The project's adapter row A16 sets the ceilings and the audit commands; the project's
+Serves rule:post-merge-check. The project's adapter row A16 sets the ceilings and the audit commands; the project's
 template and audit scripts win over anything here.
 
 ## Steps
 
-1. **Read the sources first** (rule:outward-acts, "Every outward piece starts from its format"): the project's
+1. **Read the sources first** (rule:post-merge-check, "Every outward piece starts from its format"): the project's
    `_Templates/_PR Body Template.md`, the two latest merged PR bodies of the same size
    (`gh pr list --state merged --limit 6`, then `gh pr view <n> --json title,body`), and the examples below.
 2. **Pick the format by stakes:** Standard for a feature, sub-project or any PR with design decisions or new
@@ -41,6 +41,7 @@ Formats in `_Templates/_PR Body Template.md`: **Standard** for features, design 
 
 **How: the pr-body skill** (steps, two examples, the audit run).
 
+- **Single-source card (Choice C, rule:post-merge-check):** the PR card is the source the release notes and CHANGELOG reuse word for word, adding no claim. It is a BLUF (the framing lines before the Summary), at most 3 before / after rows, one line starting `Proof:` that names what a reader can check, and everything else in `<details>` folds. The project's template and audit still set the sections.
 - **Hard rules (outward-facing):** ASCII; no AI / agent / tool references (reviews described BY DIMENSION + verdict); no links to gitignored vault docs; title `type: subject` (squash subject + " (#n)" <= 72, CI checks), H1 `<Area>: <line>` ending in it.
 - **Lean:** 1-2 sentence framing, <= 3 changes (what and why, no file lists), 3 gates (the proof; tests and CI as one line; the sweep tier and its result by dimension, rule:pre-pr-deep-sweep), <= 1 sentence of notes.
 - **Summary, not tallies:** outward summaries state the end result, and each thing once. No per-step tallies (size raises, finding, test or mutant counts); keep a number only if it is the result or the reader acts on it. Test each line: who reads it, and why care? Detail stays in the sweep report and plan. Why: tallies bury the result.

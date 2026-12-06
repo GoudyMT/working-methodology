@@ -10,7 +10,7 @@ The team rules live in the standards; this file points to them.
 - Team roles, adapter fields, scoreboard -> rule:swarm-contract
 - Briefs, worktrees, cherry-pick, FIX rounds -> rule:swarm-contract
 - Briefs read the rules block, never paste -> rule:kit-standards
-- Batch or orchestrated mode by size -> rule:ci-gate
+- Batch or orchestrated mode by size (agent-team-build's patterns-and-dispatch) -> rule:swarm-contract
 - Model tiers, pinned versions, scanner re-checks -> rule:swarm-contract
 - When to delegate, honest split economics -> rule:swarm-contract
 - Team sweeps still reach the owner -> rule:swarm-contract

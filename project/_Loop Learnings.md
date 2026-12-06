@@ -1,6 +1,6 @@
 # Loop Learnings - <PROJECT NAME>
 
-> Lessons from **Loop Workflow Mode** and Agent-Team builds (see rule:loop-workflow-mode). Capture ONLY behaviour-changing lessons - a correction the owner made, a plan under-spec that forced a stop, a test / code anomaly + root cause, a near-miss on standards, a visual that looked wrong while tests passed. NOT routine green tasks or gate-stops that worked as designed. A recurrence = **REGRESSION** (hard stop + loud flag + scoreboard bump). Confirmed or recurring lessons graduate to rule:loop-workflow-mode and move to `_Archive/_Loop Learnings Archive.md`. This file holds open lessons only.
+> Lessons from **Loop Workflow Mode** and Agent-Team builds (see rule:loop-workflow-mode). Capture ONLY behaviour-changing lessons - a correction the owner made, a plan under-spec that forced a stop, a test / code anomaly + root cause, a near-miss on standards, a visual that looked wrong while tests passed. NOT routine green tasks or gate-stops that worked as designed. A recurrence = **REGRESSION** (hard stop + loud flag + scoreboard bump). Confirmed or recurring lessons graduate as rule:loop-workflow-mode says and move to `_Archive/_Loop Learnings Archive.md`. This file holds open lessons only, plus the archived baseline list at the end.
 
 ---
 
@@ -52,18 +52,18 @@ Format: `- <date> <feature> (builder <model>, checker <model>): units <N> | firs
 
 ---
 
-## Graduated -> rule:loop-workflow-mode
+## Archived baseline lessons
 
-General lessons already carried as standing rules in rule:loop-workflow-mode (unless noted). A recurrence of any of these is still a REGRESSION.
+General lessons graduated before this project started; a pointer names the rule that carries one. A recurrence of any of these is still a REGRESSION.
 
-- Find everything a change invalidates, repo-wide (source, tests, E2E, public docs), before the first edit -> #1
-- A test must be able to fail: break the code and see red on an assertion, not a crash -> #2
-- Never push escapes through a shell or a tool parameter; build non-ASCII at run time -> #3
-- Anchor every edit on freshly read bytes -> #4
-- Thrown errors carry static opaque codes, never interpolated input -> #5
-- The tool shell's runtime needs its own command prefix -> rule:project-adapter A23 (#6)
-- Never `cd` into a subfolder; the only `cd` is to the project root -> #7
-- Stop the preview server before any rebuild; show unreachable states on a throwaway route -> #8
+- Find everything a change invalidates, repo-wide (source, tests, E2E, public docs), before the first edit
+- A test must be able to fail: break the code and see red on an assertion, not a crash
+- Never push escapes through a shell or a tool parameter; build non-ASCII at run time
+- Anchor every edit on freshly read bytes
+- Thrown errors carry static opaque codes, never interpolated input
+- The tool shell's runtime needs its own command prefix -> rule:project-adapter A23
+- Never `cd` into a subfolder; the only `cd` is to the project root
+- Stop the preview server before any rebuild; show unreachable states on a throwaway route
 - A number or rule handed to an agent is computed or quoted (file:line) first -> rule:anti-hallucination
 - A claim about how often something happens is measured before it is said -> rule:anti-hallucination
 - Never chain a commit after a commit that failed -> rule:pre-commit

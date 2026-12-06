@@ -13,7 +13,7 @@ The loop rules live in the standards; this file points to them.
 - Loop contract, per-task steps, summary -> rule:loop-workflow-mode
 - Visual checkpoint after three increments -> rule:loop-workflow-mode
 - Learnings, regressions, graduation -> rule:loop-workflow-mode
-- Standing lessons from past slips -> rule:loop-workflow-mode
+- Standing lessons from past slips (archived list in `_Loop Learnings.md`) -> rule:loop-workflow-mode
 - Test edits that keep integrity -> rule:test-integrity
 - A keyword sets kind, not size -> rule:swarm-contract
 
