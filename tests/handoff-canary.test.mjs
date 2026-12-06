@@ -179,21 +179,45 @@ test('K422 canary-phrase twins and release-notes audit share unified four-step l
 			for (const m of mods) assert.equal(m.canaryPhrase(dir), FAKE_PHRASE, 'step 4: the rules file of the main checkout');
 			// Step 1: a sweep record for this HEAD that holds the phrase itself wins, as canary.cjs reads it.
 			fs.writeFileSync(record, JSON.stringify({ head, phrase: 'Sweep Only Zebra Phrase' }));
-			for (const m of mods) assert.equal(m.canaryPhrase(dir), 'Sweep Only Zebra Phrase', 'step 1: the sweep record phrase for this HEAD');
-			// Step 2: a sweep record for this HEAD that names a copy of the rules file.
-			const copy = path.join(makeTemp('canary-copy-'), 'rules.md');
+			for (const m of mods) {
+				assert.equal(m.canaryPhrase(dir), 'Sweep Only Zebra Phrase', 'step 1: the sweep record phrase for this HEAD');
+				assert.equal(typeof m.canaryPhrases, 'function', 'exports canaryPhrases()');
+				assert.deepEqual(m.canaryPhrases(dir), ['Sweep Only Zebra Phrase', FAKE_PHRASE], 'canaryPhrases returns both sweep and standards phrases');
+				assert.equal(m.carriesPhrase(FAKE_PHRASE, dir), true, 'carriesPhrase still catches the standards phrase during a sweep');
+				assert.equal(m.carriesPhrase('Sweep Only Zebra Phrase', dir), true, 'carriesPhrase catches the sweep phrase');
+			}
+			// Step 2: a sweep record for this HEAD that names a rules copy inside <common>/kit-sweep-*.
+			const sweepDir = path.join(common, 'kit-sweep-12345678');
+			fs.mkdirSync(sweepDir, { recursive: true });
+			const copy = path.join(sweepDir, 'rules.md');
 			fs.writeFileSync(copy, '# Rules\n\nConfirmation phrase: open your first message to whoever started you, and every message after it, with: Copied File Quartz Phrase\n');
 			fs.writeFileSync(record, JSON.stringify({ head, file: copy }));
-			for (const m of mods) assert.equal(m.canaryPhrase(dir), 'Copied File Quartz Phrase', 'step 2: the file the sweep record names');
+			for (const m of mods) {
+				assert.equal(m.canaryPhrase(dir), 'Copied File Quartz Phrase', 'step 2: the file inside <common>/kit-sweep-*');
+				assert.deepEqual(m.canaryPhrases(dir), ['Copied File Quartz Phrase', FAKE_PHRASE], 'canaryPhrases returns sweep file phrase plus standards phrase');
+			}
+			// Traversal / outside-dir rec.file must be rejected (falls back to standards phrase).
+			const outsideCopy = path.join(makeTemp('canary-copy-'), 'rules.md');
+			fs.writeFileSync(outsideCopy, '# Rules\n\nConfirmation phrase: open your first message to whoever started you, and every message after it, with: Escaped Outside Phrase\n');
+			for (const badFile of [outsideCopy, path.join(sweepDir, '..', '..', 'outside-rules.md')]) {
+				fs.writeFileSync(record, JSON.stringify({ head, file: badFile }));
+				for (const m of mods) {
+					assert.equal(m.canaryPhrase(dir), FAKE_PHRASE, `rec.file outside <common>/kit-sweep-* is ignored: ${badFile}`);
+					assert.deepEqual(m.canaryPhrases(dir), [FAKE_PHRASE], `canaryPhrases ignores outside rec.file: ${badFile}`);
+				}
+			}
 			// A record for another HEAD is no record: the lookup falls to the main checkout.
 			fs.writeFileSync(record, JSON.stringify({ head: '0'.repeat(40), phrase: 'Stale Record Phrase' }));
 			for (const m of mods) assert.equal(m.canaryPhrase(dir), FAKE_PHRASE, 'a record of another HEAD is ignored');
-			// The release-notes audit reads the same steps: a sweep-record phrase in public notes is a fault.
+			// The release-notes audit reads every active phrase (sweep + standards): both are faults.
 			fs.writeFileSync(record, JSON.stringify({ head, phrase: 'Sweep Only Zebra Phrase' }));
 			const notes = path.join(dir, 'notes.md');
 			fs.writeFileSync(notes, '# Notes\n\nWe shipped it, with Sweep Only Zebra Phrase in the body.\n');
 			const audit = spawnSync(process.execPath, [AUDIT, notes, '1.0.0'], { cwd: dir, encoding: 'utf8' });
 			assert.match(audit.stdout, /confirmation phrase/, `the audit finds the sweep-record phrase: ${audit.stdout}${audit.stderr}`);
+			fs.writeFileSync(notes, `# Notes\n\nWe shipped it, with ${FAKE_PHRASE} in the body.\n`);
+			const auditStd = spawnSync(process.execPath, [AUDIT, notes, '1.0.0'], { cwd: dir, encoding: 'utf8' });
+			assert.match(auditStd.stdout, /confirmation phrase/, `the audit also catches the standards phrase during an active sweep: ${auditStd.stdout}${auditStd.stderr}`);
 			fs.writeFileSync(notes, '# Notes\n\nWe shipped it, with nothing secret in the body.\n');
 			assert.doesNotMatch(spawnSync(process.execPath, [AUDIT, notes, '1.0.0'], { cwd: dir, encoding: 'utf8' }).stdout, /confirmation phrase/, 'control: clean notes carry no phrase fault');
 		} finally {
@@ -336,14 +360,21 @@ test('bypass: forged or unsigned row with red-run.key and compound sha256sum or 
 	const ask = (command) => {
 		const r = spawnSync(process.execPath, [guardPath], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: proj } });
 		assert.equal(r.status, 0, r.stderr);
-		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
 	};
+	const plain = ask('sha256sum .claude/guard.cjs');
+	assert.equal(plain.decision, 'allow', `control: plain sha256sum .claude/guard.cjs is allowed, got ${plain.reason}`);
 	for (const command of [
 		'sha256sum .claude/guard.cjs | head',
 		'sha256sum .claude/guard.cjs; rm .claude/guard.cjs',
 		'sha256sum .claude/guard.cjs > .claude/guard.cjs',
 		'node -e "require(\'fs\').writeFileSync(\'.claude/guard.cjs\',\'x\')"',
-	]) assert.equal(ask(command), 'deny', `still held: ${command}`);
+	]) {
+		const res = ask(command);
+		assert.equal(res.decision, 'deny', `still held: ${command}`);
+		assert.match(res.reason, /Never by a tool/, `${command}: wrong deny reason: ${res.reason}`);
+	}
 });
 
 // why: catches the lanes --dispatch verdict or the four-step canary phrase lookup changing between two runs on the same input (repeat U2-S3)
@@ -369,4 +400,39 @@ test('repeat: lanes --dispatch and four-step canary lookup run twice return iden
 		assert.equal(a, 'Repeat Sweep Phrase', `${twin} reads the sweep record first`);
 		assert.equal(m.canaryPhrase(dir), a, `${twin}: the second lookup gives the same phrase`);
 	}
+});
+
+// why: catches canary.cjs walking past a Gemini USER_INPUT or functionCall PLANNER_RESPONSE into a stale earlier turn phrase
+test('canary stops walking Gemini transcripts at USER_INPUT and functionCall PLANNER_RESPONSE', () => {
+	const dir = canaryRepo();
+	const common = g(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	const readLog = () => {
+		const f = path.join(common, 'kit-canary.log');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	const runStop = (id, entries) => {
+		const tx = path.join(makeTemp('gem-tx-'), `${id}.jsonl`);
+		fs.writeFileSync(tx, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+		const r = canary({ cwd: dir, hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: id, agent_transcript_path: tx });
+		const rows = readLog().filter((row) => row.agent === id);
+		return { status: r.status, result: rows.length ? rows[rows.length - 1].result : null };
+	};
+	const staleHit = { type: 'PLANNER_RESPONSE', candidates: [{ content: { parts: [{ text: `${FAKE_PHRASE}\nEarlier turn done.` }] } }] };
+	// 1. Trailing USER_INPUT stops walk: must NOT return staleHit from earlier turn.
+	const afterUser = runStop('gem-user', [staleHit, { type: 'USER_INPUT', text: 'Next prompt' }]);
+	assert.equal(afterUser.status, 0);
+	assert.equal(afterUser.result, 'unchecked', 'USER_INPUT stops walk instead of reusing stale earlier turn');
+	// 2. Trailing functionCall PLANNER_RESPONSE stops walk: must NOT return staleHit from earlier turn.
+	const afterCall = runStop('gem-call', [staleHit, { type: 'PLANNER_RESPONSE', candidates: [{ content: { parts: [{ functionCall: { name: 'Read', args: { path: 'a.js' } } }] } }] }]);
+	assert.equal(afterCall.status, 0);
+	assert.equal(afterCall.result, 'unchecked', 'functionCall PLANNER_RESPONSE stops walk instead of reusing stale earlier turn');
+	// 3. Control: thought-only PLANNER_RESPONSE after visible hit still finds the same turn's hit.
+	const thoughtTail = { type: 'PLANNER_RESPONSE', candidates: [{ content: { parts: [{ thought: true, text: 'internal' }] } }] };
+	const okHit = runStop('gem-hit', [staleHit, thoughtTail]);
+	assert.equal(okHit.status, 0);
+	assert.equal(okHit.result, 'hit', 'thought-only tail still reads same-turn visible text');
+	// 4. Control: visible PLANNER_RESPONSE without the phrase is a miss (exit 2).
+	const miss = runStop('gem-miss', [{ type: 'PLANNER_RESPONSE', candidates: [{ content: { parts: [{ text: 'Done without phrase.' }] } }] }]);
+	assert.equal(miss.status, 2);
+	assert.equal(miss.result, 'miss', 'missing phrase on Gemini report still misses');
 });

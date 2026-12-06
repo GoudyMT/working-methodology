@@ -262,7 +262,8 @@ test('T29 spec 3: a pipe inside id, status and fix is kept exactly', () => {
 });
 
 // why: catches a valid record on the CLI failing to exit 0, so the kit's gate step cannot tell it passed.
-test('T30 spec 9: CLI exits 0 on a valid record and prints one line of counts', () => {
+// renamed from: T30 spec 9: CLI exits 0 on a valid record and prints one line of counts
+test('T30 spec 9: CLI file check exits 0 on a valid record with quiet stdout', () => {
 	const res = cli(['check', writeRecord(record(ROLE, finding('K1'), finding('K2')))]);
 	assert.equal(res.status, 0, res.stderr);
 	assert.equal(res.stdout, '');
@@ -320,6 +321,11 @@ test('T36 spec 9: CLI exits 2 when the path is a directory', () => {
 test('T37 spec 9: CLI check - reads the record from stdin', () => {
 	const res = cli(['check', '-'], record(ROLE, finding('K1')));
 	assert.equal(res.status, 0, res.stderr);
+	assert.equal(res.stderr, '');
+	assert.equal(res.stdout.trim(), 'ok: 1 findings, 0 notChecked, 0 notes');
+	const full = cli(['check', '-'], record(ROLE, finding('K1'), '{"notChecked": "edge"}', '{"note": "ok", "writer": "tester"}'));
+	assert.equal(full.status, 0, full.stderr);
+	assert.equal(full.stdout.trim(), 'ok: 1 findings, 1 notChecked, 1 notes');
 });
 
 // why: catches the gate failing on a Windows junction path to handoff.mjs, which the hooks use on Windows.
@@ -1439,10 +1445,23 @@ test('T-C4 K431 handoff-gate and canary verifyProofRow enforce HMAC across workt
 	fs.writeFileSync(path.join(enforce, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log' }, { id: 'handoff-gate', hook: 'handoff-gate.cjs', mode: 'enforce' }] }));
 	const cbase = { at: new Date().toISOString(), commit: csha, short: csha.slice(0, 7), source: 'flow-check red', tests: claimed };
 	const cmessage = [FAKE_PHRASE, 'Prose the tester wrote.', 'ROLE: tester', 'Not checked: nothing', 'RECORD:', JSON.stringify({ role: 'tester', commit: csha, clarity: 'clear', tests: claimed }), '{"notChecked":"the scan of tests"}'].join('\n');
+	const canaryLogRows = () => {
+		const f = path.join(ccommon, 'kit-canary.log');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
 	let n = 0;
 	const viaCanary = (cwd) => {
+		const before = canaryLogRows().length;
 		const r = runHook(path.join(enforce, 'kit-hooks', 'canary.cjs'), { cwd, hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', agent_type: 'reviewer', agent_id: `wt${++n}`, tool_input: { message: cmessage } }, { HOME: enforce, USERPROFILE: enforce, CLAUDE_CONFIG_DIR: enforce, KIT_CLAUDE_HOME: enforce });
-		try { const o = JSON.parse(r.stdout); return o && typeof o === 'object' ? o.hookSpecificOutput : null; } catch { return null; }
+		assert.equal(r.status, 0, `canary exited ${r.status}: ${r.stderr}`);
+		assert.equal(r.stderr, '', `unexpected canary stderr: ${r.stderr}`);
+		const after = canaryLogRows();
+		assert.equal(after.length, before + 1, 'canary logged one check row');
+		assert.equal(after[after.length - 1].result, 'hit', `canary row recorded hit: ${JSON.stringify(after[after.length - 1])}`);
+		const trimmed = (r.stdout || '').trim();
+		if (!trimmed) return null;
+		const o = JSON.parse(trimmed);
+		return o && typeof o === 'object' ? o.hookSpecificOutput : null;
 	};
 	soft('canary: no key anywhere', () => {
 		fs.writeFileSync(path.join(ccommon, 'kit-red-runs.jsonl'), `${JSON.stringify(cbase)}\n`);
@@ -1512,6 +1531,63 @@ test('handoff-gate verifyProofRow verifies against all candidate worktree keys',
 	const badWt = send(wt);
 	assert.ok(badMain && badMain.permissionDecision === 'deny' && /red-run proof invalid/.test(badMain.permissionDecisionReason), 'unknown key refused from main');
 	assert.ok(badWt && badWt.permissionDecision === 'deny' && /red-run proof invalid/.test(badWt.permissionDecisionReason), 'unknown key refused from linked worktree');
+});
+
+// why: catches a present-but-corrupt, 0-byte, or short red-run.key file silently failing open in handoff-gate and canary instead of denying
+test('handoff-gate and canary fail closed on present-but-corrupt, 0-byte, or short red-run.key while keeping zero-key fail-open', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	const { canaryRepo, FAKE_PHRASE, runHook } = await import('./kit-helpers.mjs');
+	const dir = canaryRepo();
+	const sha = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const common = spawnSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim();
+	const enforce = kitTemp.makeTemp('corrupt-key-enforce-');
+	fs.cpSync('user/kit-hooks', path.join(enforce, 'kit-hooks'), { recursive: true });
+	fs.cpSync('user/kit-tools', path.join(enforce, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(enforce, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log' }, { id: 'handoff-gate', hook: 'handoff-gate.cjs', mode: 'enforce' }] }));
+	const claimed = [{ name: 'ck1', redState: 'assertion-fail' }];
+	const row = { at: '2026-12-05T12:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed };
+	fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), `${JSON.stringify(row)}\n`);
+	const gateMsg = record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), finding('K1'));
+	const canaryMsg = [FAKE_PHRASE, 'Prose.', 'ROLE: tester', 'Not checked: nothing', 'RECORD:', JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), '{"notChecked":"nothing"}'].join('\n');
+	const sendGate = (home) => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: gateMsg }, cwd: dir }), env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	let idx = 0;
+	const sendCanary = (home) => {
+		const r = runHook(path.join(enforce, 'kit-hooks', 'canary.cjs'), { cwd: dir, hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', agent_type: 'reviewer', agent_id: `ck${++idx}`, tool_input: { message: canaryMsg } }, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home });
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.stderr, '', r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	// Control: zero key files on disk keeps B4 fail-open intact.
+	const emptyHome = kitTemp.makeTemp('corrupt-key-none-');
+	assert.equal(sendGate(emptyHome), null, 'zero key files on disk stays fail-open in handoff-gate');
+	assert.equal(sendCanary(emptyHome), null, 'zero key files on disk stays fail-open in canary');
+	// Present-but-corrupt key files (0-byte, 16-byte short, 48-byte oversized) MUST fail closed.
+	for (const [label, bytes] of [['0-byte key', Buffer.alloc(0)], ['16-byte short key', randomBytes(16)], ['48-byte oversized key', randomBytes(48)]]) {
+		const home = kitTemp.makeTemp('corrupt-key-bad-');
+		const kd = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+		fs.mkdirSync(kd, { recursive: true });
+		fs.writeFileSync(path.join(kd, 'red-run.key'), bytes);
+		const gOut = sendGate(home);
+		assert.ok(gOut && gOut.permissionDecision === 'deny', `handoff-gate must fail closed on ${label}, got ${JSON.stringify(gOut)}`);
+		assert.match(gOut.permissionDecisionReason, /red-run\.key/i, gOut.permissionDecisionReason);
+		const cOut = sendCanary(home);
+		assert.ok(cOut && cOut.permissionDecision === 'deny', `canary must fail closed on ${label}, got ${JSON.stringify(cOut)}`);
+		assert.match(cOut.permissionDecisionReason, /red-run\.key/i, cOut.permissionDecisionReason);
+	}
+	// Control: valid 32-byte key with properly signed row passes.
+	const goodHome = kitTemp.makeTemp('corrupt-key-good-');
+	const goodKey = randomBytes(32);
+	const goodKd = path.join(goodHome, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+	fs.mkdirSync(goodKd, { recursive: true });
+	fs.writeFileSync(path.join(goodKd, 'red-run.key'), goodKey);
+	fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), `${JSON.stringify(contracts.signProofRow(row, goodKey))}\n`);
+	assert.equal(sendGate(goodHome), null, 'valid 32-byte key + signed row passes handoff-gate');
+	assert.equal(sendCanary(goodHome), null, 'valid 32-byte key + signed row passes canary');
 });
 
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)

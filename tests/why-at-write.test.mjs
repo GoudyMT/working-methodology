@@ -393,12 +393,47 @@ test('guard CONTRACT_SENSITIVE_RE blocks shell writes to unit-locks and planted-
 		else if (words && !words.test(r.reason)) faults.push(`${label}: refused with the wrong words (${r.reason.slice(0, 80)})`);
 	};
 	const held = /while the test contract cannot run/;
-	for (const command of ['echo x > kit-planted-runs.jsonl', 'echo x > kit-planted-runs', 'echo x >> kit-unit-locks/abc.json', 'cp seed.json kit-unit-locks/abc.json', 'rm kit-unit-locks/abc.json']) want(`shell ${command}`, ask('Bash', { command }), 'deny', held);
-	for (const file of ['kit-planted-runs.jsonl', 'kit-unit-locks/abc.json']) want(`Write ${file}`, ask('Write', { file_path: path.join(proj, file), content: 'x' }), 'deny', held);
+	const contractRows = () => guardLog(proj).map((l) => JSON.parse(l)).filter((r) => r.kind === 'contract-hold');
+	const expectHeld = (label, tool, input) => {
+		const before = contractRows().length;
+		const r = ask(tool, input);
+		want(label, r, 'deny', held);
+		const after = contractRows();
+		if (after.length !== before + 1) faults.push(`${label}: expected +1 contract-hold log row, got ${after.length - before}`);
+		else if (after[after.length - 1].hook !== 'test-contract') faults.push(`${label}: wrong log hook ${after[after.length - 1].hook}`);
+	};
+	const expectAllow = (label, tool, input) => {
+		const before = contractRows().length;
+		want(label, ask(tool, input), 'allow');
+		if (contractRows().length !== before) faults.push(`${label}: allow unexpectedly logged a contract-hold row`);
+	};
+	for (const command of [
+		'echo x > kit-planted-runs.jsonl',
+		'echo x > kit-planted-runs',
+		'echo x >> kit-unit-locks/abc.json',
+		'cp seed.json kit-unit-locks/abc.json',
+		'rm kit-unit-locks/abc.json',
+		'mv seed.json kit-unit-locks/abc.json',
+		'mv seed.json kit-planted-runs.jsonl',
+		'echo x | tee kit-planted-runs.jsonl',
+		'echo x | tee kit-unit-locks/abc.json',
+		`node -e "require('fs').writeFileSync('kit-'+'planted'+'-runs.jsonl','x')"`,
+		'F=kit-unit-locks/abc.json; echo x > $F',
+	]) expectHeld(`shell ${command}`, 'Bash', { command });
+	for (const command of [
+		'Set-Content -Path kit-planted-runs.jsonl -Value x',
+		'Out-File kit-unit-locks/abc.json',
+	]) expectHeld(`PowerShell ${command}`, 'PowerShell', { command });
+	for (const file of ['kit-planted-runs.jsonl', 'kit-unit-locks/abc.json']) {
+		expectHeld(`Write ${file}`, 'Write', { file_path: path.join(proj, file), content: 'x' });
+		expectHeld(`Edit ${file}`, 'Edit', { file_path: path.join(proj, file), old_string: 'a', new_string: 'b' });
+		expectHeld(`NotebookEdit ${file}`, 'NotebookEdit', { notebook_path: path.join(proj, file), new_source: 'x' });
+	}
 	// The three receipts it already held, and the controls: a plain read and an unrelated write are not this hold's.
-	want('shell kit-red-runs.jsonl', ask('Bash', { command: 'echo x > kit-red-runs.jsonl' }), 'deny', held);
-	want('control cat planted', ask('Bash', { command: 'cat kit-planted-runs.jsonl' }), 'allow');
-	want('control unrelated write', ask('Bash', { command: 'echo x > notes.txt' }), 'allow');
+	expectHeld('shell kit-red-runs.jsonl', 'Bash', { command: 'echo x > kit-red-runs.jsonl' });
+	expectAllow('control cat planted', 'Bash', { command: 'cat kit-planted-runs.jsonl' });
+	expectAllow('control PowerShell Get-Content planted', 'PowerShell', { command: 'Get-Content kit-planted-runs.jsonl' });
+	expectAllow('control unrelated write', 'Bash', { command: 'echo x > notes.txt' });
 	// why-rule pathHold: kit-planted-runs.jsonl sits beside the other red-run records, and a wildcard that can name it is held too.
 	const rule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
 	const dir = kitTemp.makeTemp('why-planted-');

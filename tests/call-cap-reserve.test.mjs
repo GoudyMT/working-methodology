@@ -170,13 +170,16 @@ test('K423 call-cap and plan-check enforce reserve and compact Springboard diagn
 		assert.equal(unknown.permissionDecision, 'deny');
 		assert.match(unknown.permissionDecisionReason, /Dollar ceiling reached \(\$1\.12 of \$2\.00\)/, 'an unknown id is priced at the dearest: 28000 output tokens at $40 per million');
 		assert.equal(logRows().length, 1, 'one row for the unknown model');
-		assert.equal(verdict('Dollar ceiling: $2.00', calls('claude-mystery-9-high'), repo).permissionDecision, 'deny', 'an unknown family with an effort suffix is still unknown');
+		const unknownEffort = verdict('Dollar ceiling: $2.00', calls('claude-mystery-9-high'), repo);
+		assert.equal(unknownEffort.permissionDecision, 'deny', 'an unknown family with an effort suffix is still unknown');
+		assert.match(unknownEffort.permissionDecisionReason, /Dollar ceiling reached \(\$1\.12 of \$2\.00\)/, unknownEffort.permissionDecisionReason);
+		assert.equal(logRows().length, 2, 'unknown family with effort suffix also logs an unknown-model row');
 	});
 	// plan-check: a refusal is one short line that names the file; no line over 250 bytes, no bypass hint. The plan is read by a
 	// relative path and the temp folder is scrubbed from the output, so a line's length never depends on where the OS keeps temp.
 	const { spawnSync } = await import('node:child_process');
 	const dir = kitTemp.makeTemp('plan-lock-diag-');
-	spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir }).status, 0);
 	const head = '| Id | Title | Files (exact; mark new files) | Tests to write first, and the failure each must show | Done when | Risk | Category | Tester | Runs | Built by |';
 	const row = (id, f) => `| ${id} | t | \`${f}\` | x -> spec-1 | x | low | logic |  | parallel | builder |`;
 	fs.writeFileSync(path.join(dir, 'plan.md'), ['# Batch plan - x', '', '## Units', '', head, '|---|---|---|---|---|---|---|---|---|---|', row('U1', 'src/a.mjs'), row('U2', 'src/b.mjs'), '', '## Collision list', ''].join('\n'));

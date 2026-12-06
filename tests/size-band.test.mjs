@@ -184,6 +184,30 @@ test('NEW-7 size-band parseRaiseFlags applies sequential raises within 22KB and 
 		assert.equal(single.limits, null, 'one byte past 24 KB writes nothing');
 		assert.match(single.all, /24KB|24,?576/i, 'one byte past 24 KB names the hard cap');
 
+		// Combined band.raise + --raise honors the 22 KB soft cap and 24 KB hard cap on the total ceiling.
+		const preRaised = { ...BAND, raise: { page: 2000 } };
+		fixture(root, { page: SOFT_CAP, lazy: 16000, files: 80 }, { band: preRaised });
+		const comboSoftAt = cli(root, 'apply', ['--raise', 'page=528']);
+		assert.equal(comboSoftAt.status, 0, `band.raise 2000 + --raise 528 at soft cap: ${comboSoftAt.all}`);
+		assert.doesNotMatch(comboSoftAt.all, /22KB|soft[- ]?cap/i, 'combined raise landing on 22 KB emits no soft-cap warning');
+		fixture(root, { page: SOFT_CAP + 1, lazy: 16000, files: 80 }, { band: preRaised });
+		const comboSoftOver = cli(root, 'apply', ['--raise', 'page=529']);
+		assert.equal(comboSoftOver.status, 0, `band.raise 2000 + --raise 529 over soft cap: ${comboSoftOver.all}`);
+		assert.match(comboSoftOver.all, /22KB|22,?528|soft/i, 'combined raise 1 B over 22 KB warns');
+		const preHard = { ...BAND, raise: { page: 3000 } };
+		fixture(root, { page: HARD_CAP, lazy: 16000, files: 80 }, { band: preHard });
+		const comboHardAt = cli(root, 'apply', ['--raise', `page=${HARD_CAP - 23000}`]);
+		assert.equal(comboHardAt.status, 0, `band.raise 3000 + --raise at 24 KB hard cap: ${comboHardAt.all}`);
+		const comboHardOver = cli(root, 'apply', ['--raise', `page=${HARD_CAP - 23000 + 1}`]);
+		assert.notEqual(comboHardOver.status, 0, `band.raise 3000 + --raise 1 B over 24 KB hard cap: ${comboHardOver.all}`);
+		assert.equal(comboHardOver.limits, null, 'combined raise past 24 KB writes nothing');
+		assert.match(comboHardOver.all, /24KB|24,?576/i, 'combined raise past 24 KB names the hard cap');
+		// A --raise for a line not in limits is refused with exit 2.
+		fixture(root, { page: 19900, lazy: 16000, files: 80 });
+		const unknownRaise = cli(root, 'apply', ['--raise', 'unknown=100']);
+		assert.equal(unknownRaise.status, 2, `unknown --raise line must exit 2: ${unknownRaise.all}`);
+		assert.equal(unknownRaise.limits, null, 'unknown --raise line writes nothing');
+
 		// A raise that is not a whole number is refused with exit 2.
 		const badRaise = cli(root, 'apply', ['--raise', 'page=12.5']);
 		assert.equal(badRaise.status, 2, `a fractional raise: ${badRaise.all}`);
@@ -256,7 +280,8 @@ test('builder checker tester and test-reviewer prose include Intake 37 47 and We
 	assert.match(checker, /sweep\.deferred/, 'checker: net-new non-P0 goes to sweep.deferred');
 	assert.doesNotMatch(checker, new RegExp('Son' + 'net builders'), 'checker hardcodes no model tier name');
 	assert.match(checker, /base[- ]cop(y|ies)/i, 'checker: round 1 checks the base copy');
-	assert.match(checker, /OTHER_GUARD|ci-install-check|guard/i, 'checker: round 1 checks the guard pins');
+	assert.match(checker, /\bOTHER_GUARD\b/, 'checker: round 1 names OTHER_GUARD explicitly');
+	assert.match(checker, /\bci-install-check\b/, 'checker: round 1 names ci-install-check explicitly');
 
 	// Weekly #19, T3_FOREGROUND_FENCE part 1, Intake #37 M2: the builder.
 	const builder = agentText('builder');
@@ -428,7 +453,7 @@ test('fail-closed: size-band given corrupt baseline fails closed and error is lo
 			assert.equal(r.limits, null, `${label}: no new limits are printed`);
 			assert.match(r.all, /SIZE BAND/, `${label}: the refusal is logged in the tool's own words`);
 			assert.match(r.all, /JSON|corrupt|malformed|cannot (be )?read|unreadable|whole numbers/i, `${label}: the log says the file could not be read`);
-			assert.match(r.all, new RegExp(which, 'i'), `${label}: the log names the file`);
+			assert.match(r.all, new RegExp(`${which}\\.json`, 'i'), `${label}: the log names ${which}.json explicitly`);
 			assert.doesNotMatch(r.all, /Node\.js v\d|^\s+at \S/m, `${label}: no uncaught stack trace`);
 		}
 		// A file that is not there is refused the same way, and the final check too.

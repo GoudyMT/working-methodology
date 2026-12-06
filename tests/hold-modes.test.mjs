@@ -714,16 +714,20 @@ test('agent-model stageIsolatedUnitLock skips share immediately and signs valid 
 	const staged65 = seedList(id65);
 	const bad65 = spawnCheck(real, p65);
 	assert.equal(bad65.err, null, bad65.err);
+	assert.equal(bad65.out && bad65.out.hookSpecificOutput && bad65.out.hookSpecificOutput.permissionDecision, 'deny', 'a 65-character unit id is refused');
+	assert.match(bad65.out.hookSpecificOutput.permissionDecisionReason, /invalid Unit/);
 	assert.equal(fs.existsSync(lockOf(p65)), false, 'a 65-character unit id writes no lock');
 	assert.equal(fs.readFileSync(staged65, 'utf8'), LIST, 'a 65-character unit id leaves its staged list in place');
 	const pEvil = promptFor('../evil');
 	const stagedEvil = seedList('../evil');
 	const badEvil = spawnCheck(real, pEvil);
 	assert.equal(badEvil.err, null, badEvil.err);
+	assert.equal(badEvil.out && badEvil.out.hookSpecificOutput && badEvil.out.hookSpecificOutput.permissionDecision, 'deny', 'Unit: ../evil is refused');
+	assert.match(badEvil.out.hookSpecificOutput.permissionDecisionReason, /invalid Unit/);
 	assert.equal(fs.existsSync(lockOf(pEvil)), false, 'Unit: ../evil writes no lock');
 	assert.equal(fs.readFileSync(stagedEvil, 'utf8'), LIST, 'Unit: ../evil leaves its staged list in place');
-	// A network share: stageIsolatedUnitLock(input) returns { skipped: 'share' } and the call itself makes no fs or spawnSync
-	// call. The counters start after the module has loaded, so the load's own reads are not the call's.
+	// A network share: stageIsolatedUnitLock(input) returns { skipped: 'share' } and the call itself makes no fs, fs.promises,
+	// or child_process sync call. The counters start after module load, and a non-share control proves the spies fire.
 	const shareDir = repo();
 	const shareReal = fs.realpathSync.native(shareDir);
 	const shareLocks = path.join(shareReal, '.git', 'kit-unit-locks');
@@ -736,25 +740,32 @@ test('agent-model stageIsolatedUnitLock skips share immediately and signs valid 
 		"const cp = require('child_process');",
 		'let fsCalls = 0;',
 		'let spawnCalls = 0;',
-		'const wrap = (obj) => {',
+		'const wrap = (obj, bump) => {',
+		'  if (!obj) return;',
 		'  for (const key of Object.keys(obj)) {',
 		'    let val; try { val = obj[key]; } catch { continue; }',
 		"    if (typeof val !== 'function') continue;",
 		'    const orig = val;',
-		'    const wrapped = function (...args) { fsCalls++; return orig.apply(this, args); };',
-		"    if (typeof orig.native === 'function') wrapped.native = function (...args) { fsCalls++; return orig.native.apply(this, args); };",
+		'    const wrapped = function (...args) { bump(); return orig.apply(this, args); };',
+		"    if (typeof orig.native === 'function') wrapped.native = function (...args) { bump(); return orig.native.apply(this, args); };",
 		'    try { obj[key] = wrapped; } catch { /* a read-only export stays as it is */ }',
 		'  }',
 		'};',
-		'wrap(fs);',
-		'const origSpawn = cp.spawnSync;',
-		'cp.spawnSync = function (...args) { spawnCalls++; return origSpawn.apply(this, args); };',
+		'wrap(fs, () => { fsCalls++; });',
+		'wrap(fs.promises, () => { fsCalls++; });',
+		"for (const k of ['spawnSync', 'execSync', 'execFileSync']) {",
+		'  const orig = cp[k];',
+		"  if (typeof orig === 'function') cp[k] = function (...args) { spawnCalls++; return orig.apply(this, args); };",
+		'}',
 		'const m = require(process.env.KIT_STAGE_MODEL);',
 		'fsCalls = 0;',
 		'spawnCalls = 0;',
 		'let out = null; let err = null;',
 		"try { out = m.stageIsolatedUnitLock({ tool_name: 'Agent', session_id: 'sess-share', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); }",
-		'process.stdout.write(JSON.stringify({ out, err, fsCalls, spawnCalls }));',
+		'const shareCounts = { fsCalls, spawnCalls };',
+		'fsCalls = 0; spawnCalls = 0;',
+		"const ctrlOut = m.stageIsolatedUnitLock({ tool_name: 'Agent', session_id: 'sess-ctrl', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U9', prompt: 'Role: builder\\nUnit: U9\\nWorktree: <absolute path of your own worktree>\\nBuild.' } });",
+		'process.stdout.write(JSON.stringify({ out, err, ...shareCounts, ctrlOut, ctrlFsCalls: fsCalls, ctrlSpawnCalls: spawnCalls }));',
 	].join('\n');
 	const shareRun = spawnSync(process.execPath, ['-e', shareScript], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: shareReal, KIT_STAGE_PROMPT: sharePrompt }), encoding: 'utf8' });
 	assert.equal(shareRun.status, 0, shareRun.stderr);
@@ -764,7 +775,9 @@ test('agent-model stageIsolatedUnitLock skips share immediately and signs valid 
 	assert.equal(share.err, null, share.err);
 	assert.deepEqual(share.out, { skipped: 'share' }, 'a network-share Worktree returns before any staging');
 	assert.equal(share.fsCalls, 0, `a share skip makes no fs call, saw ${share.fsCalls}`);
-	assert.equal(share.spawnCalls, 0, `a share skip makes no spawnSync call, saw ${share.spawnCalls}`);
+	assert.equal(share.spawnCalls, 0, `a share skip makes no child_process sync call, saw ${share.spawnCalls}`);
+	assert.ok(share.ctrlFsCalls > 0 || share.ctrlSpawnCalls > 0, `positive control: non-share probe triggers spies (fs=${share.ctrlFsCalls}, spawn=${share.ctrlSpawnCalls})`);
+	assert.deepEqual(share.ctrlOut, { skipped: 'nolist' }, 'positive control reaches nolist check');
 	assert.equal(fs.readFileSync(shareStaged, 'utf8'), LIST, 'a share skip leaves the staged list in place');
 	const shared = spawnCheck(shareReal, sharePrompt);
 	assert.equal(shared.err, null, shared.err);
@@ -800,10 +813,13 @@ test('fail-closed: agent-model given symlinked staged unit list refuses staging 
 		fs.symlinkSync(elsewhere, locks, 'junction');
 	}
 	const prompt = 'Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nBuild the unit.';
-	const script = "const m = require(process.env.KIT_STAGE_MODEL); let err = null; try { m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ err }));";
+	const script = "const m = require(process.env.KIT_STAGE_MODEL); let out = null; let err = null; try { out = m.check({ tool_name: 'Agent', session_id: 'sess-1', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'unit U1', prompt: process.env.KIT_STAGE_PROMPT } }); } catch (e) { err = String((e && e.message) || e); } process.stdout.write(JSON.stringify({ out, err }));";
 	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);
-	assert.equal(JSON.parse(r.stdout).err, null, 'a refused staging is no crash');
+	const parsed = JSON.parse(r.stdout);
+	assert.equal(parsed.err, null, 'a refused staging is no crash');
+	assert.equal(parsed.out && parsed.out.hookSpecificOutput && parsed.out.hookSpecificOutput.permissionDecision, 'deny', `symlinked staged list must deny in check(): ${r.stdout}`);
+	assert.match(parsed.out.hookSpecificOutput.permissionDecisionReason, /symlink|junction/i);
 	const log = path.join(common, 'kit-guard-open.log');
 	const text = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
 	const CAUSE = 'the staged unit list is a symlink or junction, so staging is refused';
@@ -851,6 +867,9 @@ test('K515 guard allows read-only sha256sum .claude/guard.cjs and safe kit-insta
 		'node -e "require(\'fs\').writeFileSync(\'.claude/guard.cjs\',\'x\')"',
 		'node -e "require(\'fs\').writeFileSync(\'.claude/kit-install.json\',\'{}\')"',
 		`${read('.claude/kit-install.json')} > .claude/kit-install.json`,
+		read('.claude/guard.cjs'),
+		read('../.claude/kit-install.json'),
+		`${read('.claude/kit-install.json')} extra`,
 		"node -e \"console.log(require('fs').readFileSync('.claude/kit-install.json','utf8'));require('child_process').execSync('x')\"",
 		"node -c .claude/kit-install.json",
 	]) {
@@ -892,13 +911,20 @@ test('agent-model stageIsolatedUnitLock rejects non-staging roles and traversal 
 	assert.deepEqual(checkerOut, { skipped: 'role' }, 'checker must not stage an isolated unit lock');
 	assert.equal(fs.existsSync(checkerStaged), true, 'checker staged file stays untouched');
 	assert.equal(fs.existsSync(path.join(locks, `${sha256(checkerPrompt)}.json`)), false, 'checker writes no lock');
-	// Path-traversal subagent_type must never escape kit-unit-locks or delete external files.
+	// Path-traversal subagent_type and nested x/../../outside traversal must never escape kit-unit-locks or delete external files.
 	const outside = path.join(common, 'outside-U1.txt');
+	const repoOutside = path.join(real, 'outside-U1.txt');
 	fs.writeFileSync(outside, 'keep me\n');
+	fs.writeFileSync(repoOutside, 'keep me too\n');
 	const travPrompt = 'Unit: U1\nWorktree: <absolute path of your own worktree>\nBuild.';
-	const travOut = runStage({ subagent_type: '../outside', isolation: 'worktree', prompt: travPrompt });
-	assert.equal(travOut.ok, undefined, `traversal subagent_type must not succeed: ${JSON.stringify(travOut)}`);
+	for (const badType of ['../outside', 'x/../../outside']) {
+		const travOut = runStage({ subagent_type: badType, isolation: 'worktree', prompt: travPrompt });
+		assert.deepEqual(travOut, { skipped: 'role' }, `traversal subagent_type ${badType} must be skipped as role: ${JSON.stringify(travOut)}`);
+	}
+	const travRoleOut = runStage({ subagent_type: '', isolation: 'worktree', prompt: `Role: x/../../outside\n${travPrompt}` });
+	assert.deepEqual(travRoleOut, { skipped: 'role' }, `traversal Role: line must be skipped as role: ${JSON.stringify(travRoleOut)}`);
 	assert.equal(fs.existsSync(outside), true, 'external file outside kit-unit-locks must not be unlinked');
+	assert.equal(fs.existsSync(repoOutside), true, 'nested traversal target outside .git must not be unlinked');
 	assert.equal(fs.existsSync(path.join(locks, `${sha256(travPrompt)}.json`)), false, 'traversal writes no lock');
 });
 
@@ -908,14 +934,21 @@ test('agent-model refuses invalid Unit: before leaseAndEvent and spendGate', () 
 	const dir = repo();
 	const real = fs.realpathSync.native(dir);
 	const common = path.join(real, '.git');
-	const prompt = 'Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.';
-	const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', session_id: 'sess-bad-unit', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', run_in_background: true, description: 'bad unit', prompt: process.env.KIT_STAGE_PROMPT } })));";
-	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
-	assert.equal(r.status, 0, r.stderr);
-	const out = JSON.parse(r.stdout);
-	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: must be refused, got ${r.stdout}`);
+	const runCheck = (prompt) => {
+		const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', session_id: 'sess-bad-unit', cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', run_in_background: true, description: 'unit check', prompt: process.env.KIT_STAGE_PROMPT } })));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const out = runCheck('Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.');
+	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: must be refused, got ${JSON.stringify(out)}`);
+	assert.match(out.hookSpecificOutput.permissionDecisionReason, /invalid Unit/);
 	const eventsFile = path.join(common, 'kit-events.jsonl');
 	assert.equal(fs.existsSync(eventsFile), false, 'refused invalid Unit: must not write a lease or spend event');
+	// Positive control: a valid Unit: passes and records its concurrent spawn event.
+	const okOut = runCheck('Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nBuild.');
+	assert.equal(okOut, null, `valid Unit: control must pass, got ${JSON.stringify(okOut)}`);
+	assert.equal(fs.existsSync(eventsFile), true, 'valid Unit: control writes its concurrent spawn event');
 });
 
 // why: catches stageIsolatedUnitLock allowing closed-unit staging, replay overwrites, wrong crossSession flags, or cwd-before-toplevel key resolution
@@ -940,13 +973,17 @@ test('agent-model enforces closed-unit, replay, crossSession, and toplevel-first
 	const subDir = path.join(real, 'nested');
 	fs.mkdirSync(subDir, { recursive: true });
 	putKey(subDir, keySub);
-	const runStage = (toolName, cwd, toolInput) => {
+	const openRows = (gitCommon = common) => {
+		const f = path.join(gitCommon, 'kit-guard-open.log');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	const runStage = (toolName, cwd, toolInput, cfg = config) => {
 		const script = 'const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.stageIsolatedUnitLock({ tool_name: process.env.KIT_STAGE_TOOL, session_id: "sess-sec", cwd: process.env.KIT_STAGE_DIR, tool_input: JSON.parse(process.env.KIT_STAGE_IN) })));';
-		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_TOOL: toolName, KIT_STAGE_DIR: cwd, KIT_STAGE_IN: JSON.stringify(toolInput) }), encoding: 'utf8' });
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_TOOL: toolName, KIT_STAGE_DIR: cwd, KIT_STAGE_IN: JSON.stringify(toolInput) }), encoding: 'utf8' });
 		assert.equal(r.status, 0, r.stderr);
 		return JSON.parse(r.stdout);
 	};
-	// 1. Closed unit in kit-unit-close.jsonl must refuse staging.
+	// 1. Closed unit in kit-unit-close.jsonl must refuse staging and log an open-log row.
 	const headSha = 'a'.repeat(40);
 	const closedRow = contracts.signProofRow({ unit: 'U1', base: headSha, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00.000Z', alg: 'hmac-sha256' }, keyTop);
 	fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${JSON.stringify(closedRow)}\n`);
@@ -957,7 +994,8 @@ test('agent-model enforces closed-unit, replay, crossSession, and toplevel-first
 	assert.deepEqual(closedOut, { skipped: 'closed' }, 'closed unit must refuse staging');
 	assert.equal(fs.existsSync(path.join(locks, `${sha256(pU1)}.json`)), false, 'closed unit writes no lock');
 	assert.equal(fs.existsSync(stagedU1), true, 'closed unit leaves staged list intact');
-	// 2. Replay: existing <promptSha256>.json must not be overwritten.
+	assert.ok(openRows().some((r) => r.hook === 'agent-model' && /already closed/.test(String(r.cause))), 'closed refusal logged to kit-guard-open.log');
+	// 2. Replay: existing <promptSha256>.json must not be overwritten and logs an open-log row.
 	const stagedU2 = path.join(locks, 'staged-builder-U2.txt');
 	fs.writeFileSync(stagedU2, 'src/first.mjs\n');
 	const pU2 = 'Role: builder\nUnit: U2\nWorktree: <absolute path of your own worktree>\nBuild U2.';
@@ -970,6 +1008,17 @@ test('agent-model enforces closed-unit, replay, crossSession, and toplevel-first
 	assert.deepEqual(replayOut, { skipped: 'replay' }, 'replayed promptSha256 must be refused');
 	assert.equal(fs.readFileSync(lockU2, 'utf8'), beforeReplay, 'existing lock must not be overwritten');
 	assert.equal(fs.existsSync(stagedU2), true, 'replayed staged list must not be unlinked');
+	assert.ok(openRows().some((r) => r.hook === 'agent-model' && /replay/.test(String(r.cause))), 'replay refusal logged to kit-guard-open.log');
+	// 2b. No key: missing red-run.key refuses staging, leaves staged list intact, and logs an open-log row.
+	const noKeyCfg = kitTemp.makeTemp('stage-nokey-cfg-');
+	const stagedU6 = path.join(locks, 'staged-builder-U6.txt');
+	fs.writeFileSync(stagedU6, 'src/nokey.mjs\n');
+	const pU6 = 'Role: builder\nUnit: U6\nWorktree: <absolute path of your own worktree>\nBuild U6.';
+	const noKeyOut = runStage('Agent', real, { subagent_type: 'builder', isolation: 'worktree', prompt: pU6 }, noKeyCfg);
+	assert.deepEqual(noKeyOut, { skipped: 'nokey' }, 'missing red-run.key must refuse staging');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(pU6)}.json`)), false, 'nokey writes no lock');
+	assert.equal(fs.existsSync(stagedU6), true, 'nokey leaves staged list intact');
+	assert.ok(openRows().some((r) => r.hook === 'agent-model' && /no red-run key/.test(String(r.cause))), 'nokey refusal logged to kit-guard-open.log');
 	// 3. crossSession is true on cross-session spawns and false on same-session delegate_task.
 	const stagedU3 = path.join(locks, 'staged-builder-U3.txt');
 	fs.writeFileSync(stagedU3, 'src/c.mjs\n');
@@ -1002,12 +1051,95 @@ test('agent-model refuses invalid Unit: in cross-session message before spendGat
 	const dir = repo();
 	const real = fs.realpathSync.native(dir);
 	const common = path.join(real, '.git');
-	const msg = 'Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.';
-	const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'mcp_t3-code_t3_thread_launch', session_id: 'sess-xmsg', cwd: process.env.KIT_STAGE_DIR, tool_input: { workspaceStrategy: { type: 'worktree' }, title: 'bad unit', message: process.env.KIT_STAGE_MSG } })));";
-	const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_MSG: msg }), encoding: 'utf8' });
-	assert.equal(r.status, 0, r.stderr);
-	const out = JSON.parse(r.stdout);
-	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: in cross-session message must be refused, got ${r.stdout}`);
+	const runCheck = (msg) => {
+		const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'mcp_t3-code_t3_thread_launch', session_id: 'sess-xmsg', cwd: process.env.KIT_STAGE_DIR, tool_input: { workspaceStrategy: { type: 'worktree' }, title: 'unit launch', message: process.env.KIT_STAGE_MSG } })));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: config, CLAUDE_CONFIG_DIR: config, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_MSG: msg }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const out = runCheck('Role: builder\nUnit: ../evil\nWorktree: <absolute path of your own worktree>\nBuild.');
+	assert.ok(out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny', `invalid Unit: in cross-session message must be refused, got ${JSON.stringify(out)}`);
+	assert.match(out.hookSpecificOutput.permissionDecisionReason, /invalid Unit/);
 	assert.equal(fs.existsSync(path.join(common, 'kit-spend-state.json')), false, 'refused cross-session spawn must not write spend state');
 	assert.equal(fs.existsSync(path.join(common, 'kit-events.jsonl')), false, 'refused cross-session spawn must not write lease event');
+	// Positive control: a valid Unit: passes and records spend state.
+	const okOut = runCheck('Role: builder\nUnit: U1\nWorktree: <absolute path of your own worktree>\nBuild.');
+	assert.equal(okOut, null, `valid Unit: cross-session control must pass, got ${JSON.stringify(okOut)}`);
+	assert.equal(fs.existsSync(path.join(common, 'kit-spend-state.json')), true, 'valid cross-session spawn records spend state');
+});
+
+// why: catches agent-model check() allowing closed, replay, or nokey staged spawns or consuming a staged list when lockGate or spendGate refuses
+test('agent-model check() denies closed, replay, and nokey staging refusals and preserves staged list on gate denial', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { createHash, randomBytes } = await import('node:crypto');
+	const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+	const config = kitTemp.makeTemp('stage-deny-cfg-');
+	const noKeyCfg = kitTemp.makeTemp('stage-deny-nokey-');
+	const dir = repo();
+	const real = fs.realpathSync.native(dir);
+	const common = path.join(real, '.git');
+	const locks = path.join(common, 'kit-unit-locks');
+	fs.mkdirSync(locks, { recursive: true });
+	const key = randomBytes(32);
+	const kd = path.join(config, 'kit-guard', contracts.recordNameOf(real));
+	fs.mkdirSync(kd, { recursive: true });
+	fs.writeFileSync(path.join(kd, 'red-run.key'), key);
+	const runCheck = (prompt, cfg = config, sessionId = 'sess-stage-deny') => {
+		const script = "const m = require(process.env.KIT_STAGE_MODEL); process.stdout.write(JSON.stringify(m.check({ tool_name: 'Agent', session_id: process.env.KIT_STAGE_SID, cwd: process.env.KIT_STAGE_DIR, tool_input: { subagent_type: 'builder', isolation: 'worktree', description: 'stage check', prompt: process.env.KIT_STAGE_PROMPT } })));";
+		const r = spawnSync(process.execPath, ['-e', script], { env: isolatedEnv({ KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_STAGE_MODEL: AGENT_MODEL, KIT_STAGE_DIR: real, KIT_STAGE_PROMPT: prompt, KIT_STAGE_SID: sessionId }), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	// 1. closed -> explicit check() deny
+	const headSha = 'b'.repeat(40);
+	const closedRow = contracts.signProofRow({ unit: 'C1', base: headSha, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00.000Z', alg: 'hmac-sha256' }, key);
+	fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${JSON.stringify(closedRow)}\n`);
+	const stagedC1 = path.join(locks, 'staged-builder-C1.txt');
+	fs.writeFileSync(stagedC1, 'src/c1.mjs\n');
+	const pC1 = 'Role: builder\nUnit: C1\nWorktree: <absolute path of your own worktree>\nBuild C1.';
+	const closedDeny = runCheck(pC1);
+	assert.equal(closedDeny && closedDeny.hookSpecificOutput && closedDeny.hookSpecificOutput.permissionDecision, 'deny', `closed unit must deny in check(): ${JSON.stringify(closedDeny)}`);
+	assert.match(closedDeny.hookSpecificOutput.permissionDecisionReason, /closed/i);
+	assert.equal(fs.existsSync(stagedC1), true, 'closed denial leaves staged list intact');
+	// 2. replay -> explicit check() deny
+	const stagedR1 = path.join(locks, 'staged-builder-R1.txt');
+	fs.writeFileSync(stagedR1, 'src/r1.mjs\n');
+	const pR1 = 'Role: builder\nUnit: R1\nWorktree: <absolute path of your own worktree>\nBuild R1.';
+	assert.equal(runCheck(pR1), null, 'first staging of R1 passes');
+	fs.writeFileSync(stagedR1, 'src/r1-again.mjs\n');
+	const replayDeny = runCheck(pR1);
+	assert.equal(replayDeny && replayDeny.hookSpecificOutput && replayDeny.hookSpecificOutput.permissionDecision, 'deny', `replayed prompt must deny in check(): ${JSON.stringify(replayDeny)}`);
+	assert.match(replayDeny.hookSpecificOutput.permissionDecisionReason, /replay/i);
+	assert.equal(fs.existsSync(stagedR1), true, 'replay denial leaves staged list intact');
+	// 3. nokey -> explicit check() deny when a staged file exists
+	const stagedK1 = path.join(locks, 'staged-builder-K1.txt');
+	fs.writeFileSync(stagedK1, 'src/k1.mjs\n');
+	const pK1 = 'Role: builder\nUnit: K1\nWorktree: <absolute path of your own worktree>\nBuild K1.';
+	const nokeyDeny = runCheck(pK1, noKeyCfg);
+	assert.equal(nokeyDeny && nokeyDeny.hookSpecificOutput && nokeyDeny.hookSpecificOutput.permissionDecision, 'deny', `nokey with staged list must deny in check(): ${JSON.stringify(nokeyDeny)}`);
+	assert.match(nokeyDeny.hookSpecificOutput.permissionDecisionReason, /red-run key/i);
+	assert.equal(fs.existsSync(stagedK1), true, 'nokey denial leaves staged list intact');
+	// 4. When lockGate refuses (active batch plan lock with missing kit-plan-lock.json), staged file is NOT unlinked and no lock JSON is written.
+	put(real, { 'docs/plans/p.md': '# Plan\n\n## Units\n\n| Id | Files | Runs |\n|---|---|---|\n| G1 | `src/g1.mjs` | parallel |\n' });
+	save(real, 'chore: add plan');
+	const planHead = git(real, ['rev-parse', 'HEAD']).trim();
+	fs.writeFileSync(path.join(common, 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: planHead, lock: true }));
+	const stagedG1 = path.join(locks, 'staged-builder-G1.txt');
+	fs.writeFileSync(stagedG1, 'src/g1.mjs\n');
+	const pG1 = 'Role: builder\nUnit: G1\nWorktree: <absolute path of your own worktree>\nBuild G1.';
+	const gateDeny = runCheck(pG1);
+	assert.equal(gateDeny && gateDeny.hookSpecificOutput && gateDeny.hookSpecificOutput.permissionDecision, 'deny', `lockGate must refuse without plan lock: ${JSON.stringify(gateDeny)}`);
+	assert.equal(fs.existsSync(stagedG1), true, 'lockGate denial must not unlink staged list');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(pG1)}.json`)), false, 'lockGate denial must not write lock JSON');
+	fs.rmSync(path.join(common, 'kit-gate-lock.json'), { force: true });
+	// 5. When spendGate refuses (20 spawns already recorded on this HEAD), staged file is NOT unlinked and no lock JSON is written.
+	const spendPath = path.join(common, 'kit-spend-state.json');
+	fs.writeFileSync(spendPath, JSON.stringify({ run: 'sess-spent', runSpawns: 20, usdRun: 0, heads: { [planHead]: 20 } }));
+	const stagedS1 = path.join(locks, 'staged-builder-S1.txt');
+	fs.writeFileSync(stagedS1, 'src/s1.mjs\n');
+	const pS1 = 'Role: builder\nUnit: S1\nWorktree: <absolute path of your own worktree>\nBuild S1.';
+	const spendDeny = runCheck(pS1, config, 'sess-spent');
+	assert.equal(spendDeny && spendDeny.hookSpecificOutput && spendDeny.hookSpecificOutput.permissionDecision, 'deny', `spendGate must refuse at cap: ${JSON.stringify(spendDeny)}`);
+	assert.equal(fs.existsSync(stagedS1), true, 'spendGate denial must not unlink staged list');
+	assert.equal(fs.existsSync(path.join(locks, `${sha256(pS1)}.json`)), false, 'spendGate denial must not write lock JSON');
 });
