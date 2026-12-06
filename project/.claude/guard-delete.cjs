@@ -275,8 +275,10 @@ function discardsWork(sub, own, ctx, state) {
 		return false;
 	});
 	// The build 16 sweep: a glob (*.md) or pathspec magic (:/) is a path git expands itself, and after a move the guard
-	// cannot follow, any word may be a file there (Makefile has no dot), so it asks.
-	const isPath = (w) => /[*?[]|^:/.test(w) || state.moved || [ctx.cwd, ...(state.cwds || [])].some((d) => fs.existsSync(ctx.api.resolve(d, w)));
+	// cannot follow, any word may be a file there (Makefile has no dot), so it asks. A literal git -C still asks for any
+	// checkout word other than a release tag (vX.Y.Z), and asks for a tag too if a file of that name exists there.
+	const isReleaseTag = (w) => /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(w);
+	const isPath = (w) => /[*?[]|^:/.test(w) || state.moved || (state.gitRelocated && !isReleaseTag(w)) || [ctx.cwd, ...(state.cwds || [])].some((d) => fs.existsSync(ctx.api.resolve(d, w)));
 	// A help read alone changes nothing; beside other words it may be an option's value, so it proves nothing.
 	if (/^(checkout|restore|switch|reset|branch|stash)$/.test(sub) && own.length === 1 && (own[0] === '--help' || own[0] === '-h')) return '';
 	if (sub === 'reset' && long('hard')) return `${LOSES_WORK} git reset --hard`;
@@ -608,6 +610,7 @@ function findDelete(text, ctx, state, depth) {
 				const pre = words.slice(p + 1, at - 1);
 				if (MOVES_GIT.test(text)) state.moved = true;
 				let gitMoved = state.moved || pre.some((w) => /^(--work-tree|--git-dir)(=|$)/.test(w));
+				let gitRelocated = false;
 				let gitCwds = [...state.cwds];
 				for (let i = 0; i < pre.length; i++) {
 					const w = pre[i];
@@ -619,9 +622,10 @@ function findDelete(text, ctx, state, depth) {
 					let t = dir;
 					if (ctx.windows) t = t.replace(/^\/tmp(\/|$)/, ctx.tmpdir + '/').replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
 					if (ctx.windows && /^[A-Za-z]:(?![\\/])/.test(t)) { gitMoved = true; continue; }
+					gitRelocated = true;
 					gitCwds = [...new Set(gitCwds.flatMap((d) => [walk(t, { ...ctx, cwd: d }, false), realOf(ctx.api.resolve(d, t), ctx.api)]))];
 				}
-				const gitState = { ...state, moved: gitMoved, cwds: gitCwds };
+				const gitState = { ...state, moved: gitMoved, cwds: gitCwds, gitRelocated };
 				const cached = own.slice(0, own.includes('--') ? own.indexOf('--') : own.length).includes('--cached');
 				if (command === 'clean' && (ctx.unclear || !cleanDryRun(own))) return 'git clean';
 				const lost = discardsWork(command, own, ctx, gitState);
