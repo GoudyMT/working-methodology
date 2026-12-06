@@ -343,7 +343,8 @@
         "owner": false,
         "text": "`lanes.mjs` normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines `--dispatch` with packing",
         "commit": "8faa4e04",
-        "test": "tests/warm-agents.test.mjs::lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines --dispatch with packing"
+        "test": "tests/warm-agents.test.mjs::lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines --dispatch with packing",
+        "reason": "Isolates multi-flag packing and path normalization sweep regressions from U2 baseline suite"
       },
       {
         "id": "fix-F3.5",
@@ -363,7 +364,8 @@
         "owner": false,
         "text": "`sheet.mjs` scopes header replacement before `## Grounding`, verifies sealed parses, and preserves body text",
         "commit": "8faa4e04",
-        "test": "tests/sheet.test.mjs::brainstorm sheet seal scopes replacement to header before Grounding, seals bare sheets, and preserves body text"
+        "test": "tests/sheet.test.mjs::brainstorm sheet seal scopes replacement to header before Grounding, seals bare sheets, and preserves body text",
+        "reason": "Covers bare-sheet seal and header-scope boundary absent from the base sheet test"
       },
       {
         "id": "fix-F3.7",
@@ -373,7 +375,8 @@
         "owner": false,
         "text": "`resume-packet.mjs` handles CRLF, rejects malformed or duplicate closed lines, and checks closed packets across moved HEAD",
         "commit": "8faa4e04",
-        "test": "tests/resume-packet.test.mjs::K528 resume-packet parse handles CRLF, rejects malformed or duplicate closed lines, and checks closed packets across moved HEAD"
+        "test": "tests/resume-packet.test.mjs::K528 resume-packet parse handles CRLF, rejects malformed or duplicate closed lines, and checks closed packets across moved HEAD",
+        "reason": "Exercises CRLF, duplicate closed lines, and moved-HEAD state without altering base K528 fixture"
       },
       {
         "id": "fix-F3.8",
@@ -383,7 +386,8 @@
         "owner": false,
         "text": "`merge-on-green.mjs` flags unmapped units in `readyMergePlan` and respects explicit `cloudPush` overrides",
         "commit": "8faa4e04",
-        "test": "tests/merge-on-green.test.mjs::readyMergePlan flags unmapped units and mergeOnGreen respects explicit cloudPush true and false overrides"
+        "test": "tests/merge-on-green.test.mjs::readyMergePlan flags unmapped units and mergeOnGreen respects explicit cloudPush true and false overrides",
+        "reason": "Isolates unmapped-unit prototype keys and explicit cloudPush overrides from K405 suite"
       },
       {
         "id": "fix-F3.9",
@@ -393,7 +397,8 @@
         "owner": false,
         "text": "`mutation-check.test.mjs` pins CLI exit 2 when allow entries omit a non-empty `why` string",
         "commit": "8faa4e04",
-        "test": "tests/mutation-check.test.mjs::mutation-check CLI rejects allow entries missing a non-empty why string with exit 2"
+        "test": "tests/mutation-check.test.mjs::mutation-check CLI rejects allow entries missing a non-empty why string with exit 2",
+        "reason": "Spawns mutation-check CLI on a dedicated fixture missing a why string"
       },
       {
         "id": "fix-F3.10",
@@ -403,7 +408,8 @@
         "owner": false,
         "text": "`lead-state.test.mjs` pins K406 unit isolation, superseded hash, flag validation, and non-git refusal",
         "commit": "8faa4e04",
-        "test": "tests/lead-state.test.mjs::K406 handoff phase-write and phase-ack enforce unit isolation, superseded hash, flag validation, and non-git refusal"
+        "test": "tests/lead-state.test.mjs::K406 handoff phase-write and phase-ack enforce unit isolation, superseded hash, flag validation, and non-git refusal",
+        "reason": "Tests non-git refusal and multi-unit isolation with dedicated temp directories"
       },
       {
         "id": "fix-F3.11",
@@ -413,7 +419,8 @@
         "owner": false,
         "text": "`preview-test-audit.test.mjs` asserts specific fault texts for shots-dir, Shots, Visual inspection, PNG, folder, and traversal checks",
         "commit": "8faa4e04",
-        "test": "tests/preview-test-audit.test.mjs::preview-test audit emits specific fault texts for shots-dir, Shots, Visual inspection, PNG, folder, and traversal failures"
+        "test": "tests/preview-test-audit.test.mjs::preview-test audit emits specific fault texts for shots-dir, Shots, Visual inspection, PNG, folder, and traversal failures",
+        "reason": "Verifies per-failure diagnostic strings across six independent preview-test fixtures"
       },
       {
         "id": "fix-F4.1",
@@ -433,7 +440,8 @@
         "owner": false,
         "text": "`pre-pr-sweep/SKILL.md` aligns `lanes.jsonl` contract with `lanes.mjs` `L<positive integer>` lane strings",
         "commit": "e3a72fb4",
-        "test": "tests/kit-rules.test.mjs::pre-pr-sweep SKILL.md lanes.jsonl contract matches lanes.mjs L<positive integer> lane strings"
+        "test": "tests/kit-rules.test.mjs::pre-pr-sweep SKILL.md lanes.jsonl contract matches lanes.mjs L<positive integer> lane strings",
+        "reason": "Checks lanes.jsonl lane-string contract independently of the 1.1.0 line-conservation test"
       },
       {
         "id": "fix-F4.3",
@@ -443,7 +451,8 @@
         "owner": false,
         "text": "`agent-team-build/SKILL.md` adds `--base <sha>` and `{{CLAUDE_HOME}}/kit-tools/` prefixes on close and coverage commands",
         "commit": "e3a72fb4",
-        "test": "tests/kit-rules.test.mjs::agent-team-build SKILL.md close checks include --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes"
+        "test": "tests/kit-rules.test.mjs::agent-team-build SKILL.md close checks include --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes",
+        "reason": "Pins exact kit-tools CLI prefixes separately from the byte-cap and order test"
       },
       {
         "id": "fix-F4.4",
@@ -453,7 +462,8 @@
         "owner": false,
         "text": "`plan-feature/references/stage-guide.md` clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1 to 5 design",
         "commit": "e3a72fb4",
-        "test": "tests/kit-rules.test.mjs::stage-guide.md clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1-5 design"
+        "test": "tests/kit-rules.test.mjs::stage-guide.md clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1-5 design",
+        "reason": "Covers Stage 0 gating semantics and ASCII purity on the new stage-guide file"
       },
       {
         "id": "fix-F4.5",
@@ -463,7 +473,8 @@
         "owner": false,
         "text": "`user/agents/orchestrator.md` body uses vendor-free role and tier terms while keeping frontmatter intact",
         "commit": "e3a72fb4",
-        "test": "tests/kit-rules.test.mjs::orchestrator.md body uses vendor-free role and tier terms while keeping frontmatter intact"
+        "test": "tests/kit-rules.test.mjs::orchestrator.md body uses vendor-free role and tier terms while keeping frontmatter intact",
+        "reason": "Checks orchestrator body vendor terms separately from frontmatter denied-tool sync"
       }
     ]
   }
