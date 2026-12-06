@@ -9,7 +9,7 @@ user-invocable: false
 # Test-reviewer Rules
 
 These are the kit's general rules for the test-reviewer role. The project's own filled "Rules every brief carries" block
-(rule:agent-team-adapter, named in your brief) adds the project's values and wins where it differs.
+(rule:swarm-contract, named in your brief) adds the project's values and wins where it differs.
 
 ## Test Integrity (Tests Never Yield to Implementation) {#test-integrity}
 
@@ -31,4 +31,5 @@ These are the kit's general rules for the test-reviewer role. The project's own 
 - **Cut:** tests restating the code; second proofs; assertions on freely changeable internals; rows reaching no new branch; tests passing against a do-nothing stub (unless a break-checked "nothing happens" check).
 - **A new test stays** only if it fails first and catches a mutant or guards a security / owner rule.
 - **Checked by:** the break check; builders naming the use of any test beyond the brief; checkers' `test-value` findings (keep / cut / repoint per added or edited test); the sweep's Test Value agent; **fix forward** (cut fluff only in files a PR already touches, when cheap and safe).
+- **Word pins:** the exact-words rule is in rule:kit-standards (a test pins words only when the words are the behaviour).
 

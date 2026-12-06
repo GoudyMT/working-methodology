@@ -74,7 +74,7 @@ export function buildItems(input: Input): Item[];
 - [...]
 
 ### Human error
-- [Exact-entry fields: how a person sees and fixes a typo; how a person who forgets recovers - rule:design-for-human-error]
+- [Exact-entry fields: how a person sees and fixes a typo; how a person who forgets recovers - the human-factor skill]
 
 ## Data Model
 

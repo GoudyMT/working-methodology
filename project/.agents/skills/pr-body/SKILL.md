@@ -1,0 +1,59 @@
+---
+name: pr-body
+description: Write a pull request body in the project's Standard or Lean format, audit it before the PR command, and give it to the owner after. Use whenever a pull request is about to be opened or its body edited, or the owner asks for a PR body or PR description. Serves rule:outward-acts.
+---
+
+# PR Body
+
+Serves rule:outward-acts. The project's adapter row A16 sets the ceilings and the audit commands; the project's
+template and audit scripts win over anything here.
+
+## Steps
+
+1. **Read the sources first** (rule:outward-acts, "Every outward piece starts from its format"): the project's
+   `_Templates/_PR Body Template.md`, the two latest merged PR bodies of the same size
+   (`gh pr list --state merged --limit 6`, then `gh pr view <n> --json title,body`), and the examples below.
+2. **Pick the format by stakes:** Standard for a feature, sub-project or any PR with design decisions or new
+   behaviour; Lean for a chore, docs, config, a bump or a one-line change that does not change behaviour. When
+   unsure, Standard.
+3. **Draft** from the template, following the rule below. The Review section carries the sweep's summary from
+   its report: the commit it covered, the result per dimension, each high or critical finding and how it was
+   handled, deferred items with where they are tracked, accepted risks, and the verdict. Never link the report
+   or any private file; an unfixed security finding gets its severity and tracker, never its detail.
+   **Measured tokens, the file sizes behind them, or a measured wait moved:** run
+   `node .claude/visuals.mjs <base> <head> --body <body.md>` (`--fold` while the audits in force predate the
+   section). It reads `.kit/visuals.json` (its shape is in the script's header: each metric names its impact, cost,
+   time or room, and a typed number the two commits it was measured at), keeps what moved, writes the section with
+   the outcome first, and leaves one `<why>` per row: replace each with what moved it and why. Commit the chart it
+   draws and run it again to link the image. Nothing moved: no section. Never tallies; a Lean body puts its number
+   in the gate line.
+4. **Audit:** `node .claude/pr-body-audit.mjs <body.md> "<title>" [<PR number>]` (Lean: `.claude/pr-body-audit-lean.mjs`); with no number it keeps 8 characters for the " (#n)" suffix.
+   Fix every failure; then reread for flow.
+5. **Open and hand off:** a PR from a feature branch opens with no yes (rule:outward-acts); then give the owner the
+   PR link, the audit result and the sources you read. Editing a merged PR's body or a release is still the owner's.
+6. **Report CI unasked:** after each push to the PR, start `node .claude/ci-wait.mjs <pushed commit>` in the
+   background and pass each line it prints on to the owner as it comes: one line as each run ends, green or red,
+   one once a run passes ten minutes, and the result.
+
+## The rule
+
+Formats in `_Templates/_PR Body Template.md`: **Standard** for features, design decisions and new behaviour; **Lean** for chores, docs, config, bumps and one-line non-behavioural changes.
+
+**How: the pr-body skill** (steps, two examples, the audit run).
+
+- **Hard rules (outward-facing):** ASCII; no AI / agent / tool references (reviews described BY DIMENSION + verdict); no links to gitignored vault docs; title `type: subject` (squash subject + " (#n)" <= 72, CI checks), H1 `<Area>: <line>` ending in it.
+- **Lean:** 1-2 sentence framing, <= 3 changes (what and why, no file lists), 3 gates (the proof; tests and CI as one line; the sweep tier and its result by dimension, rule:pre-pr-deep-sweep), <= 1 sentence of notes.
+- **Summary, not tallies:** outward summaries state the end result, and each thing once. No per-step tallies (size raises, finding, test or mutant counts); keep a number only if it is the result or the reader acts on it. Test each line: who reads it, and why care? Detail stays in the sweep report and plan. Why: tallies bury the result.
+- **Standard:** before / after table; decisions and review result on screen; review rows are the project's (A16), files and gates left to GitHub; word and bullet ceilings; plain speak.
+- **Visuals:** a Standard body whose measured tokens, the file sizes behind them, or a measured wait moved ends with `### Visuals` (or a `Visuals:` fold after the review, `--fold`, while the audits in force predate it), written by `.claude/visuals.mjs` from `.kit/visuals.json`: the outcome first (dollars at the uncached price, time waited or window share), the chart, the before / after table, one why line per row. A typed number names the two commits it was measured at; other moved numbers stay in the Summary; never tallies. Why: a number with no effect named cannot be weighed.
+- **Never inflate a small PR.** The audit runs with every body and cannot see content drift: a budget raise states the final old -> new and its basis; a proof gate claims only what ran. After a trim, reread for flow. <!-- PROJECT ADAPTER A16 -->
+
+**Every outward piece starts from its format:** a PR body, release notes, doc, README or post starts from its template, its rule and the two latest pieces of its kind, and runs its audit; the hand-off names the sources. Prose the owner publishes as themselves avoids AI tells: dash-free (no em dash, no double hyphen), no neat triads or stock phrases. Probes too. The guard holds PR text that fails the audit or name check. Why: writing from memory drifts.
+
+## Examples
+
+- [examples/standard.md](examples/standard.md) - a Standard body for a feature PR.
+- [examples/lean.md](examples/lean.md) - a Lean body for a small PR.
+
+Both are adapted from real PRs, with the product, names and numbers replaced. Match their conventions, not
+their content.

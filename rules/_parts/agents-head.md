@@ -55,7 +55,7 @@ The core rules below this part are the full rules; these are the ones a tool rea
 
 ## What holds where
 
-The guards and hooks under `.claude` run only inside Claude Code, so they hold Claude's own tool calls and nothing else. An agent or tool outside Claude Code is held only by git hooks and CI, such as another AI tool, a script or a push from another clone. A git hook holds a push only from a clone where the hooks are installed; CI checks the rest, after the push lands. A rule that must hold on every machine needs a CI check, which runs after the push, since a hook runs only where it is installed. Why: a guard that only one tool runs leaves every other tool unchecked.
+The guards and hooks under `.claude` run only inside Claude Code, so they hold Claude's own tool calls and nothing else. An agent or tool outside Claude Code is held only by git hooks and CI, such as another AI tool, a script or a push from another clone. A git hook holds a push only from a clone where the hooks are installed; CI checks the rest, after the push lands. A rule that must hold on every machine needs a CI check. Why: a guard that only one tool runs leaves every other tool unchecked.
 
 ---
 
@@ -71,8 +71,8 @@ A rule held only by a hook is learned by the refusal, one wasted call at a time.
 - **Setup scripts:** in a repo you did not make, `Read` a setup script before you run it; an install without `--ignore-scripts` waits for the owner's yes.
 - **Hook failures:** a hook of tier security or high that crashes denies the call; read the hook-error log before a retry, and never route round a hook.
 - **Spend caps:** a run holds to 20 spawns per HEAD and $35; a subagent never spawns another (no recursion).
-- **Reviewers:** a file over 40 KB is read in ranges; nothing waits past 5 minutes; a `Call cap: N` line in the brief is a hard stop at N calls, and a worker at its 110K context limit hands back.
-- **Tests:** a new `test(` carries a `// why:` line naming the use it guards and imports `tests/harness.mjs`; run at most 2 test files locally for a fix (`test-scope`), CI runs the rest; a builder never edits a locked test.
+- **Reviewers:** a file over 40 KB is read in ranges; nothing waits past 5 minutes; a `Call cap: N` line in the brief is a hard stop at N calls.
+- **Tests:** a new `test(` carries a `// why:` line naming the use it guards and imports `tests/harness.mjs`; run at most 2 test files locally for a fix (`test-scope`), CI runs the rest.
 - **Branch first:** the first edit to a tracked file for a feature happens on its branch, never on `main`.
 - **Red CI:** while a failing item has no diagnosis, an edit is refused (`ci-fix`); diagnose first, fix each class once at its root.
 - **Builders:** before spawning one, run `node unit-lock.mjs --stage <unit> <red sha> --files <list>` (its command is in the start-up line "Kit tools this session"): a foreground spawn blocks the lead from locking after it, and the staged list is what the builder's fence reads.

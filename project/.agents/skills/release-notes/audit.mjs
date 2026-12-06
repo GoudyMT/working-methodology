@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// Release notes audit (rule:post-merge-check): the checks a script can see in public prose. It cannot tell whether a
+// claim is true; each claim is still audited by hand to the file, test or measurement that proves it.
+//
+// Usage: node audit.mjs <notes.md> <version>   (run from the project folder, so package.json is found)
+// Exit 0 = clean; 1 = faults, one per line.
+import fs from 'node:fs';
+import path from 'node:path';
+import safeSpawn from '../../kit-tools/audits/safe-spawn.cjs';
+
+const [file, version] = process.argv.slice(2);
+if (!file || !version) {
+  console.log('Usage: node audit.mjs <notes.md> <version>');
+  process.exit(2);
+}
+const text = fs.readFileSync(file, 'utf8');
+const faults = [];
+const lines = text.split('\n');
+const each = (re, what) => lines.forEach((l, i) => { if (re.test(l)) faults.push(`line ${i + 1}: ${what}`); });
+
+each(/[^\x00-\x7F]/, 'non-ASCII character (public prose is ASCII)');
+// K96 (build 12): a flag in code is code, not a dash, as the build record's check reads it: the dash rule reads prose,
+// with code spans and fenced code blocks left out.
+// Read as CommonMark does (the build 12 sweep): a fence opens with up to 3 spaces and 3 or more of one mark (a
+// backtick fence's info has no backtick), and closes only with the same mark, at least as long, and nothing after it;
+// a code span closes only on a run of backticks as long as the one that opened it.
+// A code span may run onto the next line inside one paragraph (the build 13 sweep: read a line at a time, a span's
+// closing mark paired with the next span's opening one and hid the prose between them), so spans are taken from the
+// fence-free text whole, never across a blank line, and their marks and contents become spaces in place.
+let fence = null;
+const fenceFree = lines.map((l) => {
+  if (fence) {
+    const close = /^ {0,3}(`+|~+)\s*$/.exec(l);
+    if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+    return '';
+  }
+  const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(l);
+  if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = open[1]; return ''; }
+  return l;
+});
+const blank = (m) => m.replace(/[^\n]/g, ' ');
+const prose = fenceFree.join('\n').replace(/(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g, blank).split('\n');
+prose.forEach((p, i) => { if (/(^|[^-])--([^-]|$)/.test(p)) faults.push(`line ${i + 1}: double hyphen (public prose is dash-free)`); });
+// How the release was made is never public text: tool names, agent words, and "written by AI" phrasing, in prose or in
+// code, since the page shows both. A product feature that uses AI ("answers with your own AI key") is a claim about
+// the product, so bare "AI" is not flagged. K102 (build 13): a path is a file's name, not a tool reference, so a path
+// such as .claude/loop-state.json or ~/.claude/kit-tools is read without its words, wherever it sits.
+// In code, a lowercase name is a program or a key (the `claude` command whose version the kit checks), so code is read
+// for the products' own capitalized names and the how-it-was-made phrases; prose is read for every word, in any case.
+const pathless = (l) => l.replace(/[^\s`'"()<>]*[/\\][^\s`'"()<>]*|(?<![\w.])\.[A-Za-z][\w.-]*/g, ' ');
+const TOOL_WORDS = /\b(Claude|ChatGPT|GPT-?\d*|Copilot|subagents?|coding agents?|AI agents?|assistant model|language model)\b/i;
+const TOOL_NAMES = /\b(Claude|ChatGPT|GPT-?\d*|Copilot)\b/;
+lines.forEach((l, i) => { if (TOOL_WORDS.test(pathless(prose[i])) || TOOL_NAMES.test(pathless(l))) faults.push(`line ${i + 1}: AI or tool reference`); });
+each({ test: (l) => /\b(written|generated|built|reviewed|drafted|made|coded) (by|with) (an? )?(AI|LLM|model|agent)/i.test(pathless(l)) }, 'AI or tool reference (how it was made)');
+each(/\]\((?:\.\.?\/)*(?:_|docs\/(?:plans|sweeps|superpowers)\/)[^)]*\)/, 'link into gitignored notes');
+each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[\d,]* (?:bugs?|issues?|defects?)\b|\b(?:vitest|playwright|eslint|test suite|lint)\b/i, 'test or tooling tally (say what users get)');
+
+// The agents' confirmation phrase never goes out (rule:agent-canary). Check every active phrase returned by
+// canaryPhrases() (sweep record plus main checkout standards), falling back to an inline lookup when copied standalone.
+{
+  const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  let phrases = null;
+  try {
+    const { canaryPhrases } = await import(new URL('../../kit-tools/audits/canary-phrase.mjs', import.meta.url).href);
+    phrases = canaryPhrases(process.cwd());
+  } catch { /* standalone copy without canary-phrase.mjs */ }
+  if (phrases === null) {
+    phrases = [];
+    const seen = new Set();
+    const add = (p) => { const w = words(p); if (w.trim() && !seen.has(w)) { seen.add(w); phrases.push(p); } };
+    const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+    if (common.status === 0) {
+      const commonDir = common.stdout.trim();
+      const root = path.dirname(commonDir);
+      try {
+        const rec = JSON.parse(fs.readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
+        const head = safeSpawn.gitRead(process.cwd(), ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+        if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
+          if (typeof rec.phrase === 'string') add(rec.phrase);
+          if (typeof rec.file === 'string' && rec.file.trim()) {
+            const commonReal = fs.realpathSync.native(commonDir);
+            const target = path.resolve(commonDir, rec.file);
+            const targetReal = fs.realpathSync.native(target);
+            const rel = path.relative(commonReal, targetReal);
+            const parts = rel.split(path.sep);
+            const st = fs.lstatSync(target);
+            if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && parts.length >= 2 && parts[0].startsWith('kit-sweep-') && st.isFile() && !st.isSymbolicLink()) {
+              const hit = fs.readFileSync(targetReal, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+              if (hit) add(hit[1]);
+            }
+          }
+        }
+      } catch { /* no sweep record: read the main checkout */ }
+      const index = path.join(root, 'standards', 'INDEX.md');
+      const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+      const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
+      const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+      if (m) add(m[1]);
+    }
+  }
+  const hay = words(text);
+  if (phrases.some((p) => hay.includes(words(p)))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
+}
+
+// No attribution block in public notes (rule:outward-acts). This skill is user level, so it keeps its own copy of the
+// project's .claude/no-attribution.mjs check; a test holds both to one corpus.
+const ENTITIES = { nbsp: ' ', lt: '<', gt: '>', amp: '&', quot: '"' };
+const BY = 'requested(?:[\\s*_~-]|<[^>\\n]*>)*by(?![a-z0-9])';
+const LEAD = '(?:[ \\t>#*_`~|+\\-[\\]()]|\\d+[.)]\\s|<[^>\\n]*>)*';
+const AT_START = new RegExp(`^(${LEAD})(${BY})`, 'gim');
+const STYLED = new RegExp(`(?:[_*~[(|]|(?<!-)>|=["'])\\s*${BY}|${BY}\\s*(?:\\*\\*|@|\\[)`, 'i');
+
+// Disguises fall away first: entities, invisible characters, odd spaces, and the wrappers that hide a line from view.
+const plain = (text) => text
+	// A browser reads a number, and the five names below, with no semicolon too (&#82equested).
+	.replace(/&(?:#(\d+);?|#x([\da-f]+);?|([a-z]+);|(nbsp|lt|gt|amp|quot))/gi, (_, dec, hex, name, bare) => {
+		if (name || bare) return ENTITIES[(name || bare).toLowerCase()] ?? '';
+		const code = dec ? Number(dec) : parseInt(hex, 16);
+		return code > 0x10FFFF ? ' ' : String.fromCodePoint(code);
+	})
+	.replace(/[\p{Cf}\x00-\x08\x0B\x0E-\x1F]/gu, '')
+	.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+	.replace(/<!-{2,}|-{2,}>|^\[[^\]\n]*\]:\s*(?:#|<>)\s*[("']/gm, '\n');
+// Markup inside a word hides it from the reader of the source, not the page: Re**quested**, Req<b></b>uested.
+// Tags and empty links come out until none is left, as uncommented() does for comments, so no removal can join a new one;
+// a lone angle bracket left over goes too, so no part of a tag survives.
+const untagged = (text) => { let t = String(text), was; do { was = t; t = t.replace(/<[^>\n]*>/g, '').replace(/!?\[\]\([^)\n]*\)/g, ''); } while (t !== was); return t.replace(/[<>]/g, ''); };
+const unbroken = (text) => untagged(text).replace(/(?<=\w)(\*{1,2}|_{1,2}|~~)(?=\w)|(?<=\w)(\*{1,2}|_{1,2}|~~)(?=\s+by\b)/gi, '');
+
+// A code span in a sentence is prose about the line; one alone on its line is the line.
+const noSpans = (body) => body.replace(/\[[xX]\]/g, ' ').replace(/(?<!\\)`[^`\n]*(?<!\\)`(?=[^\n]*\w)/g, ' ');
+
+// At the start of a line, unless a plain lowercase "requested by" only continues the sentence above it.
+function startsLine(body) {
+	for (const m of body.matchAll(AT_START)) {
+		const before = body.slice(0, m.index).split(/\r?\n|\r/);
+		const above = before.length > 1 ? before[before.length - 2].trim() : '';
+		// A list item's wrapped text continues its sentence too ("- the cleanup that was" / "  requested by ...").
+		const listItem = /^([-*+]|\d+[.)])\s+\S/.test(above) && !/[.!?:]$/.test(above);
+		if (m[1].trim() || !/^r/.test(m[2]) || !above || /^[#|>]/.test(above) || (/^-/.test(above) && !listItem)) return true;
+	}
+	return false;
+}
+// K143 (build 18): a comment inside a line is hidden on the page (Re<!---->quested by), so the text is also read with
+// each one taken out, again until none is left (Re<!-<!---->->quested leaves Re<!-->quested, itself an empty comment).
+const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.replace(/<!--(?:>|->|[\s\S]*?-->)/g, ''); } while (t !== was); return t; };
+{
+  const body = plain(text);
+  const prose = noSpans(body);
+  const joined = noSpans(plain(uncommented(text)));
+  if ([body, unbroken(body), joined, unbroken(joined)].some((p) => /claude-projects-attribution/i.test(p)) || [prose, unbroken(prose), joined, unbroken(joined)].some((p) => startsLine(p) || STYLED.test(p))) faults.push('an attribution block: no such marker or Requested by line goes in a release body');
+}
+
+// K125: a Visuals section is checked by the script that writes it, kept beside the PR audits in the Claude folder.
+// Any heading named Visuals, or a Visuals fold, is checked, so a wrong level or form is named, never skipped.
+if (/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text)) {
+  const { checkSection, repoOf } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+  faults.push(...checkSection(text.replace(/\r\n/g, '\n'), '##', { repo: repoOf(origin.stdout) }));
+} else if (/->|\||\bto\b/.test(text)) {
+  // K149: notes that claim a measured number moved carry the section too.
+  const { claimedMoves } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const moves = claimedMoves(text);
+  if (moves.length) faults.push(`a measured move with no Visuals: "${moves[0]}" needs a Visuals section`);
+}
+
+const pkg = path.join(process.cwd(), 'package.json');
+if (fs.existsSync(pkg)) {
+  const want = JSON.parse(fs.readFileSync(pkg, 'utf8')).version;
+  if (want && want !== version.replace(/^v/, '')) faults.push(`version: package.json says ${want}, the release says ${version}`);
+}
+
+if (faults.length) {
+  console.log(faults.join('\n'));
+  process.exit(1);
+}
+console.log('Release notes audit: clean');

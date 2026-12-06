@@ -4,7 +4,7 @@
 
 ## The Finding Pipeline (Sweep Finding -> Fix) {#finding-pipeline}
 
-**A finding is a HYPOTHESIS, not a work order** (the gates below test it). Why: "read finding -> write fix" makes each fix break the next thing.
+**A finding is a HYPOTHESIS, not a work order** (the gates below test it, before any fix). Why: "read finding -> write fix" makes each fix break the next thing.
 
 - **G1 Triage:** TRUE? (read the code, quote the line; the finding's own quote is not evidence) REACHABLE on an ordinary path? WHICH rule does it break (none = not a finding)?
 - **G1a Evidence bar - reproduce it OR quote it.** "Only if it fails" confuses UNREAL with UNOBSERVABLE (memory hygiene has no symptom). Truth = (1) a red test someone watched fail (mandatory when the class is observable), or (2) the quoted line + the hard rule + **an in-repo precedent enforcing that rule on the same class** (none -> backlog, not blocker). Reachability sets severity, not truth. Sweeps produce candidates; **the controller adjudicates**.
@@ -14,7 +14,7 @@
 - **G5 Blast radius:** files, shipped vs new, public interfaces, other callers, the revert story, in the report; the owner's yes only for shipped code outside the branch's scope or a public interface.
 - **G6 Fix** - TDD, **one ROOT per commit.**
 
-**Hard rules:** batch at G3 (triage and diagnose everything, then fix roots). **One sweep** per branch; a high, critical, security or owner-rule fix ships with a failing-first test, a low or medium only if a real input shows it (else `no test: no real input`; rule:test-value); CI runs the full suite and auto-fix handles red. **The fix check** is that test, failing on the code before its fix, and CI's test check stating its verdict; no agent re-reviews the fixes, and there is no re-sweep. A second sweep is the owner's call; escapes are measured next build. Findings are fixed in the build that finds them. A low or medium that cannot be finished carries only on the owner's yes, first next build. A high or critical never carries: it is fixed before the PR (found after it: on its PR), or the owner accepts it.
+**Hard rules:** batch at G3 (triage and diagnose everything, then fix roots). **One sweep** per branch; a high, critical, security or owner-rule fix ships with a failing-first test, a low or medium only if a real input shows it (else `no test: no real input`; rule:test-value); CI runs the full suite and auto-fix handles red. **The fix check** is that test, failing on the code before its fix, and CI's test check stating its verdict; no agent re-reviews the fixes, and there is no re-sweep. A second sweep is the owner's call; escapes are measured next build. Findings are fixed in the build that finds them. A low or medium that cannot be finished carries only on the owner's yes, recorded, first next build. A high or critical never carries: it is fixed before the PR (found after it: on its PR), or the owner accepts it.
 
 ### Features First; Findings Ride Inside the PR {#features-first}
 
@@ -25,67 +25,34 @@
 
 **Value check:** tier remaining work by what a user would notice (high: someone hits it; medium: keyboard or screen-reader correctness; low: millisecond races, byte trims, test hygiene), say the tier at each checkpoint, and recommend stopping when reviews return ever smaller things, before the owner asks; the value lens ends the loop, not fatigue. Why: a sweep generates work faster than value.
 
-## Milestone Project Sweep (Periodic Multi-Agent Audit) {#milestone-sweep}
+## Pre-PR Deep Sweep (Tiers, Dimensions, Approval) {#pre-pr-deep-sweep}
 
-A MECHANICAL GATE with a checkable done-condition, run under an approved Swarm Contract. Why: a sweep without a clear trigger never happens.
+A MECHANICAL GATE with a checkable done-condition, run under an approved Swarm Contract (rule:swarm-contract). Why: a solo builder reviewing their own diff sees what they meant, not what they wrote. **How: the pre-pr-sweep skill** (tiers, roles, the report and the op-test walkthrough live there).
 
-**Triggers:** (1) **before any substantive PR to `main`** (new behaviour or surface, security / privacy / legal relevance, a sub-project; when unsure, swarm; an early draft PR waits as a draft until the sweep) - a sweep at its tier (rule:sweep-tiers), the Pre-PR Deep Sweep for a feature; a chore / docs / one-line PR gets the triage tier; (2) **mid-build** when an arc adds a runtime dependency or external data flow; (3) a **launch-gate sweep** of EVERY surface before any public major version.
+**When:** (1) **before any substantive PR to `main`** (new behaviour or surface, security / privacy / legal relevance, a sub-project; when unsure, sweep; an early draft PR waits as a draft until the sweep); a chore / docs / one-line PR gets the triage tier; (2) **mid-build** when an arc adds a runtime dependency or external data flow; (3) a **launch-gate sweep** of EVERY surface before any public major version.
 
-**Done iff** a report exists at `<sweep folder>/YYYY-MM-DD-<milestone>.md` with date, milestone, branch / commit; each dimension PASS or with findings; every high / critical `FIXED <commit>` or `ACCEPTED owner <why>` (the owner then merges); for the deep tier, "still aligned with the version goals? YES/NO + evidence". <!-- PROJECT ADAPTER A22 -->
+**Tier,** set at plan approval (the lead proposes, the owner may change it) and named on the report's first lines as `- **Tier:** <tier>`; when unsure, the higher tier. **Feature** (a new feature, surface or behaviour): the roles below, more by risk region; all six dimensions; the full report. **Fix** (a change to existing behaviour in a known area): 2-3 roles (the fix and whether it holds, its blast radius, plus Test Value when tests change); a short report. **Triage** (a chore, docs, config, a one-line change): one fast read-only reviewer with a call cap; a few lines. **First push** (the first push to a new remote, once): the deep roles plus a history role over every commit; rule:first-push-gate passes. **Launch gate:** per surface under a Swarm Contract. Modifiers add roles, never lower a tier: security-sensitive code gets >= 3 distinct security angles; a new dependency or data flow gets a supply-chain and a privacy role; public or cited text gets a content role; data the user keeps gets a data-loss and upgrade-path role.
 
-**Six fixed dimensions:** (1) privacy / data boundary - runtime leaks, third-party calls; (2) supply chain + bundle - dependency risk, build scripts, budgets; (3) legal / content + licenses (A2), citation fidelity; (4) code security + pattern consistency; (5) gaps + scaling - untested paths, deferred-now-load-bearing items, scale assumptions, new-test value; (6) version goal alignment - scope creep, drift from locks, overbuilding (the verdict). Plus any milestone-specific one; read-only reviewers per dimension -> a report grouped by when to act.
-
-### Sweep Tiers {#sweep-tiers}
-
-Every sweep has a tier, set at plan approval (the lead proposes, the owner may change it) and named on the report's first lines as `- **Tier:** <tier>`. When unsure, the higher tier. Why: one size is too heavy for a typo and too light for a new surface; a named tier is one the owner can correct.
-
-| Tier | When | Agents | Must cover | Report |
-|---|---|---|---|---|
-| **Feature** | a new feature, an expansion, a sub-project, a new surface or behaviour | a Swarm Contract (rule:swarm-contract): the Pre-PR Deep Sweep's roles below, more by risk region | all six dimensions; every high / critical re-checked; the alignment verdict | the full report |
-| **Fix** | a fix or change to existing behaviour in a known area (one component, one flow) | 2-3: one on the fix (its root, and whether it holds), one on its blast radius (callers, the code it was modelled on), plus Test Value when tests change | each dimension PASS, its findings, or "not touched" and why; the alignment verdict | a short report |
-| **Triage** | a chore, docs, config, a bump with no new package, a one-line change, a batch of small recorded fixes | 1, fast and read-only, with a call cap in its brief | the diff's secrets and personal-data check; each dimension "not touched" or its finding | a few lines, in the sweep folder or the PR body's gates |
-| **First push** | the first push to a new remote, once | the deep sweep's roles plus a history role: every commit, not just the diff | all six dimensions; rule:first-push-gate passes; the owner reviews what is tracked | the full report |
-| **Launch gate** | before any public major version (trigger 3) | per surface, under a Swarm Contract | every surface, all six dimensions, the alignment verdict | the full report |
-
-**Modifiers add roles at any tier, and never lower one:** security-sensitive code (auth, locks, crypto, permissions, secrets, personal data; gate code, feature tier at least: CI and the scripts it runs, git and Claude hooks, guards, the kit's install) gets the security swarm of >= 3 distinct angles; a new dependency or external data flow gets a supply-chain role and a privacy role (trigger 2); public, legal or cited text gets a content role that checks each claim against its source and license; data the user keeps (storage formats, migrations, deletion) gets a role on data loss and the upgrade path from the last release.
-
-**After the sweep:** each fix meets rule:test-value and CI runs the full suite: that is the fix check (rule:finding-pipeline). A stated exemption is left only for a PR that changes no code and no public text. **How: the pre-pr-sweep skill.**
-
-### Sweep Auto-Approval {#sweep-auto-approval}
-
-A feature, fix or triage sweep's Swarm Contract is approved by `approve.mjs` (its command is in the start-up line "Kit tools this session"), never an agent: same contract, same answer. If not there, the kit's user layer is not installed: say so; the owner says yes. It runs first; only an ASK goes to the owner (their pop-up tap, logged with `--owner-yes`); hooks hold reviewers until it clears the contract. FIX THE CONTRACT is Claude's slip; fix it and run it again. First push and launch gate always ask. When it pauses (it says why), only the owner resumes it. Why: a routine sweep need not wait.
-
-### Pre-PR Deep Sweep {#pre-pr-deep-sweep}
-
-Why: a solo builder reviewing their own diff sees what they meant, not what they wrote.
-**How: the pre-pr-sweep skill.**
-The roles below are the feature and launch-gate floor; fix and triage run rule:sweep-tiers' roles.
+**Roles (the feature and launch-gate floor):**
 - **Adversarial vulnerability swarm:** >= 3 top-tier security agents with DISTINCT angles.
 - **A Test Value agent** ruling keep / cut / repoint on every added or edited test (the use guarded, a break check where in doubt); retired when reviews stop finding fluff.
 - **Every high / critical independently re-checked** - an input to the controller's adjudication. **Dimension 6 mandatory.** **Covers the branch HEAD** - an older report does not count; re-run or sweep the delta.
-- **Anti-hallucination clause:** satisfied ONLY by the agents actually running THIS session AND the report existing with their findings, dispositions and verdict - never by the controller's read, a recalled sweep, or "it looks fine". No report -> no PR.
 
-### Pre-Push Op-Test {#pre-push-op-test}
+**Six fixed dimensions:** (1) privacy / data boundary - runtime leaks, third-party calls; (2) supply chain + bundle - dependency risk, build scripts, budgets; (3) legal / content + licenses (A2), citation fidelity; (4) code security + pattern consistency; (5) gaps + scaling - untested paths, deferred-now-load-bearing items, scale assumptions, new-test value; (6) version goal alignment - scope creep, drift from locks, overbuilding (the verdict). Plus any milestone-specific one.
 
-Before a major or user-facing PR is pushed, USE the product on the production build at the PR head, served locally:
-- **The lead's walkthrough:** every spec flow at desktop and narrowest width, every theme and engine, console watched, screenshots to the owner (scripted where the pane cannot load it).
-- **Break-it testers** (mid tier, default three, one angle each - e.g. input order / rapid taps; tabs / reloads / offline; keyboard / screen reader / zoom), throwaway scripts in scratch folders, read-only on the repo, each finding with its reproducing script.
-- **A live checklist** the owner watches: ticked as items pass, notes from both sides, overall status; the last run archived first; a closing debrief; the owner may hand the rest of a walk to the lead.
-- **Findings go through the Finding Pipeline before the push** ("push now, fix later" is the owner's call). Docs / chore / test-only / one-line PRs exempt (stated); small PRs may run the walkthrough only, on the owner's call.
+**Done iff** a report exists at `<sweep folder>/YYYY-MM-DD-<milestone>.md` with date, milestone, branch / commit; each dimension PASS or with findings; every high / critical `FIXED <commit>` or `ACCEPTED owner <why>` (the owner then merges); for the deep tier, "still aligned with the version goals? YES/NO + evidence". <!-- PROJECT ADAPTER A22 --> **Anti-hallucination clause:** satisfied ONLY by the agents actually running THIS session AND the report existing with their findings, dispositions and verdict - never by the controller's read, a recalled sweep, or "it looks fine". No report -> no PR. `_Master Roadmap.md` carries `- [ ] Milestone sweep recorded -> <report>` per sub-project; none is COMPLETE until it is checked.
 
-Satisfied ONLY by the walk and testers running this session with results in the sweep report. Why: a green gate and two sweeps still miss what a minute of real use finds.
+**After the sweep:** each fix meets rule:test-value and CI runs the full suite: that is the fix check (rule:finding-pipeline). A stated exemption is left only for a PR that changes no code and no public text. Before a major or user-facing PR is pushed, the product is used on the production build at the PR head (a lead walkthrough, break-it testers, a live checklist); its findings go through the Finding Pipeline before the push.
 
-### Preview Test Before Merge {#preview-test}
+**Auto-approval:** a feature, fix or triage sweep's Swarm Contract is approved by `approve.mjs` (its command is in the start-up line "Kit tools this session"), never an agent: same contract, same answer. If it is not there, the kit's user layer is not installed: say so; the owner says yes. It runs first; only an ASK goes to the owner (their pop-up tap, logged with `--owner-yes`); hooks hold reviewers until it clears the contract. FIX THE CONTRACT is Claude's slip; fix it and run it again. First push and launch gate always ask. When it pauses (it says why), only the owner resumes it. Why: a routine sweep need not wait.
+
+## Preview Test Before Merge {#preview-test}
 
 A user-facing PR is used on the host's own build of the branch before merge, on the device the stakes call for (below): open the link yourself first; made-up details only; nothing sent (previews may hold live secrets: -> Security "Secrets"). Why: local tests cannot imitate the production platform and a real device. <!-- PROJECT ADAPTER A19/A20 -->
 
 **How: the preview-test skill.**
 
 **Who tests the preview, by stakes.** Every user-facing PR: the lead checks the deployed preview in phone and desktop emulation (headers, security policy, workers, layout), shown as shots. The owner's real device only for: a new or often-used surface; touch, keyboard or installed-app behaviour; device-only paths (downloads, file imports, sharing); screen-reader checks. Why: emulation cannot prove a device's fonts, system UI, keyboard or storage, so the owner's time goes where only a hand can tell.
-
-### Visible Tracking {#visible-tracking}
-
-`_Master Roadmap.md` carries `- [ ] Milestone sweep recorded -> <report>` per sub-project; **no sub-project is COMPLETE until it is checked**; orientation step 7 checks both. Why: a gate nobody sees on the roadmap gets skipped.
 
 ## Parking Lot + Pre-PR Idea Triage {#parking-lot}
 

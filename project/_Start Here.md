@@ -77,7 +77,7 @@ Full rules: [`AGENTS.md`](AGENTS.md). Tests come first, watched failing.
 
 ## Recovery Protocol (If You Lose Context Mid-Session)
 
-rule:recovery-protocol: the start reads, then the first OPEN issue; if it is unclear which issue is open, one clarification question to the owner. Never recreate prior decisions from memory.
+Recovery on a new session: the start reads, then the first OPEN issue; if it is unclear which issue is open, one clarification question to the owner. Never recreate prior decisions from memory.
 
 ---
 

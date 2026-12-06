@@ -7,7 +7,7 @@ metadata:
 
 The release rules live in the standards; this file points to them.
 
-- Drafting, versioning, tagging, publishing a release -> rule:release-notes
+- Drafting, versioning, tagging, publishing a release -> the release-notes skill
 - The post-merge online check -> rule:post-merge-check
 - Hand deploys, config drift, rollbacks -> rule:post-merge-check
 - Placeholders and masked ids in config -> rule:security-standards

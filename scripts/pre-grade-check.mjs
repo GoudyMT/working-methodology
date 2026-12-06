@@ -22,6 +22,8 @@ const RETIRED_MAP = 'docs/migrations/2.0.0-retired.json';
 // Records of past builds, plans and evals name retired rules as history; the rule set itself is never skipped.
 const SKIP_PREFIXES = ['docs/plans/', 'docs/migrations/', 'docs/evals/', 'docs/builds/', 'tests/', 'results/'];
 const SKIP_NAMES = new Set(['.git', 'node_modules']);
+// The changelog is the release history (kept by the release step); it names retired rules as past events.
+const SKIP_FILES = new Set(['CHANGELOG.md']);
 const REF_SHAPE = /^[A-Za-z0-9._\/@{}^~][A-Za-z0-9._\/@{}^~-]*$/;
 const MAX_SCAN_BYTES = 5 * 1024 * 1024;
 
@@ -52,7 +54,7 @@ function walk(root, rel = '', out = []) {
 	for (const e of entries) {
 		if (SKIP_NAMES.has(e.name)) continue;
 		const p = rel ? `${rel}/${e.name}` : e.name;
-		if (SKIP_PREFIXES.some((s) => `${p}/`.startsWith(s))) continue;
+		if (SKIP_FILES.has(p) || SKIP_PREFIXES.some((s) => `${p}/`.startsWith(s))) continue;
 		if (e.isDirectory()) walk(root, p, out);
 		else if (e.isFile()) out.push(p);
 	}

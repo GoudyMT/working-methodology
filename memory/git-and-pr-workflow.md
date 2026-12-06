@@ -12,8 +12,8 @@ The git rules live in the standards; this file points to them.
 - Staged-diff scan before every commit -> rule:security-standards
 - Isolation tier, branch-first, branch names -> rule:branching
 - Retiring merged branches, unsetting upstreams -> rule:branching
-- The work PR carries the bump -> rule:release-notes
-- PR body shown before any push -> rule:pr-body
-- A settled standard beats a plan line -> rule:instruction-priority
+- The work PR carries the bump -> the release-notes skill
+- PR body shown before any push -> the pr-body skill
+- A settled standard beats a plan line; live code beats a stale doc only for current state -> rule:instruction-priority
 
 Related: [[outward-writing]], [[quality-gates]], [[remote-and-outward-actions]], [[release-and-deploy]].

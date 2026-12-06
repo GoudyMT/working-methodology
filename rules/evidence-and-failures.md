@@ -1,7 +1,7 @@
 ---
 id: evidence-and-failures
 load: on-demand
-when: When something fails, a number surprises, a probe is planned, a fact is handed on, a choice is recommended or a direction changes, a locked decision proves wrong, or a goal or success bar is set.
+when: When something fails, a number surprises, a probe is planned, a fact is handed on, a choice is recommended, a direction changes or a goal is set.
 tags:
   failure-response: failure, error, broken, triage, debug, kit status, stale kit, troubleshooting, stuck, blocker, workaround, snag, five whys
   fix-round-limit: fix round, two rounds, retry limit, ci fix limit, triage card, loop halts

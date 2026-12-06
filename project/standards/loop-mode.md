@@ -42,20 +42,7 @@ Flags/learnings: <for _Loop Learnings.md, or "none">
 Next:    <exact next action awaiting your go>
 ```
 
-**Learnings + graduated trust.** Capture only behaviour-changing lessons (an owner correction, a plan under-spec, an anomaly + root cause, a near-miss, a visual wrong while green) via `Flags/learnings`; review at every re-arm and phase end; a recurring or systemic one graduates here and is archived. **Repeat = REGRESSION:** hard stop, `REGRESSION: L-NN recurred`, scoreboard bump. Why: corrections falling and regressions at zero is the accuracy signal. While OFF, each manual commit notes that "begin loop workflow" is available for the next loop-worthy chunk.
-
-### Graduated loop lessons {#graduated-loop-lessons}
-
-Standing; a repeat is a regression. Why: each cost a real slip before it graduated.
-
-1. **Find everything a change invalidates, repo-wide, before the first edit** - field 8's "Before the first edit" line, plus tracked public docs; a change to how a value is SHOWN searches for it AS SHOWN. The collision list comes from the scan, never memory.
-2. **A test must be able to fail** - fixtures past the threshold (re-derived when it changes); disarm a second guard that could produce the same value; the break check ("Test Value") reddens an assertion, not a crash. A "nothing shown" check right after an action proves nothing; re-prove layout across the real width range.
-3. **Never push escapes through a shell or tool parameter** - the Edit tool on fresh bytes, never `sed` or heredocs; prove a check fires (true on a bad character, false on ASCII) before trusting its silence.
-4. **Anchor every edit on freshly read bytes** - formatters change bytes; line-scoped directives go where a formatter cannot split them.
-5. **Static opaque error codes** slip in new error paths and helpers; check CI-only gates too.
-6. **The tool shell's runtime** - see rule:project-adapter (A23, the owner's shell).
-7. **Never `cd` into a subfolder** - use quoted absolute paths or `git -C`; the only `cd` is to the root.
-8. **Stop the preview before any rebuild;** unreachable states: "Visual-correctness gate".
+**Learnings + graduated trust.** Capture only behaviour-changing lessons (an owner correction, a plan under-spec, an anomaly + root cause, a near-miss, a visual wrong while green) via `Flags/learnings`; review at every re-arm and phase end; a recurring or systemic one graduates to the Builder Lessons (rules/_parts/builder-lessons.md) and is archived. **Repeat = REGRESSION:** hard stop, `REGRESSION: L-NN recurred`, scoreboard bump. Why: corrections falling and regressions at zero is the accuracy signal. While OFF, each manual commit notes that "begin loop workflow" is available for the next loop-worthy chunk.
 
 ## The Loop Driver {#loop-driver}
 

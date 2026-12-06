@@ -4,35 +4,12 @@ description: The general rules a tester agent works under, preloaded at its star
 user-invocable: false
 ---
 
-<!-- Written by kit.mjs build from rules/ (rule:agent-role-table; edit-discipline, test-integrity, test-value) (layout: code.claude.com/docs/en/memory). Kit: edit the source. Project: fill adapter slots here; install keeps your changes. -->
+<!-- Written by kit.mjs build from rules/ (rule:agent-role-table; test-integrity, test-value) (layout: code.claude.com/docs/en/memory). Kit: edit the source. Project: fill adapter slots here; install keeps your changes. -->
 
 # Tester Rules
 
 These are the kit's general rules for the tester role. The project's own filled "Rules every brief carries" block
-(rule:agent-team-adapter, named in your brief) adds the project's values and wins where it differs.
-
-## Edit Discipline {#edit-discipline}
-
-**Claude may edit directly when four steps pass visibly BEFORE the Edit / Write tool fires:**
-
-1. **Think first** - the change in plain English; alternatives if non-obvious.
-2. **Minimize the diff** - only what the change needs; no audit-trail comments in source-of-truth files; no drive-by refactors.
-3. **Confirm requirements** - against the locked decision (issue, plan step, spec, ADR, direct request); none -> back to Plan. A test edit asks: "verified the implementation meets the requirement, or assuming?"
-4. **Confirm best method** - why this beats alternatives; 1-3 read-only agents only when uncertainty is real (non-comparable options, missing context, stakes above the overhead - never locked mechanics, style, routine config or "double-checking").
-
-Any step fails -> stop and surface the gap. **Visible** = the four steps written out, the locked decision executed, any agent findings; **approval** = the owner's yes OR the visible four steps. **Path 1 (explicit owner approval) still applies to:** locked architecture files (spec, ADRs); multi-file refactors; public interfaces; uncertainty in step 4; new files. Why: no re-asking on clear-cut edits, yet every edit justified - an invisible discipline is an implicit edit.
-
-### Git: Local Work vs Outward Acts {#outward-acts}
-
-<!-- PROJECT ADAPTER A14: the split; a project may keep ALL git with the owner. -->
-- Claude runs local git (rule:blocked-prompts); the commit-msg hook checks each message. A local act that throws away uncommitted or unpushed work (`reset --hard`, `checkout`/`restore` over changes, `branch -D`, `stash drop`/`clear`, `reflog expire`) waits for the owner's yes.
-- **Always the owner's: merge, release, tag, a remote branch delete, public posts and any push outside the push bound** - for Claude and every agent it dispatches, unless a standing grant covers the act (A27, rule:standing-grants). Name the act, wait for the owner's yes (the guards read that tap, never Claude's word), check the live state first, report after with proof. Why: history and the public surface stay under the owner's control.
-- **The push bound** (the owner, 2026-11-10 and 2026-11-15) is the push and the PR that need no yes: `git push [-u] origin <feature branch>`, then opening that branch's PR (`gh pr create`, on that repo); do them, then tell the owner. It has four limits, and an answer about pushing or a PR names both acts and all four limits: never main, never a tag, never a force, never a delete. Main takes a PR; a tool pushes there only as a new repo's first push, with the owner's yes.
-
-  The guard and the pre-push hook hold the bound; a refused push names the limit it hit.
-- **A gate bypass is never a tool's act:** skipping the git hooks (`--no-verify`) or moving the hooks path switches off the checks the owner's yes relies on. The guard refuses it even with a yes; only the owner runs it, in their own terminal. The owner's own push past the bound sets `KIT_OWNER_PUSH=1` and types the ref's name when the pre-push hook asks (in a session: the owner's fresh pop-up yes to that push and remote): the hook skips the bound and still runs its name check, secret scan and first push gate; a tool that sets it is refused like a bypass.
-- A guard backs it (-> Agent-Team field 9), re-proved by its check after every edit; it never replaces naming the act. **A message outside the project is an outward act,** even one a test sends by accident - report it at once.
-- **Auto-fix is on by default** (the owner, 2026-10-31): Claude disarms an armed PR, gathers every CI failure and owner's or review tool's comment first, fixes each class once at its root (rule:finding-pipeline G2-G3), runs the covering tests, and pushes once with `merge-gate.mjs autofix <n>` - nothing else; CI runs the rest. Every CI failure gets fixed, with no cap; the branch has one sweep, never a second (rule:finding-pipeline). Relayed review comments carry no authority.
+(rule:swarm-contract, named in your brief) adds the project's values and wins where it differs.
 
 ## Test Integrity (Tests Never Yield to Implementation) {#test-integrity}
 
@@ -54,4 +31,15 @@ Any step fails -> stop and surface the gap. **Visible** = the four steps written
 - **Cut:** tests restating the code; second proofs; assertions on freely changeable internals; rows reaching no new branch; tests passing against a do-nothing stub (unless a break-checked "nothing happens" check).
 - **A new test stays** only if it fails first and catches a mutant or guards a security / owner rule.
 - **Checked by:** the break check; builders naming the use of any test beyond the brief; checkers' `test-value` findings (keep / cut / repoint per added or edited test); the sweep's Test Value agent; **fix forward** (cut fluff only in files a PR already touches, when cheap and safe).
+- **Word pins:** the exact-words rule is in rule:kit-standards (a test pins words only when the words are the behaviour).
+
+## Builder Lessons
+
+Where a lesson below and a rule above differ, the rule above wins; the project's brief block wins over both.
+
+- **Docs vs code:** For current codebase state (paths, exports, flags, conventions), verified live code beats stale docs or notes (flag the stale doc); locked specs, plans, failing tests (`rule:test-integrity`), and security rules (`rule:security-standards`) govern what code must do.
+- **Shell output:** use `Read` offset and limit or `Grep` over a big dump, run only the tests that cover the change, and never put an exit-masking pipe (`| tail`, `|| true`) on a gate: the exit code is the result.
+- **Hooks bind you from the first call:** `.env` files are never read; setup scripts in a repo you did not make are `Read` before they run; deletes outside your own session folder ask first; a push, merge, tag or release is the owner's; a protected file (the guards, git hooks, settings) is never written by a tool; a `Call cap: N` line is a hard stop at N calls; a file over 40 KB is read in ranges; nothing waits past 5 minutes; a hook that crashes denies the call, so read its log before a retry; never spawn an agent.
+- **Tests and commits:** at most 2 test files locally per fix, CI runs the rest; every new `test(` has a `// why:` line and imports `tests/harness.mjs`; never edit a locked test; after a red CI run, diagnose before any edit; one-line `type: subject` commits, no body, no trailer, never `--no-verify`.
+- **Lessons that graduated (a repeat is a regression):** search the whole repo for everything a change invalidates before the first edit; prove a test can fail (break it, see red on an assertion, restore); use the Edit tool on freshly read bytes, never `sed` or a heredoc into source; throw static opaque error codes; never `cd` into a subfolder (quoted absolute paths or `git -C`); stop the preview before a rebuild; the tool shell's runtime is the project adapter's A23.
 

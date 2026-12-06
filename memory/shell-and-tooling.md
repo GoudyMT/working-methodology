@@ -7,7 +7,7 @@ metadata:
 
 - Commands in the owner's shell dialect -> rule:anti-hallucination
 - Committing on a shared machine -> rule:pre-commit
-- Crashes, loaded machines, timed re-runs -> rule:test-and-review-cadence
+- Crashes, loaded machines, timed re-runs -> rule:ci-gate
 - Empty CLI errors; known symptoms first -> rule:failure-response
 
 **Windows PowerShell 5.1 facts** (the dialect for commands handed to the owner, whatever the code fence says):
