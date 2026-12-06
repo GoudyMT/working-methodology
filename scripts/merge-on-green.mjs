@@ -36,12 +36,25 @@ export function homeSpelling(home, userHome = os.homedir()) {
 
 // The lines are the same on every platform; mergeOnGreen decides which ones a POSIX install asks for.
 // The tests each ready unit needs: the map's tests for that unit's own files, sorted and de-duplicated. A file the
-// map does not name, or names with an empty list, adds nothing, so the unit never runs the whole suite.
+// map does not name, or names with an empty list, adds nothing, so the unit never runs the whole suite, and is
+// flagged via non-enumerable unmapped / unmappedFiles metadata on the returned entry.
 export function readyMergePlan(ready, map) {
+	const hasMap = map !== null && typeof map === 'object';
 	return (Array.isArray(ready) ? ready : []).map((unit) => {
 		const tests = new Set();
-		for (const file of (unit && unit.files) || []) for (const t of (map && map[file]) || []) if (t) tests.add(t);
-		return { unit: unit && unit.id, tests: [...tests].sort() };
+		const unmappedFiles = [];
+		const files = Array.isArray(unit && unit.files) ? unit.files : [];
+		for (const file of files) {
+			const mapped = hasMap && Object.hasOwn(map, file) && Array.isArray(map[file]) ? map[file].filter(Boolean) : [];
+			if (mapped.length === 0) unmappedFiles.push(file);
+			for (const t of mapped) tests.add(t);
+		}
+		const entry = { unit: unit && unit.id, tests: [...tests].sort() };
+		Object.defineProperties(entry, {
+			unmapped: { value: unmappedFiles.length > 0 || tests.size === 0, enumerable: false },
+			unmappedFiles: { value: unmappedFiles.sort(), enumerable: false },
+		});
+		return entry;
 	});
 }
 

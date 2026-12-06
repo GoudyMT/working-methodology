@@ -392,34 +392,60 @@ function planGraph(text) {
 	return list;
 }
 
+// Normalize one path for ready-queue lock disjointness: backslash to slash, collapse ./ and ../, case folded.
+const normQueuePath = (f) => {
+	const t = String(f || '').trim().replace(/\\/g, '/');
+	if (!t) return '';
+	const n = path.posix.normalize(t).replace(/^(\.\/)+/, '').toLowerCase();
+	return n && n !== '.' ? n : '';
+};
+const pathsTouch = (a, b) => a === b || (a.endsWith('/') && b.startsWith(a)) || (b.endsWith('/') && a.startsWith(b));
+
 // Units that may start now: no unmerged after-unit, longest remaining chain first, plan order among equals, at most 5.
 // Two ready units that share a file: the one first in that order takes the file and the other waits, and takes no slot.
-export function readyQueue(text) {
+// A unit with Runs: alone never runs concurrently with another unit; an unknownAfter or invalid Runs unit never starts.
+export function readyQueue(text, { merged = [] } = {}) {
 	const graph = planGraph(text);
 	if (!graph) return [];
-	const index = new Map(graph.map((u, i) => [u.id.toUpperCase(), i]));
+	const mergedSet = new Set([...merged].map((id) => String(id || '').trim().toUpperCase()).filter(Boolean));
+	const active = graph.filter((u) => !mergedSet.has(u.id.toUpperCase()));
+	const index = new Map(active.map((u, i) => [u.id.toUpperCase(), i]));
 	const chain = new Map();
+	const visiting = new Set();
 	const chainOf = (id) => {
 		const key = String(id).toUpperCase();
 		if (chain.has(key)) return chain.get(key);
-		chain.set(key, 1);
+		if (visiting.has(key)) return 1;
+		visiting.add(key);
 		let best = 1;
-		for (const v of graph) {
+		for (const v of active) {
 			if ((v.after || []).some((a) => String(a).toUpperCase() === key)) best = Math.max(best, 1 + chainOf(v.id));
 		}
+		visiting.delete(key);
 		chain.set(key, best);
 		return best;
 	};
-	for (const u of graph) chainOf(u.id);
-	const startable = graph.filter((u) => !(u.after && u.after.length));
+	for (const u of active) chainOf(u.id);
+	const startable = active.filter((u) => {
+		if (u.unknownAfter || !u.runsOk) return false;
+		const remaining = (u.after || []).filter((a) => !mergedSet.has(String(a).toUpperCase()));
+		return remaining.length === 0;
+	});
 	startable.sort((a, b) => chain.get(b.id.toUpperCase()) - chain.get(a.id.toUpperCase()) || index.get(a.id.toUpperCase()) - index.get(b.id.toUpperCase()));
-	const taken = new Set();
+	const taken = [];
 	const out = [];
 	for (const u of startable) {
-		const files = [...(u.files || [])];
-		if (files.some((f) => taken.has(f))) continue;
+		if (u.runs === 'alone') {
+			if (out.length === 0) {
+				out.push(u.id);
+				break;
+			}
+			continue;
+		}
+		const files = [...new Set([...(u.files || [])].map(normQueuePath).filter(Boolean))];
+		if (files.some((f) => taken.some((t) => pathsTouch(f, t)))) continue;
 		if (out.length >= 5) break;
-		for (const f of files) if (f) taken.add(f);
+		for (const f of files) taken.push(f);
 		out.push(u.id);
 	}
 	return out;
@@ -739,7 +765,16 @@ function checkRecords(dir, ids) {
 			continue;
 		}
 		const role = roleLineOf(text);
-		if (role && Number(role.escapedFindings) > 0) found.push(`HOLD V2.1: record ${name} has escaped findings: run plan-check.mjs --records`);
+		if (role && Object.hasOwn(role, 'escapedFindings') && role.escapedFindings !== undefined) {
+			const ef = role.escapedFindings;
+			const validZero = typeof ef === 'number' && Number.isInteger(ef) && ef === 0;
+			if (!validZero) {
+				const badVal = typeof ef !== 'number' || !Number.isInteger(ef) || ef < 0;
+				found.push(badVal
+					? `HOLD V2.1: record ${name} has invalid escapedFindings (${JSON.stringify(ef)}): run plan-check.mjs --records`
+					: `HOLD V2.1: record ${name} has escaped findings: run plan-check.mjs --records`);
+			}
+		}
 		const raw = role.unit;
 		if (raw === undefined || raw === null) {
 			warnings.push(`record without unit: ${name}`);
@@ -1101,7 +1136,7 @@ function parseArgs(argv) {
 	let degraded = false;
 	let readyQueueFlag = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role', '--list', '--base'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list', '--base', '--merged'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
@@ -1140,17 +1175,26 @@ function parseArgs(argv) {
 	if ((unlockGate || predictRetests || readyQueueFlag) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
 	// --preflight (with its --base) and --check-coverage print and stop, alone. The degraded flag belongs to --lock-rows.
 	const base = opt.base ?? null;
+	const mergedRaw = opt.merged ?? null;
 	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || readyQueueFlag || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
 	if (preflight && base !== null && (base === '' || base.startsWith('-'))) return null;
 	if (base !== null && !preflight) return null;
+	if (mergedRaw !== null && !readyQueueFlag) return null;
+	let merged = [];
+	if (mergedRaw !== null) {
+		if (mergedRaw.trim() === '' || mergedRaw.startsWith('-')) return null;
+		const parts = mergedRaw.split(',').map((s) => s.trim());
+		if (parts.some((p) => !/^[A-Za-z][A-Za-z0-9._-]*$/.test(p))) return null;
+		merged = parts;
+	}
 	if (degraded && !lockRows) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag };
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
 		return 2;
 	}
 	try {
@@ -1161,7 +1205,36 @@ function main(argv) {
 			throw new Unreadable(`cannot read plan ${args.plan}: ${e.code || e.message}`);
 		}
 		if (args.readyQueue) {
-			const ids = readyQueue(text);
+			const table = unitsTable(text);
+			const graph = planGraph(text);
+			if (table === null || graph === null) {
+				process.stdout.write('fault: the plan has no ## Units table\n');
+				return 1;
+			}
+			if (graph.length === 0) {
+				process.stdout.write('fault: the Units table has no units\n');
+				return 1;
+			}
+			const qFaults = graphFaults(text, graph).filter((f) => !/may run at once and both touch/.test(f));
+			const idAt = table.head.findIndex((h) => h.startsWith('id'));
+			const raw = new Map();
+			if (idAt >= 0) {
+				table.rows.forEach((row, n) => {
+					const id = (row[idAt] || '').replace(/[*_`]/g, '').trim();
+					if (id) raw.set(id, table.raws[n]);
+				});
+			}
+			const locks = readLocks(`${args.plan}.locks.json`);
+			qFaults.push(...lockFaults(locks, raw, rowsLineOf(text), lockedRowsOf(args.plan, locks)));
+			const { common } = gateLockFiles(args.plan);
+			if (common !== null && fs.lstatSync(path.join(common, PLAN_LOCK), { throwIfNoEntry: false })) {
+				qFaults.push(...planLockFaults(args.plan, text, Math.max(graph.length, 2), false).found);
+			}
+			if (qFaults.length) {
+				for (const f of qFaults) process.stdout.write(`fault: ${f}\n`);
+				return 1;
+			}
+			const ids = readyQueue(text, { merged: args.merged });
 			if (ids.length) process.stdout.write(`${ids.join('\n')}\n`);
 			return 0;
 		}

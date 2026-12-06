@@ -255,33 +255,51 @@ export function summarizeTurnGrowth(file) {
 }
 
 const unitNum = (id) => { const m = /^U(\d+)$/i.exec(String(id || '').trim()); return m ? Number(m[1]) : null; };
+const SHA40 = /^[0-9a-f]{40}$/i;
+const nonEmptyStr = (v) => typeof v === 'string' && v.trim() !== '';
+const nonNegFinite = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 
 // Whether an open warm agent may take the next unit. A miss names the rule that held it.
 export function warmContinue(agent, next, state) {
-	const a = agent || {};
-	const n = next || {};
-	const s = state || {};
-	if (String(a.role || '').toLowerCase() !== String(n.role || '').toLowerCase()) return { ok: false, reason: 'role differs' };
-	if (String(a.lane || '') !== String(n.lane || '')) return { ok: false, reason: 'lane differs' };
-	if (Number(a.tokens) >= CONTEXT_LIMITS.warm) return { ok: false, reason: 'tokens at the warm limit' };
-	if (a.head !== s.head) return { ok: false, reason: 'stale head' };
-	if (String(a.role || '').toLowerCase() === 'tester') {
-		const ahead = unitNum(n.unit);
+	const a = agent && typeof agent === 'object' ? agent : {};
+	const n = next && typeof next === 'object' ? next : {};
+	const s = state && typeof state === 'object' ? state : {};
+	const aRole = nonEmptyStr(a.role) ? a.role.trim().toLowerCase() : '';
+	const nRole = nonEmptyStr(n.role) ? n.role.trim().toLowerCase() : '';
+	if (!aRole || !nRole || aRole !== nRole) return { ok: false, reason: 'role missing or differs' };
+	const aLane = nonEmptyStr(a.lane) ? a.lane.trim() : '';
+	const nLane = nonEmptyStr(n.lane) ? n.lane.trim() : '';
+	if (!aLane || !nLane || aLane !== nLane) return { ok: false, reason: 'lane missing or differs' };
+	if (!nonNegFinite(a.tokens)) return { ok: false, reason: 'tokens missing or not finite' };
+	if (a.tokens >= CONTEXT_LIMITS.warm) return { ok: false, reason: 'tokens at the warm limit' };
+	if (typeof a.head !== 'string' || typeof s.head !== 'string' || !SHA40.test(a.head) || !SHA40.test(s.head)) {
+		return { ok: false, reason: 'head missing or not a 40-hex sha' };
+	}
+	if (a.head.toLowerCase() !== s.head.toLowerCase()) return { ok: false, reason: 'stale head' };
+	const ahead = unitNum(n.unit);
+	if (ahead === null) return { ok: false, reason: 'invalid next unit' };
+	if (aRole === 'tester') {
 		const builder = unitNum(s.builderUnit);
-		if (ahead !== null && builder !== null && ahead > builder + 1) return { ok: false, reason: 'more than one unit ahead of the builder' };
+		if (builder === null) return { ok: false, reason: 'invalid builder unit' };
+		if (ahead > builder + 1) return { ok: false, reason: 'more than one unit ahead of the builder' };
 	}
 	return { ok: true };
 }
 
 // A live context may roll once into the next unit of the same role and lane. A cold test-reviewer or checker never does.
 export function rolloverEligible(o) {
-	const x = o || {};
-	const role = String(x.role || '');
+	if (!o || typeof o !== 'object') return false;
+	const role = nonEmptyStr(o.role) ? o.role.trim() : '';
+	const nextRole = nonEmptyStr(o.nextRole) ? o.nextRole.trim() : '';
+	const lane = nonEmptyStr(o.lane) ? o.lane.trim() : '';
+	const nextLane = nonEmptyStr(o.nextLane) ? o.nextLane.trim() : '';
+	if (!role || !nextRole || !lane || !nextLane) return false;
 	if (/^(?:test-reviewer|checker)$/i.test(role)) return false;
-	if (!(Number(x.tokens) < 75000)) return false;
-	if (Number(x.compactions) !== 0 || Number(x.retries) !== 0 || Number(x.rollovers) !== 0) return false;
-	if (role.toLowerCase() !== String(x.nextRole || '').toLowerCase()) return false;
-	if (String(x.lane) !== String(x.nextLane)) return false;
+	if (!nonNegFinite(o.tokens) || !(o.tokens < 75000)) return false;
+	if (!nonNegFinite(o.compactions) || !nonNegFinite(o.retries) || !nonNegFinite(o.rollovers)) return false;
+	if (o.compactions !== 0 || o.retries !== 0 || o.rollovers !== 0) return false;
+	if (role.toLowerCase() !== nextRole.toLowerCase()) return false;
+	if (lane !== nextLane) return false;
 	return true;
 }
 

@@ -28,6 +28,7 @@ import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
 import { filesOf } from '../user/kit-tools/test-budget.mjs';
 import { findingsOf } from '../user/kit-tools/closeout.mjs';
+import { readRedRunKey, shaIsAncestor, verifyProofRow } from '../user/kit-tools/contracts.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import whyRule from '../user/kit-hooks/why-rule.cjs';
@@ -566,9 +567,10 @@ function parityMain(args) {
 function draftTestsMain(args) {
 	let planPath = null;
 	let closeoutPath = null;
+	const validFlagVal = (v) => typeof v === 'string' && v.trim() !== '' && !v.startsWith('-');
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === '--plan' && args[i + 1] !== undefined) planPath = args[++i];
-		else if (args[i] === '--closeout' && args[i + 1] !== undefined) closeoutPath = args[++i];
+		if (args[i] === '--plan' && planPath === null && validFlagVal(args[i + 1])) planPath = args[++i];
+		else if (args[i] === '--closeout' && closeoutPath === null && validFlagVal(args[i + 1])) closeoutPath = args[++i];
 		else {
 			process.stderr.write('usage: node scripts/build-record.mjs --draft-tests [--plan <plan.md>] [--closeout <file>]\n');
 			return 2;
@@ -618,25 +620,51 @@ function draftTestsMain(args) {
 	let eligible = null;
 	const common = git(['rev-parse', '--git-common-dir']);
 	if (common.status === 0) {
-		const closeLog = path.resolve(root, common.stdout.trim(), 'kit-unit-close.jsonl');
-		if (fs.existsSync(closeLog)) {
+		const commonDir = path.resolve(root, common.stdout.trim());
+		const closeLog = path.join(commonDir, 'kit-unit-close.jsonl');
+		const st = fs.lstatSync(closeLog, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isFile()) {
+				process.stderr.write('build-record --draft-tests: kit-unit-close.jsonl is not a plain file\n');
+				return 2;
+			}
+			let rawClose;
+			try { rawClose = fs.readFileSync(closeLog, 'utf8'); } catch (e) {
+				process.stderr.write(`build-record --draft-tests: cannot read kit-unit-close.jsonl: ${e.message}\n`);
+				return 2;
+			}
+			const key = readRedRunKey([root, path.dirname(commonDir), process.cwd()]);
 			eligible = new Set();
-			for (const line of fs.readFileSync(closeLog, 'utf8').split(/\r?\n/)) {
-				if (!line.trim()) continue;
-				try {
-					const row = JSON.parse(line);
-					if (row && typeof row.unit === 'string' && row.unit.trim()) eligible.add(row.unit.trim());
-				} catch { /* skip a line that is not JSON */ }
+			const closeLines = rawClose.split(/\r?\n/);
+			for (let i = 0; i < closeLines.length; i++) {
+				const line = closeLines[i].trim();
+				if (!line) continue;
+				let row;
+				try { row = JSON.parse(line); } catch {
+					process.stderr.write(`build-record --draft-tests: kit-unit-close.jsonl line ${i + 1} is corrupt JSON\n`);
+					return 2;
+				}
+				if (!row || typeof row !== 'object' || Array.isArray(row) || typeof row.unit !== 'string' || !row.unit.trim()) {
+					process.stderr.write(`build-record --draft-tests: kit-unit-close.jsonl line ${i + 1} is invalid\n`);
+					return 2;
+				}
+				if (key !== null && !verifyProofRow(row, key)) continue;
+				if (typeof row.head !== 'string' || !/^[0-9a-f]{40}$/i.test(row.head) || !shaIsAncestor(root, row.head)) continue;
+				eligible.add(row.unit.trim());
 			}
 		}
 	}
+	const normDraftPath = (f) => path.posix.normalize(String(f || '').trim().replace(/\\/g, '/')).replace(/^(\.\/)+/, '');
 	const owners = new Map();
 	for (const u of units) {
-		if (eligible && !eligible.has(u.id)) continue;
+		const seenFiles = new Set();
 		for (const f of filesOf(u.files)) {
-			const p = String(f).replace(/\\/g, '/');
+			const p = normDraftPath(f);
+			if (!p || p === '.' || seenFiles.has(p)) continue;
+			seenFiles.add(p);
 			if (!owners.has(p)) owners.set(p, []);
-			owners.get(p).push(u.id);
+			const list = owners.get(p);
+			if (!list.includes(u.id)) list.push(u.id);
 		}
 	}
 	const used = new Set();
@@ -647,31 +675,42 @@ function draftTestsMain(args) {
 			process.stderr.write(`build-record --draft-tests: cannot read the closeout: ${e.message}\n`);
 			return 2;
 		}
-		const ids = [];
-		if (co && Array.isArray(co.findings)) for (const f of co.findings) if (f && typeof f.id === 'string' && f.id.trim()) ids.push(f.id.trim());
-		ids.sort();
+		if (!co || typeof co !== 'object' || Array.isArray(co)) {
+			process.stderr.write('build-record --draft-tests: closeout is not a JSON object\n');
+			return 2;
+		}
+		const ids = [...new Set(
+			(Array.isArray(co.findings) ? co.findings : [])
+				.filter((f) => f && typeof f.id === 'string' && f.id.trim())
+				.map((f) => f.id.trim()),
+		)].sort((a, b) => b.length - a.length || a.localeCompare(b));
 		for (const key of newKeys) {
 			const name = key.slice(key.indexOf('::') + 2);
-			const id = ids.find((cand) => new RegExp(`(^|[^A-Za-z0-9])${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9]|$)`).test(name));
-			if (!id) continue;
-			fixes.push({ id, test: key });
-			used.add(key);
+			let matched = false;
+			for (const cand of ids) {
+				const re = new RegExp(`(?<![A-Za-z0-9._-])${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`);
+				if (!re.test(name)) continue;
+				fixes.push({ id: cand, finding: cand, test: key });
+				matched = true;
+			}
+			if (matched) used.add(key);
 		}
 	}
 	const byUnit = new Map();
 	const unmapped = [];
 	for (const key of newKeys) {
 		if (used.has(key)) continue;
-		const file = key.slice(0, key.indexOf('::'));
+		const file = normDraftPath(key.slice(0, key.indexOf('::')));
 		const who = owners.get(file) || [];
-		if (who.length === 1) {
+		if (who.length === 1 && (!eligible || eligible.has(who[0]))) {
 			const id = who[0];
 			if (!byUnit.has(id)) byUnit.set(id, []);
 			byUnit.get(id).push(key);
 		} else unmapped.push(key);
 	}
 	const items = [...byUnit.keys()].sort().map((id) => ({ id, tests: byUnit.get(id).slice().sort() }));
-	fixes.sort((a, b) => `${a.id}\0${a.test}`.localeCompare(`${b.id}\0${b.test}`));
+	const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+	fixes.sort((a, b) => cmp(a.id, b.id) || cmp(a.test, b.test));
 	unmapped.sort();
 	process.stdout.write(`${JSON.stringify({ items, fixes, unmapped }, null, 2)}\n`);
 	return 0;

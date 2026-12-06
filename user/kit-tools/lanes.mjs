@@ -122,11 +122,12 @@ function lanesOf(all, extra) {
 	});
 }
 
-// One spelling of a lane file: drop a leading ./, backslash to slash, case folded. Empty is no file.
+// One spelling of a lane file: normalize with posix, convert backslashes, fold case. Empty is no file.
 const normLaneFile = (f) => {
-	let s = String(f || '').trim().replace(/\\/g, '/');
-	if (s.startsWith('./')) s = s.slice(2);
-	return s.toLowerCase();
+	const t = String(f || '').trim().replace(/\\/g, '/');
+	if (!t || t === '-') return '';
+	const n = path.posix.normalize(t).replace(/^(\.\/)+/, '').toLowerCase();
+	return n && n !== '.' ? n : '';
 };
 
 // File lanes after union-find on the normalized paths. A lane with no file is not a worker. At most 4 workers; the
@@ -195,21 +196,32 @@ function parseArgs(argv) {
 	let maxProd = null;
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--files') {
-			if (i + 1 >= argv.length) return null;
-			files = argv[++i];
+			const val = argv[++i];
+			if (files !== null || val === undefined || val === '' || val.startsWith('--')) return null;
+			files = val;
 		} else if (argv[i] === '--dispatch') {
+			if (dispatch) return null;
 			dispatch = true;
 		} else if (argv[i] === '--max-findings' || argv[i] === '--max-prod') {
-			const n = Number(argv[++i]);
-			if (!Number.isInteger(n) || n < 1) return null;
-			if (argv[i - 1] === '--max-findings') maxFindings = n;
-			else maxProd = n;
+			const flag = argv[i];
+			const raw = argv[++i];
+			if (raw === undefined || !/^[1-9]\d*$/.test(raw)) return null;
+			const n = Number(raw);
+			if (!Number.isSafeInteger(n) || n < 1) return null;
+			if (flag === '--max-findings') {
+				if (maxFindings !== null) return null;
+				maxFindings = n;
+			} else {
+				if (maxProd !== null) return null;
+				maxProd = n;
+			}
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
 			pos.push(argv[i]);
 		}
 	}
+	if ((maxFindings !== null) !== (maxProd !== null)) return null;
 	return pos.length === 1 ? { findings: pos[0], files, dispatch, maxFindings, maxProd } : null;
 }
 
@@ -220,7 +232,7 @@ const fail = (msg) => {
 
 function main(argv) {
 	const args = parseArgs(argv);
-	if (!args) return fail('usage: node lanes.mjs <findings.jsonl> [--files <files.json>]');
+	if (!args) return fail('usage: node lanes.mjs <findings.jsonl> [--files <files.json>] [--dispatch] [--max-findings <n> --max-prod <n>]');
 	try {
 		let text;
 		try {
