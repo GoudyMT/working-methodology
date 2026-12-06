@@ -80,7 +80,7 @@
       "kind": "changed",
       "reach": "projects",
       "text": "K404, K405, K406, K407, K411, K422, and K423 add `handoff.mjs` phase pairing, `lanes.mjs` `--dispatch`, `plan-check.mjs` plan locks and ready queues, 4-step canary lookup, reserve tracking, and Springboard diagnostics.",
-      "evidence": "user/kit-tools/handoff.mjs, user/kit-tools/lanes.mjs, user/kit-tools/warm.mjs, scripts/merge-on-green.mjs, user/kit-tools/plan-check.mjs, user/kit-hooks/call-cap.cjs, project/.claude/canary-phrase.mjs, user/kit-tools/audits/canary-phrase.mjs, user/skills/release-notes/audit.mjs, project/.claude/task-gate.cjs, project/.claude/kit-hook.cjs",
+      "evidence": "user/kit-tools/handoff.mjs, user/kit-tools/lanes.mjs, user/kit-tools/warm.mjs, scripts/merge-on-green.mjs, user/kit-tools/plan-check.mjs, user/kit-hooks/call-cap.cjs, project/.claude/canary-phrase.mjs, user/kit-tools/audits/canary-phrase.mjs, user/skills/release-notes/audit.mjs, project/.claude/task-gate.cjs",
       "where": "Plan, handoff, and metering tools",
       "before": "Unpaired phases and verbose holds",
       "after": "Plan locks, dispatch, compact holds",
