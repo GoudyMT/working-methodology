@@ -11,7 +11,10 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { install, foldBack, bump, scrub, snapshot, restore, status as kitStatus, mainProtection, sessionStartReport as kitSessionStart, preCompactReport, promptCheckReport, vaultBackup, projectSlug, newerReleases, lsRemoteCall, tagsOf, render, sourceHooks, measure, measureReal, headings, ledger, build, parseModule, findRules, guardDir, scratch as kitScratch } from '../scripts/kit.mjs';
+import { PINNED_U0A_ALLOWLIST } from '../scripts/pre-grade-check.mjs';
 import { FAKE_PHRASE, FORMAT_SKILLS, KIT_TEXT_FILES, ROWS, SHEET, adapterRepo, answerQ3, band, canary, canaryLog, canaryRepo, caseKit, compileTools, fences, front, g, gitTree, makeKit, makeTemp, noFront, plainLine, read, require, role, roleTable, ruleFiles, runAudit, runHook, sessionStartReport, sheetTools, status, words } from './kit-helpers.mjs';
+
+const retiredMap = () => JSON.parse(read(path.resolve('docs/migrations/2.0.0-retired.json')));
 
 // measure models how Claude Code loads a project at session start (memory docs): CLAUDE.md, its @imports up to
 // four hops, and rules with no paths field. A path in an import ends at the first unescaped space.
@@ -105,11 +108,12 @@ test('every rule heading has a unique, plain-word ID', () => {
     }
   }
   assert.deepEqual(bad, []);
-  // 70 rules came from 0.7.0 (the ledger test checks each); new rules only add to that.
-  assert.ok(seen.size >= 70, `${seen.size} rule IDs`);
+  // 2.0.0 consolidated the set: the retired map names the 47 that survive, and the rule files hold exactly those.
+  assert.equal(seen.size, 47, `${seen.size} rule IDs`);
+  assert.deepEqual([...seen.keys()].sort(), [...retiredMap().surviving].sort());
 });
 
-// why: guards rule:pr-body
+// why: guards rule:kit-standards (a heading read from a code block would invent a rule)
 test('headings skips headings inside code blocks and reads the ID after the title', () => {
   const hs = headings('## One {#one}\n```\n## Not a rule\n```\n### Two: more (x) {#two}\n## Three\n');
   assert.deepEqual(hs.map((h) => [h.level, h.title, h.id]), [[2, 'One', 'one'], [3, 'Two: more (x)', 'two'], [2, 'Three', null]]);
@@ -122,18 +126,62 @@ test('the ledger refuses a section the map leaves out or a map entry with no sec
   assert.throws(() => ledger('## A {#a}\nx\n', { modules: [{ id: 'core', sections: ['a', 'zz'] }] }), /no such section: zz/);
 });
 
+// The retired tags the frozen U0a files and their round-zero twins still hold: 17 in 5 files, the same table the
+// pre-grade check reads.
+const PINNED_U0A_ALLOW = {
+  'user/kit-tools/merge-gate.mjs': 1,
+  'project/.claude/pr-body-audit.mjs': 5,
+  'project/.claude/pr-body-audit-lean.mjs': 3,
+  'user/kit-tools/audits/pr-body-audit.mjs': 5,
+  'user/kit-tools/audits/pr-body-audit-lean.mjs': 3,
+};
+
 // why: guards rule:kit-standards
 test('every rule pointer in the kit names a rule ID that exists', () => {
+  assert.deepEqual(PINNED_U0A_ALLOW, { ...PINNED_U0A_ALLOWLIST });
   const ids = new Set(ruleFiles().flatMap((f) => headings(read(f)).map((h) => h.id)));
-  const broken = [], byWords = [];
+  const retired = new Set(retiredMap().retired.map((e) => e.id));
+  const broken = [], byWords = [], held = {};
   for (const f of KIT_TEXT_FILES()) {
     const text = read(f);
-    for (const m of text.matchAll(/\brule:([a-z0-9-]+)/g)) if (!ids.has(m[1])) broken.push(`${path.relative('.', f)}: rule:${m[1]}`);
-    for (const m of text.matchAll(/_Working Standards\.md`?\]?(?:\([^)]*\))?(?:,? section)? "([^"]+)"/g)) byWords.push(`${path.relative('.', f)}: "${m[1]}"`);
+    const rel = path.relative('.', f).replace(/\\/g, '/');
+    // A build record names the rules of its own day.
+    if (/^docs\/builds\/[^/]+\.json$/.test(rel)) continue;
+    for (const m of text.matchAll(/\brule:([a-z0-9-]+)/g)) {
+      if (ids.has(m[1])) continue;
+      if (rel in PINNED_U0A_ALLOW && retired.has(m[1])) held[rel] = (held[rel] || 0) + 1;
+      else broken.push(`${rel}: rule:${m[1]}`);
+    }
+    for (const m of text.matchAll(/_Working Standards\.md`?\]?(?:\([^)]*\))?(?:,? section)? "([^"]+)"/g)) byWords.push(`${rel}: "${m[1]}"`);
   }
   assert.deepEqual(broken, []);
   assert.deepEqual(byWords, []);
+  assert.deepEqual(held, PINNED_U0A_ALLOW);
 });
+
+// What the 2.0.0 consolidation took out of or reworded in the 1.1.0 text, per 1.1.0 section: the line count and a
+// digest of those lines. A line lost beyond this, or one that comes back, moves its section's pin.
+const V2_DELTA = {
+  'agent-role-table': [2, '58a417f68325'], 'agent-team-adapter': [14, '189d462bcf64'], 'anti-hallucination': [2, '8ef8a87a7cbb'],
+  'autonomous-fixes': [2, '74fe4e4574ff'], 'ci-gate': [2, '36709c5720a7'], 'code-standards': [1, '7622c7125b56'],
+  'collaborative-design-locks': [2, '9f66db68e44f'], 'context-engineering': [7, '724e0ab20b23'], 'critical-rules-priority-index': [26, 'd08f97bf624a'],
+  'delegated-decisions': [1, '270fd8355133'], 'design-for-human-error': [3, '5aea4f1bb42e'], 'direction-changes': [2, '692222a4a3b2'],
+  'dual-horizon': [1, 'bbdfa6e75d5b'], 'edit-discipline': [7, '2e7774f2eaad'], 'enumerate-before-you-count': [2, 'b8054172c68b'],
+  'failure-response': [3, '7a6cbb621991'], 'finding-pipeline': [1, '1da9ccf93a67'], 'goal-before-mechanism': [6, '9911da9c3057'],
+  'graduated-loop-lessons': [10, '38a69522b59a'], 'handoff-message-structure': [1, '31eb2dcada9a'], 'instruction-priority': [1, '0cc6b724a41c'],
+  'instruments-and-evals': [1, '170b07a396ec'], 'kit-standards': [1, '40be7aeb84fe'], 'loop-workflow-mode': [1, 'a38484f087f9'],
+  'milestone-sweep': [5, 'ab2377b9ae6d'], 'multi-agent-discipline': [2, '4d316234c147'], 'outward-acts': [3, '168d5e2f9800'],
+  'owners-rules': [5, 'c0e920f95718'], 'patterns-and-dispatch': [6, '55de9fb0cfc0'], 'post-compact-orientation': [2, '83506a05fd3a'],
+  'post-merge-check': [2, 'fd03ae3cf678'], 'pr-body': [2, 'd07a5b7622d4'], 'pre-commit': [1, 'd0d856a7b366'],
+  'pre-compact-scan': [1, 'dabcc0d2f82b'], 'pre-pr-deep-sweep': [3, '1e27a4b3b90d'], 'pre-push-op-test': [2, '2cc19c353da9'],
+  'preview-test': [1, 'd33835a8b2c0'], 'probe-scope': [2, '378ec6d700f8'], 'project-adapter': [1, '67e17d5b8349'],
+  'recovery-protocol': [2, '33b63e5b4f45'], 'release-notes': [1, '49fefa905ae5'], 'rules/core.md': [2, '2cb59ef3cb96'],
+  'session-workflow': [2, '98758fd8777c'], 'simplicity-lens': [2, '92fc79e8b11d'], 'size-budgets': [1, 'f577c5dbbe5f'],
+  'snag-response': [2, '941e6491bf9d'], 'status-files-rot-silently': [2, '253142ccfafc'], 'sub-agent-verification': [9, '2b08ec531f07'],
+  'success-charter': [2, 'bee7517c375e'], 'swarm-contract': [2, 'b070402173cb'], 'test-and-review-cadence': [10, 'c8aac664f56d'],
+  'tracking-file-batching': [3, '70daba0e1de5'], 'tracking-file-functions': [2, 'f38109b4415c'], 'tracking-file-size-caps': [4, 'a8128117de64'],
+  'visible-tracking': [2, '2d0362cf4dd3'], 'visual-design-collaboration': [1, '2e8e186a9650'], 'what-this-file-is-not': [2, '83e6acf82f86'],
+};
 
 // why: guards rule:kit-standards
 test('the format skills keep every 1.1.0 rule line exactly once', () => {
@@ -146,13 +194,29 @@ test('the format skills keep every 1.1.0 rule line exactly once', () => {
   // A line reworded in more than one release follows its records to the latest wording.
   const latest = (l) => { for (let i = 0; swap.has(l) && i < 50; i++) l = swap.get(l); return l; };
   const count = (ls) => ls.filter((l) => /[A-Za-z0-9]/.test(l)).reduce((m, l) => m.set(l, (m.get(l) || 0) + 1), new Map());
-  const want = count(names.stdout.split('\n').filter((n) => n.endsWith('.md')).flatMap((n) =>
-    noFront(spawnSync('git', ['show', `v1.1.0:${n}`], { encoding: 'utf8' }).stdout).split('\n').map((l) => plainLine(latest(l)))));
-  const now = [...ruleFiles(), ...FORMAT_SKILLS.map((s) => path.resolve('user/skills', s, 'SKILL.md')).filter((f) => fs.existsSync(f))];
-  const got = count(now.flatMap((f) => noFront(read(f)).split('\n').map(plainLine)));
-  const lost = [...want].filter(([l, n]) => (got.get(l) || 0) < n).map(([l]) => l.slice(0, 80));
+  const old = names.stdout.split('\n').filter((n) => n.endsWith('.md')).flatMap((n) => {
+    let section = n, fenced = false;
+    return noFront(spawnSync('git', ['show', `v1.1.0:${n}`], { encoding: 'utf8' }).stdout).split('\n').map((l) => {
+      if (l.startsWith('```')) fenced = !fenced;
+      const head = !fenced && /^#{1,4} .*\{#([^}]+)\}$/.exec(l);
+      if (head) section = head[1];
+      return [section, plainLine(latest(l))];
+    }).filter(([, l]) => /[A-Za-z0-9]/.test(l));
+  });
+  const want = count(old.map(([, l]) => l));
+  // A moved rule's text lives in the file the retired map names; a file both lists name is read once.
+  const moved = retiredMap().retired.filter((e) => e.action === 'move').map((e) => path.resolve(e.preservedIn.split('#')[0]));
+  const now = new Set([...ruleFiles(), ...FORMAT_SKILLS.map((s) => path.resolve('user/skills', s, 'SKILL.md')).filter((f) => fs.existsSync(f)), ...moved]);
+  const got = count([...now].flatMap((f) => noFront(read(f)).split('\n').map(plainLine)));
   const copied = [...want].filter(([l, n]) => (got.get(l) || 0) > n).map(([l]) => l.slice(0, 80));
-  assert.deepEqual({ lost, copied }, { lost: [], copied: [] });
+  assert.deepEqual(copied, []);
+  const left = new Map(got), lost = {};
+  for (const [section, l] of old) {
+    if (left.get(l) > 0) left.set(l, left.get(l) - 1);
+    else (lost[section] ||= []).push(l);
+  }
+  const digest = (ls) => crypto.createHash('sha256').update([...ls].sort().join('\n')).digest('hex').slice(0, 12);
+  assert.deepEqual(Object.fromEntries(Object.entries(lost).map(([s, ls]) => [s, [ls.length, digest(ls)]])), V2_DELTA);
 });
 
 // why: catches a break at user/skills/release-notes/audit.mjs:89 that no other test catches
@@ -170,7 +234,7 @@ test('the release notes audit passes clean notes and names each public-prose fau
   assert.equal(runAudit('release-notes', good, ['1.3.2'], proj).status, 0);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:pre-pr-deep-sweep (a sweep report missing a part is refused)
 test('the sweep report audit passes a done report and names each missing part', () => {
   const dims = ['Privacy and data boundary', 'Supply chain and bundle', 'Legal and content', 'Code security', 'Gaps and scaling', 'Version goal alignment'];
   const good = `# Sweep: offline sync\n\n- **Tier:** feature\n- **Date:** 2026-03-04\n- **Branch:** feature/offline-sync at a1b2c3d\n- **Layers:** plan 2, CI 0, sweep 1, escaped 0\n\n${dims.map((d, i) => `## ${i + 1}. ${d}\n\nPASS\n`).join('\n')}\n| # | Severity | Finding | Disposition |\n|---|---|---|---|\n| 1 | high | token in log | FIXED 9f8e7d6 |\n| 2 | low | slow list | DEFERRED roadmap |\n\n**Still aligned with the version goals?** YES - only the planned scope shipped.\n`;
@@ -182,7 +246,7 @@ test('the sweep report audit passes a done report and names each missing part', 
   for (const want of [/date/i, /dimension 3/i, /finding 1/i, /YES or NO/]) assert.match(out.stdout, want);
 });
 
-// why: guards rule:sweep-tiers. The sweep shape (the owner's pick, build 5): every review role stays, and each feature
+// why: guards rule:pre-pr-deep-sweep. The sweep shape (the owner's pick, build 5): every review role stays, and each feature
 // or launch-gate report counts which layer caught its highs (the plan check, CI, the sweep, or escaped to a release),
 // so the next decision on the sweep's shape reads numbers, not a recount of old reports.
 test('a feature report counts the layer that caught each high', () => {
@@ -210,7 +274,7 @@ test('a feature report counts the layer that caught each high', () => {
 test('a handoff\'s first action is the next build, and a fix goes first only when high or critical', () => {
   const rule = (f) => read(path.resolve(f));
   assert.match(rule('rules/tracking-and-handoff.md'), /9\. \*\*State working mode \+ first action\.\*\*[^\n]*always the next build[^\n]*only when it is high or critical/);
-  for (const f of ['rules/tracking-and-handoff.md', 'user/skills/closeout/examples/handoff-a.md', 'user/skills/closeout/examples/handoff-b.md']) {
+  for (const f of ['user/skills/closeout/references/handoff-template.md', 'user/skills/closeout/examples/handoff-a.md', 'user/skills/closeout/examples/handoff-b.md']) {
     assert.match(rule(f), /always the next build:[^\n]*a fix first only when high or critical\)/, f);
   }
   // A run's order says the same in the rule, its built copy and the plan template, so no file still puts a fix behind.
@@ -229,7 +293,7 @@ test('a first action still stops for a lock, an outward act or an open decision,
   assert.match(rule('rules/core.md'), /\*\*Still stop and ask:\*\*[^\n]*a plan lock or batch approval/);
   const tracking = rule('rules/tracking-and-handoff.md');
   assert.match(tracking, /9\. \*\*State working mode \+ first action\.\*\*[^\n]*a relayed note only points to it[^\n]*rule:delegated-decisions[^\n]*the rest starts\./);
-  for (const f of ['rules/tracking-and-handoff.md', 'user/skills/closeout/examples/handoff-a.md', 'user/skills/closeout/examples/handoff-b.md']) {
+  for (const f of ['user/skills/closeout/references/handoff-template.md', 'user/skills/closeout/examples/handoff-a.md', 'user/skills/closeout/examples/handoff-b.md']) {
     assert.match(rule(f), /start it; what hits a stop in [^\n]*rule:delegated-decisions[^\n]*the rest starts\.[^\n]*This handoff is a CACHE\./, f);
   }
   assert.match(tracking, /starts on its own once[^\n]*PR is merged[^\n]*Post-Merge Check has passed[^\n]*no other work open/);
@@ -243,14 +307,14 @@ test('a first action still stops for a lock, an outward act or an open decision,
   assert.match(closeout, /only as rule:compact-ritual says/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep (findings are fixed in the build that finds them)
 test('findings are fixed in their build and only what the owner accepts carries, in the rule and in everything the sweep tools tell the lead', () => {
   const rule = (f) => read(path.resolve(f));
   const findings = rule('rules/reviews-and-findings.md');
   // pin: 4 the owner's carry wording (2026-11-14), both lines
   assert.match(findings, /Findings are fixed in the build that finds them\. A low or medium that cannot be finished carries only on the owner's yes, first next build\. A high or critical never carries: it is fixed before the PR[^\n]*or the owner accepts it/);
   assert.match(findings, /the small ones too, each through the fix check \(rule:finding-pipeline\); what carries \(the rule above\) goes to the handoff's carry-overs/);
-  assert.match(findings, /in a known area \(one component, one flow\)/);
+  assert.match(rule('user/skills/pre-pr-sweep/references/tiers.md'), /in a known area \(one component, one flow\)/);
   // pin: 1 (the sweep report audit reads these dispositions)
   assert.match(findings, /every high \/ critical `FIXED <commit>` or `ACCEPTED owner <why>`/);
   // Comments off: what counts is the text the lead is shown.
@@ -268,7 +332,7 @@ test('findings are fixed in their build and only what the owner accepts carries,
 
 // A high or critical is fixed before the PR or accepted by the owner, never carried to the next run
 // (rule:finding-pipeline).
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep (a high or critical finding never carries)
 test('the sweep audit refuses a high or critical finding carried as DEFERRED', () => {
   const dims = ['Privacy and data boundary', 'Supply chain and bundle', 'Legal and content', 'Code security', 'Gaps and scaling', 'Version goal alignment'];
   const report = (rows) => `# Sweep: offline sync\n\n- **Tier:** feature\n- **Date:** 2026-03-04\n- **Branch:** feature/offline-sync at a1b2c3d\n- **Layers:** plan 2, CI 0, sweep 1, escaped 0\n\n${dims.map((d, i) => `## ${i + 1}. ${d}\n\nPASS\n`).join('\n')}\n| # | Severity | Finding | Disposition |\n|---|---|---|---|\n${rows}\n\n**Still aligned with the version goals?** YES - only the planned scope shipped.\n`;
@@ -293,13 +357,13 @@ test('the sweep audit refuses a high or critical finding carried as DEFERRED', (
   assert.equal(bare.status, 1, 'an acceptance gives its reason');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep (each report is held to the tier it names)
 test('the sweep audit holds each report to its tier', () => {
   const base = '# Sweep\n\n- **Branch:** chore/bump at a1b2c3d (2026-03-04)\n';
   const none = runAudit('pre-pr-sweep', base + '\nNo secrets or personal data in the diff.\n');
   assert.equal(none.status, 1);
   assert.match(none.stdout, /Tier/);
-  // A triage report still names each dimension, "not touched" or its finding (rule:sweep-tiers).
+  // A triage report still names each dimension, "not touched" or its finding (rule:pre-pr-deep-sweep).
   const bare = runAudit('pre-pr-sweep', base + '- **Tier:** triage\n\nNo secrets or personal data in the diff.\n');
   assert.equal(bare.status, 1, 'a triage label alone skips nothing');
   assert.match(bare.stdout, /dimension/);
@@ -345,7 +409,7 @@ test('the ADR audit passes a full record and names each missing part', () => {
 });
 
 // Found by the Phase 3 live check: a command flag in inline code (`node --flag`) is code, not a prose dash.
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check (a prose dash fails the PR body audit, code does not)
 test('the PR body audits read a dash inside inline code as code, and still catch a prose dash', () => {
   const dir = makeTemp('prdash-');
   const lean = (notes) => `## Math: add a subtract function\n\nThe math module can now subtract.\n\n**Changes**\n- New \`sub(a, b)\` export.\n\n**Gates**\n- [x] The test passes.\n- [x] Full local gate green.\n- [x] Sweep exempt by dimension: privacy, supply chain, legal, code security; no secrets or account information.\n\n**Notes** - ${notes}\n`;
@@ -369,7 +433,7 @@ test('the PR body audits read a dash inside inline code as code, and still catch
   assert.match(dashes('pr-body-audit.mjs', std('It runs -- for now -- by hand.'), 'Math: subtract'), /^FAIL/);
 });
 
-// why: guards rule:pr-body (the squash subject on main is the title plus " (#n)", and it must fit 72). K16, the 1.27.0
+// why: guards rule:post-merge-check (the squash subject on main is the title plus " (#n)", and it must fit 72). K16, the 1.27.0
 // build: a 73-character subject passed the audit locally and failed the kit's CI after the squash.
 test('both PR body audits count the squash suffix against the 72-character title limit', () => {
   const dir = makeTemp('prtitle-');
@@ -389,7 +453,7 @@ test('both PR body audits count the squash suffix against the 72-character title
   }
 });
 
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check (a push or PR command names the PR body skill)
 test('the push guard names the PR body skill', () => {
   const ask = (command) => {
     const r = spawnSync('node', [path.resolve('project/.claude/guard-outward.cjs')], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8' });
@@ -404,9 +468,9 @@ test('the push guard names the PR body skill', () => {
 // Review findings on the 1.2.0 audits: each test is the failing input the review reported.
 // why: guards rule:outward-acts
 test('the handoff and ADR audits refuse empty fields that only look filled', () => {
-  // The unfilled template, as rule:handoff-message-structure gives it.
-  const rule = read(path.resolve('rules/tracking-and-handoff.md'));
-  const template = rule.split('{#handoff-message-structure}')[1].split('```')[1];
+  // The unfilled template, as the closeout skill's reference gives it; the rule file points to the skill.
+  assert.match(read(path.resolve('rules/tracking-and-handoff.md')), /the handoff message shape[^\n]*\`closeout\` skill/);
+  const template = read(path.resolve('user/skills/closeout/references/handoff-template.md')).split('```')[1];
   const out = runAudit('closeout', template);
   assert.equal(out.status, 1, 'the unfilled template is not a handoff');
   assert.match(out.stdout, /Git line/);
@@ -417,7 +481,7 @@ test('the handoff and ADR audits refuse empty fields that only look filled', () 
   for (const want of [/chosen option/, /Dual-Horizon/, /two options/]) assert.match(a.stdout, want);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep (an open high is caught in any report layout)
 test('the sweep audit catches an open high in a severity column or a finding bullet', () => {
   const head = '# Sweep\n\n- **Tier:** fix\n- **Branch:** feature/x at a1b2c3d (2026-03-04)\n\nPrivacy PASS. Supply chain PASS. Legal PASS. Code security PASS. Gaps PASS. Version goal alignment: YES.\n\n';
   const col = runAudit('pre-pr-sweep', head + '| ID | Finding | Severity | Disposition |\n|---|---|---|---|\n| S1 | Low-level parser lets a crafted file overwrite the key store | high | open |\n');
@@ -429,7 +493,7 @@ test('the sweep audit catches an open high in a severity column or a finding bul
   assert.equal(runAudit('pre-pr-sweep', head + '- **S1 (high)** - the token is logged. FIXED a1b2c3d.\n').status, 0);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check (fenced code in a PR body is read as code)
 test('the PR body audits read fenced code as code', () => {
   const dir = makeTemp('prfence-');
   const f = path.join(dir, 'b.md');
@@ -450,7 +514,7 @@ test('the written-out files in project/ match a fresh build', () => {
   assert.deepEqual(stale, [], 'run node scripts/kit.mjs build');
 });
 
-// why: guards rule:pr-body
+// why: guards rule:kit-standards (a lookup must find the rule it was asked for)
 test('find ranks a rule by its ID, then its title, then its text', () => {
   const root = makeTemp('find-');
   fs.mkdirSync(path.join(root, 'rules'));
@@ -596,7 +660,7 @@ test('no agent-team file pairs builders with Sonnet, and each names the step tab
   }
 });
 
-// why: guards rule:multi-agent-discipline. MC2: a role file with no model runs on whatever the session runs, so its cost and its
+// why: guards rule:swarm-contract. MC2: a role file with no model runs on whatever the session runs, so its cost and its
 // recall move with the owner's saved pick. Every role file the kit ships names a full model id.
 test('every agent role file the kit ships names its model', () => {
   const files = fs.readdirSync(path.resolve('user/agents')).filter((f) => f.endsWith('.md'));
@@ -782,7 +846,7 @@ test('the kit ships a read-only Explore on the table\'s lookup model into each k
   assert.equal(front(path.join(proj, '.claude', 'agents', 'Explore.md')).model, lookupModel);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:agent-role-table (a role starts without the rules its table row names)
 test('build writes each role its rules skill from the IDs in the role table, under its cap', () => {
   const out = build({ kit: path.resolve('.') });
   for (const r of roleTable().filter((x) => x.rules !== 'none')) {
@@ -796,7 +860,7 @@ test('build writes each role its rules skill from the IDs in the role table, und
   }
 });
 
-// why: guards rule:agent-team-adapter
+// why: guards rule:swarm-contract (a builder edits a file outside its own worktree)
 test('the builder edit fence allows edits in its worktree and blocks edits outside it', () => {
   const dir = gitTree();
   const ok = runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'a.js') } });
@@ -819,7 +883,7 @@ test('the edit fence refuses a tester or writer edit when the unit has no file l
   assert.match(builder.stderr, /builder has no file list/);
 });
 
-// why: guards rule:agent-team-adapter
+// why: guards rule:swarm-contract (a builder edits a file its unit list leaves out)
 test('the builder edit fence keeps to the unit file list in its own worktree git folder, never a tracked file', () => {
   const dir = gitTree();
   const wt = path.join(dir, '.claude', 'worktrees', 'unit-1');
@@ -836,7 +900,7 @@ test('the builder edit fence keeps to the unit file list in its own worktree git
   assert.equal(runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, tool_input: { file_path: path.join(dir, 'c.js') } }).status, 0);
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (a checker changes the tree it was only to read)
 test('the checker clean-tree stop passes an untouched tree and catches a changed file', () => {
   const dir = gitTree();
   const base = { cwd: dir, session_id: `t-${Date.now()}-${Math.random()}` };
@@ -870,7 +934,7 @@ test('every git init in the kit names its branch, so main never depends on the m
   assert.deepEqual(unnamed, []);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:outward-acts (a push with no approval goes out from some terminal)
 test('the git pre-push hook stops every pusher without approval, a plain terminal included (K163)', { windows: true }, () => {
   const hook = path.resolve('project/.githooks/pre-push');
   const sh = (env) => spawnSync('sh', [hook], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
@@ -880,7 +944,7 @@ test('the git pre-push hook stops every pusher without approval, a plain termina
   assert.equal(sh({ CLAUDECODE: '1', KIT_PUSH_APPROVED: '1' }).status, 0, 'after the owner said go');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:agent-role-table (a role file whose guard points at no installed script)
 test('the builder and checker role files wire their guards to the installed hook scripts', () => {
   // pin: 1 (Claude Code reads the role file's hook block)
   assert.match(read(path.resolve('user/agents/builder.md')), /matcher: "Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|PowerShell"\n      hooks:\n        - type: command\n          command: node "\{\{CLAUDE_HOME\}\}\/kit-hooks\/edit-fence\.cjs"/);
@@ -890,7 +954,7 @@ test('the builder and checker role files wire their guards to the installed hook
 });
 
 // A placeholder left in a role file's hook line points the hook at no script, and an agent would start unguarded.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:agent-role-table (an installed role file keeps a placeholder in a hook path)
 test('install user leaves no placeholder in any rendered agent role file', () => {
   const home = makeTemp('agents-home-');
   install({ kit: path.resolve('.'), home, target: 'user' });
@@ -903,7 +967,7 @@ test('install user leaves no placeholder in any rendered agent role file', () =>
   }
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (a checker edits a file that was already changed)
 test('the checker clean-tree stop also catches a second edit to a file that was already changed', () => {
   const dir = gitTree();
   fs.writeFileSync(path.join(dir, 'a.js'), 'changed by the builder, not committed\n');
@@ -914,7 +978,7 @@ test('the checker clean-tree stop also catches a second edit to a file that was 
 });
 
 // Review findings on the 1.1.0 guards: each test is the failing input the review reported.
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (a checker blamed for the ignored caches of a test run)
 test('the checker clean-tree stop lets the unit tests write their ignored caches', () => {
   const dir = gitTree();
   fs.writeFileSync(path.join(dir, '.gitignore'), 'cache/\n');
@@ -928,7 +992,7 @@ test('the checker clean-tree stop lets the unit tests write their ignored caches
   assert.equal(out.status, 0, out.stderr);
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (a checker stop that blocks for ever or asks a restore)
 test('the checker clean-tree stop blocks once, never asks for a restore, and lets the stop through after', () => {
   const dir = gitTree();
   const s = { cwd: dir, session_id: `t-${Date.now()}-${Math.random()}` };
@@ -944,7 +1008,7 @@ test('the checker clean-tree stop blocks once, never asks for a restore, and let
   assert.equal(fs.readdirSync(os.tmpdir()).filter((f) => f.includes(s.session_id.replace(/[^\w-]/g, ''))).length, 0, 'no snapshot left behind');
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (a checker blamed for work done before it started)
 test('the checker clean-tree stop names only what changed while it ran, not earlier uncommitted work', () => {
   const dir = gitTree();
   fs.writeFileSync(path.join(dir, 'before.js'), 'the builder left this\n');
@@ -957,7 +1021,7 @@ test('the checker clean-tree stop names only what changed while it ran, not earl
   assert.doesNotMatch(out.stderr, /before\.js/);
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table (one checker overwrites the snapshot of another)
 test('two checkers in one session keep separate snapshots', () => {
   const dir = gitTree();
   const sid = `t-${Date.now()}-${Math.random()}`;
@@ -1012,7 +1076,7 @@ test('the builder edit fence ignores path case on Windows and only there', () =>
   assert.equal(runHook('user/kit-hooks/edit-fence.cjs', { cwd: dir, tool_input: { file_path: path.join(dir, 'src', 'b.js') } }).status, 0);
 });
 
-// why: guards rule:agent-team-adapter
+// why: guards rule:swarm-contract (a linked worktree path gets round the edit fence)
 test('the builder edit fence follows a symlinked or junctioned worktree path', { windows: true }, () => {
   const dir = gitTree();
   const link = `${dir}-link`;
@@ -1022,7 +1086,7 @@ test('the builder edit fence follows a symlinked or junctioned worktree path', {
   assert.equal(runHook('user/kit-hooks/edit-fence.cjs', { cwd: link, tool_input: { file_path: path.join(os.tmpdir(), 'elsewhere.js') } }).status, 2);
 });
 
-// why: guards rule:agent-team-adapter
+// why: guards rule:swarm-contract (a hand-written unit list spelling is read as no match)
 test('the builder edit fence reads hand-written unit list spellings', () => {
   const dir = gitTree();
   const listPath = spawnSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt'], { encoding: 'utf8' }).stdout.trim();
@@ -1167,7 +1231,7 @@ test('the canary compares phrases in any script, not only ASCII', () => {
   assert.equal(r.stdout, '', 'an empty brief is never a leak');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:agent-canary (one role's block lets another role through unchecked)
 test('without an agent id, one role\'s block never lets another role through unchecked', () => {
   const dir = canaryRepo();
   assert.equal(canary({ cwd: dir, hook_event_name: 'SubagentStop', agent_type: 'builder', session_id: 's1', last_assistant_message: 'done' }).status, 2);
@@ -1226,7 +1290,7 @@ test('the real phrase has one home in the kit: the last line of the rules every 
   assert.deepEqual(homes.sort(), ['project/standards/agent-teams.md', 'rules/agent-teams.md', 'standards/agent-team-adapter.md']);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:agent-canary (the phrase reaches a PR body or release notes)
 test('the PR body and release audits fail when the phrase appears', () => {
   const dir = canaryRepo();
   const f = path.join(dir, 'b.md');
@@ -1241,7 +1305,7 @@ test('the PR body and release audits fail when the phrase appears', () => {
   assert.match(rel.stdout, /confirmation phrase/);
 });
 
-// why: guards rule:word-pins
+// why: guards rule:kit-standards (a sheet read wrong would change the words the owner pinned)
 test('a filled sheet parses into its grounding, topics, questions and answers', async () => {
   const { parseSheet } = await sheetTools();
   const s = parseSheet(SHEET);

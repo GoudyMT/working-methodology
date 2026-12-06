@@ -653,12 +653,12 @@ test('an empty config denied list with no disallowedTools line gives no fault', 
 
 // why: guards rule:agent-role-table (a non-empty rules list with no skills line in the role file is a fault naming the role)
 test('a config rules list with no skills line is a fault naming the role and the key', () => {
-	assertFaultLike(builderAccess({ rules: ['edit-discipline'] }, []), 'builder', /rules|skills/);
+	assertFaultLike(builderAccess({ rules: ['test-value'] }, []), 'builder', /rules|skills/);
 });
 
 // why: guards rule:agent-role-table (a skills line naming the role's rules skill raises no fault)
 test('a config rules list with skills builder-rules gives no fault', () => {
-	assert.deepEqual(builderAccess({ rules: ['edit-discipline'] }, ['skills: builder-rules']), []);
+	assert.deepEqual(builderAccess({ rules: ['test-value'] }, ['skills: builder-rules']), []);
 });
 
 // why: guards rule:agent-role-table (an empty rules list with a skills line in the role file is a fault naming the role)
@@ -673,17 +673,17 @@ test('an empty config rules list with no skills line gives no fault', () => {
 
 // The access each original role held in the removed markdown role table (rules/agent-teams.md), now in kit.config.json roles.
 const TABLE_ROLES = {
-	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
-	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value', 'anti-hallucination', 'enumerate-before-you-count'] },
+	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
+	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value', 'anti-hallucination'] },
 	scanner: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
-	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent', 'Workflow'], rules: ['anti-hallucination'] },
 	orchestrator: { tools: ['Agent', 'SendMessage', 'ToolSearch', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch'], denied: ['Workflow'], rules: [] },
 };
 // The access the new roles must hold, as this unit's spec names it.
 const NEW_ROLES = {
-	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
+	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
 	'test-reviewer': { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
-	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['anti-hallucination'] },
 	drafter: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
 	writer: { tools: ['Read', 'Grep', 'Glob', 'Write'], denied: ['Agent', 'Workflow'], rules: [] },
 };

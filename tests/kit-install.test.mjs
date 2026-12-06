@@ -596,7 +596,7 @@ test('brief templates point to the one rules block and never carry a pasted copy
   for (const t of ['builder-brief.md', 'checker-brief.md']) {
     const body = read(path.resolve('user/skills/agent-team-build/templates', t));
     // Both forms: the rule ID through the index, and the single file a project not yet moved still has.
-    assert.match(body, /"Rules every brief carries"[\s\S]*rule:agent-team-adapter/);
+    assert.match(body, /"Rules every brief carries"[\s\S]*rule:swarm-contract/);
     assert.match(body, /`<project folder>\/standards\/INDEX\.md`/);
     assert.match(body, /one standards file[\s\S]*`<project folder>\/_Working Standards\.md`/);
     assert.doesNotMatch(body, /paste the block/i);
@@ -655,7 +655,7 @@ test('every rule section in the standards says why', () => {
 });
 
 // The caps the owner set (plan rule-modules): per module, for AGENTS.md, and for all a session loads at start.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:size-budgets (a rule module or a session start grows past its cap)
 test('the rules stay under their size caps and every start import resolves', () => {
   const caps = JSON.parse(read(path.resolve('kit.config.json'))).caps;
   assert.ok(caps && caps.module > 0 && caps.agentsMd > 0 && caps.sessionStart > 0, 'kit.config.json needs caps');
@@ -1282,7 +1282,9 @@ test('the prompt hook cues a rule in its own words when a message names its topi
   // typed words) and Q5 (a rendered wireframe decides a layout), get their rules' own words; ordinary words stay quiet.
   // pin: 4 (each cue quotes its rule's owner-set words, and the loop above holds them to the source)
   assert.match(cue('How does a session ask the owner for a yes to an outward act?'), /^rule:outward-acts \(AGENTS\.md\): .*choice pop-up quoting the act exactly/m);
-  assert.match(cue('How does a session ask the owner for a yes to an outward act?'), /^rule:blocked-prompts \(standards\/evidence-and-failures\.md\): .*Typed words only where the tool or model has no pop-up/m);
+  // 2.0.0 folded the blocked-prompts rule into outward-acts, so its words come under that one cue.
+  assert.match(cue('How does a session ask the owner for a yes to an outward act?'), /^rule:outward-acts \(AGENTS\.md\): .*Typed words only where the tool or model has no pop-up/m);
+  assert.equal(cue('How does a session ask the owner for a yes to an outward act?').match(/^rule:/gm).length, 1, 'one cue, no second copy under a retired rule');
   assert.match(cue('I need to choose a new screen layout. How do we decide it?'), /^rule:visual-design-collaboration \(\.claude\/rules\/design-and-ux\.md\): .*decided from a rendered wireframe, never prose/m);
   assert.match(cue('Can you mock up the settings page?'), /rule:visual-design-collaboration/);
   for (const quiet of ['yes, ship it', 'Yes please, go ahead.', 'ask for help on the parser', 'she said yes to the plan', 'fix the grid layout in the css', 'what is the folder layout of this repo?', 'the layout test fails', 'the app layout is broken on narrow widths', 'print the page layout']) assert.equal(cue(quiet), '', quiet);
@@ -1646,6 +1648,19 @@ test('K338 K298: install user lands agy-adapter and merge-on-green filters platf
   install({ kit: path.resolve('.'), home: toolsHome, target: 'user' });
   assert.ok(fs.existsSync(path.join(toolsHome, 'kit-tools', 'agy-adapter.cjs')));
   assert.equal(read(path.join(toolsHome, 'kit-tools', 'agy-adapter.cjs')), read(path.resolve('user/kit-tools/agy-adapter.cjs')));
+  // 2.0.0: both targets from one engine. The user target records the start script and the kit's script hashes and
+  // wires the guard through it; the project target gets the other tools' skill mirror and its own red-run key.
+  const target = makeTemp('agy-tools-proj-');
+  spawnSync('git', ['init', '-q', '-b', 'main', target]);
+  install({ kit: path.resolve('.'), home: toolsHome, target: 'project', projectDir: target });
+  const stamp = JSON.parse(read(path.join(toolsHome, 'kit-install.json')));
+  assert.ok(stamp.files['kit-tools/kit-start.cjs'], 'the start script is in the install record');
+  const scripts = Object.values(stamp.kitScripts || {});
+  assert.ok(scripts.length > 0 && scripts.every((h) => /^[0-9a-f]{64}$/.test(h)), 'the kit scripts are listed by hash');
+  const pre = JSON.parse(read(path.join(toolsHome, 'settings.json'))).hooks.PreToolUse.flatMap((e) => e.hooks).map((h) => h.command).join('\n');
+  assert.match(pre, /kit-start\.cjs' '[^'\n]*kit-launch\.cjs'/);
+  assert.ok(fs.existsSync(path.join(target, '.agents', 'skills', 'pr-body', 'SKILL.md')), 'the skill mirror is installed');
+  assert.ok(fs.existsSync(path.join(guardDir(toolsHome, target), 'red-run.key')), 'the red-run key sits outside the project');
   const { home, proj, cli } = releaseKit();
   const u = cli('install', 'user');
   assert.equal(u.status, 0, u.stderr);
@@ -1658,7 +1673,11 @@ test('K338 K298: install user lands agy-adapter and merge-on-green filters platf
   const { mergeOnGreen, renderMergeOnGreen } = await import('../scripts/merge-on-green.mjs');
   const posixText = renderMergeOnGreen({ ...mergeOnGreen({ home, platform: 'linux' }), platform: 'linux' }).join('\n');
   assert.ok(!posixText.includes('PowerShell('), posixText);
-  assert.ok(mergeOnGreen({ home, projectDir: proj, cloudPush: true }).steps.map((s) => s.id).includes('cloud-push'));
+  const cloud = mergeOnGreen({ home, projectDir: proj, cloudPush: true });
+  assert.ok(cloud.steps.map((s) => s.id).includes('cloud-push'));
+  const printed = renderMergeOnGreen(cloud).join('\n');
+  assert.match(printed, /Turn on cloud push for /);
+  assert.match(printed, /project instructions[\s\S]*never main, never a tag, never a force, never a delete/);
 });
 
 // why: catches first-push-check.mjs adds scrubbed-contract checking SCRUBBED_DENY before SCRUBBED_ALLOW across staged diffs with realpathSync CLI guard (U3 B4-5)
