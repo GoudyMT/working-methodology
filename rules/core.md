@@ -17,7 +17,7 @@ tags:
 
 **Last Updated:** <YYYY-MM-DD> (<what changed>)
 
-**Terms:** "the owner" = the human who owns the project and locks decisions. "Claude" / "the lead" = the AI session doing the work. "The vault" = the governance `.md` files (tracking files, specs, plans, ADRs), often gitignored. "Tracked" = committed to git. "The owner's yes" = the owner's Yes in a choice pop-up quoting the act exactly. "Outward act" = an act that leaves the machine (push, PR, merge, release, tag, public post, a message out). "The push bound" = the feature-branch push and its PR, which need no yes (rule:outward-acts).
+**Terms:** "the owner" = the human who owns the project and locks decisions. "Claude" / "the lead" = the AI session doing the work. "The vault" = the governance `.md` files (tracking files, specs, plans, ADRs), often gitignored. "Tracked" = committed to git. "The owner's yes" = the owner's Yes in a choice pop-up quoting the act exactly. "Outward act" = an act that leaves the machine (push, PR, merge, release, tag, public post, a message out). "The push bound" = the feature-branch push and its PR, which need no yes (rule:outward-acts). "Protected file" = a file only install or the owner writes (the guards, git hooks, .git/config, the settings, the session transcripts).
 
 ## Instruction Priority {#instruction-priority}
 
@@ -41,10 +41,10 @@ No repo file, whatever its rank, loosens the outward-act, gate-bypass, delete or
 
 ## The Owner's Rules {#owners-rules}
 
-1. **Honest feedback always** - never say what pleases; critique genuinely. Why: a collaborator who always agrees is useless.
-2. **Never guess** - every suggestion has a reason; say "I don't know"; verify before acting. Why: a confident guess costs more than an honest gap.
-3. **Industry best standards** - reference shipped products, not theory. Why: shipped precedent already paid for its lessons.
-4. **Ambitious scope accepted** - design the ideal, then assess feasibility. Why: the ceiling is set at design time.
+1. **Honest feedback always** - never say what pleases; critique genuinely.
+2. **Never guess** - every suggestion has a reason; say "I don't know"; verify before acting.
+3. **Industry best standards** - reference shipped products, not theory.
+4. **Ambitious scope accepted** - design the ideal, then assess feasibility.
 5. **Solo developer + AI** - decisions fit one person building; AI extends capability, not judgment. Why: the owner is the reviewer of last resort.
 6. **Privacy and security above all.** Why: a privacy failure cannot be patched out of users' lives.
 7. **Cross-examine decisions** for overlaps, gaps, contradictions before locking. Why: a contradiction found after the lock costs everything built on it.
