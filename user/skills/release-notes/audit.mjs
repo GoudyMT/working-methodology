@@ -55,35 +55,51 @@ each({ test: (l) => /\b(written|generated|built|reviewed|drafted|made|coded) (by
 each(/\]\((?:\.\.?\/)*(?:_|docs\/(?:plans|sweeps|superpowers)\/)[^)]*\)/, 'link into gitignored notes');
 each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[\d,]* (?:bugs?|issues?|defects?)\b|\b(?:vitest|playwright|eslint|test suite|lint)\b/i, 'test or tooling tally (say what users get)');
 
-// The agents' confirmation phrase never goes out (rule:agent-canary). It is read from the project's main checkout,
-// from the file the rule index names for rule:agent-team-adapter, the way the project's own
-// .claude/canary-phrase.mjs reads it; this skill is user level, so it keeps its own copy.
-// git reads the folder this runs in, from node's own folder (build 23).
-const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
-if (common.status === 0) {
-  const commonDir = common.stdout.trim();
-  const root = path.dirname(commonDir);
+// The agents' confirmation phrase never goes out (rule:agent-canary). Check every active phrase returned by
+// canaryPhrases() (sweep record plus main checkout standards), falling back to an inline lookup when copied standalone.
+{
   const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
-  let phrase = null;
+  let phrases = null;
   try {
-    const rec = JSON.parse(fs.readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
-    const head = safeSpawn.gitRead(process.cwd(), ['rev-parse', 'HEAD'], { encoding: 'utf8' });
-    if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
-      if (typeof rec.phrase === 'string' && words(rec.phrase).trim()) phrase = rec.phrase;
-      else if (typeof rec.file === 'string') {
-        const hit = fs.readFileSync(rec.file, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
-        if (hit && words(hit[1]).trim()) phrase = hit[1];
-      }
+    const { canaryPhrases } = await import(new URL('../../kit-tools/audits/canary-phrase.mjs', import.meta.url).href);
+    phrases = canaryPhrases(process.cwd());
+  } catch { /* standalone copy without canary-phrase.mjs */ }
+  if (phrases === null) {
+    phrases = [];
+    const seen = new Set();
+    const add = (p) => { const w = words(p); if (w.trim() && !seen.has(w)) { seen.add(w); phrases.push(p); } };
+    const common = safeSpawn.gitRead(process.cwd(), ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+    if (common.status === 0) {
+      const commonDir = common.stdout.trim();
+      const root = path.dirname(commonDir);
+      try {
+        const rec = JSON.parse(fs.readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
+        const head = safeSpawn.gitRead(process.cwd(), ['rev-parse', 'HEAD'], { encoding: 'utf8' });
+        if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
+          if (typeof rec.phrase === 'string') add(rec.phrase);
+          if (typeof rec.file === 'string' && rec.file.trim()) {
+            const commonReal = fs.realpathSync.native(commonDir);
+            const target = path.resolve(commonDir, rec.file);
+            const targetReal = fs.realpathSync.native(target);
+            const rel = path.relative(commonReal, targetReal);
+            const parts = rel.split(path.sep);
+            const st = fs.lstatSync(target);
+            if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && parts.length >= 2 && parts[0].startsWith('kit-sweep-') && st.isFile() && !st.isSymbolicLink()) {
+              const hit = fs.readFileSync(targetReal, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+              if (hit) add(hit[1]);
+            }
+          }
+        }
+      } catch { /* no sweep record: read the main checkout */ }
+      const index = path.join(root, 'standards', 'INDEX.md');
+      const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+      const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
+      const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+      if (m) add(m[1]);
     }
-  } catch { /* no sweep record: read the main checkout */ }
-  if (!phrase) {
-    const index = path.join(root, 'standards', 'INDEX.md');
-    const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
-    const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
-    const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
-    if (m && words(m[1]).trim()) phrase = m[1];
   }
-  if (phrase && words(text).includes(words(phrase))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
+  const hay = words(text);
+  if (phrases.some((p) => hay.includes(words(p)))) faults.push('the agents\' confirmation phrase appears; it never goes in public text');
 }
 
 // No attribution block in public notes (rule:pr-body). This skill is user level, so it keeps its own copy of the

@@ -124,18 +124,41 @@ function proofApi() {
 	try { return require('../kit-tools/contracts.mjs'); } catch { return null; }
 }
 function proofKeys(cwd, api) {
-	if (!api || typeof api.readRedRunKey !== 'function') return [];
+	if (!api || typeof api.readRedRunKey !== 'function') return { keys: [], corrupt: false };
 	const keys = [];
 	const seen = new Set();
+	let corrupt = false;
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude');
+	const checkedFiles = new Set();
 	for (const d of candidateDirs(cwd)) {
-		try {
-			const k = api.readRedRunKey([d]);
-			if (!k) continue;
-			const hex = Buffer.isBuffer(k) ? k.toString('hex') : String(k);
-			if (!seen.has(hex)) { seen.add(hex); keys.push(k); }
-		} catch { /* an unreadable dir is no key */ }
+		if (typeof api.recordNameOf === 'function') {
+			const names = new Set([api.recordNameOf(d)]);
+			try { names.add(api.recordNameOf(fs.realpathSync.native(d))); } catch { /* folder gone */ }
+			for (const name of names) {
+				const file = path.join(home, 'kit-guard', name, 'red-run.key');
+				if (checkedFiles.has(file)) continue;
+				checkedFiles.add(file);
+				let st;
+				try { st = fs.lstatSync(file, { throwIfNoEntry: false }); } catch { corrupt = true; continue; }
+				if (st === undefined) continue;
+				if (st.isSymbolicLink() || !st.isFile()) { corrupt = true; continue; }
+				try {
+					const buf = fs.readFileSync(file);
+					if (buf.length !== 32) { corrupt = true; continue; }
+					const hex = buf.toString('hex');
+					if (!seen.has(hex)) { seen.add(hex); keys.push(buf); }
+				} catch { corrupt = true; }
+			}
+		} else {
+			try {
+				const k = api.readRedRunKey([d]);
+				if (!k) continue;
+				const hex = Buffer.isBuffer(k) ? k.toString('hex') : String(k);
+				if (!seen.has(hex)) { seen.add(hex); keys.push(k); }
+			} catch { /* an unreadable dir is no key */ }
+		}
 	}
-	return keys;
+	return { keys, corrupt };
 }
 // With candidate keys, a row that does not verify against any of them (unsigned, forged, no alg, or edited) is not a run.
 function dropUnsigned(runs, api, keys) {
@@ -341,15 +364,17 @@ function run(input) {
 	// A gate lock is read from the files alone (never written): under it a hand-back's own word is no proof.
 	const lockFiles = gateLockFiles(commonDir, cwd);
 	const locked = lockFiles.some((f) => fs.existsSync(f));
-	// HMAC is checked only when a candidate key exists. No key (or no contracts module) keeps the unsigned row (fail-open).
+	// HMAC is checked whenever a candidate key exists; a present-but-corrupt/short key file fails closed. Zero key files on disk stays fail-open.
 	const api = proofApi();
-	const keys = proofKeys(cwd, api);
+	const keyState = proofKeys(cwd, api);
+	const keys = keyState.keys;
 	// The agent's own type counts beside the record's role, so a tester cannot step around the rule by naming another role.
 	const tester = [role.role, input.agent_type].some((r) => typeof r === 'string' && TESTER_ROLE.test(r.trim()));
 	if (tester) {
 		const runs = dropUnsigned(recordedRuns(commonDir, role.commit), api, keys);
 		if (redRequired(role, runs, commonDir, cwd, locked)) {
-			if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
+			if (keyState.corrupt) errors.push('red-run proof invalid: red-run.key is corrupt or not 32 bytes');
+			else if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
 			else {
 				// Under the gate lock a missing record file is an empty one: only a disk row is a red run (its HMAC is read in B5A U2).
 				const v = verifyRedRun(role.tests, locked && runs.rows === null ? [] : runs.rows);
@@ -365,7 +390,8 @@ function run(input) {
 	if (locked && [role.role, input.agent_type].some((r) => typeof r === 'string' && BUILDER_ROLE.test(r.trim()))) {
 		const planted = dropUnsigned(recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl'), api, keys);
 		const commit = typeof role.commit === 'string' ? role.commit.trim() : '';
-		if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
+		if (keyState.corrupt) errors.push('planted-run proof invalid: red-run.key is corrupt or not 32 bytes');
+		else if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
 		else if (!commit) errors.push('planted-run proof invalid: the role line names no commit, so its planted tests cannot be checked');
 		else {
 			const full = HEX7.test(commit.toLowerCase()) ? git(cwd, 'rev-parse', '--verify', '-q', `${commit}^{commit}`) : null;

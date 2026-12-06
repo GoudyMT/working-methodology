@@ -1149,12 +1149,20 @@ function check(input) {
 		refuse = closed || capped || refuse;
 		// The warm check (K364): a fresh tester or builder spawn while an open one of its lane is under the limit.
 		refuse = refuse || warmSpawn(cwd, input, type, prompt);
-		// Validate Unit: on isolated worktree spawns before taking a lease slot or spend count.
+		// Validate Unit: and read-only staging preconditions on isolated worktree spawns before taking a lease or spend slot.
 		const isolatedWorktree = call.isolation === 'worktree' || Boolean(call.workspaceStrategy && call.workspaceStrategy.type === 'worktree');
+		let stagedPrep = null;
 		if (!refuse && spawnTool && isolatedWorktree) {
 			const rawUnit = lineValue(promptOf(input), 'unit');
 			if (rawUnit !== null && (!UNIT_RE.test(rawUnit) || rawUnit === '.' || rawUnit === '..')) {
 				refuse = deny(`invalid Unit: ${JSON.stringify(rawUnit)}; must match /^[A-Za-z0-9._-]{1,64}$/`);
+			} else {
+				try {
+					stagedPrep = prepareIsolatedUnitLock(input);
+					if (stagedPrep && STAGE_DENY[stagedPrep.skipped]) refuse = deny(STAGE_DENY[stagedPrep.skipped]);
+				} catch (err) {
+					openRow(cwd, `unit lock staging failed: ${String((err && err.message) || err)}`);
+				}
 			}
 		}
 		// The lease slot and the spend breaker come last, so a spawn another gate refused takes no slot and counts no spawn. The
@@ -1165,8 +1173,14 @@ function check(input) {
 			const count = swarmSpawn && Number.isInteger(call._kitSwarmCount) && call._kitSwarmCount >= 1 ? call._kitSwarmCount : 1;
 			if (!refuse && (swarmSpawn || input.session_id)) refuse = spendGate(cwd, input, count);
 		}
-		if (!refuse && spawnTool && isolatedWorktree) {
-			try { stageIsolatedUnitLock(input); } catch (err) { openRow(cwd, `unit lock staging failed: ${String((err && err.message) || err)}`); }
+		// Commit the unit lock file and unlink the staged list ONLY after all gates (including leaseAndEvent and spendGate) pass.
+		if (!refuse && stagedPrep && stagedPrep.ready) {
+			try {
+				const staged = commitIsolatedUnitLock(stagedPrep);
+				if (staged && STAGE_DENY[staged.skipped]) refuse = deny(STAGE_DENY[staged.skipped]);
+			} catch (err) {
+				openRow(cwd, `unit lock staging failed: ${String((err && err.message) || err)}`);
+			}
 		}
 		// The sweep's ticket row is written only when the whole check lets the spawn through.
 		if (!refuse && pending.row) {
@@ -1283,8 +1297,15 @@ function unitIsClosed(common, unit, api, keys) {
 	}
 	return false;
 }
-// Stage a signed unit lock from the link-free staged list. A network share returns before any fs or spawnSync call.
-function stageIsolatedUnitLock(input) {
+const STAGE_DENY = {
+	closed: 'unit lock staging refused: unit is already closed in kit-unit-close.jsonl',
+	replay: 'unit lock staging refused: unit lock already exists (replay)',
+	link: 'unit lock staging refused: staged unit list is a symlink or junction',
+	nokey: 'unit lock staging refused: no red-run key available to sign unit lock',
+};
+// Read-only staging check: validates and prepares the signed unit lock without writing lock files or unlinking staged lists.
+// A network share returns before any fs or child_process call.
+function prepareIsolatedUnitLock(input) {
 	const prompt = promptOf(input);
 	if (isShare(prompt)) return { skipped: 'share' };
 	const cwd = String((input && input.cwd) || process.cwd());
@@ -1317,17 +1338,6 @@ function stageIsolatedUnitLock(input) {
 		openRow(cwd, `unit ${unit} is already closed in kit-unit-close.jsonl, so staging is refused`);
 		return { skipped: 'closed' };
 	}
-	try {
-		const now = Date.now();
-		for (const name of fs.readdirSync(locks)) {
-			if (!name.endsWith('.json')) continue;
-			const fp = path.join(locks, name);
-			try {
-				if (fs.lstatSync(fp).isSymbolicLink()) continue;
-				if (now - fs.statSync(fp).mtimeMs > DAY_MS) fs.rmSync(fp, { force: true });
-			} catch { /* a lock that cannot be read stays */ }
-		}
-	} catch { /* no locks dir yet */ }
 	if (!key) { openRow(cwd, 'no red-run key: unit lock not signed'); return { skipped: 'nokey' }; }
 	const promptSha256 = require('crypto').createHash('sha256').update(prompt).digest('hex');
 	const dest = path.resolve(locks, `${promptSha256}.json`);
@@ -1340,17 +1350,36 @@ function stageIsolatedUnitLock(input) {
 	const signed = api.signProofRow({
 		session: String(input.session_id || ''), crossSession, role, unit, promptSha256, listText, createdAtMs: Date.now(),
 	}, key);
+	return { ready: true, cwd, locks, staged, dest, promptSha256, signed };
+}
+function commitIsolatedUnitLock(prep) {
 	try {
-		fs.writeFileSync(dest, `${JSON.stringify(signed)}\n`, { flag: 'wx' });
+		const now = Date.now();
+		for (const name of fs.readdirSync(prep.locks)) {
+			if (!name.endsWith('.json')) continue;
+			const fp = path.join(prep.locks, name);
+			try {
+				if (fs.lstatSync(fp).isSymbolicLink()) continue;
+				if (now - fs.statSync(fp).mtimeMs > DAY_MS) fs.rmSync(fp, { force: true });
+			} catch { /* a lock that cannot be read stays */ }
+		}
+	} catch { /* no locks dir yet */ }
+	try {
+		fs.writeFileSync(prep.dest, `${JSON.stringify(prep.signed)}\n`, { flag: 'wx' });
 	} catch (err) {
 		if (err && err.code === 'EEXIST') {
-			openRow(cwd, `unit lock ${promptSha256}.json already exists (replay), so staging is refused`);
+			openRow(prep.cwd, `unit lock ${prep.promptSha256}.json already exists (replay), so staging is refused`);
 			return { skipped: 'replay' };
 		}
 		throw err;
 	}
-	try { fs.unlinkSync(staged); } catch { /* already gone */ }
-	return { ok: true, file: dest };
+	try { fs.unlinkSync(prep.staged); } catch { /* already gone */ }
+	return { ok: true, file: prep.dest };
+}
+// Stage a signed unit lock from the link-free staged list. A network share returns before any fs or spawnSync call.
+function stageIsolatedUnitLock(input) {
+	const prep = prepareIsolatedUnitLock(input);
+	return prep.ready ? commitIsolatedUnitLock(prep) : prep;
 }
 
 module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock };

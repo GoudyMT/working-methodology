@@ -55,23 +55,27 @@ const CLOSE_OUT = [
 	'3. Then stop. The one who started you saves the hand-off and starts a fresh agent from your note.',
 ].join('\n');
 
-// The final report: last_assistant_message, else the transcript's latest turn: its first assistant entry with content
-// decides, its hand-back message, else its text when it calls no tool.
+// Final report: last_assistant_message, else latest turn from transcript.
 function finalReport(input) {
 	if (typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim()) return input.last_assistant_message;
 	let lines;
 	try { lines = fs.readFileSync(input.agent_transcript_path, 'utf8').split('\n'); } catch { return null; }
 	for (let i = lines.length - 1; i >= 0; i--) {
 		let entry;
-		try { entry = JSON.parse(lines[i]); } catch { continue; } // a half-written line
-		let gem;
-		try { gem = require('../kit-tools/warm.mjs').geminiReport(entry); } catch { gem = undefined; }
-		if (gem !== undefined) { if (gem) return gem; continue; }
+		try { entry = JSON.parse(lines[i]); } catch { continue; }
+		if (entry.type === 'USER_INPUT') return null;
+		if (entry.type === 'PLANNER_RESPONSE') {
+			let gem;
+			try { gem = require('../kit-tools/warm.mjs').geminiReport(entry); } catch { gem = null; }
+			if (gem) return gem;
+			const parts = entry.candidates && entry.candidates[0] && entry.candidates[0].content && entry.candidates[0].content.parts;
+			if (Array.isArray(parts) && parts.some((p) => p && p.functionCall)) return null;
+			continue;
+		}
 		const content = entry.message && entry.message.content;
 		if (entry.type === 'user') {
-			// Tool results (with any note riding on them) and hook notes are not a new prompt.
 			if (entry.isMeta || (Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) continue;
-			return null; // a real prompt: the latest turn has no report yet
+			return null;
 		}
 		if (entry.type !== 'assistant' || !Array.isArray(content)) continue;
 		if (content.every((b) => b.type === 'thinking' || b.type === 'redacted_thinking')) continue;
@@ -117,13 +121,10 @@ function run(input) {
 
 	const who = { role: input.agent_type || 'unknown', agent: String(input.agent_id || ''), session: input.session_id || '' };
 	const key = (who.agent || `${who.session}-${who.role}`).replace(/[^\w.-]/g, '_');
-	// The canary's own block leaves a mark, so the report after it is told apart from a first one.
 	const mark = path.join(found.commonDir, 'kit-canary-blocked', key);
-	// A hand-back checked at its call leaves a seen mark, so the stops after it add nothing to the log.
 	const seen = path.join(found.commonDir, 'kit-canary-seen', key);
 	const touch = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ''); };
 
-	// The desktop app's hand-back, checked at the call: the stop fires before it reaches the transcript.
 	if (input.hook_event_name === 'PreToolUse' && input.tool_name === 'SubagentHandback') {
 		const report = String((input.tool_input || {}).message || '');
 		if (fs.existsSync(mark)) {

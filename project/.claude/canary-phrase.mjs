@@ -2,7 +2,7 @@
 // It lives on one line of the rules every brief carries, in the file the rule index names for
 // rule:agent-team-adapter (else standards/agent-teams.md); this reads it from the main checkout, so a worktree
 // finds it. The canary hook reads it the same way.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import safeSpawn from './safe-spawn.cjs';
 
@@ -16,21 +16,50 @@ const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'p
 	...['ext', 'file', 'ssh', 'git', 'http', 'https'].flatMap((p) => ['-c', `protocol.${p}.allow=never`])];
 const GIT_ENV = { ...process.env, GIT_NO_LAZY_FETCH: '1' };
 
-export function canaryPhrase(cwd = process.cwd(), base = process.env.PR_BASE) {
+// Restrict sweep record file reads strictly to a regular, non-symlink file inside <commonDir>/kit-sweep-*.
+function sweepFile(commonDir, raw) {
+	if (typeof raw !== 'string' || !raw.trim()) return null;
+	try {
+		const commonReal = realpathSync.native(commonDir);
+		const target = path.resolve(commonDir, raw);
+		const targetReal = realpathSync.native(target);
+		const rel = path.relative(commonReal, targetReal);
+		if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+		const parts = rel.split(path.sep);
+		if (parts.length < 2 || !parts[0].startsWith('kit-sweep-')) return null;
+		const st = lstatSync(target);
+		if (!st.isFile() || st.isSymbolicLink()) return null;
+		return targetReal;
+	} catch {
+		return null;
+	}
+}
+
+export function canaryPhrases(cwd = process.cwd(), base = process.env.PR_BASE) {
 	const common = safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', env: GIT_ENV });
-	if (common.status !== 0) return null;
+	if (common.status !== 0) return [];
 	const commonDir = common.stdout.trim();
 	const root = path.dirname(commonDir);
+	const phrases = [];
+	const seen = new Set();
+	const add = (p) => {
+		if (typeof p !== 'string') return;
+		const norm = words(p);
+		if (!norm.trim() || seen.has(norm)) return;
+		seen.add(norm);
+		phrases.push(p);
+	};
 	// Steps 1 and 2: a sweep record for this HEAD. A record of another HEAD is ignored. A PR base skips the record.
 	if (!base) {
 		try {
 			const rec = JSON.parse(readFileSync(path.join(commonDir, 'kit-sweep-rules.json'), 'utf8'));
 			const head = safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, 'rev-parse', 'HEAD'], { encoding: 'utf8', env: GIT_ENV });
 			if (rec && head.status === 0 && rec.head === head.stdout.trim()) {
-				if (typeof rec.phrase === 'string' && words(rec.phrase).trim()) return rec.phrase;
-				if (typeof rec.file === 'string') {
-					const hit = readFileSync(rec.file, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
-					if (hit && words(hit[1]).trim()) return hit[1];
+				if (typeof rec.phrase === 'string') add(rec.phrase);
+				const sf = sweepFile(commonDir, rec.file);
+				if (sf) {
+					const hit = readFileSync(sf, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
+					if (hit) add(hit[1]);
 				}
 			}
 		} catch { /* no sweep record: read the main checkout */ }
@@ -44,11 +73,16 @@ export function canaryPhrase(cwd = process.cwd(), base = process.env.PR_BASE) {
 	const row = (read('standards/INDEX.md') || '').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
 	if (row) file = row[1];
 	const m = (read(file) || '').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
-	return m && words(m[1]).trim() ? m[1] : null;
+	if (m) add(m[1]);
+	return phrases;
 }
 
-/** True when the text carries the phrase, in any case, spacing or markdown. */
+export function canaryPhrase(cwd = process.cwd(), base = process.env.PR_BASE) {
+	return canaryPhrases(cwd, base)[0] || null;
+}
+
+/** True when the text carries any active confirmation phrase, in any case, spacing or markdown. */
 export function carriesPhrase(text, cwd, base) {
-	const phrase = canaryPhrase(cwd, base);
-	return Boolean(phrase) && words(text).includes(words(phrase));
+	const hay = words(text);
+	return canaryPhrases(cwd, base).some((p) => hay.includes(words(p)));
 }

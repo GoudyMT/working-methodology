@@ -68,7 +68,11 @@ function flagPairs(argv, flag) {
 // Sequential --raise flags add up per line: --raise page=1500 --raise page=1000 is { page: 2500 }.
 export function parseRaiseFlags(argv) {
 	const total = Object.create(null);
-	for (const [line, n] of flagPairs(argv, '--raise')) total[line] = (total[line] ?? 0) + n;
+	for (const [line, n] of flagPairs(argv, '--raise')) {
+		const sum = (total[line] ?? 0) + n;
+		if (!Number.isSafeInteger(sum)) throw new Error(`--raise ${line}: total exceeds safe integer`);
+		total[line] = sum;
+	}
 	return total;
 }
 
@@ -131,8 +135,16 @@ function main() {
 	}
 	for (const [line, n] of Object.entries(raise)) if (!whole(n) || !(line in limits)) wrong.push(`raise.${line}`);
 	for (const line of counts) if (!(line in limits)) wrong.push(`counts.${line}`);
-	for (const [line, n] of baseline) if (line in limits) base[line] = n;
-	for (const [line, n] of Object.entries(flagRaise)) if (line in limits) raise[line] = (raise[line] ?? 0) + n;
+	for (const [line, n] of baseline) {
+		if (line in limits) base[line] = n;
+		else wrong.push(`baseline.${line}`);
+	}
+	for (const [line, n] of Object.entries(flagRaise)) {
+		if (!(line in limits)) { wrong.push(`raise.${line}`); continue; }
+		const sum = (raise[line] ?? 0) + n;
+		if (!whole(sum)) wrong.push(`raise.${line}`);
+		else raise[line] = sum;
+	}
 	if (wrong.length) {
 		console.log(`SIZE BAND: the band or the limits cannot be read as whole numbers: ${wrong.join(', ')}. Nothing written.`);
 		return 2;
