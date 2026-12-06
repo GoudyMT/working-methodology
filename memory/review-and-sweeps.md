@@ -12,7 +12,7 @@ The review rules live in the standards; this file points to them.
 - Mode signals set kind, not size -> rule:swarm-contract
 - Two passes only -> rule:finding-pipeline
 - Red-team a safety-critical LLM prompt -> rule:mid-design-red-team
-- Op-test and the live checklist board -> the pre-pr-sweep skill
+- Op-test and the live checklist board -> rule:pre-pr-deep-sweep
 - The real branch build on a device -> rule:preview-test
 
 Related: [[findings-pipeline]], [[agent-teams]], [[quality-gates]].

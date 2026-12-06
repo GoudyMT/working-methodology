@@ -77,7 +77,7 @@
     },
     {
       "rule": "failure-response",
-      "home": ".claude/rules/evidence-and-failures.md",
+      "home": "standards/evidence-and-failures.md",
       "source": "rules/evidence-and-failures.md",
       "when": "\\b(?:five|5) whys\\b|\\bstale kit\\b|\\bkit status\\b|\\bsnag\\b|\\bdebug\\w* (?:this|the|a) (?:failure|failing|bug|error)\\b",
       "quotes": [
@@ -87,7 +87,7 @@
     },
     {
       "rule": "instruments-and-evals",
-      "home": ".claude/rules/evidence-and-failures.md",
+      "home": "standards/evidence-and-failures.md",
       "source": "rules/evidence-and-failures.md",
       "when": "\\bsurprising (?:number|result|score)s?\\b|\\b(?:eval|benchmark) (?:harness|score|result)s?\\b|\\bheld-?out (?:split|set)\\b|\\bllm judge\\b",
       "quotes": [
@@ -97,7 +97,7 @@
     },
     {
       "rule": "dual-horizon",
-      "home": ".claude/rules/evidence-and-failures.md",
+      "home": "standards/evidence-and-failures.md",
       "source": "rules/evidence-and-failures.md",
       "when": "\\btemporary (?:fix|solution|workaround)\\b|\\bquick fix\\b|\\bshort-?term (?:vs\\.?|versus|or) long-?term\\b|\\bend-?state\\b|\\brework cost\\b",
       "quotes": [

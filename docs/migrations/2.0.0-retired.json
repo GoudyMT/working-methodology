@@ -209,7 +209,7 @@
       "action": "move",
       "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
       "approvalStatus": "approved",
-      "preservedIn": "user/skills/closeout/SKILL.md"
+      "preservedIn": "user/skills/closeout/references/handoff-template.md"
     },
     {
       "id": "pre-push-op-test",
@@ -251,7 +251,7 @@
       "action": "move",
       "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
       "approvalStatus": "approved",
-      "preservedIn": "user/skills/closeout/SKILL.md"
+      "preservedIn": "user/skills/closeout/references/handoff-template.md"
     },
     {
       "id": "simplicity-lens",
