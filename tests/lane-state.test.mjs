@@ -46,7 +46,7 @@ test('(a) with no large test a project is in one lane; (b) one large test turns 
 	}
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('(e) three fast-lane runs over budget in a row report over budget, the slowest tests and the next lever', () => {
 	const dir = project('node', { budgetMinutes: 10, levers: ['measure', 'parallel'] });
 	const runs = (mins) => mins.map((m, i) => ({ minutes: m, tests: [{ name: `slow one ${i}`, seconds: 300 }, { name: 'quick', seconds: 1 }] }));

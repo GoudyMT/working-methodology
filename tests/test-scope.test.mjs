@@ -473,7 +473,7 @@ test('F13: a redirection target is not read as a test file', () => {
 	assert.deepEqual(verdicts(repo, harmless), all(harmless, 'allow'));
 });
 
-// why: guards rule:test-and-review-cadence (trailing flags, subshell cd, escaped quotes, variable flags, node --run, npm it, and outside cwd escapes)
+// why: guards rule:ci-gate (trailing flags, subshell cd, escaped quotes, variable flags, node --run, npm it, and outside cwd escapes)
 test('test-scope blocks trailing -p, subshell cd, escaped quotes, variable flags, node --run test, npm it, and outside cwd reaching the repo', () => {
 	const repo = fixRepo();
 	const outside = tempDir('s15-out-');
@@ -502,7 +502,7 @@ test('test-scope blocks trailing -p, subshell cd, escaped quotes, variable flags
 	assert.equal(verdict(ask(outside, `node --test "${r}/tests/old.test.mjs"`)), 'deny', 'outside cwd targeting repo test');
 });
 
-// why: guards rule:test-and-review-cadence (outside scratch imports and hard links, moved or partial release tags, and nested branch repos)
+// why: guards rule:ci-gate (outside scratch imports and hard links, moved or partial release tags, and nested branch repos)
 test('test-scope blocks outside scratch importing or hard-linking repo tests, moved tags, and nested branch repos inside a tag clone', () => {
 	const repo = fixRepo();
 	const r = slash(repo);

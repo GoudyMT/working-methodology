@@ -80,7 +80,7 @@ test('only root test folders, test-named files and docs are exempt from the line
 });
 
 // A short change to source still fits a small body (the check's pass path).
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('a short source change with no gate file passes the small-body check', () => {
 	const dir = repo({ 'src/a.ts': lines(5) }, { 'src/a.ts': lines(8) });
 	assert.equal(lean(dir).ok, true);

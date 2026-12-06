@@ -80,7 +80,7 @@ test('K356 fail-closed: ci-measure writes nothing for mixed commits, a split ver
 	}
 });
 
-// why: guards rule:test-and-review-cadence (ci-measure --sha/--shards mismatch and LOAD_GUARD_GPU_MAX on test-run)
+// why: guards rule:ci-gate (ci-measure --sha/--shards mismatch and LOAD_GUARD_GPU_MAX on test-run)
 test('ci-measure validates --sha and --shards counts, and test-run honors LOAD_GUARD_GPU_MAX', () => {
 	const dir = folder({
 		'part-0': part({ 'tests/a.test.mjs::one': { ms: 10, pass: 1 } }),

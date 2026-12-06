@@ -1317,7 +1317,7 @@ test('opening a PR from a feature branch runs without a yes; any other PR act as
 // in 1.32.0 and nothing audited its text in place of the owner's look, so a hand-typed body and a jargon title went
 // out. The text is checked where it is written: the title and body file must pass the repo's own audit and name check,
 // a body typed into the command or written by gh itself is refused, and a repo name carries no internal code.
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('PR text and repo names are checked where they are written, and a failing one is held', () => {
 	const repo = kitTemp.makeTemp('prtext-');
 	spawnSync('git', ['init', '-q', '-b', 'main', repo]);
@@ -1398,7 +1398,7 @@ test('PR text and repo names are checked where they are written, and a failing o
 
 // The sweep on 1866197 (role 1): the audits the guard runs call git in the repo, and a program the repo's own git config
 // names (diff.external, core.fsmonitor) ran inside the hook. Every git the audits run turns those off.
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('the PR text audits run no program the repo git config names', () => {
 	const repo = kitTemp.makeTemp('prgit-');
 	const marker = path.join(kitTemp.makeTemp('prgit-mark-'), 'ran.txt').split(path.sep).join('/');

@@ -251,7 +251,7 @@ test('C22 spec 1: an unreadable log exits 2', () => {
 });
 
 
-// why: guards rule:agent-team-adapter (overwatch jobs listed out of order)
+// why: guards rule:swarm-contract (overwatch jobs listed out of order)
 test('S2 spec 2: the overwatch section names its jobs in order, from plan and split to the owner yes', () => {
 	const section = overwatchSection();
 	const jobs = [
@@ -281,7 +281,7 @@ test('S3 spec 2: one sentence of the overwatch section says the build lead is no
 });
 
 
-// why: guards rule:agent-team-adapter (pointer line does not name agent-team-build)
+// why: guards rule:swarm-contract (pointer line does not name agent-team-build)
 test('S5 spec 3: one line of rules/agent-teams.md holds "The overwatch lead" and agent-team-build', () => {
 	const lines = fs.readFileSync(RULE, 'utf8').split(/\r?\n/);
 	assert.ok(lines.some((l) => l.includes('The overwatch lead') && l.includes('agent-team-build')), 'no line names both');

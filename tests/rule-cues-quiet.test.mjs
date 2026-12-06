@@ -47,7 +47,7 @@ test('the sweep cue names the kit\'s CLAUDE.md template, not the project\'s own 
 });
 
 // A pasted log with no full stop made each cue regex scan to the end of the text: quadratic, hanging every prompt.
-// why: guards rule:context-engineering
+// why: guards rule:kit-standards
 test('a 200 KB prompt of repeated words returns fast with no cue', async () => {
   const kitTools = await import('../scripts/kit.mjs');
   assert.equal(typeof kitTools.ruleCues, 'function', 'the rule cues exist');

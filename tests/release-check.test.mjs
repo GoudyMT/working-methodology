@@ -88,7 +88,7 @@ test('a release with every step done passes, names each step it read, and writes
 
 // J1 (build 11, the owner's pick "take, light"): before an item moves, one number in its result file is run again; a
 // result with no re-run, or one whose re-run differs from what it recorded, keeps the release from being called done.
-// why: guards rule:fact-check (a recorded number is a claim until it is run again)
+// why: guards rule:anti-hallucination (a recorded number is a claim until it is run again)
 test('a result file passes only with a re-run that matches the number it recorded', () => {
 	const t = setup();
 	const result = path.join(kitTemp.makeTemp('rc-result-'), 'RESULT.md');

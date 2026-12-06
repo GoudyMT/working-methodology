@@ -379,7 +379,7 @@ test('pre-push refuses a three-commit push whose first commit is a retest:, nami
 });
 
 
-// why: guards rule:agent-team-adapter (builder brief tells the builder to write its own file list)
+// why: guards rule:swarm-contract (builder brief tells the builder to write its own file list)
 test('the builder brief template does not tell the builder to write its own file list', () => {
 	const body = fs.readFileSync(BRIEF, 'utf8');
 	assert.doesNotMatch(body, /before your first edit, write every path/i);
@@ -1083,7 +1083,7 @@ function hookSandbox(hook, helper) {
 	return path.join(box, '.githooks', 'pre-push');
 }
 
-// why: guards rule:test-and-review-cadence (the pre-push hook reads each test-change helper exit, so a no-result exit 10 or a missing helper never lets a test change through)
+// why: guards rule:ci-gate (the pre-push hook reads each test-change helper exit, so a no-result exit 10 or a missing helper never lets a test change through)
 test('pre-push reads the test-change helper exit: 10 holds with or without a named commit, 1, 2 and 3 hold, 0 passes, a missing helper holds, in both hooks', () => {
 	for (const hook of [KIT_PRE_PUSH, PROJECT_PRE_PUSH]) {
 		const { dir, red, bare } = pushRepo();

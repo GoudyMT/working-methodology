@@ -471,7 +471,7 @@ test('a Yes stamped before the guard-log row for the broken line does not resume
   assert.equal(approveIn(r.dir, ['--resume'], noSid(cfg)).status, 1, 'the same Yes resumed twice');
 });
 
-// why: guards rule:sweep-auto-approval (K466, K180: a break before a resume, or a resume no owner tapped, stays paused)
+// why: guards rule:pre-pr-deep-sweep (K466, K180: a break before a resume, or a resume no owner tapped, stays paused)
 test('K466 K180: a chain break anywhere before a resume, or a resume line with no real owner tap, leaves it paused', () => {
   const HELD = /auto-approval is paused|changed by hand/i;
   const linesOf = (dir) => fs.readFileSync(path.join(dir, '.git', 'kit-sweep-approvals.jsonl'), 'utf8').split('\n').filter(Boolean);
@@ -528,7 +528,7 @@ test('K466 K180: a chain break anywhere before a resume, or a resume line with n
   }
 });
 
-// why: guards rule:sweep-auto-approval (F5 F6 F7: a revoked, stale or untimed Yes lifts a pause, or a real resume is lost with its worktree)
+// why: guards rule:pre-pr-deep-sweep (F5 F6 F7: a revoked, stale or untimed Yes lifts a pause, or a real resume is lost with its worktree)
 test('F5 F6 F7: a resume line holds only on a standing Yes to this break, outlives its worktree, and is never claimed without a pause time', () => {
   const HELD = /auto-approval is paused|changed by hand/i;
   const logOf = (dir) => path.join(dir, '.git', 'kit-sweep-approvals.jsonl');
@@ -641,7 +641,7 @@ test('F5 F6 F7: a resume line holds only on a standing Yes to this break, outliv
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
 
-// why: guards rule:sweep-auto-approval (R2-F4: a kit-yes-spent folder that leads elsewhere is read as no resume store, so a resume holds through a link)
+// why: guards rule:pre-pr-deep-sweep (R2-F4: a kit-yes-spent folder that leads elsewhere is read as no resume store, so a resume holds through a link)
 test('R2-F4: a linked kit-yes-spent folder fails closed before any resume store file exists in it', () => {
 	// A directory junction on Windows needs no special right; elsewhere it is a directory link.
 	const linkSpent = (cfg) => {

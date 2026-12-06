@@ -164,14 +164,14 @@ test('tester-model picks sonnet on R3 for a unit in the middle of the table with
 	assert.match(r.stdout.trim(), /^tester: sonnet \(R3: .+\)$/);
 });
 
-// why: guards rule:sub-agent-verification (a review that reports a vague spec must send the rerun to Sonnet)
+// why: guards rule:agent-role-table (a review that reports a vague spec must send the rerun to Sonnet)
 test('tester-model picks sonnet on R4 for a rerun after a vague review line', () => {
 	const r = runTester([PLAIN], 'U1', ['--review', reviewWith(['vague'])]);
 	assert.equal(r.status, 0, r.stderr);
 	assert.match(r.stdout.trim(), /^tester: sonnet \(R4: .+\)$/);
 });
 
-// why: guards rule:sub-agent-verification (a review that reports an uncovered behaviour must send the rerun to Sonnet)
+// why: guards rule:agent-role-table (a review that reports an uncovered behaviour must send the rerun to Sonnet)
 test('tester-model picks sonnet on R4 for a rerun after an uncovered review line', () => {
 	const r = runTester([PLAIN], 'U1', ['--review', reviewWith(['uncovered'])]);
 	assert.equal(r.status, 0, r.stderr);

@@ -152,7 +152,7 @@ test('K278: zero turns or a blocked brief exits 1 with stopped, even when an ass
 	}
 });
 
-// why: guards rule:sweep-auto-approval (K178: a sweep approval call in a worker that no PreToolUse hook saw)
+// why: guards rule:pre-pr-deep-sweep (K178: a sweep approval call in a worker that no PreToolUse hook saw)
 test('K178: a worker stream with an approve.mjs call that no passing PreToolUse hook answered is stopped', async () => {
 	const plugin = builtPlugin();
 	const command = `node ${plugin.split(path.sep).join('/')}/skills/pre-pr-sweep/approve.mjs c.json`;
@@ -201,7 +201,7 @@ test('K299 T12: on the env the runner gives a review worker, the plugin launcher
 	assert.notEqual(decide('Read', { file_path: path.join(tree, 'a.md') }), 'deny', 'control: a file inside the worktree is read');
 });
 
-// why: guards rule:sweep-auto-approval (F3 F4: a sweep approval no hook saw, or one a hook never passed, reported as ran)
+// why: guards rule:pre-pr-deep-sweep (F3 F4: a sweep approval no hook saw, or one a hook never passed, reported as ran)
 test('F3 F4: the stream audit counts hook answers per call, sees disguised approve calls, and reads an unfinished or asking hook as a refusal', async () => {
   const plugin = builtPlugin();
   const base = `node ${plugin.split(path.sep).join('/')}/skills/pre-pr-sweep`;
@@ -263,7 +263,7 @@ test('F3 F4: the stream audit counts hook answers per call, sees disguised appro
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
 
-// why: guards rule:sweep-auto-approval (R2-F2 R2-F3: too few hook answers for a call, answers of another tool, or a disguised or inline node call reported as ran)
+// why: guards rule:pre-pr-deep-sweep (R2-F2 R2-F3: too few hook answers for a call, answers of another tool, or a disguised or inline node call reported as ran)
 test('R2-F2 R2-F3: the stream audit counts every hook of a matcher, keeps each tool to its own answers, and sees caret and inline node calls', async () => {
 	const plugin = builtPlugin();
 	const pluginPosix = plugin.split(path.sep).join('/');
@@ -308,7 +308,7 @@ test('R2-F2 R2-F3: the stream audit counts every hook of a matcher, keeps each t
 	assert.deepEqual(wrong, [], wrong.join('\n'));
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('worker streamAudit avoids test-glob and cross-command flag false positives while stopping exit-0 denies, PowerShell approve calls, and cross-turn leaks', async () => {
 	const plugin = builtPlugin();
 	const pluginPosix = plugin.split(path.sep).join('/');

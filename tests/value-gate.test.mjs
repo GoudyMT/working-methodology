@@ -184,7 +184,7 @@ test('user/kit-tools/test-value.mjs starts the mutation command with no shell, s
 	assert.match(r.stdout, /FIRST-RAN/, 'the first program still runs and its report prints');
 });
 
-// why: guards rule:agent-team-adapter (the build skill tells the lead to fold or drop a test that catches nothing)
+// why: guards rule:swarm-contract (the build skill tells the lead to fold or drop a test that catches nothing)
 test('agent-team-build SKILL.md says the lead folds or drops a test that catches nothing before merge', () => {
 	const src = fs.readFileSync(SKILL, 'utf8');
 	// Anchored: the four claims must sit on the lead's Integrate step in "The flow", not anywhere in the file.

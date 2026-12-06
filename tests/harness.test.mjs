@@ -28,7 +28,7 @@ const run = (cwd, args, env = {}) => {
 // Each test the fixture runs writes its name to the log, so a run shows exactly which tests ran and how often.
 const ran = (log) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).sort() : []);
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('the runner splits a harness file into shards that together run every test exactly once', () => {
 	const dir = kitTemp.makeTemp('shards-');
 	const log = path.join(dir, 'ran.log');
@@ -44,7 +44,7 @@ test('the runner splits a harness file into shards that together run every test 
 
 // The build 17 sweep: the test check handed its list of tests to the map run as KIT_ONLY, which the runner takes out
 // of every shard's environment (a run inside a run must not inherit it), so the map ran every test of each file.
-// why: guards rule:test-and-review-cadence (the test check's planted-bug part ran whole files, the time K131 cut)
+// why: guards rule:ci-gate (the test check's planted-bug part ran whole files, the time K131 cut)
 test('a map run given a list maps the listed tests alone', () => {
 	const repo = kitTemp.makeTemp('only-');
 	fs.mkdirSync(path.join(repo, 'tests'));
@@ -60,7 +60,7 @@ test('a map run given a list maps the listed tests alone', () => {
 
 // The build 17 sweep: each slice packed by its own machine's map, so a slice with a map and one without (or with
 // another commit's) split the tests two ways: one ran twice, three never. Slices split by name alone.
-// why: guards rule:test-and-review-cadence (a sliced run that skips tests reports green)
+// why: guards rule:ci-gate (a sliced run that skips tests reports green)
 // planted: {"file":"scripts/test-run.mjs","was":"if (!o.map && !o.slice && shardFiles.length","to":"if (!o.map && shardFiles.length"}
 test('slices split the tests the same way whatever map each machine holds, so each test runs once', () => {
 	const repo = kitTemp.makeTemp('slice-');
@@ -82,7 +82,7 @@ test('slices split the tests the same way whatever map each machine holds, so ea
 // K123 (build 17, the owner's fast-CI standard): shards split by count finished unevenly (main's run of 1.42.0: 140 s
 // to 180 s). The map run keeps each test's time, and a run with a map packs the tests over the shards by it, longest
 // first onto the least loaded, so the shards finish together; a test the map has no time for goes round robin.
-// why: guards rule:test-and-review-cadence (a shard left with the slow tests holds every PR's wait)
+// why: guards rule:ci-gate (a shard left with the slow tests holds every PR's wait)
 test('a run with a map packs the tests over the shards by their last run time, each test once', () => {
 	const repo = kitTemp.makeTemp('pack-');
 	const log = path.join(repo, 'ran.log');
@@ -152,7 +152,7 @@ test('a full run refuses a test file in a tests/ subfolder no lane runs, and nam
 // E31: Linux runs the suite and Windows the tests marked { windows: true }; together every test runs, and each one
 // marked runs on Windows (off Windows it is skipped and reported, never dropped silently, F20). { windows: 'also' }
 // runs everywhere and in the slice (F16). Both platforms are checked on either, through KIT_TEST_PLATFORM.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('the Windows slice runs only the marked tests, and elsewhere the Windows-only ones are reported skipped', () => {
 	const dir = kitTemp.makeTemp('winslice-');
 	const log = path.join(dir, 'ran.log');
@@ -180,7 +180,7 @@ test('the Windows slice runs only the marked tests, and elsewhere the Windows-on
 
 // CI splits the suite over several runners (S22-1): the slices together run each test once, and a file outside the
 // harness runs in the first slice only.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('runner slices split the shards over CI jobs: together every test exactly once, a whole file once', () => {
 	const dir = kitTemp.makeTemp('slices-');
 	const log = path.join(dir, 'ran.log');
@@ -213,7 +213,7 @@ test('runner slices split the shards over CI jobs: together every test exactly o
 	assert.equal(fs.existsSync(path.join(dir, 'tests', '.map.json')), false);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a run started inside another run ignores the outer run\'s selection and map', () => {
 	const dir = kitTemp.makeTemp('nested-');
 	const log = path.join(dir, 'ran.log');
@@ -227,7 +227,7 @@ test('a run started inside another run ignores the outer run\'s selection and ma
 	assert.equal(fs.existsSync(path.join(dir, 'nomap')), false);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a failing test in any shard fails the run and is named in the output', () => {
 	const dir = kitTemp.makeTemp('shards-');
 	fs.writeFileSync(path.join(dir, 'x.test.mjs'), `import { test } from ${HARNESS};\n` +
@@ -240,7 +240,7 @@ test('a failing test in any shard fails the run and is named in the output', () 
 
 // The 1.24.0 build: a mutant dropped a test's own Claude folder, and an install wrote into the owner's real one. Every
 // run gives its tests a throwaway Claude folder, so a test that loses its own falls back there, never to ~/.claude.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('every run gives its tests a throwaway Claude folder, never the real one', () => {
 	const dir = kitTemp.makeTemp('home-');
 	const seen = path.join(dir, 'seen.json');
@@ -257,7 +257,7 @@ test('every run gives its tests a throwaway Claude folder, never the real one', 
 });
 
 // CI killed a run at its cap with nothing printed (PR 25): each shard says where it is while it runs and when it ends.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('each shard names the test it is in while it runs, and prints its own result when it ends', () => {
 	const dir = kitTemp.makeTemp('beat-');
 	fs.writeFileSync(path.join(dir, 'x.test.mjs'), `import { test } from ${HARNESS};\n` +
@@ -339,7 +339,7 @@ test('the coverage map credits lines run from an installed copy outside the repo
 	assert.deepEqual(t.lines['user/kit-tools/tool.cjs'], [1]);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('the coverage map records the lines each test runs, in its own process and in children, and the files it reads', () => {
 	const { repo, test: file } = fixtureRepo();
 	const r = run(repo, ['--map', file]);
@@ -357,7 +357,7 @@ test('the coverage map records the lines each test runs, in its own process and 
 	assert.ok(!t('f').reads.includes('notes.md'));
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a changed run picks only the tests that reach the changed lines or files, and new tests', () => {
 	const { repo, log, test: file } = fixtureRepo();
 	assert.equal(run(repo, ['--map', file]).status, 0);
@@ -382,7 +382,7 @@ test('a changed run picks only the tests that reach the changed lines or files, 
 // K105 (PR 49): CI ran the security files again after the changed run had run the ones it reached, and a change
 // reaching 556 of 921 tests took longer than the whole suite. --always adds files to the selection, so each test runs
 // once; a selection over half the suite runs it all; --pick names the selection and runs nothing (T8, test pick).
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a changed run adds the always files once, runs everything above half, and --pick only names the tests', () => {
 	const { repo, log, test: file } = fixtureRepo();
 	const sec = path.join(repo, 'tests', 'sec.test.mjs');
@@ -416,7 +416,7 @@ test('a changed run adds the always files once, runs everything above half, and 
 
 // The build 14 sweep: a file git shows as binary, a path with a space, a test named at run time and a test written
 // `test (` each kept a reached test from running. Each now runs it, or runs its whole file.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a changed run still picks the tests a binary diff, a spaced path or an odd test start reaches', () => {
 	const { repo, log, test: file } = fixtureRepo();
 	const p = (rel) => path.join(repo, rel);
@@ -443,7 +443,7 @@ test('a changed run still picks the tests a binary diff, a spaced path or an odd
 	assert.match(pick(() => sub('tests/x.test.mjs', "mark('spaced start');", "mark('spaced start'); void 0;")), /tests\/x\.test\.mjs::(spaced start|\*)$/m);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 // 1.35.0: a PR that changed test files ran only those tests, so the pin check, which reads every test file as data,
 // was skipped, and main went red on the merge.
 test('a changed test file also runs the tests that read it as data', () => {
@@ -460,7 +460,7 @@ test('a changed test file also runs the tests that read it as data', () => {
 	assert.deepEqual(ran(log), ['f', 'lint']);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a changed run with no map, or a map from a commit not in history, runs everything and says why', () => {
 	const { repo, log, test: file } = fixtureRepo();
 	let r = run(repo, ['--changed', file]);
@@ -474,7 +474,7 @@ test('a changed run with no map, or a map from a commit not in history, runs eve
 	assert.equal(ran(log).length, 5);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a map run keeps the commit it started on, and its children start in a folder with a broken package.json', () => {
 	const repo = kitTemp.makeTemp('maprepo2-');
 	const bad = kitTemp.makeTemp('badpkg-');
@@ -496,7 +496,7 @@ test('a map run keeps the commit it started on, and its children start in a fold
 });
 
 // CI's temp folder is a short name (RUNNER~1) that git reports long (PR 25); a junction makes the same split here.
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('the map keys a test by its path in the repo when the repo is reached through another name for its folder', { windows: 'also' }, () => {
 	const { repo, log, test: file } = fixtureRepo();
 	const link = `${repo}-link`;
@@ -517,7 +517,7 @@ test('the map keys a test by its path in the repo when the repo is reached throu
 	}
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a runner started by a mapped test maps nothing of its own into the outer map', () => {
 	const { repo, test: file } = fixtureRepo();
 	const inner = kitTemp.makeTemp('inner-');
@@ -531,7 +531,7 @@ test('a runner started by a mapped test maps nothing of its own into the outer m
 	assert.deepEqual(keys.filter((k) => /inner one/.test(k)), []);
 });
 
-// why: guards rule:test-and-review-cadence
+// why: guards rule:ci-gate
 test('a map is made only from a clean tree, so its line numbers match its commit', () => {
 	const { repo, test: file } = fixtureRepo();
 	fs.appendFileSync(path.join(repo, 'src', 'a.mjs'), '// local edit\n');

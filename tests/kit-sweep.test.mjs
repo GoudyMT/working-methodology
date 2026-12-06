@@ -17,7 +17,7 @@ import { FAKE_PHRASE, FIX_EXIT, TAP_SID, ageTranscript, approvalLog, approveIn, 
 // 25 KB file for a 2 KB rules block). The cleared contract writes each role's brief: the rules block by its line range,
 // the three guard lines, the role, its diff, a scratch folder of its own (N6), and the report shape the hand-back is
 // checked against.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a cleared contract writes each role\'s brief, with the rules block by line range and a scratch folder of its own', () => {
   const dir = sweepRepo();
   fs.mkdirSync(path.join(dir, 'standards'));
@@ -84,7 +84,7 @@ test('a brief written in a worktree names the main checkout\'s rules file', () =
 
 // E24 option C (the owner, 2026-11-07): a cloud thread loads no repo hooks, so no call-cap hook or sweep guard holds
 // its reviewers; sweeps and installs stay on the owner's PC. Claude Code sets CLAUDE_CODE_REMOTE=true in a cloud VM.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a cloud session cannot clear a sweep or install the kit: both stay on the owner\'s PC', () => {
   const dir = sweepRepo();
   const f = path.join(dir, 'sweeps', 'contract.json');
@@ -102,7 +102,7 @@ test('a cloud session cannot clear a sweep or install the kit: both stay on the 
 
 // S22-S1 (the 1.22.0 sweep): SendMessage to a finished reviewer resumes it, with no clearing, no slot and no spend
 // read. A reviewer is never resumed: a new question is a new reviewer under a clearing.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard refuses to resume a reviewer with SendMessage, and lets other agents be messaged', () => {
   const dir = makeTemp('resume-');
   const session = path.join(dir, 'session-1');
@@ -129,7 +129,7 @@ test('the sweep guard refuses to resume a reviewer with SendMessage, and lets ot
   assert.equal(send('unit-3').permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('the approval script approves a contract inside the tier rules and logs it in the repo', () => {
   const r = approveRun(featureContract());
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -139,7 +139,7 @@ test('the approval script approves a contract inside the tier rules and logs it 
   assert.equal(line.agents, 5);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the approval script hands back to the owner on anything outside the rules, naming what broke', () => {
   for (const tier of ['first push', 'launch gate']) {
     const r = approveRun({ ...featureContract(), tier });
@@ -149,7 +149,7 @@ test('the approval script hands back to the owner on anything outside the rules,
   }
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('the diff sets the floor: a lighter tier or a left-out modifier goes to the owner', () => {
   const asFix = { tier: 'fix', modifiers: [], roles: [role('fix-root', 'Does the fix remove the root, and does it hold?'), role('blast-radius', 'Which callers and copies of this code does the change reach?')] };
   assert.match(approveRun(asFix).stdout, /added source file/i, 'a new source file is not a fix');
@@ -214,7 +214,7 @@ test('the owner\'s pop-up Yes to the ask\'s act clears an ask, and nothing else 
   assert.equal(yes(r, cfg).status, 1, 'the first ask\'s Yes is not this ask\'s');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the owner resumes auto-approval with a pop-up Yes to the pause\'s act, after the pause', () => {
   const r = approveRun(featureContract());
   outcome(r, String(Math.ceil(537500 * 1.3)));
@@ -240,7 +240,7 @@ test('the owner resumes auto-approval with a pop-up Yes to the pause\'s act, aft
 // K91 (build 11): the resume was refused twice on Yeses to pop-ups that named the act without backticks, and the
 // refusal read as if the owner had not answered. It now says why, and the lead can check a Yes before handing over
 // the command, without using it.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a Yes to an unquoted act is named in the refusal, and --tap checks a Yes without using it', () => {
   const r = approveRun(featureContract());
   outcome(r, String(Math.ceil(537500 * 1.3)));
@@ -271,7 +271,7 @@ test('a Yes to an unquoted act is named in the refusal, and --tap checks a Yes w
 
 // New 2 (build 7, added in build 12): a resume from the owner's terminal was refused with no session id set, or from
 // a folder outside the repo, and the refusal named neither, so it read as if the owner had not answered.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a refused resume says when no session id is set, or when no transcript of that session is kept for this repo', () => {
   const r = approveRun(featureContract());
   outcome(r, String(Math.ceil(537500 * 1.3)));
@@ -291,7 +291,7 @@ test('a refused resume says when no session id is set, or when no transcript of 
 
 // The installed approve.mjs reads the owner's taps in the Claude folder install user filled in, so a caller cannot
 // point it at a forged transcript through CLAUDE_CONFIG_DIR.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('an installed approve.mjs reads the owner\'s taps only from the folder it was installed into', () => {
   const home = makeTemp('home-');
   const i = spawnSync(process.execPath, [path.resolve('scripts/kit.mjs'), 'install', 'user', '--unreleased'], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CODE_REMOTE: '' } });
@@ -312,7 +312,7 @@ test('an installed approve.mjs reads the owner\'s taps only from the folder it w
 
 // Rule review 2026-10-31 (the owner approved): the trial review comes every 10 auto-approvals until two in a row
 // passed clean, then every 20; any other pause (a drift trip) puts it back to 10.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 // planted: {"file":"user/skills/pre-pr-sweep/approve.mjs","was":"const reviewEvery = clean >= 2 ? TRIAL_EVERY_EARNED : TRIAL_EVERY;","to":"const reviewEvery = TRIAL_EVERY;"}
 // renamed from: the trial review widens from every 10 approvals to every 20 after two clean reviews, and a drift pause resets it
 test('no count of approvals makes a trial review due, and a drift signal is a logged warning that pauses nothing', () => {
@@ -348,7 +348,7 @@ test('no count of approvals makes a trial review due, and a drift signal is a lo
   approveN(10); clear();
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a log line written by hand, or a raised cap, never clears the way', () => {
   const r = approveRun(featureContract());
   outcome(r, String(Math.ceil(537500 * 1.3)));
@@ -364,7 +364,7 @@ test('a log line written by hand, or a raised cap, never clears the way', () => 
   assert.match(approveRun(c, big).stdout, /ASK THE OWNER[\s\S]*6 roles beyond the feature floor[\s\S]*cap of 5/, 'caps only go down');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 // renamed from: the trial needs each outcome, rejects bad numbers, and pauses on repeats, an escape and every 10 approvals
 test('the trial needs each outcome, rejects bad numbers, warns on repeats, passes at every 10 approvals, and pauses on an escape', () => {
   const r = approveRun(featureContract());
@@ -388,7 +388,7 @@ test('the trial needs each outcome, rejects bad numbers, warns on repeats, passe
   assert.match(approveIn(e.dir, [e.f]).stdout, /paused/i);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('an approval prints the owner\'s start notice from checked data, not a hand count', () => {
   const c = featureContract();
   c.roles[3].model = 'sonnet';
@@ -406,7 +406,7 @@ test('an approval prints the owner\'s start notice from checked data, not a hand
 
 // 1.21.0 handoff item 31: a log line that is valid JSON but no entry (null, a number, a list) turned the guard off
 // and crashed approve.mjs. It reads as a hand edit: the guard refuses and the script pauses.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a log line that parses to no entry pauses the sweep tools, and the guard still refuses', () => {
   for (const junk of ['null', '7', '[]']) {
     const r = approveRun(featureContract());
@@ -423,7 +423,7 @@ test('a log line that parses to no entry pauses the sweep tools, and the guard s
   }
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the owner\'s yes is logged only after the script asked, for this contract and HEAD', () => {
   const r = approveRun(askContract());
   assert.equal(r.status, 1);
@@ -441,7 +441,7 @@ test('the owner\'s yes is logged only after the script asked, for this contract 
   assert.notEqual(approveIn(e.dir, [e.f, '--owner-yes', 'yes']).status, 0);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard refuses a reviewer agent until the log clears this HEAD and this contract', () => {
   const dir = sweepRepo();
   assert.equal(sweepGuard(dir).permissionDecision, 'deny', 'no approval at all');
@@ -465,7 +465,7 @@ test('the sweep guard refuses a reviewer agent until the log clears this HEAD an
   assert.equal(sweepGuard(dir).permissionDecision, 'deny', 'a hand-written line');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard lets reviewers start after the script asked and the owner said yes', () => {
   const r = approveRun(askContract());
   assert.equal(sweepGuard(r.dir).permissionDecision, 'deny');
@@ -516,7 +516,7 @@ test('the leak guard lets an agent open its own message to its tasker with the p
 });
 
 // Found in the re-check: the floor read only committed work in the contract's own checkout.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the approval script asks the owner when the work is not committed or the diff is empty', () => {
   const dir = sweepRepo({ 'README.md': 'w\n' });
   const one = { tier: 'triage', modifiers: [], roles: [role('triage', 'Any secret or personal data in the diff?')] };
@@ -626,7 +626,7 @@ test('the canary checks a hand-back at the call, refuses a miss once, and lets t
 // T6 (build 11): a reviewer's report is the findings ledger's source, so its shape is checked at the hand-back: a role
 // line, one line per finding in the five fields (or "No findings"), and what it did not check. A report out of shape
 // is refused once with what is missing; the second goes through, logged, so a role never loops on its report.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 // planted: {"file":"user/kit-hooks/canary.cjs","was":"return f.length < 5 ||","to":"return f.length < 5 &&"}
 // planted: {"file":"user/kit-hooks/canary.cjs","was":"return run(input).out || null","to":"return run(input).out && null"}
 test('a reviewer\'s hand-back is checked for the report shape once, and the second try goes through', () => {
@@ -678,7 +678,7 @@ test('the canary is off for a phrase line of only punctuation, and unchecked whe
   assert.deepEqual(canaryLog(dir).map((e) => e.result), ['unchecked', 'unchecked']);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('every kit role checks its hand-back call', () => {
   for (const role of ['builder', 'checker', 'scanner', 'orchestrator', 'reviewer']) {
     assert.match(read(path.resolve('user/agents', `${role}.md`)), /matcher: "SubagentHandback"\n {6}hooks:\n {8}- type: command\n {10}command: node "\{\{CLAUDE_HOME\}\}\/kit-hooks\/canary\.cjs"/, role); // pin: 1 Claude Code reads the hook block
@@ -687,7 +687,7 @@ test('every kit role checks its hand-back call', () => {
 
 // I28 (1.20.0 step 6): the fix-tier example indents its findings table under a bullet, and the audit read only rows at
 // column 0, so a high marked DEFERRED there passed as clean.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep audit reads an indented findings table as it reads a flat one', () => {
   const dims = ['Privacy and data boundary', 'Supply chain and bundle', 'Legal and content', 'Code security', 'Gaps and scaling', 'Version goal alignment'];
   const report = (table) => `# Sweep: offline sync\n\n- **Tier:** feature\n- **Date:** 2026-03-04\n- **Branch:** feature/offline-sync at a1b2c3d\n- **Layers:** plan 2, CI 0, sweep 1, escaped 0\n\n${dims.map((d, i) => `## ${i + 1}. ${d}\n\nPASS\n`).join('\n')}\n- Findings:\n${table}\n\n**Still aligned with the version goals?** YES - only the planned scope shipped.\n`;
@@ -701,7 +701,7 @@ test('the sweep audit reads an indented findings table as it reads a flat one', 
 });
 
 // Sweep tooling carry-overs from 1.18.0 (C4, C9b, C9e, C9f, C10, C11), each checked real against the code first.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('C4/C9e: each brief names its sweep and role, so ids in any order count for the right role, and another sweep\'s reviewer does not', () => {
   const c = featureContract();
   c.roles[3].model = 'sonnet';
@@ -727,7 +727,7 @@ test('C4/C9e: each brief names its sweep and role, so ids in any order count for
 
 // The 1.49.0 sweep paused auto-approval: four roles the contract set to the top model ran on the reviewer file's
 // mid-model pin, because the starts named no model. The guard now holds a start whose model is not its role's.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the guard refuses a reviewer start that would run on another model than its role names', () => {
   const r = approveRun(featureContract());
   const hash = approvalLog(r.dir).pop().hash;
@@ -745,7 +745,7 @@ test('the guard refuses a reviewer start that would run on another model than it
   assert.equal(start(5, 'claude-opus-5-5').permissionDecision, 'allow', 'the novel lens, its full model id named');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('C4: the guard starts each role once, by the sweep and role its brief names', () => {
   const c = featureContract();
   c.roles.forEach((x, i) => { x.calls = [5, 5, 6, 7, 8][i]; });
@@ -782,7 +782,7 @@ test('C9f: the guard reads each folder\'s HEAD once, however long the log', () =
   assert.ok(runs >= 1 && runs <= 3, `${runs} git calls`);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('C9b: an owner-cleared sweep owes its outcome before the next, and --none-ran closes one no reviewer used', () => {
   const a = approveRun(askContract());
   assert.equal(a.status, 1, a.stdout);
@@ -810,7 +810,7 @@ test('C10: one owner yes answers one ask, so a second cannot open a second team'
   assert.equal(sweepGuard(a.dir).permissionDecision, 'deny');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('C9c: a --base off the default branch asks the owner', () => {
   const dir = sweepRepo();
   fs.writeFileSync(path.join(dir, 'src', 'more.ts'), 'export const more = 1;\n');
@@ -824,7 +824,7 @@ test('C9c: a --base off the default branch asks the owner', () => {
 });
 
 // The 1.21.0 sweep's sweep-control findings: each test is the sequence the reviewer ran.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S1: a sweep closed as none ran opens no start after it', () => {
   const r = approveRun(featureContract());
   assert.equal(approveIn(r.dir, [r.f, '--outcome', '--none-ran']).status, 0);
@@ -833,7 +833,7 @@ test('S1: a sweep closed as none ran opens no start after it', () => {
   assert.match(late.permissionDecisionReason, /outcome is logged/);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('S1: a cut short closes the clearance too, and the next clearing still opens', () => {
   const r = approveRun(featureContract());
   assert.equal(sweepGuard(r.dir).permissionDecision, 'allow');
@@ -841,7 +841,7 @@ test('S1: a cut short closes the clearance too, and the next clearing still open
   assert.equal(sweepGuard(r.dir).permissionDecision, 'deny');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S2: while paused the outcome owed still comes first, so a yes cannot open a second set of slots', () => {
   const r = approveRun(featureContract());
   assert.equal(sweepGuard(r.dir).permissionDecision, 'allow');
@@ -852,7 +852,7 @@ test('S2: while paused the outcome owed still comes first, so a yes cannot open 
   assert.equal(approveIn(r.dir, [r.f, '--owner-yes', 'yes']).status, 1);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S3: a contract beside the work does not hide uncommitted work or the size of the fixes', () => {
   const dir = sweepRepo();
   const f = path.join(dir, 'src', 'contract.json');
@@ -863,7 +863,7 @@ test('S3: a contract beside the work does not hide uncommitted work or the size 
   assert.match(r.stdout, /work not committed \(src\/sync\.ts\)/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S3: a report or contract in the sweep folder is still left out of what counts as work', () => {
   const r = approveRun(featureContract());
   fs.writeFileSync(path.join(r.dir, 'sweeps', 'report.md'), 'a report\n');
@@ -871,7 +871,7 @@ test('S3: a report or contract in the sweep folder is still left out of what cou
   assert.equal(approveIn(r.dir, [r.f]).status, 0);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('S4: a --base older than where the branch left main asks, as one off main does', () => {
   const dir = sweepRepo();
   g(dir, 'checkout', '-q', 'main');
@@ -888,7 +888,7 @@ test('S4: a --base older than where the branch left main asks, as one off main d
   assert.equal(approveIn(dir, [f, '--base', 'main']).status, 0);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S4: with no main or master a named base is the owner\'s, not a skipped check', () => {
   const dir = sweepRepo();
   g(dir, 'branch', '-m', 'main', 'trunk');
@@ -899,7 +899,7 @@ test('S4: with no main or master a named base is the owner\'s, not a skipped che
   assert.match(r.stdout, /no default branch/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('S5: a start carries its role\'s question, from the checkout that was cleared', () => {
   const r = approveRun(featureContract());
   const { hash } = approvalLog(r.dir).pop();
@@ -952,7 +952,7 @@ test('S7: a start that cannot be recorded is refused, not let through', () => {
   assert.match(start.permissionDecisionReason, /could not record/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('L1: a crashed reviewer that wrote after its retry is named at the outcome', () => {
   const s = crashedSweep();
   assert.equal(s.start(1), 'allow');
@@ -971,7 +971,7 @@ test('L1: a crashed reviewer that wrote after its retry is named at the outcome'
 });
 
 // T3: the retry rules with nothing that could fail.
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('T3: a retry after a cut short is refused, and an owner yes prints the Sweep line', () => {
   const s = crashedSweep();
   assert.equal(approveIn(s.dir, [s.f, '--outcome', '--cut-short']).status, 0);
@@ -980,7 +980,7 @@ test('T3: a retry after a cut short is refused, and an owner yes prints the Swee
   assert.match(approveIn(a.dir, [a.f, '--owner-yes', 'yes go']).stdout, /Sweep: [0-9a-f]{16} role/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('T3: a brief held as a list of text parts still names its sweep', () => {
   const s = crashedSweep();
   const f = path.join(s.cfg, 'projects', 'C--repo', 'session-1', 'subagents', 'agent-r1.jsonl');
@@ -994,7 +994,7 @@ test('T3: a brief held as a list of text parts still names its sweep', () => {
   assert.equal(r.status, 0, r.stdout);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('--agents auto finds this sweep\'s reviewers from their briefs, in role order, and leaves the rest out', () => {
   const { r, o, ids, n } = autoSweep(({ cfg, hash }) => {
     transcripts({ other: [[0, 999999, 0, 0]] }, {}, cfg);
@@ -1009,7 +1009,7 @@ test('--agents auto finds this sweep\'s reviewers from their briefs, in role ord
   assert.equal(line.tokens, n * 1000);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('--agents auto logs nothing when the briefs do not add up to the contract\'s roles', () => {
   const { r, o, ids } = autoSweep(({ cfg, ids: all }) => {
     const f = path.join(cfg, 'projects', 'C--repo', 'session-1', 'subagents', `agent-${all[0]}.jsonl`);
@@ -1021,7 +1021,7 @@ test('--agents auto logs nothing when the briefs do not add up to the contract\'
   assert.notEqual(approvalLog(r.dir).pop().kind, 'outcome');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('--agents auto skips a transcript left over from before the clearance', () => {
   const { o } = autoSweep(({ cfg, ids: all }) => {
     const f = path.join(cfg, 'projects', 'C--repo', 'session-1', 'subagents', `agent-${all[0]}.jsonl`);
@@ -1031,7 +1031,7 @@ test('--agents auto skips a transcript left over from before the clearance', () 
   assert.match(o.stdout, /found \d+ reviewer/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a brief that names a sweep runs as a reviewer, whatever type it asks for', () => {
   const dir = sweepRepo();
   const named = sweepGuard(dir, { tool_input: { subagent_type: 'general-purpose', prompt: `look. Sweep: ${'0'.repeat(16)} role 1` } });
@@ -1040,7 +1040,7 @@ test('a brief that names a sweep runs as a reviewer, whatever type it asks for',
   assert.equal(sweepGuard(dir, { tool_input: { subagent_type: 'general-purpose', prompt: 'look around' } }).permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('--none-ran refuses when a transcript names the sweep, though no slot was taken', () => {
   const r = approveRun(featureContract());
   const hash = approvalLog(r.dir).pop().hash;
@@ -1052,7 +1052,7 @@ test('--none-ran refuses when a transcript names the sweep, though no slot was t
   assert.notEqual(approvalLog(r.dir).pop().kind, 'outcome');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('an owner yes on an older ask waits for the outcome of the sweep approved after it', () => {
   const dir = sweepRepo();
   const b = path.join(dir, 'sweeps', 'b.json');
@@ -1091,7 +1091,7 @@ test('R6.2: a pop-up Yes that answered one ask does not answer the next ask of t
 // floor now comes from what the diff touches: gate code (CI, git hooks, a guard, the kit's hooks and tools, install,
 // this script) is feature work with the security modifier; docs, records, maps and tests moved unchanged stay triage
 // at any size; a dependency file in any ecosystem adds the supply-chain role.
-// why: guards rule:sweep-tiers (the tier follows what the change can break, not its length)
+// why: guards rule:pre-pr-deep-sweep (the tier follows what the change can break, not its length)
 test('the floor comes from what the diff touches: gate code is a secured feature, records and moved tests stay triage', () => {
   const one = { tier: 'triage', modifiers: [], roles: [role('triage', 'Any secret or personal data in the diff?')] };
   const asFix = { tier: 'fix', modifiers: [], roles: [role('fix-root', 'Does the fix remove the root, and does it hold?'), role('blast-radius', 'Which callers does the change reach?')] };
@@ -1141,7 +1141,7 @@ test('the floor comes from what the diff touches: gate code is a secured feature
 // Found in the build 18 security review: the floor read a removed line "-- a/docs/x.md" inside a hunk as a file header
 // and skipped the code after it; any docs/ folder, code included, was data; a .claude settings or bounds file was no
 // gate code; and moved test lines cancelled as a set, so one removed line hid any number of added copies.
-// why: guards rule:sweep-tiers (the tier follows what the change can break, and the diff is read the way git wrote it)
+// why: guards rule:pre-pr-deep-sweep (the tier follows what the change can break, and the diff is read the way git wrote it)
 test('the floor reads the diff the way git wrote it: hunk text, nested docs code, .claude data and copied test lines count', () => {
   const one = { tier: 'triage', modifiers: [], roles: [role('triage', 'Any secret or personal data in the diff?')] };
   const asFix = { tier: 'fix', modifiers: [], roles: [role('fix-root', 'Does the fix remove the root, and does it hold?'), role('blast-radius', 'Which callers does the change reach?')] };
@@ -1212,7 +1212,7 @@ test('a one-line change to a shipped script or a skill is fix work, not triage (
 
 // K218: the reviewers' rules block is read as the merge base has it, so a branch that edits the block (or swaps the
 // confirmation phrase) cannot change the rules its own reviewers work under. The canary checks against the same copy.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('K218: a branch that edits the rules block does not change the rules its own reviewers read, or the canary', () => {
   const k218 = (rule, phrase) => ['# Agent teams', '', '8. **Rules every brief carries** (one home):', '   ```', `   ${rule}`, `   Confirmation phrase: open your first message with: ${phrase}`, '   ```', ''].join('\n');
   const dir = makeTemp('k218-');
@@ -1251,7 +1251,7 @@ test('K218: a branch that edits the rules block does not change the rules its ow
 // file) in the checkout could still name the block, and the base copy sat in a shared temp folder a session could
 // rewrite before the canary read it. Where the base has the rules only base copies count; the copy and the phrase
 // are kept in the git folder, which no tool writes.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('K218: an untracked rule index or a rewritten copy cannot change the rules reviewers read, or the canary', () => {
   const k218 = (rule, phrase) => ['# Agent teams', '', '8. **Rules every brief carries** (one home):', '   ```', `   ${rule}`, `   Confirmation phrase: open your first message with: ${phrase}`, '   ```', ''].join('\n');
   const dir = makeTemp('k218b-');
@@ -1448,7 +1448,7 @@ test('K283: with no CLAUDE_CODE_REMOTE, each cloud worker signal still refuses a
   }
 });
 
-// why: guards rule:sweep-auto-approval (K178: in the cloud only a verified plugin call that its hook attested, once)
+// why: guards rule:pre-pr-deep-sweep (K178: in the cloud only a verified plugin call that its hook attested, once)
 test('K178: in the cloud a verified plugin approve.mjs runs once per PreToolUse attestation, and nothing else does', async () => {
   const { buildPlugin } = await import('../scripts/kit.mjs');
   const plugin = path.join(makeTemp('k178-plugin-'), 'kit');
@@ -1592,7 +1592,7 @@ test('K448: each new break of the same log line gets its own row with the line h
   }
 });
 
-// why: guards rule:sweep-auto-approval (an attestation left unspent by a refused or read-only call clears a later call no hook saw)
+// why: guards rule:pre-pr-deep-sweep (an attestation left unspent by a refused or read-only call clears a later call no hook saw)
 test('F1 F2: in the cloud every attested approve.mjs call consumes its attestation, so no later unattested call runs on it', async () => {
   const { buildPlugin } = await import('../scripts/kit.mjs');
   const plugin = path.join(makeTemp('f1-plugin-'), 'kit');
@@ -1651,7 +1651,7 @@ test('F1 F2: in the cloud every attested approve.mjs call consumes its attestati
   assert.deepEqual(wrong, [], wrong.join('\n'));
 });
 
-// why: guards rule:sweep-auto-approval (R2-F1: a call whose contract sits off the repo or in another repo must not leave the cwd's attestation for a call no hook saw)
+// why: guards rule:pre-pr-deep-sweep (R2-F1: a call whose contract sits off the repo or in another repo must not leave the cwd's attestation for a call no hook saw)
 test('R2-F1: an attested call with an off-repo or cross-repo contract leaves no attestation in its cwd for an unattested call', async () => {
 	const { buildPlugin } = await import('../scripts/kit.mjs');
 	const plugin = path.join(makeTemp('r2f1-plugin-'), 'kit');
@@ -1713,7 +1713,7 @@ test('R2-F1: an attested call with an off-repo or cross-repo contract leaves no 
 	assert.deepEqual(wrong, [], wrong.join('\n'));
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('approve --retry accepts a crashed reviewer whose meta file was zeroed, and cloud refuses --escape and replays', async () => {
 	const s = crashedSweep();
 	const cfgSub = path.join(s.cfg, 'projects', 'C--repo', 'session-1', 'subagents');

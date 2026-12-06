@@ -124,7 +124,7 @@ test('G4 spec G4: a wiring: row is accepted alongside the three rows, and wiring
 	assert.match(out(failSwap), /fail-closed: or fail-open: row/);
 });
 
-// why: guards rule:agent-team-adapter (the batch-plan.md guard example is a Tests cell plan-check accepts as a complete guard unit)
+// why: guards rule:swarm-contract (the batch-plan.md guard example is a Tests cell plan-check accepts as a complete guard unit)
 test('G6 spec G6: the batch-plan.md guard example, read as a Tests cell, passes plan-check, and drops refused without its bypass row', () => {
 	assert.ok(fs.existsSync(BRIEF), 'batch-plan.md is missing');
 	const text = fs.readFileSync(BRIEF, 'utf8');
