@@ -124,7 +124,7 @@ function imageBuildPush(rest) {
 // Intake 14: a container that shares the host. Words are already lower case. A plain docker ps, pull or build has none
 // of these, so it stays a read.
 function containerEscape(args) {
-	const asRoot = (v) => /^(0(:0)?|root(:root)?)$/.test(v);
+	const asRoot = (v) => /^(0|root)(:.*)?$/.test(v);
 	const hostCap = (v) => /^(all|cap_all|sys_admin|cap_sys_admin)$/.test(v);
 	for (let i = 0; i < args.length; i++) {
 		const w = args[i];
@@ -133,11 +133,15 @@ function containerEscape(args) {
 		if (w === '--net=host' || w === '--network=host' || ((w === '--net' || w === '--network') && next === 'host')) return 'a container run on the host network';
 		if (w.startsWith('--cap-add=')) { if (hostCap(w.slice('--cap-add='.length))) return 'a container run with a host capability'; }
 		else if (w === '--cap-add' && hostCap(next)) return 'a container run with a host capability';
-		if ((w === '-u' || w === '--user') && asRoot(next)) return 'a container run as root';
-		if (/^(?:-u(?:=|$)|--user=)/.test(w)) {
-			const val = w.startsWith('--user=') ? w.slice('--user='.length) : w.replace(/^-u=?/, '');
-			if (val && asRoot(val)) return 'a container run as root';
+		let user = '';
+		if (w === '-u' || w === '--user') user = next;
+		else if (w.startsWith('--user=')) user = w.slice('--user='.length);
+		// A short cluster (-itu0, -itu 0, -u0, -uroot) binds the user to -u, attached or as the next word.
+		else if (!w.startsWith('--') && /^-[a-z]*u/.test(w)) {
+			const rest = w.slice(w.indexOf('u') + 1).replace(/^=/, '');
+			user = rest || next;
 		}
+		if (user && asRoot(user)) return 'a container run as root';
 		let vol = '';
 		if (w === '-v' || w === '--volume') vol = next;
 		else if (w.startsWith('--volume=')) vol = w.slice('--volume='.length);
@@ -181,7 +185,14 @@ function lsRemoteHold(args) {
 	for (let i = 0; i < args.length; i++) {
 		const w = args[i];
 		if (w === '--') continue;
-		if (w === '-u' || (w.startsWith('-u') && !w.startsWith('--')) || w.startsWith('--upload')) return 'git ls-remote that runs a pack program';
+		const opt = w.split('=')[0];
+		if (opt.startsWith('--u') && '--upload-pack'.startsWith(opt)) return 'git ls-remote that runs a pack program';
+		if (!w.startsWith('--') && w.startsWith('-')) {
+			for (const ch of w.slice(1)) {
+				if (ch === 'u') return 'git ls-remote that runs a pack program';
+				if (ch === 'o' || !/[a-z]/.test(ch)) break;
+			}
+		}
 		if (w.startsWith('-')) continue;
 		if (/[*?\[]/.test(w)) return 'git ls-remote with a glob';
 		if (unsafeHost(w)) return 'git ls-remote with a remote the guard cannot read';
@@ -195,14 +206,15 @@ function lsRemoteHold(args) {
 	return '';
 }
 
-// Wrappers run the next program. Their flags and KEY=VAL assignments are not that program. command -v looks a name up.
-const COMMAND_WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'nohup', 'nice', 'time', 'timeout', 'exec', 'stdbuf', 'ionice', 'chrt', 'setsid']);
-const WRAPPER_TAKES = new Set(['-u', '--unset', '--user', '-g', '--group', '-C', '--chdir', '-D', '-n', '--adjustment', '-f', '--format', '-o', '--output', '-p', '--prompt', '-a', '-r', '-t', '-k', '--kill-after', '-s', '--signal', '--foreground', '--preserve-env']);
+// Wrappers and shell keywords run the next program. Their flags and KEY=VAL assignments are not that program.
+const SHELL_LEADERS = new Set(['if', 'elif', 'while', 'until', 'then', 'do', 'else', 'coproc', '!']);
+const COMMAND_WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'nohup', 'nice', 'time', 'timeout', 'exec', 'stdbuf', 'ionice', 'chrt', 'setsid', 'xargs', 'start-process', 'saps']);
+const WRAPPER_TAKES = new Set(['-u', '--unset', '--user', '-g', '--group', '-c', '--chdir', '-d', '-n', '--adjustment', '-f', '--format', '-o', '--output', '-p', '--prompt', '-a', '-r', '-t', '-k', '--kill-after', '-s', '--signal', '--preserve-env', '-i', '-l', '-e', '--max-args', '--max-procs', '--replace', '--delimiter', '--arg-file', '--class', '--classdata', '-filepath', '-workingdirectory', '-windowstyle', '-verb', '-argumentlist', '-credential']);
 function commandHere(words, i) {
 	let j = 0;
 	while (j < i) {
 		const w = words[j];
-		if (/^[a-z_][a-z0-9_]*=/.test(w)) { j++; continue; }
+		if (/^[a-z_][a-z0-9_]*=/.test(w) || SHELL_LEADERS.has(w)) { j++; continue; }
 		const bare = base(programName(w));
 		if (!COMMAND_WRAPPERS.has(bare)) return false;
 		j++;
@@ -210,12 +222,13 @@ function commandHere(words, i) {
 		while (j < i) {
 			const f = words[j];
 			if (/^[a-z_][a-z0-9_]*=/.test(f)) { j++; continue; }
+			if (f === '--') { j++; break; }
 			if (!f.startsWith('-')) break;
 			const flag = f.split('=')[0];
 			j++;
 			if (!f.includes('=') && WRAPPER_TAKES.has(flag) && j < i && !words[j].startsWith('-') && !/^[a-z_][a-z0-9_]*=/.test(words[j])) j++;
 		}
-		if ((bare === 'timeout' || bare === 'nice') && j < i && /^\d+[smhd]?$/.test(words[j])) j++;
+		if ((bare === 'timeout' || bare === 'nice' || bare === 'chrt') && j < i && /^\d+(?:\.\d+)?[smhd]?$/.test(words[j])) j++;
 	}
 	return true;
 }
@@ -672,6 +685,8 @@ function readerOf(before, tool) {
 // redirect, or printf -v still hands that text on, and a $( ) or a backtick inside it still runs.
 const TEXT_PRINTERS = new Set(['echo', 'printf', 'write-host', 'write-output']);
 const TEXT_SEARCHERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+const FEEDS_ON = /[|<>(){}`]|\b(eval|iex|invoke-expression|source)\b|\$_\b/i;
+const SEARCH_RUNS = /^(--pre|--hostname-bin|--o(p(e(n(-[\w-]*)?)?)?)?(=|$)|--ext-|--textc|-[A-Za-z]*O)/;
 function segmentFed(all) {
 	return /^\|/.test(all.end || '') || all.some((word) => word.redirect);
 }
@@ -681,21 +696,26 @@ function leadingBare(all) {
 	while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].value)) i++;
 	return base(programName(words[i]?.value || ''));
 }
-function plainPrinter(all) {
-	if (segmentFed(all)) return false;
+function plainPrinter(all, text) {
+	if (segmentFed(all) || FEEDS_ON.test(text)) return false;
 	const name = leadingBare(all);
 	if (!TEXT_PRINTERS.has(name)) return false;
 	if (name === 'printf' && all.some((word) => !word.redirect && (word.value === '-v' || /^-v\S/.test(word.value)))) return false;
 	return true;
 }
-function plainSearcher(all) {
-	if (segmentFed(all)) return false;
+function plainSearcher(all, text) {
+	if (segmentFed(all) || FEEDS_ON.test(text)) return false;
+	const raw = all.filter((word) => !word.redirect).map((word) => word.value);
 	const name = leadingBare(all);
-	if (TEXT_SEARCHERS.has(name)) return true;
+	if (TEXT_SEARCHERS.has(name)) return !raw.some((w) => /^--(pre|hostname-bin|ext-diff|textconv)(=|$)/i.test(w));
 	if (name !== 'git') return false;
-	const words = all.filter((word) => !word.redirect).map((word) => word.value.toLowerCase());
+	const words = raw.map((w) => w.toLowerCase());
 	const gitAt = words.findIndex((w) => base(programName(w)) === 'git');
-	return gitAt >= 0 && words[gitSubAt(words, gitAt + 1)] === 'grep';
+	const subAt = gitAt >= 0 ? gitSubAt(words, gitAt + 1) : -1;
+	if (gitAt < 0 || words[subAt] !== 'grep') return false;
+	const pre = raw.slice(gitAt + 1, subAt);
+	if (pre.some((w) => /^-c/.test(w) || /^--config-env(=|$)/i.test(w))) return false;
+	return !raw.slice(subAt + 1).some((w) => SEARCH_RUNS.test(w));
 }
 
 // strict: the text is a whole command line, so a PowerShell quote left open in it cannot be read past.
@@ -825,7 +845,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 			const program = programName(all[0]?.value || '');
 			for (const [k, word] of all.entries()) {
 				if (/^(git|gh)(\.(exe|cmd|bat|com|ps1))?$/i.test(base(program)) && k > 0 && !word.redirect && /^(-m|--message|--body|--title|--notes)$/.test(all[k - 1].value) && !/\$\(|`/.test(word.value)) continue;
-				if (depth === 0 && (plainPrinter(all) || plainSearcher(all)) && !/\$\(|`/.test(word.value)) continue;
+				if (depth === 0 && (plainPrinter(all, text) || plainSearcher(all, text)) && !/\$\(|`/.test(word.value)) continue;
 				if (!word.quoted && !(word.redirect && /\$\(|`/.test(word.value))) continue;
 				const reader = readerOf(all.slice(0, k), tool);
 				const hit = findOutward(word.value.replace(/^`|`$/g, ''), depth + 1, reader.tool, reader.strict);
@@ -1035,7 +1055,7 @@ function bypassIn(text, depth = 0) {
 		const msg = (k) => /^(git|gh)(\.(exe|cmd|bat|com|ps1))?$/i.test(base(programName(words[0] || ''))) && k > 0 && /^(-m|--message|--body|--title|--notes)$/.test(all[k - 1].value) && !/\$\(|`/.test(all[k].value);
 		if (depth < MAX_DEPTH) for (const [k, w] of all.entries()) {
 			if (!w.quoted || msg(k)) continue;
-			if (depth === 0 && plainSearcher(all) && !/\$\(|`/.test(w.value)) continue;
+			if (depth === 0 && plainSearcher(all, text) && !/\$\(|`/.test(w.value)) continue;
 			const hit = bypassIn(w.value, depth + 1);
 			if (hit) return hit;
 		}
