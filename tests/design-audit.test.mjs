@@ -71,3 +71,64 @@ test('K402 design-audit logs telemetry cleanly on solo and loop runs', () => {
 	}
 	assert.equal(rowsOf(dir).length, 2, 'a refused call writes no row');
 });
+
+// why: catches design-audit accepting bad flags, oversize fields, non-git folders, or corrupt telemetry rows on summary
+test('K402 design-audit enforces boundary caps, all outcomes, non-git refusal, and fail-closed summary', () => {
+	// Non-git folder: both log and summary exit 2 and write nothing.
+	const nonGit = kitTemp.makeTemp('design-audit-nongit-');
+	const ngLog = audit(nonGit, ['log', '--mode', 'solo', '--item', 'K402', '--step', 'design', '--outcome', 'done']);
+	assert.equal(ngLog.status, 2, `non-git log must fail: ${ngLog.stdout}${ngLog.stderr}`);
+	const ngSum = audit(nonGit, ['summary']);
+	assert.equal(ngSum.status, 2, `non-git summary must fail: ${ngSum.stdout}${ngSum.stderr}`);
+
+	const dir = repo();
+	// Summary on a repo with no log file yet returns zero counts cleanly.
+	const emptySum = audit(dir, ['summary']);
+	assert.equal(emptySum.status, 0, `summary with no log yet: ${emptySum.stdout}${emptySum.stderr}`);
+	assert.deepEqual(JSON.parse(emptySum.stdout.trim()), { total: 0, solo: 0, loop: 0, done: 0, skipped: 0, refused: 0 });
+
+	// Boundary: 64-char field passes, 65-char field is refused; solo + --run, unknown flag, duplicate flag, extra summary arg refused.
+	const ok64 = 'a'.repeat(64);
+	const bad65 = 'a'.repeat(65);
+	const r64 = audit(dir, ['log', '--mode', 'solo', '--item', ok64, '--step', ok64, '--outcome', 'skipped']);
+	assert.equal(r64.status, 0, `64-char fields must pass: ${r64.stdout}${r64.stderr}`);
+	const rRefused = audit(dir, ['log', '--mode', 'loop', '--item', 'K402', '--step', 'design', '--outcome', 'refused', '--run', ok64]);
+	assert.equal(rRefused.status, 0, `refused outcome with 64-char run must pass: ${rRefused.stdout}${rRefused.stderr}`);
+	const rDone = audit(dir, ['log', '--mode', 'solo', '--item', 'K402', '--step', 'design', '--outcome', 'done']);
+	assert.equal(rDone.status, 0, rDone.stderr);
+
+	const badCalls = [
+		['log', '--mode', 'solo', '--item', bad65, '--step', 'design', '--outcome', 'done'],
+		['log', '--mode', 'solo', '--item', 'K402', '--step', bad65, '--outcome', 'done'],
+		['log', '--mode', 'loop', '--item', 'K402', '--step', 'design', '--outcome', 'done', '--run', bad65],
+		['log', '--mode', 'solo', '--item', 'K402', '--step', 'design', '--outcome', 'done', '--run', 'r1'],
+		['log', '--mode', 'solo', '--item', 'K402', '--step', 'design', '--outcome', 'done', '--extra', 'x'],
+		['log', '--mode', 'solo', '--mode', 'solo', '--item', 'K402', '--step', 'design', '--outcome', 'done'],
+		['log', '--mode', 'solo', '--item', '   ', '--step', 'design', '--outcome', 'done'],
+		['summary', '--extra'],
+	];
+	for (const args of badCalls) {
+		const r = audit(dir, args);
+		assert.equal(r.status, 2, `${JSON.stringify(args).slice(0, 80)} must exit 2: ${r.stdout}${r.stderr}`);
+	}
+	assert.equal(rowsOf(dir).length, 3, 'refused calls wrote no rows');
+
+	// Summary tallies all modes and outcomes from kit-design-audit.jsonl.
+	const sum = audit(dir, ['summary']);
+	assert.equal(sum.status, 0, `summary after 3 rows: ${sum.stdout}${sum.stderr}`);
+	assert.deepEqual(JSON.parse(sum.stdout.trim()), { total: 3, solo: 2, loop: 1, done: 1, skipped: 1, refused: 1 });
+
+	// Corrupt line in kit-design-audit.jsonl fails closed on summary.
+	const logPath = path.join(dir, '.git', 'kit-design-audit.jsonl');
+	fs.appendFileSync(logPath, '{not valid json\n');
+	const corrupt = audit(dir, ['summary']);
+	assert.equal(corrupt.status, 1, `corrupt JSON line must fail closed: ${corrupt.stdout}${corrupt.stderr}`);
+	assert.equal(corrupt.stdout.trim(), '', 'corrupt summary prints no misleading stdout');
+	assert.match(corrupt.stderr, /corrupt|line/i);
+
+	// Wrong-schema JSON line also fails closed on summary.
+	fs.writeFileSync(logPath, `${JSON.stringify({ kind: 'other', mode: 'solo', outcome: 'done' })}\n`);
+	const badRow = audit(dir, ['summary']);
+	assert.equal(badRow.status, 1, `bad-schema row must fail closed: ${badRow.stdout}${badRow.stderr}`);
+	assert.equal(badRow.stdout.trim(), '');
+});

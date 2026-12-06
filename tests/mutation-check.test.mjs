@@ -480,3 +480,27 @@ test('bypass: mutation-check entry missing why string is rejected by schema chec
 		assert.throws(() => mod.readAllow(put([entry])), /why/, `${label} was accepted`);
 	}
 });
+
+// why: catches mutation-check CLI passing an allow entry whose why field is missing, empty, whitespace, or non-string
+test('mutation-check CLI rejects allow entries missing a non-empty why string with exit 2', () => {
+	const { dir } = repo();
+	const allowFile = path.join(dir, 'docs', 'evals', 'mutation-allow.json');
+	fs.mkdirSync(path.dirname(allowFile), { recursive: true });
+	const base = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=' };
+	const badCases = [
+		['missing why', { ...base }],
+		['empty why', { ...base, why: '' }],
+		['whitespace why', { ...base, why: '   ' }],
+		['non-string why', { ...base, why: 42 }],
+	];
+	for (const [label, entry] of badCases) {
+		fs.writeFileSync(allowFile, JSON.stringify({ allow: [entry] }));
+		const r = check(dir, ['src/a.cjs']);
+		assert.equal(r.status, 2, `${label} must exit 2 via CLI: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /why/i, `${label} stderr must name why: ${r.stderr}`);
+	}
+	// Control: a valid why string allows the listed survivor and exits 0.
+	fs.writeFileSync(allowFile, JSON.stringify({ allow: [{ ...base, why: 'fixture: boolean-only check' }] }));
+	const ok = check(dir, ['src/a.cjs']);
+	assert.equal(ok.status, 0, `control valid why must exit 0: ${ok.stdout}${ok.stderr}`);
+});

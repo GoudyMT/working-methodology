@@ -1660,3 +1660,178 @@ test('Intake 37 38 43 47 48 add Springboard checks Gemini metering and readyQueu
 	});
 	assert.deepEqual(faults, []);
 });
+
+// why: catches plan-check ready-queue accepting graph faults, bad plan locks, missing Units, alone concurrency, unknownAfter, unnormalized paths, or invalid escapedFindings
+test('plan-check ready-queue refuses faults and respects alone, unknownAfter, --merged, path normalization, and strict escapedFindings', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(CHECK).href);
+	const par = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'parallel', ...over });
+	const alone = (id, file, over = {}) => unit(id, { Files: `\`${file}\``, Runs: 'alone', ...over });
+	const after = (id, file, prior, over = {}) => unit(id, { Files: `\`${file}\``, Runs: `after ${prior}`, ...over });
+	const runQueue = (text, extraArgs = [], setupDir = null) => {
+		const dir = kitTemp.makeTemp('plan-ready-hard-');
+		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+		spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-q', '-m', 'init'], { cwd: dir });
+		const file = path.join(dir, 'plan.md');
+		fs.writeFileSync(file, text);
+		if (setupDir) setupDir(dir, file);
+		return spawnSync(process.execPath, [CHECK, file, '--ready-queue', ...extraArgs], { cwd: dir, encoding: 'utf8' });
+	};
+	const listOf = (r) => r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+	// 1. Missing Units table and structural graphFaults (cycle, unknownAfter, duplicate id, bad Runs) are refused with rc=1.
+	assert.equal(runQueue('# Plan with no units\n').status, 1, 'missing ## Units must fail');
+	assert.equal(runQueue(planText([after('U1', 'src/a.mjs', 'U2'), after('U2', 'src/b.mjs', 'U1')])).status, 1, 'cycle must fail');
+	assert.equal(runQueue(planText([after('U1', 'src/a.mjs', 'U99')])).status, 1, 'unknownAfter must fail');
+	assert.equal(runQueue(planText([par('U1', 'src/a.mjs'), par('u1', 'src/b.mjs')])).status, 1, 'duplicate unit id must fail');
+	assert.equal(runQueue(planText([par('U1', 'src/a.mjs', { Runs: 'serial' })])).status, 1, 'invalid Runs cell must fail');
+	assert.equal(runQueue(planText([par('U1', 'src/a.mjs', { Files: '`src/a.mjs`, src/b.mjs' })])).status, 1, 'mixed backticks must fail');
+
+	// 2. Corrupt or mismatched kit-plan-lock.json when present is refused by --ready-queue.
+	const badPlanLock = runQueue(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs')]), [], (dir) => {
+		fs.writeFileSync(path.join(dir, '.git', 'kit-plan-lock.json'), JSON.stringify({ planSha256: 'b'.repeat(64) }));
+	});
+	assert.equal(badPlanLock.status, 1, `bad kit-plan-lock.json must fail: ${out(badPlanLock)}`);
+	assert.match(out(badPlanLock), /kit-plan-lock\.json/);
+
+	// 3. Runs: alone never runs concurrently with parallel units.
+	const aloneFirst = runQueue(planText([alone('U1', 'src/a.mjs'), par('U2', 'src/b.mjs'), par('U3', 'src/c.mjs')]));
+	assert.equal(aloneFirst.status, 0, out(aloneFirst));
+	assert.deepEqual(listOf(aloneFirst), ['U1'], 'when alone unit leads, it starts alone');
+	const parFirst = runQueue(planText([par('U1', 'src/a.mjs'), par('U2', 'src/b.mjs'), alone('U3', 'src/c.mjs')]));
+	assert.equal(parFirst.status, 0, out(parFirst));
+	assert.deepEqual(listOf(parFirst), ['U1', 'U2'], 'alone unit waits when parallel units start first');
+
+	// 4. --merged advances the ready queue and unlocks downstream or waiting alone units; bad --merged exits 2.
+	const mergedStep = runQueue(planText([par('U1', 'src/a.mjs'), after('U2', 'src/b.mjs', 'U1'), alone('U3', 'src/c.mjs')]), ['--merged', 'U1']);
+	assert.equal(mergedStep.status, 0, out(mergedStep));
+	assert.deepEqual(listOf(mergedStep), ['U2'], 'after U1 is merged, U2 starts and alone U3 waits');
+	const mergedBoth = runQueue(planText([par('U1', 'src/a.mjs'), after('U2', 'src/b.mjs', 'U1'), alone('U3', 'src/c.mjs')]), ['--merged', 'U1,U2']);
+	assert.equal(mergedBoth.status, 0, out(mergedBoth));
+	assert.deepEqual(listOf(mergedBoth), ['U3'], 'once U1 and U2 are merged, alone U3 starts');
+	assert.equal(runQueue(planText([par('U1', 'src/a.mjs')]), ['--merged', '']).status, 2, 'empty --merged exits 2');
+	assert.equal(runQueue(planText([par('U1', 'src/a.mjs')]), ['--merged', '--whys']).status, 2, 'flag-like --merged exits 2');
+
+	// 5. Direct readyQueue() excludes unknownAfter and normalizes paths (./, ../, \, case).
+	assert.deepEqual(mod.readyQueue(planText([after('U1', 'src/a.mjs', 'U99'), par('U2', 'src/b.mjs')])), ['U2'], 'unknownAfter is never startable');
+	const unnorm = planText([
+		par('U1', 'src/a.mjs'),
+		par('U2', 'src/sub/../a.mjs'),
+		par('U3', './src/a.mjs'),
+		par('U4', 'SRC\\A.MJS'),
+		par('U5', 'src/b.mjs'),
+	]);
+	assert.deepEqual(mod.readyQueue(unnorm), ['U1', 'U5'], 'normalized paths collide as one file');
+
+	// 6. SB3 escapedFindings holds (rc=1, HOLD V2.1) on ANY non-zero or non-non-negative-integer value.
+	const recWith = (escapedFindings) => ['Prose.', 'RECORD:', JSON.stringify({ role: 'tester', commit: '158ec54', unit: 'U1', clarity: 'clear', escapedFindings }), JSON.stringify(RECORD_FIELDS)].join('\n');
+	assert.equal(runWithRecords(planText([unit('U1')]), { 'rec1.jsonl': recWith(0) }).status, 0, '0 passes');
+	for (const badVal of [-1, 0.5, 1.5, '0', '1', 'NaN', null, false]) {
+		const res = runWithRecords(planText([unit('U1')]), { 'rec1.jsonl': recWith(badVal) });
+		assert.equal(res.status, 1, `escapedFindings=${JSON.stringify(badVal)} must hold: ${out(res)}`);
+		assert.match(out(res), /HOLD V2\.1/, `escapedFindings=${JSON.stringify(badVal)} must emit HOLD V2.1`);
+	}
+});
+
+// why: catches build-record --draft-tests mis-mapping shared files, ignoring corrupt or forged close logs, taking bad flags, or mangling closeout IDs
+test('build-record --draft-tests enforces full-plan ownership, close-log HMAC and ancestry, strict flags, and safe closeout ID matching', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const contracts = await import(pathToFileURL(fileURLToPath(new URL('../user/kit-tools/contracts.mjs', import.meta.url))).href);
+	const BUILD_RECORD = fileURLToPath(new URL('../scripts/build-record.mjs', import.meta.url));
+	const dir = kitTemp.makeTemp('draft-hard-');
+	const home = kitTemp.makeTemp('draft-home-');
+	const gitEnv = { ...process.env, GIT_AUTHOR_DATE: '2026-12-05T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-05T12:00:00Z', KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, KIT_RECORD_ROOT: dir };
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8', env: gitEnv });
+	const draft = (...a) => spawnSync(process.execPath, [BUILD_RECORD, '--draft-tests', ...a], { cwd: dir, encoding: 'utf8', env: gitEnv });
+
+	assert.equal(git('init', '-q', '-b', 'main').status, 0);
+	fs.mkdirSync(path.join(dir, 'tests'));
+	fs.mkdirSync(path.join(dir, 'docs', 'plans'), { recursive: true });
+	const planPath = path.join(dir, 'docs', 'plans', 'plan.md');
+	fs.writeFileSync(planPath, [
+		'# Batch plan - hard',
+		'',
+		'## Units',
+		'',
+		'| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |',
+		'|---|---|---|---|---|---|---|---|---|',
+		'| U1 | first | `./tests/a.test.mjs`, `tests/sub/../a.test.mjs`, `tests/shared.test.mjs` | x | done | low | tester | alone | builder |',
+		'| U2 | second | `tests/shared.test.mjs`, `tests/b.test.mjs` | y | done | low | tester | alone | builder |',
+		'',
+	].join('\n'));
+	fs.writeFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('base a', () => {});\n");
+	fs.writeFileSync(path.join(dir, 'tests', 'b.test.mjs'), "test('base b', () => {});\n");
+	fs.writeFileSync(path.join(dir, 'tests', 'shared.test.mjs'), "test('base shared', () => {});\n");
+	assert.equal(git('add', '.').status, 0);
+	assert.equal(git('commit', '-qm', 'base').status, 0);
+	assert.equal(git('update-ref', 'refs/remotes/origin/main', 'HEAD').status, 0);
+	const baseSha = git('rev-parse', 'HEAD').stdout.trim();
+
+	// Create an orphan commit on a side branch whose SHA is NOT an ancestor of HEAD.
+	assert.equal(git('checkout', '-q', '-b', 'side').status, 0);
+	fs.writeFileSync(path.join(dir, 'side.txt'), 'side\n');
+	assert.equal(git('add', 'side.txt').status, 0);
+	assert.equal(git('commit', '-qm', 'side').status, 0);
+	const sideSha = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('checkout', '-q', 'main').status, 0);
+
+	// Add new tests on main.
+	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), "test('new a', () => {});\n");
+	fs.appendFileSync(path.join(dir, 'tests', 'b.test.mjs'), "test('new b', () => {});\n");
+	fs.appendFileSync(path.join(dir, 'tests', 'shared.test.mjs'), "test('new shared', () => {});\n");
+	fs.writeFileSync(path.join(dir, 'tests', 'fix.test.mjs'), [
+		"test('handles F1.2 and F1-2 safely', () => {});",
+		"test('covers F1 and F2 together', () => {});",
+		'',
+	].join('\n'));
+	assert.equal(git('add', '.').status, 0);
+	assert.equal(git('commit', '-qm', 'new tests').status, 0);
+	const headSha = git('rev-parse', 'HEAD').stdout.trim();
+
+	// 1. Empty or flag-like values for --plan / --closeout exit 2.
+	for (const bad of [['--plan', ''], ['--plan', '--closeout'], ['--closeout', ''], ['--closeout', '--plan']]) {
+		const r = draft(...bad);
+		assert.equal(r.status, 2, `${JSON.stringify(bad)} must exit 2: ${r.stdout}${r.stderr}`);
+	}
+
+	// 2. Corrupt kit-unit-close.jsonl fails closed with exit 2.
+	const closeLog = path.join(dir, '.git', 'kit-unit-close.jsonl');
+	fs.writeFileSync(closeLog, '{not json\n');
+	const corrupt = draft('--plan', planPath);
+	assert.equal(corrupt.status, 2, `corrupt close log must exit 2: ${corrupt.stdout}${corrupt.stderr}`);
+	assert.equal(corrupt.stdout.trim(), '');
+
+	// 3. HMAC verification with red-run.key + head ancestry + full-plan owners map before eligibility filter.
+	const key = Buffer.alloc(32, 7);
+	const keyDir = path.join(home, 'kit-guard', contracts.recordNameOf(dir));
+	fs.mkdirSync(keyDir, { recursive: true });
+	fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	const validU1 = contracts.signProofRow({ unit: 'U1', base: baseSha, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00Z' }, key);
+	const nonAncestorU2 = contracts.signProofRow({ unit: 'U2', base: baseSha, head: sideSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00Z' }, key);
+	const forgedU2 = { unit: 'U2', base: baseSha, head: headSha, testIntegrity: 0, unitCheck: 0, at: '2026-12-05T12:00:00Z', alg: 'hmac-sha256', hmac: '0'.repeat(64) };
+	fs.writeFileSync(closeLog, [validU1, nonAncestorU2, forgedU2].map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+	const closeoutPath = path.join(dir, 'closeout.json');
+	fs.writeFileSync(closeoutPath, JSON.stringify({
+		findings: [
+			{ id: 'F1', severity: 'high' },
+			{ id: 'F1.2', severity: 'high' },
+			{ id: 'F1-2', severity: 'medium' },
+			{ id: 'F2', severity: 'low' },
+		],
+	}));
+	const res = draft('--plan', planPath, '--closeout', closeoutPath);
+	assert.equal(res.status, 0, `draft-tests failed: ${res.stdout}${res.stderr}`);
+	const parsed = JSON.parse(res.stdout);
+	// U1 has normalized/deduped tests/a.test.mjs -> mapped to U1; tests/shared.test.mjs is owned by U1 & U2 -> unmapped even though U2 is ineligible!
+	// U2's tests/b.test.mjs is unmapped because U2's close rows failed ancestry / HMAC.
+	assert.deepEqual(parsed.items, [{ id: 'U1', tests: ['tests/a.test.mjs::new a'] }]);
+	assert.deepEqual(parsed.unmapped, ['tests/b.test.mjs::new b', 'tests/shared.test.mjs::new shared']);
+	// Closeout matching: F1 does NOT match F1.2 or F1-2; ALL matching IDs per test are emitted; each row includes finding:id.
+	assert.deepEqual(parsed.fixes, [
+		{ id: 'F1', finding: 'F1', test: 'tests/fix.test.mjs::covers F1 and F2 together' },
+		{ id: 'F1-2', finding: 'F1-2', test: 'tests/fix.test.mjs::handles F1.2 and F1-2 safely' },
+		{ id: 'F1.2', finding: 'F1.2', test: 'tests/fix.test.mjs::handles F1.2 and F1-2 safely' },
+		{ id: 'F2', finding: 'F2', test: 'tests/fix.test.mjs::covers F1 and F2 together' },
+	]);
+});

@@ -909,3 +909,116 @@ process.stdout.write(JSON.stringify(out));`], { cwd: dirOf, encoding: 'utf8', en
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: catches lanes.mjs missing path normalization, ignoring files-only 5x1 packing cap, accepting bad flags, or miscounting workers on combined dispatch+packing
+test('lanes.mjs normalizes lane paths, enforces 5x1 files-only cap, rejects bad flags, and combines --dispatch with packing', async () => {
+	const LANES = path.resolve('user/kit-tools/lanes.mjs');
+	const mod = await import(pathToFileURL(LANES).href);
+	const dir = kitTemp.makeTemp('lanes-hard-');
+	const finding = (id, where, severity = 'high') => ({ id, severity, status: 'open', where, claim: 'c', proof: 'p', fix: 'f' });
+	const cli = (findings, ...flags) => {
+		const f = path.join(dir, 'findings.jsonl');
+		fs.writeFileSync(f, `${findings.map((x) => JSON.stringify(x)).join('\n')}\n`);
+		return spawnSync(process.execPath, [LANES, f, ...flags], { cwd: dir, encoding: 'utf8' });
+	};
+
+	// 1. normLaneFile via dispatchForLanes folds ../, ././, //, and backslashes into one canonical path.
+	const collapsed = mod.dispatchForLanes([
+		{ lane: 'L1', findings: ['F1'], files: ['src/a.js'] },
+		{ lane: 'L2', findings: ['F2'], files: ['src/sub/../a.js'] },
+		{ lane: 'L3', findings: ['F3'], files: ['././src//A.js'] },
+		{ lane: 'L4', findings: ['F4'], files: ['src\\sub\\..\\a.js'] },
+	]);
+	assert.equal(collapsed.mode, 'DIRECT_SERIAL', `equivalent paths must collide into one lane: ${JSON.stringify(collapsed)}`);
+	assert.equal(collapsed.fileLanes, 1);
+
+	// 2. Files-only binding cap (5x1): 5 files, 1 finding each, with --max-findings 8 --max-prod 4 -> 2 lanes (4 files + 1 file).
+	const fiveByOne = [1, 2, 3, 4, 5].map((i) => finding(`F${i}`, `src/f${i}.js:1`));
+	const plain = cli(fiveByOne);
+	assert.equal(plain.status, 0, plain.stderr);
+	const wantPlain = [1, 2, 3, 4, 5].map((i) => `${JSON.stringify({ lane: `L${i}`, findings: [`F${i}`], files: [`src/f${i}.js`] })}\n`).join('');
+	assert.equal(plain.stdout, wantPlain, 'default JSONL without --dispatch stays byte-identical');
+
+	const packed = cli(fiveByOne, '--max-findings', '8', '--max-prod', '4');
+	assert.equal(packed.status, 0, packed.stderr);
+	const packedLanes = packed.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.equal(packedLanes.length, 2, packed.stdout);
+	assert.deepEqual(packedLanes[0].files, ['src/f1.js', 'src/f2.js', 'src/f3.js', 'src/f4.js']);
+	assert.deepEqual(packedLanes[1].files, ['src/f5.js']);
+
+	// 3. Combined --dispatch + --max-findings + --max-prod emits 2 workers (matching packed lanes, not 4).
+	const combined = cli(fiveByOne, '--dispatch', '--max-findings', '8', '--max-prod', '4');
+	assert.equal(combined.status, 0, combined.stderr);
+	const lines = combined.stdout.split('\n').filter(Boolean);
+	assert.equal(lines.filter((l) => l.startsWith('{')).length, 2);
+	assert.equal(lines[lines.length - 1], 'DISPATCH_MODE: PARALLEL_SWARM (workers=2, hardCap=8, isolation=worktree)');
+
+	// 4. Bad flags exit 2 with empty stdout.
+	const badFlags = [
+		['--max-findings', '0', '--max-prod', '4'],
+		['--max-findings', '-1', '--max-prod', '4'],
+		['--max-findings', '1.5', '--max-prod', '4'],
+		['--max-findings', 'abc', '--max-prod', '4'],
+		['--max-findings', '8'],
+		['--max-prod', '4'],
+		['--files'],
+		['--files', '--dispatch'],
+		['--unknown'],
+	];
+	for (const flags of badFlags) {
+		const r = cli(fiveByOne, ...flags);
+		assert.equal(r.status, 2, `${JSON.stringify(flags)} must exit 2: ${r.stdout}${r.stderr}`);
+		assert.equal(r.stdout.trim(), '', `${JSON.stringify(flags)} must print nothing to stdout`);
+	}
+});
+
+// why: catches warmContinue and rolloverEligible failing open on missing, empty, non-finite, or malformed inputs
+test('warm.mjs warmContinue and rolloverEligible fail closed on missing, non-finite, or malformed fields', async () => {
+	const warm = await import(pathToFileURL(WARM).href);
+	const HEAD = 'a'.repeat(40);
+	const baseAgent = { role: 'tester', lane: 'A', unit: 'U3', tokens: 10000, head: HEAD };
+	const baseNext = { role: 'tester', lane: 'A', unit: 'U4' };
+	const baseState = { head: HEAD, builderUnit: 'U3' };
+	assert.equal(warm.warmContinue(baseAgent, baseNext, baseState).ok, true, 'control warmContinue passes');
+
+	const badContinue = [
+		['empty objects', {}, {}, {}],
+		['empty role', { ...baseAgent, role: '' }, { ...baseNext, role: '' }, baseState],
+		['empty lane', { ...baseAgent, lane: '  ' }, { ...baseNext, lane: '  ' }, baseState],
+		['NaN tokens', { ...baseAgent, tokens: Number.NaN }, baseNext, baseState],
+		['negative tokens', { ...baseAgent, tokens: -1 }, baseNext, baseState],
+		['Infinity tokens', { ...baseAgent, tokens: Number.POSITIVE_INFINITY }, baseNext, baseState],
+		['string tokens', { ...baseAgent, tokens: '1000' }, baseNext, baseState],
+		['short head', { ...baseAgent, head: 'abc1234' }, baseNext, { ...baseState, head: 'abc1234' }],
+		['missing head', { ...baseAgent, head: undefined }, baseNext, { ...baseState, head: undefined }],
+		['invalid next unit', baseAgent, { ...baseNext, unit: 'bad' }, baseState],
+		['invalid builder unit', baseAgent, baseNext, { ...baseState, builderUnit: 'bad' }],
+		['missing builder unit', baseAgent, baseNext, { ...baseState, builderUnit: undefined }],
+	];
+	for (const [label, a, n, s] of badContinue) {
+		const res = warm.warmContinue(a, n, s);
+		assert.equal(res.ok, false, `warmContinue must fail closed on ${label}, got ${JSON.stringify(res)}`);
+		assert.ok(typeof res.reason === 'string' && res.reason.length > 0, `reason missing for ${label}`);
+	}
+
+	const baseRoll = { tokens: 10000, compactions: 0, retries: 0, rollovers: 0, role: 'builder', lane: 'A', nextRole: 'builder', nextLane: 'A' };
+	assert.equal(warm.rolloverEligible(baseRoll), true, 'control rolloverEligible passes');
+	const badRoll = [
+		['null input', null],
+		['empty object', {}],
+		['empty role', { ...baseRoll, role: '', nextRole: '' }],
+		['empty lane', { ...baseRoll, lane: '', nextLane: '' }],
+		['missing lane', { ...baseRoll, lane: undefined, nextLane: undefined }],
+		['whitespace nextLane', { ...baseRoll, lane: ' ', nextLane: ' ' }],
+		['negative tokens', { ...baseRoll, tokens: -5 }],
+		['NaN tokens', { ...baseRoll, tokens: Number.NaN }],
+		['null tokens', { ...baseRoll, tokens: null }],
+		['string tokens', { ...baseRoll, tokens: '100' }],
+		['null compactions', { ...baseRoll, compactions: null }],
+		['false retries', { ...baseRoll, retries: false }],
+		['string rollovers', { ...baseRoll, rollovers: '0' }],
+	];
+	for (const [label, input] of badRoll) {
+		assert.equal(warm.rolloverEligible(input), false, `rolloverEligible must fail closed on ${label}`);
+	}
+});

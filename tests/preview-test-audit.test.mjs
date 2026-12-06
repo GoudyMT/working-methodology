@@ -139,3 +139,38 @@ test('R1: preview-test audit rejects empty shots-dir, comma-only Shots, and angl
 	if (anglePlaceholder.status === 0) faults.push(`audit passed angle-bracket Visual inspection: ${anglePlaceholder.out}`);
 	assert.deepEqual(faults, []);
 });
+
+// why: catches preview-test audit printing wrong or generic fault messages for empty shots-dir, comma-only Shots, placeholders, bad PNGs, folders, or path climbs
+test('preview-test audit emits specific fault texts for shots-dir, Shots, Visual inspection, PNG, folder, and traversal failures', () => {
+	const ctx = setup();
+	const file = path.join(ctx.root, 'record.md');
+	fs.writeFileSync(file, record());
+	for (const args of [[file, '--shots-dir='], [file, '--shots-dir', '']]) {
+		const r = spawnSync(process.execPath, [AUDIT, ...args], { cwd: ctx.root, encoding: 'utf8' });
+		assert.equal(r.status, 1, `empty shots-dir must exit 1: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /shots: --shots-dir needs a folder/);
+	}
+	const commaOnly = audit(ctx, record({ shots: ',' }));
+	assert.equal(commaOnly.status, 1);
+	assert.match(commaOnly.out, /Shots: list the screenshots/);
+
+	const anglePlaceholder = audit(ctx, record({ visual: '<fill in what you saw>' }));
+	assert.equal(anglePlaceholder.status, 1);
+	assert.match(anglePlaceholder.out, /Visual inspection: say what you saw, not a placeholder/);
+
+	fs.writeFileSync(path.join(ctx.shots, 'phone-list.png'), FAKE);
+	const fakePng = audit(ctx, record());
+	assert.equal(fakePng.status, 1);
+	assert.match(fakePng.out, /phone-list\.png is not a PNG of at least 12 bytes/);
+	fs.writeFileSync(path.join(ctx.shots, 'phone-list.png'), PNG);
+
+	fs.mkdirSync(path.join(ctx.shots, 'dir-shot.png'));
+	const dirShot = audit(ctx, record({ shots: 'dir-shot.png, phone-list.png' }));
+	assert.equal(dirShot.status, 1);
+	assert.match(dirShot.out, /dir-shot\.png is not a file/);
+
+	fs.writeFileSync(path.join(ctx.root, 'outside.png'), PNG);
+	const climb = audit(ctx, record({ shots: '../outside.png, phone-list.png' }));
+	assert.equal(climb.status, 1);
+	assert.match(climb.out, /\.\.\/outside\.png leaves the shots folder/);
+});

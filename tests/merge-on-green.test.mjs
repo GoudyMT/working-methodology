@@ -266,3 +266,41 @@ test('K405 K404 K407 lanes warm and merge-on-green enforce closeout caps and rea
 	});
 	assert.deepEqual(faults, []);
 });
+
+// why: catches readyMergePlan silently dropping unmapped units without flagging them or mergeOnGreen ignoring explicit cloudPush overrides
+test('readyMergePlan flags unmapped units and mergeOnGreen respects explicit cloudPush true and false overrides', async () => {
+	const mod = await import('../scripts/merge-on-green.mjs');
+	const map = {
+		'src/a.mjs': ['tests/a.test.mjs'],
+		'src/empty.mjs': [],
+	};
+	const ready = [
+		{ id: 'U1', files: ['src/a.mjs'] },
+		{ id: 'U2', files: ['src/missing.mjs'] },
+		{ id: 'U3', files: ['src/empty.mjs'] },
+		{ id: 'U4', files: ['src/a.mjs', 'src/missing.mjs'] },
+	];
+	const plan = mod.readyMergePlan(ready, map);
+	assert.equal(plan[0].unmapped, false, 'fully mapped unit is not flagged unmapped');
+	assert.deepEqual(plan[0].unmappedFiles, []);
+	assert.equal(plan[1].unmapped, true, 'unit with file absent from map is flagged unmapped');
+	assert.deepEqual(plan[1].unmappedFiles, ['src/missing.mjs']);
+	assert.equal(plan[2].unmapped, true, 'unit whose file maps to empty test list is flagged unmapped');
+	assert.deepEqual(plan[2].unmappedFiles, ['src/empty.mjs']);
+	assert.equal(plan[3].unmapped, true, 'unit with any unmapped file is flagged unmapped');
+	assert.deepEqual(plan[3].unmappedFiles, ['src/missing.mjs']);
+	const protoPlan = mod.readyMergePlan([{ id: 'U5', files: ['toString'] }], map);
+	assert.equal(protoPlan[0].unmapped, true, 'prototype property name is treated as unmapped');
+	assert.deepEqual(protoPlan[0].tests, []);
+
+	// Explicit cloudPush: true adds cloud-push even when project-adapter omits it; cloudPush: false suppresses it even when enabled.
+	const home = homeWith(null);
+	const plainDir = project({ onMain: true });
+	const forcedOn = mergeOnGreen({ home, projectDir: plainDir, gh: repoAnswer(true, true), protection: () => 'protected', cloudPush: true, platform: 'linux' });
+	assert.ok(step(forcedOn, 'cloud-push'), 'cloudPush: true adds the cloud-push step');
+	assert.equal(step(forcedOn, 'cloud-push').state, 'to do');
+	const adp = path.join(plainDir, 'standards', 'project-adapter.md');
+	fs.writeFileSync(adp, fs.readFileSync(adp, 'utf8') + '| A28 | Cloud push | K298 | cloud-push: enabled |\n');
+	const forcedOff = mergeOnGreen({ home, projectDir: plainDir, gh: repoAnswer(true, true), protection: () => 'protected', cloudPush: false, platform: 'linux' });
+	assert.equal(step(forcedOff, 'cloud-push'), undefined, 'cloudPush: false suppresses the cloud-push step');
+});

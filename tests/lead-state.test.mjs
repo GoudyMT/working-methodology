@@ -277,3 +277,44 @@ test('K406 handoff phase-write and phase-ack verify index ordering and stored ca
 	assert.equal(run('phase-ack', '--unit', 'U1', '--canary-hash', next).status, 0, 'an ack by the stored hash itself is accepted');
 	assert.deepEqual(kinds(), ['phase-handoff', 'phase-ack', 'phase-handoff', 'phase-ack']);
 });
+
+// why: catches K406 phase-write and phase-ack failing to enforce unit isolation, superseded canaryHash, invalid hex hashes, missing flags, or non-git refusal
+test('K406 handoff phase-write and phase-ack enforce unit isolation, superseded hash, flag validation, and non-git refusal', () => {
+	const HANDOFF = path.join(path.dirname(SCRIPT), 'handoff.mjs');
+	const nonGit = kitTemp.makeTemp('phase-nongit-');
+	const ngWrite = spawnSync(process.execPath, [HANDOFF, 'phase-write', '--unit', 'U1', '--canary-hash', sha256('p')], { cwd: nonGit, encoding: 'utf8' });
+	assert.equal(ngWrite.status, 2, `non-git phase-write must exit 2: ${ngWrite.stdout}${ngWrite.stderr}`);
+
+	const repo = kitTemp.makeTemp('phase-edge-');
+	execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+	const runH = (...args) => spawnSync(process.execPath, [HANDOFF, ...args], { cwd: repo, encoding: 'utf8' });
+	const events = () => {
+		const f = path.join(repo, '.git', 'kit-events.jsonl');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+
+	// Missing --unit, missing/bad --canary-hash, or dangling flag value exit 2 and write nothing.
+	assert.equal(runH('phase-write', '--canary-hash', sha256('a')).status, 2, 'missing --unit exits 2');
+	assert.equal(runH('phase-ack', '--phrase', 'a').status, 2, 'ack missing --unit exits 2');
+	assert.equal(runH('phase-write', '--unit', 'U1', '--canary-hash', 'not-64-hex').status, 2, 'bad canary-hash exits 2');
+	assert.equal(runH('phase-write', '--unit', 'U1').status, 2, 'missing canary-hash exits 2');
+	assert.equal(runH('phase-write', '--unit').status, 2, 'dangling flag exits 2');
+	assert.equal(events().length, 0, 'invalid calls write no event');
+
+	// Unit isolation: handoff for U1 does not allow phase-ack for U2.
+	const h1 = sha256('first phrase');
+	const h2 = sha256('second phrase');
+	assert.equal(runH('phase-write', '--unit', 'U1', '--canary-hash', h1).status, 0);
+	const wrongUnit = runH('phase-ack', '--unit', 'U2', '--canary-hash', h1);
+	assert.equal(wrongUnit.status, 1, `ack for another unit must fail: ${wrongUnit.stdout}${wrongUnit.stderr}`);
+	assert.match(wrongUnit.stderr, /handoff|phase-write/i);
+
+	// Superseded phase-write: second handoff for U1 replaces the active hash; old hash is refused, new hash succeeds.
+	assert.equal(runH('phase-write', '--unit', 'U1', '--canary-hash', h2).status, 0);
+	const staleHash = runH('phase-ack', '--unit', 'U1', '--canary-hash', h1);
+	assert.equal(staleHash.status, 1, `superseded hash must be refused: ${staleHash.stdout}${staleHash.stderr}`);
+	assert.match(staleHash.stderr, /canaryHash/i);
+	const freshHash = runH('phase-ack', '--unit', 'U1', '--canary-hash', h2);
+	assert.equal(freshHash.status, 0, `latest hash must succeed: ${freshHash.stderr}`);
+	assert.equal(events().filter((e) => e.kind === 'phase-ack').length, 1);
+});

@@ -81,3 +81,71 @@ test('brainstorm sheet renders structured question rows and saves verbatim owner
 	else assert.equal(after, blank(null), 'a refused seal leaves the sheet as it was');
 	assert.ok(r.status !== 0 || /^sealed: /m.test(after), 'a sheet that goes out is either sealed or refused');
 });
+
+// why: catches sheet seal modifying body lines after Grounding instead of inserting the seal in the header before Grounding
+test('brainstorm sheet seal scopes replacement to header before Grounding, seals bare sheets, and preserves body text', async () => {
+	const sheet = await sheetTools();
+	const dir = kitTemp.makeTemp('sheet-header-');
+	// Bare sheet (no asked-by line in header) seals right after id: and parses as sealed.
+	const bare = path.join(dir, 'bare.md');
+	fs.writeFileSync(bare, blank(null));
+	const bareRes = cli('seal', bare);
+	assert.equal(bareRes.status, 0, `bare sheet must seal: ${bareRes.stdout}${bareRes.stderr}`);
+	const bareAfter = fs.readFileSync(bare, 'utf8');
+	assert.match(bareAfter, /^id: plans\nsealed: 1 questions [0-9a-f]{16}\n/m);
+	assert.equal(sheet.parseSealed(bareAfter).id, 'plans');
+
+	// Bare sheet whose Grounding body holds an "asked by:" line: seal MUST land in the header before Grounding,
+	// and the body from "## Grounding" onward must stay byte-for-byte identical.
+	const bodyWithAskedBy = [
+		'# Sheet: Where plans live',
+		'',
+		'id: plans',
+		'',
+		'## Grounding',
+		'',
+		'Example metadata line quoted in prose:',
+		'asked by: someone in the body',
+		'id: body-id',
+		'',
+		'## Topic: Storage',
+		'',
+		'### Q1. Where do plans live?',
+		'',
+		'Options:',
+		'- [ ] a: Device',
+		'- [ ] b: Server',
+		'',
+		'Your answer:',
+		'',
+		'What I thought:',
+		'',
+		'## Anything I did not ask?',
+		'',
+	].join('\n');
+	const scoped = path.join(dir, 'scoped.md');
+	fs.writeFileSync(scoped, bodyWithAskedBy);
+	const res = cli('seal', scoped);
+	assert.equal(res.status, 0, `header-scoped seal failed: ${res.stdout}${res.stderr}`);
+	const written = fs.readFileSync(scoped, 'utf8');
+	const splitAt = written.indexOf('## Grounding');
+	assert.ok(splitAt > 0, 'Grounding heading stays in the sealed sheet');
+	const head = written.slice(0, splitAt);
+	const body = written.slice(splitAt);
+	assert.match(head, /^sealed: 1 questions [0-9a-f]{16}$/m, 'seal line lands in the header before Grounding');
+	assert.doesNotMatch(body, /^sealed: /m, 'seal line is never injected into the body');
+	assert.equal(body, bodyWithAskedBy.slice(bodyWithAskedBy.indexOf('## Grounding')), 'body from Grounding onward is preserved verbatim');
+	assert.equal(sheet.parseSealed(written).questions.length, 1);
+
+	// CRLF bare sheet with body "asked by:" also seals in the header and preserves CRLF body.
+	const crlfText = bodyWithAskedBy.replace(/\n/g, '\r\n');
+	const crlfFile = path.join(dir, 'crlf.md');
+	fs.writeFileSync(crlfFile, crlfText);
+	const crlfRes = cli('seal', crlfFile);
+	assert.equal(crlfRes.status, 0, `CRLF header-scoped seal failed: ${crlfRes.stdout}${crlfRes.stderr}`);
+	const crlfWritten = fs.readFileSync(crlfFile, 'utf8');
+	const crlfSplit = crlfWritten.indexOf('## Grounding');
+	assert.match(crlfWritten.slice(0, crlfSplit), /^sealed: 1 questions [0-9a-f]{16}\r?$/m);
+	assert.equal(crlfWritten.slice(crlfSplit), crlfText.slice(crlfText.indexOf('## Grounding')));
+	assert.equal(sheet.parseSealed(crlfWritten).id, 'plans');
+});

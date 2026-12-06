@@ -540,3 +540,55 @@ process.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');
 	const p = run(dir, 'check');
 	assert.doesNotMatch(p.stdout, /start fresh/i, 'a packet that was not closed says nothing of it');
 });
+
+// why: catches resume-packet parse rejecting CRLF packets, accepting malformed or duplicate closed lines, or failing on a closed packet after HEAD moved
+test('K528 resume-packet parse handles CRLF, rejects malformed or duplicate closed lines, and checks closed packets across moved HEAD', async () => {
+	const { pathToFileURL } = await import('node:url');
+	const mod = await import(pathToFileURL(SCRIPT).href);
+	assert.equal(typeof mod.parse, 'function', 'resume-packet.mjs exports parse');
+	const dir = project();
+	assert.equal(run(dir, 'write').status, 0);
+	const plainLf = fs.readFileSync(packet(dir), 'utf8');
+	assert.equal(run(dir, 'write', '--closed').status, 0);
+	const closedLf = fs.readFileSync(packet(dir), 'utf8').replace(/^closed: .*$/m, 'closed: 2026-12-05T12:00:00Z');
+
+	// 1. CRLF plain and closed packets parse identically to LF packets and check cleanly.
+	const plainCrlf = plainLf.replace(/\r?\n/g, '\r\n');
+	const closedCrlf = closedLf.replace(/\r?\n/g, '\r\n');
+	const parsedPlain = mod.parse(plainCrlf);
+	const parsedClosed = mod.parse(closedCrlf);
+	assert.ok(parsedPlain, 'CRLF plain packet parses');
+	assert.equal(parsedPlain.closed, null);
+	assert.ok(parsedClosed, 'CRLF closed packet parses');
+	assert.equal(parsedClosed.closed, '2026-12-05T12:00:00Z');
+	assert.deepEqual([...parsedClosed.files], [...parsedPlain.files]);
+	fs.writeFileSync(packet(dir), closedCrlf);
+	const crlfCheck = run(dir, 'check');
+	assert.equal(crlfCheck.status, 0, crlfCheck.stderr);
+	assert.match(crlfCheck.stdout, /start fresh/i);
+	assert.match(verdict(crlfCheck.stdout), /^VERDICT: read /);
+
+	// 2. Malformed closed: values are rejected by parse and fall back to full reading on check.
+	for (const bad of ['not-a-date', '2026-13-45T99:99:99Z', '2026-02-31T00:00:00Z', '2026-12-05', '']) {
+		const tampered = closedLf.replace(/^closed: .*$/m, `closed: ${bad}`);
+		assert.equal(mod.parse(tampered), null, `malformed closed "${bad}" must be rejected`);
+		fs.writeFileSync(packet(dir), tampered);
+		assert.match(verdict(run(dir, 'check').stdout), /^VERDICT: full reading/, `check must refuse malformed closed "${bad}"`);
+	}
+
+	// 3. Duplicate closed: lines are rejected by parse and fall back to full reading on check.
+	const dup = closedLf.replace(/^(closed: .*)$/m, '$1\n$1');
+	assert.equal(mod.parse(dup), null, 'duplicate closed: line must be rejected');
+	fs.writeFileSync(packet(dir), dup);
+	assert.match(verdict(run(dir, 'check').stdout), /^VERDICT: full reading/);
+
+	// 4. Closed packet checked after HEAD moved still parses, flags git head CHANGED, and emits start-fresh notice.
+	fs.writeFileSync(packet(dir), closedLf);
+	fs.writeFileSync(path.join(dir, 'app.txt'), 'moved-head\n');
+	assert.equal(git(dir, 'commit', '-qam', 'move head').status, 0);
+	const moved = run(dir, 'check');
+	assert.equal(moved.status, 0, moved.stderr);
+	assert.match(moved.stdout, /start fresh/i);
+	assert.match(moved.stdout, /^git head: CHANGED/m);
+	assert.match(verdict(moved.stdout), /^VERDICT: read /);
+});
