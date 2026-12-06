@@ -19,16 +19,23 @@ export const PINNED_U0A_ALLOWLIST = Object.freeze({
 });
 
 const RETIRED_MAP = 'docs/migrations/2.0.0-retired.json';
+const SIZE_BASELINE = 'project/.kit/size-baseline.json';
+// The locked caps: a config or a baseline may lower one, never raise it.
+const MAX_SKILL_CAP = 14000;
+const MAX_BASELINE_CAP = 22000;
 // Records of past builds, plans and evals name retired rules as history; the rule set itself is never skipped.
 const SKIP_PREFIXES = ['docs/plans/', 'docs/migrations/', 'docs/evals/', 'docs/builds/', 'tests/', 'results/'];
 const SKIP_NAMES = new Set(['.git', 'node_modules']);
 // The changelog is the release history (kept by the release step); it names retired rules as past events.
 const SKIP_FILES = new Set(['CHANGELOG.md']);
+const BINARY_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.ico', '.pdf', '.zip', '.woff', '.woff2', '.ttf', '.eot', '.mp4', '.webm', '.exe', '.dll', '.so', '.dylib', '.node', '.wasm']);
 const REF_SHAPE = /^[A-Za-z0-9._\/@{}^~][A-Za-z0-9._\/@{}^~-]*$/;
 const MAX_SCAN_BYTES = 5 * 1024 * 1024;
 
 const slash = (p) => p.split(path.sep).join('/');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isText = (v) => typeof v === 'string' && v !== '';
 
 function readJson(file) {
 	try {
@@ -43,29 +50,128 @@ function git(root, args) {
 	return { ok: r.status === 0, out: r.stdout || '' };
 }
 
-// Every text file under root that the scan reads, as root-relative paths, sorted.
-function walk(root, rel = '', out = []) {
+// Every file under root that the scan reads, as root-relative paths, sorted. A folder that cannot be listed is a fault.
+function walk(root, faults, rel = '', out = []) {
 	let entries;
 	try {
 		entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
-	} catch {
+	} catch (e) {
+		faults.add(`cannot scan ${rel || '.'}: ${e.code || e.message}`);
 		return out;
 	}
 	for (const e of entries) {
 		if (SKIP_NAMES.has(e.name)) continue;
 		const p = rel ? `${rel}/${e.name}` : e.name;
 		if (SKIP_FILES.has(p) || SKIP_PREFIXES.some((s) => `${p}/`.startsWith(s))) continue;
-		if (e.isDirectory()) walk(root, p, out);
+		if (e.isDirectory()) walk(root, faults, p, out);
 		else if (e.isFile()) out.push(p);
 	}
 	return out.sort();
+}
+
+// A NUL byte alone does not excuse a file from the scan; only git's own binary attribute (.gitattributes) does.
+const markedBinary = (root, rel) => /: binary: set$/m.test(git(root, ['check-attr', 'binary', '--', rel]).out);
+
+// The text of one scanned file, or null for a binary one. Throws when it cannot be read or is too big to read.
+function textOf(root, rel) {
+	if (BINARY_EXTS.has(path.extname(rel).toLowerCase())) return null;
+	const file = path.join(root, rel);
+	if (fs.statSync(file).size > MAX_SCAN_BYTES) {
+		if (markedBinary(root, rel)) return null;
+		throw new Error(`it is over ${MAX_SCAN_BYTES} B`);
+	}
+	const buf = fs.readFileSync(file);
+	// UTF-16 is full of NUL bytes and still text: its byte order mark says how to decode it.
+	const mark = buf.length >= 2 ? buf.readUInt16BE(0) : 0;
+	if (mark === 0xfffe) return buf.toString('utf16le');
+	if (mark === 0xfeff) return Buffer.from(buf.subarray(0, buf.length - (buf.length % 2))).swap16().toString('utf16le');
+	if (buf.includes(0) && markedBinary(root, rel)) return null;
+	return buf.toString('utf8');
+}
+
+// The {#id} anchors of one rule file's headings. A heading inside a fenced code block is an example, not a rule.
+function anchorsIn(text) {
+	const found = [];
+	let fence = '';
+	for (const line of text.split(/\r?\n/)) {
+		const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+		if (fence) {
+			if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = '';
+		} else if (mark && !(mark[1][0] === '`' && mark[2].includes('`'))) {
+			fence = mark[1];
+		} else {
+			const m = /^#{1,6} .*\{#([a-z0-9-]+)\}\s*$/.exec(line);
+			if (m) found.push(m[1]);
+		}
+	}
+	return found;
+}
+
+// What is wrong with the retired map, or '' when its two lists can be trusted.
+function mapFault(value) {
+	if (!value || !Array.isArray(value.surviving) || !Array.isArray(value.retired) || !value.surviving.length || !value.retired.length) return 'it needs a non-empty surviving list and a non-empty retired list';
+	if (!value.surviving.every(isText)) return 'a surviving entry is not a rule id';
+	if (!value.retired.every((e) => e && isText(e.id))) return 'a retired entry has no id';
+	const ids = [...value.surviving, ...value.retired.map((e) => e.id)];
+	const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+	if (twice) return `${twice} is listed twice`;
+	const lost = value.retired.find((e) => !(isText(e.preservedIn) || (e.preservedIn === null && e.action === 'remove')));
+	return lost ? `${lost.id} needs a preservedIn path (null only with action remove)` : '';
+}
+
+// The surviving list is exactly the rules at the head, and no rule at the base is dropped without a retired entry.
+function checkRules(root, map, baseRef, faults) {
+	const surviving = new Set(map.surviving);
+	const dir = path.join(root, 'rules');
+	if (fs.existsSync(dir)) {
+		const head = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.md')).flatMap((f) => anchorsIn(fs.readFileSync(path.join(dir, f), 'utf8'))));
+		const extra = [...head].filter((id) => !surviving.has(id)).sort();
+		const gone = [...surviving].filter((id) => !head.has(id)).sort();
+		if (extra.length) faults.add(`rules not in the surviving list: ${extra.join(', ')}`);
+		if (gone.length) faults.add(`surviving rules with no heading in rules/*.md: ${gone.join(', ')}`);
+	}
+	if (!baseRef) return;
+	const listed = git(root, ['ls-tree', '-z', '--name-only', baseRef, '--', 'rules/']);
+	if (!listed.ok) faults.add(`git ls-tree failed for rules/ at ${baseRef}`);
+	const known = new Set([...surviving, ...map.retired.map((e) => e.id)]);
+	for (const rel of listed.out.split('\0').filter((p) => /^rules\/[^/]+\.md$/.test(p))) {
+		const shown = git(root, ['show', `${baseRef}:${rel}`]);
+		if (!shown.ok) faults.add(`git show failed for ${rel} at ${baseRef}`);
+		for (const id of anchorsIn(shown.out)) if (!known.has(id)) faults.add(`base rule ${id} (${rel} at ${baseRef}) is neither surviving nor retired`);
+	}
+}
+
+// The standing-rule files the size baseline names stay within its cap, counted with LF line ends.
+function checkSizes(root, faults) {
+	const base = readJson(path.join(root, SIZE_BASELINE));
+	if (base.error || !isObject(base.value)) {
+		faults.add(`size baseline ${SIZE_BASELINE} is unreadable or not an object${base.error ? `: ${base.error}` : ''}`);
+		return;
+	}
+	const { capBytes, files } = base.value;
+	if (!(typeof capBytes === 'number' && capBytes > 0 && capBytes <= MAX_BASELINE_CAP)) {
+		faults.add(`size baseline capBytes must be a number from 1 to ${MAX_BASELINE_CAP}, got ${JSON.stringify(capBytes) ?? 'nothing'}`);
+		return;
+	}
+	if (!isObject(files) || !Object.keys(files).length) faults.add(`size baseline ${SIZE_BASELINE} names no files`);
+	for (const rel of isObject(files) ? Object.keys(files) : []) {
+		let raw;
+		try {
+			raw = fs.readFileSync(path.join(root, rel), 'utf8');
+		} catch {
+			faults.add(`size baseline file ${rel} is missing or unreadable`);
+			continue;
+		}
+		const size = Buffer.byteLength(raw.replace(/\r\n/g, '\n'), 'utf8');
+		if (size > capBytes) faults.add(`${rel} is ${size} B against capBytes ${capBytes} in ${SIZE_BASELINE}`);
+	}
 }
 
 /**
  * Check a kit tree before it is graded.
  *
  * Args:
- *     root: the tree to check (a folder)
+ *     root: the tree to check (the top of a git repository)
  *     opts: { baseRef: a git ref the tree is compared with (required), logPath: a file the faults are appended to }
  *
  * Returns:
@@ -89,6 +195,7 @@ function check(root, opts, faults) {
 	let baseOk = false;
 
 	// Step 1: the ref the tree is compared with
+	if (!isRepo) faults.add('cannot verify baseRef: root is not a git repository');
 	if (typeof baseRef !== 'string' || baseRef === '') faults.add('baseRef is missing: pass a git ref such as origin/main');
 	else if (!REF_SHAPE.test(baseRef)) faults.add(`baseRef ${JSON.stringify(baseRef)} is not a usable git ref`);
 	else if (isRepo) {
@@ -101,14 +208,16 @@ function check(root, opts, faults) {
 	if (cfg.error || !cfg.value || typeof cfg.value !== 'object') faults.add(`kit.config.json is unreadable or not an object${cfg.error ? `: ${cfg.error}` : ''}`);
 	const caps = cfg.value && cfg.value.caps;
 
-	// Step 3: the retired map
+	// Step 3: the retired map, and the rules it must account for
 	const unreadable = (why) => faults.add(`retired map unreadable: ${why}`);
 	const map = readJson(path.join(root, RETIRED_MAP));
 	let retired = [];
-	if (map.error) unreadable(map.error);
-	else if (!map.value || !Array.isArray(map.value.surviving) || !Array.isArray(map.value.retired)) unreadable('it needs a surviving list and a retired list');
-	else if (map.value.retired.some((e) => !e || typeof e.id !== 'string' || !e.id)) unreadable('a retired entry has no id');
-	else retired = map.value.retired;
+	const wrong = map.error || mapFault(map.value);
+	if (wrong) unreadable(wrong);
+	else {
+		retired = map.value.retired;
+		checkRules(root, map.value, baseOk ? baseRef : '', faults);
+	}
 
 	// Step 4: every graded file the map points to is still there
 	const missing = (rel) => faults.add(`graded file missing: ${rel}`);
@@ -116,6 +225,7 @@ function check(root, opts, faults) {
 	for (const rel of graded) if (!fs.existsSync(path.join(root, rel))) missing(rel);
 	if (graded.length && baseOk) {
 		const gone = git(root, ['diff', '--name-status', '--diff-filter=D', baseRef, '--', ...graded]);
+		if (!gone.ok) faults.add('git diff failed for graded files');
 		for (const line of gone.out.split('\n')) {
 			const m = /^D\t(.+)$/.exec(line.trim());
 			if (m) missing(m[1]);
@@ -124,30 +234,29 @@ function check(root, opts, faults) {
 
 	// Step 5: no retired rule tag outside the frozen files, and none beyond their pinned counts
 	if (retired.length) {
-		const tags = new RegExp(`rule:(${retired.map((e) => escapeRe(e.id)).join('|')})(?![a-z0-9-])`, 'g');
-		for (const rel of walk(root)) {
-			const file = path.join(root, rel);
-			let buf;
+		const tags = new RegExp(`rule:\\s*(${retired.map((e) => escapeRe(e.id)).join('|')})(?![a-z0-9-])`, 'gi');
+		for (const rel of walk(root, faults)) {
+			let text;
 			try {
-				if (fs.statSync(file).size > MAX_SCAN_BYTES) continue;
-				buf = fs.readFileSync(file);
-			} catch {
+				text = textOf(root, rel);
+			} catch (e) {
+				faults.add(`cannot scan ${rel}: ${e.code || e.message}`);
 				continue;
 			}
-			if (buf.subarray(0, 8000).includes(0)) continue;
-			const found = [...buf.toString('utf8').matchAll(tags)].map((m) => m[1]);
+			if (text === null) continue;
+			const found = [...text.matchAll(tags)].map((m) => m[1].toLowerCase());
 			const pinned = PINNED_U0A_ALLOWLIST[rel] ?? 0;
 			if (found.length > pinned) for (const id of new Set(found)) faults.add(`retired tag rule:${id} in ${rel}`);
 		}
 	}
 
-	// Step 6: every skill file is under the skill cap, and the cap is a real number
-	const skills = path.join(root, 'user', 'skills');
+	// Step 6: every skill folder holds a SKILL.md under the skill cap, and the cap is a real number no higher than locked
+	if (!(typeof caps?.skill === 'number' && caps.skill > 0 && caps.skill <= MAX_SKILL_CAP)) faults.add(`caps.skill in kit.config.json must be a number from 1 to ${MAX_SKILL_CAP}, got ${JSON.stringify(caps?.skill) ?? 'nothing'}`);
 	let dirs = [];
 	try {
-		dirs = fs.readdirSync(skills, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+		dirs = fs.readdirSync(path.join(root, 'user', 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 	} catch {
-		dirs = [];
+		faults.add('user/skills is missing or unreadable');
 	}
 	for (const name of dirs) {
 		const rel = `user/skills/${name}/SKILL.md`;
@@ -155,10 +264,14 @@ function check(root, opts, faults) {
 		try {
 			size = fs.statSync(path.join(root, rel)).size;
 		} catch {
+			faults.add(`user/skills/${name} has no SKILL.md`);
 			continue;
 		}
 		if (!(caps?.skill > 0) || size > caps.skill) faults.add(`${rel} is ${size} B against caps.skill ${caps && caps.skill !== undefined ? JSON.stringify(caps.skill) : 'missing'} in kit.config.json`);
 	}
+
+	// Step 7: the size baseline, where the tree has one
+	if (fs.existsSync(path.join(root, SIZE_BASELINE))) checkSizes(root, faults);
 }
 
 // One format for stderr and the log, so what is printed is what is kept.
