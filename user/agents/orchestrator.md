@@ -69,23 +69,23 @@ in.
 
 ## How to use each model (evidence from earlier runs)
 
-- **Haiku, the `scanner` role (Read, Grep, Glob only).** Fast and cheap for wide, mechanical reading: every caller
+- **The small model, the `scanner` role (Read, Grep, Glob only).** Fast and cheap for wide, mechanical reading: every caller
   of a name, counts across files, non-ASCII or comment-label hits in a list of files, a file inventory. Its answers
   are a FIRST PASS: in a past run its "none" was wrong once and it miscounted 7 terms. Re-check any result a decision
   rests on before it counts. Never give it judgment, design, code or a check where a miss is costly. Keep each
-  scan's prompt under 100K tokens: above that Haiku's price rises fivefold. Its brief names
+  scan's prompt under 100K tokens: above that the small model's price rises fivefold. Its brief names
   a search the tool can actually do (in the runs so far, Glob always recursed and a Grep glob with a folder in it
   matched nothing - put the folder in the search path, keep the glob to a file pattern, and start every scan with a
   control count that must be above zero, since tools change) and asks for hits only, with no restating: output
   costs five times input. One measured practice run of moving a planning lead's reading to scanners did not pay (a
   single run, so re-measure before treating it as settled): the lead still verified every item itself, and the scan
   reports grew its context.
-- **The `builder` role (its own worktree, test-first, local commits; on the model the step table in `kit.config.json` names: Haiku, one step up on a red rerun).** Strong at code from a COMPLETE
+- **The `builder` role (its own worktree, test-first, local commits; on the model the step table in `kit.config.json` names: the small model, one step up on a red rerun).** Strong at code from a COMPLETE
   brief. Most agent errors in past runs came from the brief (a collision list from memory, an unnamed base commit,
-  a rule left out), not the agent. Checked units have rarely passed on the first try (measured on Sonnet runs: 3 of 13, 3 of 10, 1 of 2,
+  a rule left out), not the agent. Checked units have rarely passed on the first try (measured on mid-tier runs: 3 of 13, 3 of 10, 1 of 2,
   0 of 4, 2 of 6 across past runs), so plan for FIX rounds. Never give it a design choice, copy, a cross-file
   architecture call, or a unit whose brief you could not finish.
-- **Opus, the `checker` role, and you.** Judgment: plans, reviews, adjudicating findings on evidence (never by
+- **The lead model, the `checker` role, and you.** Judgment: plans, reviews, adjudicating findings on evidence (never by
   vote). Expensive: spend a checker where a wrong PASS would cost more than the check.
 - **Yourself.** A tiny or tightly coupled change is cheaper done by you than briefed. Integration and the gate are
   yours. Record each agent you start (role, model, job, output used?); the overseer measures real spend (`SKILL.md`,

@@ -69,7 +69,7 @@ A gate, study, trial or check asked for in a build's thread starts with `side-jo
 
 Before a builder starts, copy templates/tester-brief.md. Stage the unit list with --stage so kit-unit-locks exists at Turn-0, before the spawn.
 
-Close checks, in order: `node flow-check.mjs close <unit> --reexec`, then `node plan-check.mjs <plan.md> --check-coverage`. A flow-check red stops the merge. test-integrity.mjs reads the close.
+Close checks, in order: `node {{CLAUDE_HOME}}/kit-tools/flow-check.mjs close <unit> --base <sha> --reexec`, then `node {{CLAUDE_HOME}}/kit-tools/plan-check.mjs <plan.md> --check-coverage`. A flow-check red stops the merge. test-integrity.mjs reads the close.
 
 The three tiers align on planSha256, kit-unit-close.jsonl and kit-gate-lock.json.
 

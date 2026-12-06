@@ -9,7 +9,7 @@ expected time and cost; the user approves it with the plan. Agents are for genui
 independent review; the main session builds small and medium features itself.
 
 - **Orchestrated** for five or more units with a full pre-PR deep review (only after the readiness bar in
-  `orchestrated.md` passes). Read `orchestrated.md` before planning.
+  [../orchestrated.md](../orchestrated.md) passes). Read [../orchestrated.md](../orchestrated.md) before planning.
 - **Batch** for three or four units, or a scaled-down review.
 - **The lead directly** under three units, and for any small or medium feature.
 - **Several prongs at once:** each prong runs in its own session, which reports its completion back to the main
@@ -27,14 +27,14 @@ came from runs in both modes but have not yet run in batch mode: its next run is
 ## Before the first run in a project
 
 The project needs an adapter: a section in its standards filled in from
-[templates/project-adapter.md](templates/project-adapter.md). If there is none, draft it with the user first;
+[../templates/project-adapter.md](../templates/project-adapter.md). If there is none, draft it with the user first;
 do not guess the fields. Check the local guards it names (worktree base, push asks) before the first build.
 
 Then run a **setup check** of each role with a one-line task: read the model from the run record (the agent's
 transcript), never from the agent's own claim, and check that reading with a known-positive control (a record
-that should hit); confirm its tool list matches the role file's `tools` allow-list; confirm no the project instructions file is in its
-context; for a role with a cache setting (`experimental.cacheTtl`), confirm the record's cache writes are at that
-lifetime (for one hour, `ephemeral_1h_input_tokens` in the usage); and, for the builder, confirm its worktree starts
+that should hit); confirm its tool list matches the role file's `tools` allow-list; confirm no project instructions file is in its
+context; for a role with a cache-lifetime setting, confirm the record's cache writes match that
+lifetime (for one hour, one-hour cache write tokens in usage); and, for the builder, confirm its worktree starts
 from the current branch; and confirm the guards run: a builder Write to a file off its unit list is blocked, and
 the checker's stop catches a file it wrote (rule:agent-role-table; a role file copied into a project loses its
 hooks); and confirm the agent canary (rule:agent-canary): the file the rule index names for
@@ -59,9 +59,9 @@ unmarked.
 | **Tester** | the `tester` agent (the small model, its own worktree) | writes one unit's failing tests first, each proved red on an assertion | product code; lowers or skips a test; passes a unit |
 | **Test reviewer** | the `test-reviewer` agent (the reviewer model, read-only) | reviews one red commit of tests against the plan's acceptance lines, before any builder starts | edits files; writes or passes tests |
 
-In orchestrated mode the main session is the **overseer** above the lead (`orchestrated.md`, "The layers").
+In orchestrated mode the main session is the **overseer** above the lead ([../orchestrated.md](../orchestrated.md), "The layers").
 
-The agents skip the the project instructions file files (`the omit-instructions setting`), so each brief tells the agent to READ the adapter's
+The agents skip the project instructions files (`omitClaudeMd: true`), so each brief tells the agent to READ the adapter's
 "Rules every brief carries" block from the project's standards file before anything else. That block is how
 privacy, legal and test rules reach every agent. It has one home: a brief points to it and never carries a
 hand-pasted copy, because a pasted copy goes stale the day the rule changes.
@@ -144,26 +144,26 @@ bar; label any other comparison "not comparable". Lines in an older format stay 
 At every stop, in plain words: **What we did** / **Where we are** (branch, commits, what is running or
 waiting) / **What's next** (options, cost, a recommendation) / **Decided alone** (each decision, its
 impact-test answers, and why). When waiting, say on what. A debrief or a comparison of runs reports quality first,
-then the process, then cost ([templates/debrief.md](templates/debrief.md)).
+then the process, then cost ([../templates/debrief.md](../templates/debrief.md)).
 
 ## Detail on demand
 
-Open one only when a step needs it: [references/worktrees.md](references/worktrees.md) (set up, check or remove a
-worktree by hand), [references/finishing-a-branch.md](references/finishing-a-branch.md) (hand the integrated branch
-to the owner), [references/parallel-dispatch.md](references/parallel-dispatch.md) (agents or direct work; waiting),
-[references/lead-ledger-and-recovery.md](references/lead-ledger-and-recovery.md) (a long batch, a compaction risk, a
+Open one only when a step needs it: [./worktrees.md](./worktrees.md) (set up, check or remove a
+worktree by hand), [./finishing-a-branch.md](./finishing-a-branch.md) (hand the integrated branch
+to the owner), [./parallel-dispatch.md](./parallel-dispatch.md) (agents or direct work; waiting),
+[./lead-ledger-and-recovery.md](./lead-ledger-and-recovery.md) (a long batch, a compaction risk, a
 builder status other than done). This skill wins where they differ; a kit rule wins over both.
 
 ## Porting to a new project
 
-1. Copy [templates/project-adapter.md](templates/project-adapter.md) into the project's standards and fill
+1. Copy [../templates/project-adapter.md](../templates/project-adapter.md) into the project's standards and fill
    every field with the user. For orchestrated mode, also fill field 11 and write the project brief it names.
-2. Set the project's local guards the adapter names, and confirm the the session tool version it needs.
+2. Set the project's local guards the adapter names, and confirm the session tool version it needs.
 3. Run one small feature first, and review its scoreboard line before scaling up.
 
 ## Dispatch patterns
 
-Read [templates/orchestrator-brief.md](templates/orchestrator-brief.md) before an orchestrated phase. The brief names the phase, the plan, the unit list and the stop rules. It does not name a model by hand: the step table in kit.config.json does.
+Read [../templates/orchestrator-brief.md](../templates/orchestrator-brief.md) before an orchestrated phase. The brief names the phase, the plan, the unit list and the stop rules. It does not name a model by hand: the step table in kit.config.json does.
 
 Prefer a scanner for a list, a count or a location across many files. Prefer a researcher when the question is a fact in the repo or in a cited source. Prefer Explore when the question is where a behavior lives and the answer is a path plus a line. Use general-purpose only when none of those three fits the question. A general-purpose pass that only lists files is the wrong role: send it back as a scanner.
 
@@ -174,13 +174,3 @@ Worked pattern, lane merge. Each lane owns a disjoint file set. The lead merges 
 Worked pattern, sweep dispatch. lanes.mjs writes one JSON object per line. --dispatch adds a control line that is not a lane row. Save the lane rows only. A file path that appears on two lanes is a collision: join those lanes before anyone edits.
 
 Worked pattern, close. The tester's red commit is the base. The builder's green commit is the head. flow-check close records both. A close that names a test the plan did not list is a fault, not a note.
-
-Worked pattern, cost. A short-lived scanner that reads a range and exits costs less than a long role that re-reads the whole plan on every call. Put wide reading in the short role. Put the decision in the lead.
-
-Worked pattern, briefs. A brief a fresh reader can run without the chat names the base commit, the file list, each test and the failure it must show, the commands, and the report shape. Paste the fact. Do not write "as discussed".
-
-Worked pattern, trust. After the feature, one scoreboard line: quality first, then the process, then the cost. A run that missed the bar is not a cost comparison. Label it not comparable.
-
-Worked pattern, port. Copy the project adapter, fill every field with the user, set the local guards, and run one small feature before any larger batch. Review that scoreboard line before you raise the lane count.
-
-The sections above are the detail this skill used to carry in one file. The skill file keeps the order of a build. This file keeps the mode choice, the setup check, the role table, the bar, the brief rules, the cost notes, the scoreboard, the report shape and the porting steps.

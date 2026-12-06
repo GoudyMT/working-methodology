@@ -1,6 +1,6 @@
 # Stage guide
 
-The seven-stage path for a plan. Stage 0 is Plan-Lock. Nothing in Stage 1 or later starts until Stage 0 Plan-Lock is on disk and the owner has approved the plan.
+The seven-stage path for a plan. Stage 0 is Plan-Lock: it gates execution (Stage 6) of a written batch plan once Stage 5 produces it, and does not block Stages 1-5 of fresh feature design. Nothing in Stage 6 starts until Stage 0 Plan-Lock is on disk and the owner has approved the plan.
 
 ## Stage 0
 
