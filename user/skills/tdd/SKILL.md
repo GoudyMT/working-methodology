@@ -22,7 +22,7 @@ Why: a test written after the code tests the code, and a claim made without a fr
 
 ### 1. Pick the layer and the first test
 Decide which layer proves the behaviour (pure logic, boundary, UI, end to end) from
-[references/test-layers.md](references/test-layers.md). Write the acceptance criteria as test names first.
+[references/test-layers.md](references/test-layers.md). Split an end-to-end test by surface: headless for an API or job path, and UI only for what a person sees. Keep pure-logic tests and security tests; neither class is banned. Write the acceptance criteria as test names first.
 Done when: each criterion has a layer and a one-line name that states a behaviour.
 
 ### 2. Name the break (before the test body)
@@ -33,7 +33,7 @@ the expected value by hand (a literal), never from the code under test. See
 Done when: the break is written in one line (in the plan or a comment) and the expected value is a literal.
 
 ### 3. RED: write one test, watch it fail
-One behaviour per test, real code, no mock unless the real thing is slow or external. Run it. It must FAIL (not
+One behaviour per test, real code, no mock unless the real thing is slow or external. A stateful double is base-URL-swapped, per-test seeded, and contract-pinned through tests/contracts/gh.json. Run it. It must FAIL (not
 error) for the right reason: the feature is missing, not a typo, a 404 or a type error. Use a compiling stub so
 the failure is an assertion. Read the failure message.
 - Passes at once -> it tests existing behaviour; fix the test.

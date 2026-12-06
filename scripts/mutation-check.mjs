@@ -71,7 +71,10 @@ export function readAllow(root) {
 	}
 	if (!parsed || !Array.isArray(parsed.allow)) throw new Error(`${file} has no allow array`);
 	parsed.allow.forEach((entry, i) => {
-		for (const key of ['file', 'line', 'flip']) if (typeof entry?.[key] !== 'string') throw new Error(`${file}: allow entry ${i + 1} has no text ${key}`);
+		for (const key of ['file', 'line', 'flip', 'why']) {
+			const value = entry?.[key];
+			if (typeof value !== 'string' || value.trim() === '') throw new Error(`${file}: allow entry ${i + 1} has no text ${key}`);
+		}
 	});
 	return parsed.allow;
 }
@@ -410,7 +413,14 @@ export async function main(argv) {
 				for (const k of r.caughtBy || []) done.add(k);
 				if (r.caught) { caught++; if (!o.report) process.stdout.write(`caught ${s.file}:${s.line} ${f.op}${r.timedOut ? ' (timed out)' : ''}${byWhole ? ' (by the whole file)' : ''}\n`); }
 				else if (listed) { allowedCount++; if (!o.report) process.stdout.write(`allowed ${s.file}:${s.line} ${f.op}: listed in docs/evals/mutation-allow.json\n`); }
-				else { survived.push(s); process.stdout.write(o.report ? `survivor: ${s.file}:${s.line}: missing test or code the tests do not demand\n` : `SURVIVED ${s.file}:${s.line} ${f.op}: ${lines[s.line - 1].trim()} was ${original.split('\n')[s.line - 1].trim()} (tests: ${s.tests.join(', ')})\n`); }
+				else {
+					survived.push(s);
+					if (o.report) process.stdout.write(`survivor: ${s.file}:${s.line}: missing test or code the tests do not demand\n`);
+					else {
+						process.stdout.write(`SURVIVED ${s.file}:${s.line} ${f.op}: ${lines[s.line - 1].trim()} was ${original.split('\n')[s.line - 1].trim()} (tests: ${s.tests.join(', ')})\n`);
+						process.stdout.write('Fix: add an assert the planted flip fails in the mapped test. Rerun: node scripts/mutation-check.mjs\n');
+					}
+				}
 			} finally {
 				fs.writeFileSync(file, original);
 			}

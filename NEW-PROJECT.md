@@ -105,13 +105,17 @@ Every `<PROJECT ...>` placeholder and every `PROJECT ADAPTER` block gets a real 
 
 ## 5. Define the project before building
 
-1. Run the brainstorm skill, then write the master design spec (`docs/superpowers/specs/`), the first ADRs (`docs/decisions/`, from
+1. Run the brainstorm skill, then write the master design spec (`docs/specs/`), the first ADRs (`docs/decisions/`, from
    `_Templates/_Decision Record Template.md`), and a Success Charter for the first version.
 2. Set up the gate first: tests, lint, type checks and CI, so "green" means something from day one. The commit
    hook and the full gate start with `node .claude/load-guard.cjs`, and the hook's related-tests selection is
    proved by breaking one test on purpose (rule:test-and-review-cadence).
 3. Seed the tracking files: `_Working Memory.md` (session 1), `_Active Plan.md` (the first concrete action),
    `_Master Roadmap.md` (the versions as checkboxes), `_Session Log.md` (session 1).
+
+## Read-before-run
+
+On an unrecorded repo, read the setup before you run it. Do not run a setup script unread, and pass `--ignore-scripts` until you have read what those scripts do. Keep `CLAUDE.local.md` for machine-local notes that are never committed. Import the shared rules with `@AGENTS.md`. A fresh tool session starts with `/init` only after those files exist.
 
 ## 6. Start working
 

@@ -10,10 +10,10 @@
 - **Layers:** plan 0, CI 0, sweep 0, escaped 0 (this sweep's findings were mediums and lows; the plan check came later)
 - **Scope:** `feature/journal-lock-pin` at `4be71c09` (diff base `a03d5e12`, main merged; 118 files). The owner approved
   the Swarm Contract on 2026-05-14 18:10 UTC ("go ahead"): S1-S7 as drafted plus S8 (an attacker holding the phone; the
-  novel-lens slot), each Opus and read-only, ~400K budget, 60 calls, at most 8 findings. The Parking Lot triage
+  novel-lens slot), each role on the model the step table names, and read-only, ~400K budget, 60 calls, at most 8 findings. The Parking Lot triage
   (2026-05-14 19:30 UTC) was added to the "already decided" list first.
 - **Run:** all 8 roles ran this session, each in its own throwaway worktree reset to `4be71c09`, on ports 31421-31428.
-  The one high (S8.1) was re-checked refute-by-default by a ninth Opus agent.
+  The one high (S8.1) was re-checked refute-by-default by a ninth read-only agent.
 - **Alignment verdict (S6): YES.** No dependency or third-party runtime was added (the lockfile has no diff;
   `package.json` changes only size limits). The renamed key-derivation worker is rebuilt from repo source
   (`check:kdf-vendor`: "OK: worker 8d31f0a2b97c4e15 matches its source"). Erase stays reachable while locked. The
@@ -72,7 +72,7 @@ stands (S8.1 was re-graded to medium by the refute re-check and is C1).
 
 - **Lead:** X1, C1, G1 (docs), D1 and the restore test row, each red first (or red on the mutant for a test of existing
   code) and break-checked.
-- **Builders** (Sonnet, own worktrees on `fa31b6c2`; picked one commit at a time through the hook under the machine lock;
+- **Builders** (the builder role, own worktrees on `fa31b6c2`; picked one commit at a time through the hook under the machine lock;
   every file blob-equal to its builder's head; the lead re-ran one break check for W2 and one for W3, both red):
   BU (U1, A1, the PinUnlock cut), BW (W1, W2, then W3 on the integrated head), BF (N1, Q1, F1, the T1 rows).
 - **Integration notes:** three hook runs failed with no code cause (a lint spawn failure, a 5-minute hang, one node

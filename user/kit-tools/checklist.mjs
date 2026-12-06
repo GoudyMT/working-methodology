@@ -7,7 +7,7 @@
 import { GUARD_PATHS } from './tester-model.mjs';
 import { filesOf } from './test-budget.mjs';
 
-export const STEPS = ['tests', 'review', 'build', 'check', 'fix', 'retest', 'merged'];
+export const STEPS = ['tests', 'review', 'build', 'check', 'fix', 'retest', 'close', 'merged'];
 const REQUIRED = ['tests', 'review', 'build'];
 const RETEST_LINE = /^retest:/;
 
@@ -65,7 +65,7 @@ function guarded(file) {
 // before its merged line, and a guard-path unit merged with no check before it.
 // hookText, when given, is the hook log: each hook-error line needs a hook-report line in the checklist log that names its id
 // with a cause and a fix. A hook-report line is the lead's note, not a unit step.
-export function checklist(planText, logText, hookText = null) {
+export function checklist(planText, logText, hookText = null, opts = {}) {
 	const units = planUnits(planText);
 	const known = new Set(units.map((u) => u.id));
 	const logs = new Map(units.map((u) => [u.id, []]));
@@ -136,6 +136,7 @@ export function checklist(planText, logText, hookText = null) {
 		if (u.retest && !before.includes('retest')) faults.push(`${u.id} is a retest unit (a Tests line starts "retest:") and is merged with no retest step before it`);
 		const guard = u.files.some(guarded) || u.risk === 'high' || u.category === 'guard';
 		if (guard && !before.includes('check')) faults.push(`${u.id} is a guard unit (a guard path, Risk high or Category guard) and is merged with no check step before it`);
+		if (opts && opts.requireClose && !before.includes('close')) faults.push(`${u.id} is merged with no close step before it`);
 	}
 	return { lines, faults };
 }
