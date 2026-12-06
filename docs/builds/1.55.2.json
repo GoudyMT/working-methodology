@@ -3,7 +3,7 @@
   "date": "2026-12-05",
   "level": "patch",
   "area": "Kit tooling",
-  "title": "feat: harden non-rule engine, hooks, guards, audits, and plan skills",
+  "title": "feat: harden engine hooks, guards, audits, and plan skills",
   "headline": "Hardened size-band, HMAC proof verification, 3/3 planted-run fences, isolated unit locks, comment-label lexer, cross-family sweep pooling, outward guards, settings and resume fixes, and 7-stage plan skills ship.",
   "alignment": "v1.55.2 delivers non-rule engine, hook, guard, audit, and 7-stage plan skill upgrades with zero graded or frozen-gate edits.",
   "mustCoverIds": [
