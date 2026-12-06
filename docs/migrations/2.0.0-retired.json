@@ -1,0 +1,355 @@
+{
+  "version": "2.0.0",
+  "surviving": [
+    "agent-canary",
+    "agent-role-table",
+    "anti-hallucination",
+    "branching",
+    "ci-gate",
+    "code-standards",
+    "collaborative-design-locks",
+    "commit-message-format",
+    "compact-ritual",
+    "correction-loop",
+    "delegated-decisions",
+    "dual-horizon",
+    "failure-response",
+    "features-first",
+    "finding-pipeline",
+    "first-push-gate",
+    "fix-round-limit",
+    "instruction-priority",
+    "instruments-and-evals",
+    "kit-standards",
+    "kit-stays-local",
+    "loop-driver",
+    "loop-workflow-mode",
+    "mid-design-red-team",
+    "outward-acts",
+    "owners-rules",
+    "parking-lot",
+    "post-compact-orientation",
+    "post-merge-check",
+    "pre-commit",
+    "pre-pr-deep-sweep",
+    "preview-test",
+    "project-adapter",
+    "re-plan-on-failure",
+    "sdd-triangle",
+    "security-standards",
+    "session-workflow",
+    "size-budgets",
+    "standing-grants",
+    "swarm-contract",
+    "tdd",
+    "test-integrity",
+    "test-lanes",
+    "test-value",
+    "tracking-file-functions",
+    "visual-design-collaboration",
+    "where-work-runs"
+  ],
+  "retired": [
+    {
+      "id": "agent-team-adapter",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/agent-teams.md#swarm-contract"
+    },
+    {
+      "id": "autonomous-fixes",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/kit-standards.md#kit-standards"
+    },
+    {
+      "id": "blocked-prompts",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/core.md#outward-acts"
+    },
+    {
+      "id": "context-engineering",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/kit-standards.md#kit-standards"
+    },
+    {
+      "id": "cost-first",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#instruments-and-evals"
+    },
+    {
+      "id": "craft-floor",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/ui-craft/references/craft-floor.md"
+    },
+    {
+      "id": "critical-rules-priority-index",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "cross-tool-mapping",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "decision-documents",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/adr/SKILL.md"
+    },
+    {
+      "id": "design-for-human-error",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/human-factor/SKILL.md"
+    },
+    {
+      "id": "diagrams",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/ui-craft/references/diagrams.md"
+    },
+    {
+      "id": "direction-changes",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#re-plan-on-failure"
+    },
+    {
+      "id": "edit-discipline",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/core.md#collaborative-design-locks"
+    },
+    {
+      "id": "enumerate-before-you-count",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#anti-hallucination"
+    },
+    {
+      "id": "fact-check",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#anti-hallucination"
+    },
+    {
+      "id": "goal-before-mechanism",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#dual-horizon"
+    },
+    {
+      "id": "graduated-loop-lessons",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "handoff-message-structure",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/closeout/references/handoff-template.md"
+    },
+    {
+      "id": "milestone-sweep",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/reviews-and-findings.md#pre-pr-deep-sweep"
+    },
+    {
+      "id": "multi-agent-discipline",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/agent-teams.md#swarm-contract"
+    },
+    {
+      "id": "patterns-and-dispatch",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/agent-team-build/references/patterns-and-dispatch.md"
+    },
+    {
+      "id": "pr-body",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/pr-body/SKILL.md"
+    },
+    {
+      "id": "pre-compact-scan",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/closeout/SKILL.md"
+    },
+    {
+      "id": "pre-push-op-test",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/pre-pr-sweep/SKILL.md"
+    },
+    {
+      "id": "probe-scope",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#instruments-and-evals"
+    },
+    {
+      "id": "recovery-protocol",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/kit-standards.md#kit-standards"
+    },
+    {
+      "id": "release-notes",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/release-notes/SKILL.md"
+    },
+    {
+      "id": "remote-mode",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/core.md#outward-acts"
+    },
+    {
+      "id": "session-log-compression",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/closeout/SKILL.md"
+    },
+    {
+      "id": "simplicity-lens",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#dual-horizon"
+    },
+    {
+      "id": "snag-response",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/evidence-and-failures.md#failure-response"
+    },
+    {
+      "id": "status-files-rot-silently",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/closeout/SKILL.md"
+    },
+    {
+      "id": "sub-agent-verification",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "success-charter",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "sweep-auto-approval",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/reviews-and-findings.md#pre-pr-deep-sweep"
+    },
+    {
+      "id": "sweep-tiers",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/pre-pr-sweep/references/tiers.md"
+    },
+    {
+      "id": "test-and-review-cadence",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/testing.md#ci-gate"
+    },
+    {
+      "id": "tracking-file-batching",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/closeout/SKILL.md"
+    },
+    {
+      "id": "tracking-file-size-caps",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/tracking-and-handoff.md#tracking-file-functions"
+    },
+    {
+      "id": "visible-tracking",
+      "action": "move",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "user/skills/pre-pr-sweep/SKILL.md"
+    },
+    {
+      "id": "what-holds-where",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "what-this-file-is-not",
+      "action": "remove",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "pending-saturday-signoff",
+      "preservedIn": null
+    },
+    {
+      "id": "word-pins",
+      "action": "fold",
+      "decisionRef": "BUILD-5-BRIEF owner list of retired rules",
+      "approvalStatus": "approved",
+      "preservedIn": "rules/kit-standards.md#kit-standards"
+    }
+  ]
+}

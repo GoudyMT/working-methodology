@@ -19,7 +19,7 @@
       "quotes": [
         "Before any swarm (a sweep, a red-team, any fanout) write this table as a contract.",
         "STOP: no agent runs until the contract is approved",
-        "run FIRST (APPROVED, the owner's standing approval: post its notice and go; rule:sweep-auto-approval; orchestrated: field 11) or by the owner (ASK: show the table and reasons)."
+        "run FIRST (APPROVED, the owner's standing approval: post its notice and go; orchestrated: field 11) or by the owner (ASK: show the table and reasons)."
       ]
     },
     {
@@ -50,15 +50,7 @@
       "when": "\\bask\\w*\\b[^.?!]*\\b(the owner|me|us)\\b[^.?!]*\\bfor (a |an |the |my |their |his |her )?(yes|approval|sign-?off)\\b|\\bowner'?s yes\\b",
       "quotes": [
         "\"The owner's yes\" = the owner's Yes in a choice pop-up quoting the act exactly.",
-        "Name the act, wait for the owner's yes (the guards read that tap, never Claude's word)"
-      ]
-    },
-    {
-      "rule": "blocked-prompts",
-      "home": "standards/evidence-and-failures.md",
-      "source": "rules/evidence-and-failures.md",
-      "when": "\\bask\\w*\\b[^.?!]*\\b(the owner|me|us)\\b[^.?!]*\\bfor (a |an |the |my |their |his |her )?(yes|approval|sign-?off)\\b|\\bowner'?s yes\\b",
-      "quotes": [
+        "Name the act, wait for the owner's yes (the guards read that tap, never Claude's word)",
         "ask with the choice pop-up, the question quoting the exact act: the owner's tap clears it. Typed words only where the tool or model has no pop-up."
       ]
     },
@@ -81,6 +73,46 @@
         "When a change would exceed one, the order is fixed:",
         "1. **Look for bloat first** in the over-budget bucket (dead guards, duplicated logic, values never read, eager code needed on demand), MEASURING each saving on the file it touches - even for a small overage.",
         "3. **Only then request room** with the measured shortfall, what was ruled out, and the proposed number; the owner decides."
+      ]
+    },
+    {
+      "rule": "failure-response",
+      "home": ".claude/rules/evidence-and-failures.md",
+      "source": "rules/evidence-and-failures.md",
+      "when": "\\b(?:five|5) whys\\b|\\bstale kit\\b|\\bkit status\\b|\\bsnag\\b|\\bdebug\\w* (?:this|the|a) (?:failure|failing|bug|error)\\b",
+      "quotes": [
+        "**Diagnose with data: (1) dump -> (2) 5 whys -> (3) fix.** The FIRST action dumps real state (computed values, requests, served bytes, env), not a fix;",
+        "**The typo carve-out:** a plain typo, a wrong import or an anchor miss whose cause is on the screen is fixed at once, with no 5 whys."
+      ]
+    },
+    {
+      "rule": "instruments-and-evals",
+      "home": ".claude/rules/evidence-and-failures.md",
+      "source": "rules/evidence-and-failures.md",
+      "when": "\\bsurprising (?:number|result|score)s?\\b|\\b(?:eval|benchmark) (?:harness|score|result)s?\\b|\\bheld-?out (?:split|set)\\b|\\bllm judge\\b",
+      "quotes": [
+        "**A surprising number is first a claim about the instrument.**",
+        "**Never compare counts across a changed instrument;** only the within-run paired figure holds."
+      ]
+    },
+    {
+      "rule": "dual-horizon",
+      "home": ".claude/rules/evidence-and-failures.md",
+      "source": "rules/evidence-and-failures.md",
+      "when": "\\btemporary (?:fix|solution|workaround)\\b|\\bquick fix\\b|\\bshort-?term (?:vs\\.?|versus|or) long-?term\\b|\\bend-?state\\b|\\brework cost\\b",
+      "quotes": [
+        "**Temporary-fix gate:** name the robust built-once option and quantify the delta",
+        "A pick a future version will FORCE to change is TEMPORARY; \"durable\" is defended by its mechanism."
+      ]
+    },
+    {
+      "rule": "test-integrity",
+      "home": ".claude/rules/testing.md",
+      "source": "rules/testing.md",
+      "when": "\\b(?:weaken|relax|loosen|skip|disable|comment out)\\w* (?:the |a |this |that |those |failing )*(?:test|assertion)s?\\b|\\bmake (?:the|this|that) test pass\\b",
+      "quotes": [
+        "**NEVER compromise a test to pass the implementation.**",
+        "**When a test fails (verification-first):** don't touch the test; (1) dump what the implementation produces;"
       ]
     }
   ]

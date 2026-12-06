@@ -103,6 +103,8 @@ These standards apply to every project and conversation. They override defaults 
 - Always assume data is dirty - follow industry-standard preprocessing regardless of source
 - Verify requirements.txt versions with `pip show` before writing
 - Read actual utils before importing - confirm what exists vs what you think exists
+- For current codebase state (paths, exports, flags, conventions), verified live code beats stale docs or notes (flag the stale doc); locked specs, plans, failing tests (`rule:test-integrity`), and security rules (`rule:security-standards`) govern what code must do.
+- **`@AGENTS.md`:** a `CLAUDE.md` file in a repo suppresses AGENTS.md auto-loading, so a repo that keeps both imports it with an `@AGENTS.md` line; this global file does not suppress it.
 
 ### Industry Best Practices
 - Follow established patterns in the field, not shortcuts

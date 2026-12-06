@@ -3,8 +3,7 @@ id: project-adapter
 load: on-demand
 when: Before an agent batch; filled in per project.
 tags:
-  project-adapter: project values, stack, adapter, fill in
-  cross-tool-mapping: memory bank, other AI tool, cline, roo, active context
+  project-adapter: project values, stack, adapter, fill in, cloud push, memory bank, other AI tool, cline, roo, active context
 ---
 
 # Project Adapter
@@ -28,7 +27,7 @@ Leave `<...>` visible until filled, so a gap is obvious.
 | A11 | Tool-shell command prefix | Loop, team field 3 | `<fill in>` |
 | A12 | **Size budgets** (opt-in, chosen at kit setup): each budget + check commands, the measure command, where the limits live, how measuring builds stay identical (else a measured drift margin), or `none` | Size Budgets | `<fill in>` |
 | A13 | Safe logger + error-code lint rules | Code Standards | `<fill in>` |
-| A14 | Git split + push guard + its check | Edit Discipline | `<fill in>` |
+| A14 | Git split + push guard + its check | Collaborative Design Locks | `<fill in>` |
 | A15 | Commit hook + commit-message check | Commit format | `<fill in>` |
 | A16 | PR body ceilings + audit commands; the review dimensions that apply, the dependency-audit line and the checked lines (`.kit/pr-body.json`) | PR Body Standard | `<fill in>` |
 | A17 | Release format + release audit | Release Notes | `<fill in>` |
@@ -43,6 +42,4 @@ Leave `<...>` visible until filled, so a gap is obvious.
 | A26 | Branch rule on main: the CI gate check's name; solo (no review) or team (reviews required) | First Push Gate | `<fill in>` |
 | A27 | Standing grants: merge through the merge gate and auto-fix's push, by allow rules in the owner's own settings; none by default | Standing Grants | `none` |
 
-## Cross-Tool File Mapping (Memory-Bank Style Tools) {#cross-tool-mapping}
-
-A memory-bank tool's files live here: the brief and product context in the design spec (`_Start Here.md` links it); the active context in `_Active Plan.md`; system patterns and tech context in the ADRs and rule:project-adapter; progress in `_Master Roadmap.md` and `_Working Memory.md`. Why: a tool that keeps its own memory bank reads the project's files instead of a second copy.
+**Cloud push (K298):** the install prints the project's cloud-push setting, and `cloudPush defaults to off`: a cloud build thread pushes its own feature branch only when the owner turns it on, and the owner's PC does the rest. **Other tools' memory banks** (Cline, Roo and the like) read the project's files, not a second copy: the brief and product context in the design spec (`_Start Here.md` links it); the active context in `_Active Plan.md`; system patterns and tech context in the ADRs and this adapter; progress in `_Master Roadmap.md` and `_Working Memory.md`.
