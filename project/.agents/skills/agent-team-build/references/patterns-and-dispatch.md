@@ -15,14 +15,7 @@ independent review; the main session builds small and medium features itself.
 - **Several prongs at once:** each prong runs in its own session, which reports its completion back to the main
   session. Never run several prongs in one session: it slows every one of them.
 
-Why: in the one comparison measured (on different work, so not a controlled test), the orchestrator layer cut the
-main session's spend from 50.4M to 18.2M input-equivalent tokens and cost 19.0M itself - about a quarter less in
-total. It also keeps the main session light (longer without a compaction), gives each phase a fresh lead, and
-leaves the user free to talk to the overseer while a prong runs. On a small batch its start-up (about $1-1.50 for
-each phase's lead) and the relay of every stop through the overseer outweigh what it saves. These thresholds are
-judgment: each scoreboard line records its mode, and they are reset from the data after three more runs. The review
-rules in "The flow" (a per-unit checker only on high-risk units, review budgets, the fix check by test and CI, plan-time checks)
-came from runs in both modes but have not yet run in batch mode: its next run is the one to watch.
+Why: an orchestrator layer saves main-session context and cost on large batches, whereas on small batches its start-up and relay overhead outweigh the savings. Reset thresholds after three scoreboard runs.
 
 ## Before the first run in a project
 
@@ -110,16 +103,9 @@ role files and briefs for instructions that cause a breach, not only for rules t
 
 ## Cost
 
-A team spends more total compute than one session doing the same work: each agent reads its own context, and
-each unit is briefed and checked. It buys throughput and a longer lead session. Keep the premium small: full
-briefs (less re-reading), coupled units batched into one builder, tiny work done by the lead.
+A team trades more total compute for throughput and a longer lead session. Keep the premium small: full briefs, coupled units in one builder, tiny work on the lead.
 
-Measure spend from the run records (the project's meter), never the Agent result's usage line: that line is the
-conversation's size, not what it spent. Measure in dollars: each model has its own price (at list price the small model costs
-about a fortieth of the lead model for a prompt under 100K tokens and an eighth above it), so a token count across models
-hides the cost. Cost is calls x context:
-every call re-reads the whole conversation. Wide reading belongs in short-lived agents (a scanner, a builder) whose
-context is thrown away; read files in ranges; prefer one script over many small calls.
+Measure spend in dollars from the run records (never the Agent result's usage line, which is conversation size). Token counts hide model price gaps; cost is calls x context, since each call re-reads the conversation. Keep wide reading in short-lived agents, read in ranges, and prefer one script over many small calls.
 
 ## Trust grows on data
 
@@ -131,13 +117,7 @@ after merge n | first-pass PASS n/N | FIX rounds n | user stops n (hard n, avoid
 kill-switch n | $<usd> | <wall time>
 ```
 
-An **escape** is a defect a later stage finds after a check passed it: the check is a checker PASS, an unchecked
-unit's break checks, or the gate; the later stage is the gate, the review, CI, the user, or production. Count
-escapes as roots. After 3 features, review the lines with the user and set the rules from them: loosen (more
-builders at once) while escapes stay rare; tighten on any repeated escape class. Never set thresholds before the data exists. A change of model is a user decision and is noted on the
-scoreboard, because trust earned on one model does not carry to another. Quality is a bar, not a quantity to
-maximize: past it, more review must show what a user would notice. Compare cost only between runs that met the
-bar; label any other comparison "not comparable". Lines in an older format stay as history.
+An **escape** is a root defect caught after a check (checker PASS, break checks, or gate) by a later stage (gate, review, CI, user, production). After 3 features, tune rules from the data (never guess thresholds early): loosen while escapes stay rare, tighten on repeats. Model changes are the owner's call and noted on the scoreboard (trust does not transfer across models). Quality is a bar; compare cost only among runs that met it. Old-format lines stay as history.
 
 ## Report to the user
 
@@ -185,10 +165,6 @@ Worked pattern, close. The tester's red commit is the base. The builder's green 
 | Parallel builders, each in its own worktree on a file list no running unit shares, merged by the lead | OK (Agent-Team Build); shared file / port / fixture -> run in order |
 | Agents editing spec / ADRs / tracking files concurrently | NEVER |
 
-- **Modes:** parallel (one message, several Agent calls); sequential (narrow context passed on); background.
-- **Model tiers:** top for high-stakes reasoning, design, security, checking; mid for coding and analysis; small for narrow high-volume scans, re-checked by the requester. Pin exact versions in role files; a change is the owner's call.
-- **Constraints:** agents inherit permissions (a research brief names the web tools allowed; a shared browser pane is not one); they see no chat history (self-contained briefs); their claims are direct-read verified before any lock; findings come back in the final message, not files. **Own the role:** re-weigh each find with fuller context (a real miss, or an artifact of narrow scope?), never relay it as praise. Decisions, locking and design stay with the owner in the main conversation.
-
-**Dispatch - default is direct execution:** the main session builds small and medium features; agents are for genuinely parallel or wide work, or an independent review. Record tokens, time and real catches; recalibrate every 3-5 dispatches.
-
-**One session per prong:** each parallel prong runs in its own session, reporting to the main session. **Every plan has an "Execution approach" section** (per phase: direct, agents and their roles, or separate sessions), with the reasoning, its source and the expected time and cost, approved with the plan. Why: three prongs in one session bogged it down.
+- **Modes & tiers:** parallel, sequential, or background; top tier for high-stakes reasoning, design, security, checking; mid for coding and analysis; small for narrow scans, re-checked by the requester (model versions sit in `kit.config.json`; changes are the owner's call).
+- **Constraints:** agents inherit permissions (a research brief names allowed web tools; a shared browser pane is not one); they see no chat history; claims are direct-read verified before locking; findings return in the final message, not files. **Own the role:** re-weigh each find with fuller context, never relay it unverified; locking and design stay with the owner.
+- **Direct default & one session per prong:** build small/medium features directly (recalibrate every 3-5 dispatches); give every parallel prong its own session and approve the phase mode in the plan's "Execution approach" section.
