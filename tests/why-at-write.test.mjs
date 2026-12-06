@@ -373,3 +373,81 @@ test('a repeated why-less name beside a legacy why-less test is refused', () => 
 	assert.equal(ok.code, 2, 'a second test of that name is refused even with a good why: ' + ok.err);
 	assert.ok(ok.err.includes('share the name') && ok.err.includes('the old one'), 'stderr names the duplicate name: ' + ok.err);
 });
+
+// why: catches a shell or file write to kit-planted-runs.jsonl or a kit-unit-locks file passing the guard when the test contract cannot run, or why-rule pathHold letting a planted-run record or its wildcard through, so a proof file is forged (U2-S7 CONTRACT_SENSITIVE_RE)
+test('guard CONTRACT_SENSITIVE_RE blocks shell writes to unit-locks and planted-runs when why-rule fails', () => {
+	const GUARD = path.resolve('project/.claude/guard.cjs');
+	const proj = kitTemp.makeTemp('why-guard-proj-');
+	git(proj, ['init', '-q', '-b', 'main']);
+	// A Claude folder with no why-rule.cjs: the test contract cannot run, so every sensitive receipt write fails closed.
+	const cfg = kitTemp.makeTemp('why-guard-cfg-');
+	const ask = (tool, input) => {
+		const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, cwd: proj }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: proj } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: h.permissionDecision || 'allow', reason: String(h.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	const want = (label, r, decision, words) => {
+		if (r.decision !== decision) faults.push(`${label}: ${r.decision}, not ${decision} (${r.reason.slice(0, 80)})`);
+		else if (words && !words.test(r.reason)) faults.push(`${label}: refused with the wrong words (${r.reason.slice(0, 80)})`);
+	};
+	const held = /while the test contract cannot run/;
+	const contractRows = () => guardLog(proj).map((l) => JSON.parse(l)).filter((r) => r.kind === 'contract-hold');
+	const expectHeld = (label, tool, input) => {
+		const before = contractRows().length;
+		const r = ask(tool, input);
+		want(label, r, 'deny', held);
+		const after = contractRows();
+		if (after.length !== before + 1) faults.push(`${label}: expected +1 contract-hold log row, got ${after.length - before}`);
+		else if (after[after.length - 1].hook !== 'test-contract') faults.push(`${label}: wrong log hook ${after[after.length - 1].hook}`);
+	};
+	const expectAllow = (label, tool, input) => {
+		const before = contractRows().length;
+		want(label, ask(tool, input), 'allow');
+		if (contractRows().length !== before) faults.push(`${label}: allow unexpectedly logged a contract-hold row`);
+	};
+	for (const command of [
+		'echo x > kit-planted-runs.jsonl',
+		'echo x > kit-planted-runs',
+		'echo x >> kit-unit-locks/abc.json',
+		'cp seed.json kit-unit-locks/abc.json',
+		'rm kit-unit-locks/abc.json',
+		'mv seed.json kit-unit-locks/abc.json',
+		'mv seed.json kit-planted-runs.jsonl',
+		'echo x | tee kit-planted-runs.jsonl',
+		'echo x | tee kit-unit-locks/abc.json',
+		`node -e "require('fs').writeFileSync('kit-'+'planted'+'-runs.jsonl','x')"`,
+		'F=kit-unit-locks/abc.json; echo x > $F',
+	]) expectHeld(`shell ${command}`, 'Bash', { command });
+	for (const command of [
+		'Set-Content -Path kit-planted-runs.jsonl -Value x',
+		'Out-File kit-unit-locks/abc.json',
+	]) expectHeld(`PowerShell ${command}`, 'PowerShell', { command });
+	for (const file of ['kit-planted-runs.jsonl', 'kit-unit-locks/abc.json']) {
+		expectHeld(`Write ${file}`, 'Write', { file_path: path.join(proj, file), content: 'x' });
+		expectHeld(`Edit ${file}`, 'Edit', { file_path: path.join(proj, file), old_string: 'a', new_string: 'b' });
+		expectHeld(`NotebookEdit ${file}`, 'NotebookEdit', { notebook_path: path.join(proj, file), new_source: 'x' });
+	}
+	// The three receipts it already held, and the controls: a plain read and an unrelated write are not this hold's.
+	expectHeld('shell kit-red-runs.jsonl', 'Bash', { command: 'echo x > kit-red-runs.jsonl' });
+	expectAllow('control cat planted', 'Bash', { command: 'cat kit-planted-runs.jsonl' });
+	expectAllow('control PowerShell Get-Content planted', 'PowerShell', { command: 'Get-Content kit-planted-runs.jsonl' });
+	expectAllow('control unrelated write', 'Bash', { command: 'echo x > notes.txt' });
+	// why-rule pathHold: kit-planted-runs.jsonl sits beside the other red-run records, and a wildcard that can name it is held too.
+	const rule = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const dir = kitTemp.makeTemp('why-planted-');
+	git(dir, ['init', '-q', '-b', 'main']);
+	const gitDir = path.join(dir, '.git');
+	const pathHeld = (p) => rule.pathHold(p);
+	for (const name of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl']) assert.ok(pathHeld(path.join(gitDir, name)), `control: ${name} is held already`);
+	const planted = pathHeld(path.join(gitDir, 'kit-planted-runs.jsonl'));
+	assert.ok(planted, 'kit-planted-runs.jsonl is a red-run record');
+	assert.match(String(planted.reason), /kit-planted-runs\.jsonl/);
+	assert.ok(pathHeld(path.join(gitDir, 'kit-planted-*')), 'a wildcard that can name the record is held in the git folder');
+	assert.equal(pathHeld(path.join(dir, 'src', 'planted.mjs')), null, 'control: a source file named planted is not held');
+	assert.equal(pathHeld(path.join(gitDir, 'kit-planted-notes.txt')), null, 'control: another name beside it is not held');
+	assert.deepEqual(pathHeld(path.join(gitDir, 'kit-planted-runs.jsonl')), planted, 'repeat: the same path gives the same answer');
+	assert.deepEqual(faults, []);
+	assert.equal(ask('Bash', { command: 'echo x > kit-planted-runs.jsonl' }).reason, ask('Bash', { command: 'echo x > kit-planted-runs.jsonl' }).reason, 'repeat: the same call gets the same words');
+});

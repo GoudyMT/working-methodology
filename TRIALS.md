@@ -33,3 +33,4 @@ is reworked or retired at the next kit release.
   other (J10). The owner approved each on 2026-11-17; a second project using each cleanly is its proof.
 - 1.42.0: mid-model reviewers for every role but security and the novel lens, with each high finding re-checked on
   the top model (rule:test-and-review-cadence). The owner settled it on 2026-11-17, ending the 1.8.0 trial.
+- v2.1 (opt-in): a solo tier-3 "no cause" bug-hunt on the second turn. The owner starts it. It is not a default. Status: trial.

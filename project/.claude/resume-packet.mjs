@@ -300,11 +300,28 @@ export function capsuleOf(input = {}, gArg, readArg) {
 
 const full = (why) => console.log(`${clean(why)}\n\n${ORIENT}\nVERDICT: full reading: ${FULL}`);
 
-/** The saved packet's only inputs to the check: its git line and its Files list. Null when it is not one write made. */
-function parse(text) {
-	const lines = text.split('\n');
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+function isValidIso(s) {
+	if (!ISO_TS.test(s) || Number.isNaN(Date.parse(s))) return false;
+	const [y, mo, da] = s.slice(0, 10).split('-').map(Number);
+	const d = new Date(Date.UTC(y, mo - 1, da));
+	return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === da;
+}
+
+/** The saved packet's only inputs to the check: its git line, its Files list, and a closed time when the closeout ended the task. Null when it is not one write made. */
+export function parse(text) {
+	const lines = String(text).split(/\r?\n/);
 	if (lines[0] !== '# Resume packet' || text.includes('\0')) return null;
-	const g = (lines[4] || '').match(/^branch: (.*) head: (\S+) ahead: (\S+) behind: (\S+)$/);
+	// K528: a closed packet puts `closed: <iso>` at lines[4] and moves the git line to lines[5].
+	let closed = null;
+	let gitAt = 4;
+	if (/^closed:/i.test(lines[4] || '')) {
+		const val = (lines[4] || '').startsWith('closed: ') ? lines[4].slice('closed: '.length) : '';
+		if (!isValidIso(val)) return null;
+		closed = val;
+		gitAt = 5;
+	}
+	const g = (lines[gitAt] || '').match(/^branch: (.*) head: (\S+) ahead: (\S+) behind: (\S+)$/);
 	if (!g) return null;
 	const at = lines.lastIndexOf('## Files');
 	if (at < 0) return null;
@@ -315,7 +332,7 @@ function parse(text) {
 		if (!m || files.has(m[2])) return null;
 		files.set(m[2], m[1]);
 	}
-	return { git: { branch: g[1], head: g[2], ahead: g[3], behind: g[4] }, files };
+	return { git: { branch: g[1], head: g[2], ahead: g[3], behind: g[4] }, files, closed };
 }
 
 function check() {
@@ -361,7 +378,8 @@ function check() {
 	const capsule = capsuleOf({ s, g, readList });
 	out.push('', '## Capsule', capsule);
 	try { save(STAMP, `${JSON.stringify({ checked: new Date().toISOString(), capsule, head: g.head })}\n`); } catch { /* the stamp is only the use check's trace */ }
-	console.log(`${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
+	const fresh = saved.closed ? 'This packet is closed. Start fresh on the next task.\n\n' : '';
+	console.log(`${fresh}${out.join('\n')}\n\n${ORIENT}\nVERDICT: read ${readList.length ? readList.join(', ') : 'nothing more'}`);
 }
 
 const isDirectRun = (() => {

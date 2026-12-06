@@ -54,6 +54,7 @@ try { ({ check: checkRecord, findingAbove, namedBy } = await import('../../kit-t
 import { slotsIn, adapterValueSlots } from './slots.mjs';
 // E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
 import { rank as catalogRank, modelFamilyOf, resolvePool } from '../../kit-tools/model-table.mjs';
+export { modelFamilyOf, resolvePool };
 // K182: the one price table, beside the call-cap hook that meters with it (kit-hooks sits two folders up, in the kit
 // source and in the Claude folder alike).
 const { price, dollars, reportDollars } = createRequire(import.meta.url)('../../kit-hooks/prices.cjs');
@@ -819,6 +820,7 @@ export function validateSweepTaxonomy({ round, findings } = {}) {
 	const faults = [];
 	const list = Array.isArray(findings) ? findings : null;
 	if (!list) return { exit: FIX_EXIT, faults: ['the findings are not a list'] };
+	if (Buffer.byteLength(JSON.stringify(list)) > 40960) return { exit: FIX_EXIT, faults: ['the findings list is over 40960 bytes'] };
 	// F3.5: the round is a whole number from 1; 'round 2' or none is no round, so the round-2 rule is never skipped by its spelling.
 	if (!Number.isInteger(round) || round < 1) return { exit: FIX_EXIT, faults: [`the round ${JSON.stringify(round)} is not a whole number of 1 or more`] };
 	let nits = 0;

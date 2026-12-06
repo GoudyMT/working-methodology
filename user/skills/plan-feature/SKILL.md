@@ -14,6 +14,10 @@ rule:tracking-file-functions (the plan's `## Progress` block).
 Why: what the owner wants is usually thinner in our heads than it feels; a cheap question and a short written
 design cost less than one wrong build.
 
+## Stage 0 Plan-Lock
+
+The seven-stage path starts at Stage 0 Plan-Lock and runs through Stage 6. Stage order, the lock file and each stage's exit are in [references/stage-guide.md](references/stage-guide.md).
+
 ## When it applies
 
 Size the work first and say the size in one plain line. The owner may override it.

@@ -673,19 +673,19 @@ test('an empty config rules list with no skills line gives no fault', () => {
 
 // The access each original role held in the removed markdown role table (rules/agent-teams.md), now in kit.config.json roles.
 const TABLE_ROLES = {
-	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
-	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent'], rules: ['test-integrity', 'test-value', 'anti-hallucination', 'enumerate-before-you-count'] },
-	scanner: { tools: ['Read', 'Grep', 'Glob'], denied: [], rules: [] },
-	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
-	orchestrator: { tools: ['Agent', 'SendMessage', 'ToolSearch', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch'], denied: [], rules: [] },
+	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
+	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value', 'anti-hallucination', 'enumerate-before-you-count'] },
+	scanner: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
+	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	orchestrator: { tools: ['Agent', 'SendMessage', 'ToolSearch', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch'], denied: ['Workflow'], rules: [] },
 };
 // The access the new roles must hold, as this unit's spec names it.
 const NEW_ROLES = {
-	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
-	'test-reviewer': { tools: ['Read', 'Grep', 'Glob'], denied: [], rules: ['test-integrity', 'test-value'] },
-	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: [], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
-	drafter: { tools: ['Read', 'Grep', 'Glob'], denied: [], rules: [] },
-	writer: { tools: ['Read', 'Grep', 'Glob', 'Write'], denied: [], rules: [] },
+	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
+	'test-reviewer': { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
+	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	drafter: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
+	writer: { tools: ['Read', 'Grep', 'Glob', 'Write'], denied: ['Agent', 'Workflow'], rules: [] },
 };
 const realRoles = () => JSON.parse(fs.readFileSync(path.join(REAL_DIR, 'kit.config.json'), 'utf8')).roles;
 const accessOf = (role) => ({ tools: role.tools, denied: role.denied, rules: role.rules });

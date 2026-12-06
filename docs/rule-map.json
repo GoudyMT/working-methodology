@@ -60,6 +60,7 @@
     "tests/model-table.test.mjs",
     "tests/overwatch.test.mjs",
     "tests/review-gate.test.mjs",
+    "tests/size-band.test.mjs",
     "tests/test-count.test.mjs",
     "tests/test-lock.test.mjs"
    ],
@@ -95,8 +96,7 @@
     "project/.claude/canary-phrase.mjs",
     "scripts/kit.mjs",
     "user/kit-tools/audits/canary-phrase.mjs",
-    "user/skills/pre-pr-sweep/approve.mjs",
-    "user/skills/release-notes/audit.mjs"
+    "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
     "tests/flow-lock.test.mjs",
@@ -130,7 +130,8 @@
     "tests/kit-helpers.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep.test.mjs",
-    "tests/overwatch.test.mjs"
+    "tests/overwatch.test.mjs",
+    "tests/size-band.test.mjs"
    ],
    "workflows": []
   },
@@ -195,6 +196,7 @@
    "tests": [
     "tests/agy-adapter.test.mjs",
     "tests/ci-workflows.test.mjs",
+    "tests/comment-label.test.mjs",
     "tests/escape-valve.test.mjs",
     "tests/git-hooks.test.mjs",
     "tests/guard-dispatch.test.mjs",
@@ -683,7 +685,8 @@
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
-    "tests/kit-sweep.test.mjs"
+    "tests/kit-sweep.test.mjs",
+    "tests/size-band.test.mjs"
    ],
    "workflows": []
   },
@@ -734,7 +737,9 @@
    "scripts": [
     "user/skills/preview-test/audit.mjs"
    ],
-   "tests": [],
+   "tests": [
+    "tests/preview-test-audit.test.mjs"
+   ],
    "workflows": []
   },
   "visible-tracking": {
@@ -790,6 +795,7 @@
    "scripts": [],
    "tests": [
     "tests/build-record.test.mjs",
+    "tests/comment-label.test.mjs",
     "tests/model-scripts.test.mjs"
    ],
    "workflows": []
@@ -801,6 +807,7 @@
     "tests/gate-seen-twice.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
+    "tests/kit-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
     "tests/mutation-job.test.mjs",
@@ -858,6 +865,7 @@
    ],
    "tests": [
     "tests/kit-recall.test.mjs",
+    "tests/kit-rules.test.mjs",
     "tests/test-integrity.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/unit-check.test.mjs"
@@ -906,7 +914,9 @@
    "scripts": [
     "user/skills/adr/audit.mjs"
    ],
-   "tests": [],
+   "tests": [
+    "tests/kit-rules.test.mjs"
+   ],
    "workflows": []
   },
   "tracking-file-size-caps": {

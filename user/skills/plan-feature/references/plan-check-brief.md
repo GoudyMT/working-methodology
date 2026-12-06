@@ -44,3 +44,12 @@ Output (your final message, nothing else):
 - Then one line: "Not checked: ..." for anything you did not get to.
 - An empty or short list is a valid answer. Do not pad: a finding you would not bet on does not belong in the list.
 Keep to about 30 tool-call messages or fewer; batch independent reads.
+
+## Format contract
+
+When the design adds a file shape, the brief holds it to the Format contract. The contract names the exact JSON keys, then:
+
+allow: the shapes a reader accepts, one per line.
+deny: the shapes a reader refuses, one per line.
+
+A finding that names a missing allow: or deny: line is a plan hole, not a style note.

@@ -29,6 +29,7 @@ role with its own question finds what the others cannot; one without is a clone.
     each boundary (worker -> client, script -> exit code); thrown values stay static codes (rule:code-standards).
     So does a crash path hidden in a helper (`.unwrap()`, `!` non-null, an unchecked index).
   - *Edge inputs:* empty, missing, zero, overflow, off by one, duplicate, out of order.
+  - *intra-file:* a new branch added inside a function that already existed is a side behavior. Name it, or it is a finding.
   - *Resources:* each handle, lock, listener, timer, stream, child process or temp file - where made, where
     released, and on the error path too? Table: resource | made in | released in | on error?
   - *Concurrency:* two writers to one value; locks taken in different orders; a lock held across an `await`
@@ -67,6 +68,9 @@ role with its own question finds what the others cannot; one without is a clone.
   - *Reuse:* search for an existing helper, component or type first; a near-copy wants a variant of the
     original. Three similar lines still beat a premature abstraction.
   - *Leftovers:* replaced code, exports, types and index entries removed in the same PR (rule:code-standards).
+  - *Retired flags & safe pruning:* prune a retired flag's wrapper and its dead branch in the same change. Do not delete a symbol that a dynamic hook, a CLI, a twin file or an env toggle still calls, even when the only static import is a test. List those callers before any delete.
+  - *No findings:* if the pass would return "No findings" with 5 or more calls left, spend 1 or 2 calls on a same-turn refutation (re-read the diff, grep the claim, try the empty input) before keeping "No findings".
+  - *intra-file:* when a fix adds more than one hunk or branch inside a file that already existed, check each new branch for a side behavior the tests do not name. At fix tier this check runs under Repo upkeep too.
   - *Suppressions:* no new `eslint-disable`, `@ts-ignore`, `# type: ignore` or `any` without a one-line reason;
     logging through the project's logger, not a stray `console.log` or `print`.
   - *Guidance:* a new top-level folder agents work in may need a short guidance file.

@@ -5,6 +5,7 @@ model: claude-haiku-5-5
 effort: medium
 omitClaudeMd: true
 tools: Read, Grep, Glob
+disallowedTools: Agent, Workflow
 skills: researcher-rules
 hooks:
   PreToolUse:

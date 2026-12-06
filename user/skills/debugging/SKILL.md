@@ -20,6 +20,8 @@ No fix before the cause is known and written down as one sentence: "X happens be
 the bug and adds a new one. If there is no cause after honest work, say "I do not know" and report what was
 ruled out. Why: a confident wrong cause costs more than an honest gap.
 
+Before you declare "I do not know" or no cause, or before locking a root cause, run a refutation in the same turn as three checks: revisit every dropped lead, try to refute the top dismissal, and read the skimmed lines in full.
+
 ## Steps
 
 1. **Run rule:failure-response steps 0 and 1.** Done when: the kit is current (or the fault persists on a

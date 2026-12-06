@@ -1677,3 +1677,373 @@ test('the edit fence refuses a tester edit when the hook throws after reading it
   assert.equal(builder.status, 2, builder.stderr);
   assert.match(builder.stderr, /hook error/);
 });
+
+// why: guards rule:sdd-triangle (the plan skill stays under the cap and the stage guide names Stage 0 Plan-Lock through seven stages)
+test('plan-feature SKILL.md and stage-guide.md encode seven-stage Plan-Lock within 14KB cap', () => {
+  const skillPath = path.resolve('user/skills/plan-feature/SKILL.md');
+  const guidePath = path.resolve('user/skills/plan-feature/references/stage-guide.md');
+  const skill = fs.readFileSync(skillPath, 'utf8');
+  const bytes = Buffer.byteLength(skill);
+  assert.ok(bytes < 13000, `plan-feature SKILL.md is ${bytes} bytes, the cap is under 13000`);
+  assert.ok(/^[\x00-\x7F]*$/.test(skill), 'plan-feature SKILL.md is not pure ASCII');
+  assert.ok(skill.includes('Stage 0') && skill.includes('Plan-Lock'), 'plan-feature SKILL.md lacks Stage 0 Plan-Lock');
+  assert.ok(/7-stage|seven[- ]stage/i.test(skill), 'plan-feature SKILL.md does not name the seven stages');
+  assert.ok(fs.existsSync(guidePath), 'stage-guide.md is missing');
+  const guide = fs.readFileSync(guidePath, 'utf8');
+  assert.ok(/^[\x00-\x7F]*$/.test(guide), 'stage-guide.md is not pure ASCII');
+  assert.ok(guide.includes('Plan-Lock'), 'stage-guide.md lacks Plan-Lock');
+  for (let i = 0; i <= 6; i++) assert.ok(guide.includes(`Stage ${i}`), `stage-guide.md lacks Stage ${i}`);
+});
+
+// why: guards rule:sdd-triangle (a design doc states the edge checklist, the contract cap, and the allow and deny grammar)
+test('design-doc plan-check-brief and question-craft enforce edge checklist contract cap and Brief Spec Rule', () => {
+  const design = fs.readFileSync(path.resolve('user/skills/plan-feature/references/design-doc.md'), 'utf8');
+  const brief = fs.readFileSync(path.resolve('user/skills/plan-feature/references/plan-check-brief.md'), 'utf8');
+  const craft = fs.readFileSync(path.resolve('user/skills/brainstorm/references/question-craft.md'), 'utf8');
+  for (const [name, text] of [['design-doc.md', design], ['plan-check-brief.md', brief], ['question-craft.md', craft]]) {
+    assert.ok(/^[\x00-\x7F]*$/.test(text), `${name} is not pure ASCII`);
+  }
+  assert.ok(design.includes('Pre-Code Edge Checklist'), 'design-doc.md lacks the Pre-Code Edge Checklist');
+  assert.ok(/100[- ]lines?/i.test(design), 'design-doc.md lacks the 100-line contract cap');
+  assert.ok(design.includes('Format contract'), 'design-doc.md lacks the Format contract');
+  assert.ok(design.includes('allow:') && design.includes('deny:'), 'design-doc.md lacks allow: and deny: grammar');
+  assert.ok(brief.includes('Format contract'), 'plan-check-brief.md lacks the Format contract');
+  assert.ok(brief.includes('allow:') && brief.includes('deny:'), 'plan-check-brief.md lacks allow: and deny: grammar');
+  assert.ok(craft.includes('Pre-Code Edge Checklist'), 'question-craft.md lacks the Pre-Code Edge Checklist');
+});
+
+// why: guards rule:finding-pipeline (step 5 keeps the merge sentence, names dispatch and the lane file, and the angles keep their labels)
+test('pre-pr-sweep SKILL.md stays within 14KB conserving all 1.1.0 lines and Step 5 dispatch pin', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/SKILL.md'), 'utf8');
+  const bytes = Buffer.byteLength(skill);
+  assert.ok(bytes <= 14000, `pre-pr-sweep SKILL.md is ${bytes} bytes`);
+  const s5Start = skill.search(/^5\.\s/m);
+  const s6Start = skill.search(/^6\.\s/m);
+  assert.ok(s5Start >= 0 && s6Start > s5Start, 'Step 5 section not found in pre-pr-sweep SKILL.md');
+  const step5 = skill.slice(s5Start, s6Start);
+  const pin = 'tests pass and CI is green, with no re-review';
+  assert.ok(step5.includes(pin), 'Step 5 split or lost the tests pass / CI is green / no re-review sentence');
+  assert.ok(step5.includes('--dispatch'), 'Step 5 lacks --dispatch');
+  assert.ok(step5.includes('lanes.jsonl'), 'Step 5 lacks lanes.jsonl');
+  assert.ok(skill.includes('lane, findings, files'), 'the lanes.jsonl format contract is missing');
+  assert.ok(skill.includes('integer') && skill.includes('DISPATCH_MODE'), 'the lanes.jsonl allow and deny grammar is missing');
+  assert.ok(skill.includes('No findings'), 'the early No findings refutation is missing');
+  assert.ok(skill.includes('ownerName'), 'the ownerName allowance is missing');
+  const angles = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/references/angles.md'), 'utf8');
+  assert.ok(angles.includes('## Backend'), 'the Backend angle label is missing');
+  assert.ok(angles.includes('## Repo upkeep'), 'the Repo upkeep angle label is missing');
+  assert.ok(angles.includes('Retired flags & safe pruning'), 'angles.md lacks Retired flags & safe pruning');
+  assert.ok(angles.includes('No findings'), 'angles.md lacks the No findings refutation');
+  assert.ok(angles.includes('intra-file'), 'angles.md lacks the intra-file side-behavior check');
+  const recv = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/references/receiving-findings.md'), 'utf8');
+  assert.ok(recv.includes('intra-file'), 'receiving-findings.md lacks the intra-file check');
+  assert.ok(recv.includes('auto-delete'), 'receiving-findings.md lacks the auto-delete adjudication');
+  const exPath = path.resolve('user/skills/pre-pr-sweep/examples/feature-sweep.md');
+  assert.ok(fs.existsSync(exPath), 'feature-sweep.md is missing');
+  const ex = fs.readFileSync(exPath, 'utf8');
+  assert.ok(/^[\x00-\x7F]*$/.test(ex), 'feature-sweep.md is not pure ASCII');
+  assert.ok(!/\b(?:Opus|Sonnet)\b/.test(ex), 'feature-sweep.md names a vendor model tier');
+});
+
+// why: guards rule:ci-gate (the build skill keeps the pre-sweep order, the close checks, and the offloaded dispatch notes)
+test('agent-team-build SKILL.md trims under 14KB preserving Order-A pins and patterns-and-dispatch offload', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/agent-team-build/SKILL.md'), 'utf8');
+  const bytes = Buffer.byteLength(skill);
+  assert.ok(skill.includes('Merge the lanes and pre-sweep CI'), 'missing Merge the lanes and pre-sweep CI');
+  assert.ok(skill.includes('plan-check.mjs <plan.md> --check-coverage'), 'missing plan-check.mjs <plan.md> --check-coverage');
+  assert.ok(skill.includes('rule:ci-gate'), 'missing rule:ci-gate');
+  assert.ok(skill.includes('Final CI gate, then the owner\'s yes'), 'missing Final CI gate, then the owner\'s yes');
+  const i6 = skill.indexOf('Merge the lanes and pre-sweep CI');
+  const i7 = skill.indexOf('**One sweep.**');
+  const i8 = skill.indexOf('**Fixes in lanes.**');
+  const i9 = skill.indexOf('Final CI gate, then the owner\'s yes');
+  assert.ok(i6 >= 0 && i7 > i6 && i8 > i7 && i9 > i8, 'the nine-item order does not keep merge, one sweep, fixes, then the final gate');
+  assert.ok(skill.includes('test-integrity.mjs'), 'missing test-integrity.mjs');
+  assert.ok(skill.includes('flow-check.mjs close'), 'missing flow-check.mjs close');
+  assert.ok(skill.includes('--reexec'), 'missing --reexec');
+  assert.ok(skill.includes('flow-check red'), 'missing flow-check red');
+  assert.ok(skill.includes('planSha256') && skill.includes('kit-unit-close.jsonl') && skill.includes('kit-gate-lock.json'), 'missing the three-tier close alignment');
+  assert.ok(skill.includes('templates/tester-brief.md'), 'missing templates/tester-brief.md');
+  assert.ok(skill.includes('--shards 4'), 'missing --shards 4');
+  assert.ok(skill.includes('stepUp'), 'missing stepUp');
+  assert.ok(/hub-first/i.test(skill), 'missing Hub-first guidance');
+  assert.ok(/--stage|kit-unit-locks|Turn[- ]0/i.test(skill), 'missing pre-spawn unit-lock staging guidance');
+  assert.ok(skill.includes('references/patterns-and-dispatch.md'), 'missing references/patterns-and-dispatch.md link');
+  assert.ok(bytes <= 14000, `agent-team-build SKILL.md is ${bytes} bytes`);
+  const offPath = path.resolve('user/skills/agent-team-build/references/patterns-and-dispatch.md');
+  assert.ok(fs.existsSync(offPath), 'patterns-and-dispatch.md is missing');
+  const off = fs.readFileSync(offPath, 'utf8');
+  assert.ok(/^[\x00-\x7F]*$/.test(off), 'patterns-and-dispatch.md is not pure ASCII');
+  assert.ok(Buffer.byteLength(off) >= 13025, `patterns-and-dispatch.md is ${Buffer.byteLength(off)} bytes`);
+  assert.ok(off.includes('templates/orchestrator-brief.md'), 'patterns-and-dispatch.md lacks templates/orchestrator-brief.md');
+  assert.ok(off.includes('scanner') && off.includes('researcher') && off.includes('Explore') && off.includes('general-purpose'), 'patterns-and-dispatch.md lacks the scanner, researcher, Explore over general-purpose preference');
+  assert.ok(/--preflight|kit-preflight-lock\.json/.test(off), 'patterns-and-dispatch.md lacks preflight lock guidance');
+});
+
+// why: guards rule:test-value (end-to-end tests split by surface, a new project is read before it is run, and the trials note the second pass)
+test('tdd SKILL.md NEW-PROJECT.md and TRIALS.md document E2E split Read-before-run and Weekly 5', () => {
+  const tdd = fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8');
+  assert.ok(/\bheadless\b/i.test(tdd) && /\bUI\b/.test(tdd), 'tdd SKILL.md lacks the headless-vs-UI split');
+  assert.ok(/pure[- ]logic/i.test(tdd), 'tdd SKILL.md lacks pure-logic retention');
+  assert.ok(tdd.includes('security'), 'tdd SKILL.md lacks security-test retention');
+  assert.ok(tdd.includes('tests/contracts/gh.json'), 'tdd SKILL.md lacks tests/contracts/gh.json');
+  const born = fs.readFileSync(path.resolve('NEW-PROJECT.md'), 'utf8');
+  assert.ok(/Read`?-before-run/i.test(born), 'NEW-PROJECT.md lacks Read-before-run');
+  assert.ok(/--ignore-scripts/.test(born) && /\bunrecorded\b/i.test(born), 'NEW-PROJECT.md lacks unrecorded setup guard');
+  assert.ok(!born.includes('docs/superpowers/specs/'), 'NEW-PROJECT.md retains stale docs/superpowers/specs/ pointer');
+  assert.ok(born.includes('CLAUDE.local.md'), 'NEW-PROJECT.md lacks CLAUDE.local.md');
+  assert.ok(born.includes('/init'), 'NEW-PROJECT.md lacks /init');
+  assert.ok(born.includes('@AGENTS.md'), 'NEW-PROJECT.md lacks @AGENTS.md');
+  const trials = fs.readFileSync(path.resolve('TRIALS.md'), 'utf8');
+  assert.ok(trials.includes('tier-3'), 'TRIALS.md lacks the tier-3 entry');
+  assert.ok(trials.includes('no cause'), 'TRIALS.md lacks the no cause entry');
+});
+
+// why: guards rule:test-integrity (a merge under requireClose needs close first, and a three-argument call without close still passes)
+test('checklist requires close before merged under requireClose while keeping legacy three-arg calls green', async () => {
+  const mod = await import(pathToFileURL(path.resolve('user/kit-tools/checklist.mjs')).href);
+  assert.ok(mod.STEPS.includes('close'), `STEPS is ${mod.STEPS.join(',')}`);
+  const plan = [
+    '# Batch plan - x', '', '## Units', '',
+    '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |',
+    '| U2 | t2 | `src/b.mjs` | tests/b.test.mjs | done | low | tester | alone | builder |',
+    '',
+  ].join('\n');
+  const line = (unit, step, at) => JSON.stringify({ at, unit, step, by: 'lead' });
+  const closedUnit = (unit) => [
+    line(unit, 'tests', '2026-12-05T12:00:00Z'),
+    line(unit, 'review', '2026-12-05T12:01:00Z'),
+    line(unit, 'build', '2026-12-05T12:02:00Z'),
+    line(unit, 'close', '2026-12-05T12:03:00Z'),
+    line(unit, 'merged', '2026-12-05T12:04:00Z'),
+  ];
+  const withClose = [...closedUnit('U1'), ...closedUnit('U2')].join('\n');
+  const closed = mod.checklist(plan, withClose, null, { requireClose: true });
+  assert.deepEqual(closed.faults, [], closed.faults.join('; ').slice(0, 180));
+  assert.deepEqual(closed.lines, ['U1: merged', 'U2: merged']);
+  const legacyLog = [
+    line('U1', 'tests', '2026-12-05T12:00:00Z'),
+    line('U1', 'review', '2026-12-05T12:01:00Z'),
+    line('U1', 'build', '2026-12-05T12:02:00Z'),
+    line('U1', 'merged', '2026-12-05T12:03:00Z'),
+    ...closedUnit('U2'),
+  ].join('\n');
+  const legacy = mod.checklist(plan, legacyLog, null);
+  assert.deepEqual(legacy.faults, [], legacy.faults.join('; ').slice(0, 180));
+  assert.deepEqual(legacy.lines, ['U1: merged', 'U2: merged']);
+  const explicitOff = mod.checklist(plan, legacyLog, null, { requireClose: false });
+  assert.deepEqual(explicitOff.faults, []);
+  const strict = mod.checklist(plan, legacyLog, null, { requireClose: true });
+  assert.equal(strict.faults.length, 1, strict.faults.join('; '));
+  assert.match(strict.faults[0], /\bU1\b.*close/);
+  assert.doesNotMatch(strict.faults[0], /\bU2\b/);
+});
+
+// why: guards rule:test-integrity (draft mapping is exported, a test inside a comment or a string is not a test that runs, and parity still answers)
+test('build-record --draft-tests auto-maps rows and executingNamesOf handles whyRule.codeLines preserving parity', async () => {
+  const mod = await import(pathToFileURL(path.resolve('scripts/build-record.mjs')).href);
+  assert.equal(typeof mod.executingNamesOf, 'function', 'executingNamesOf is not exported');
+  const sample = [
+    "test('real title', () => {});",
+    "// test('hidden title', () => {});",
+    "/*\ntest('in block comment', () => {});\n*/",
+    "const globA = 'a/*';",
+    "test('rescued between globs', () => {});",
+    "const globB = '*/b';",
+    "test('skipped title', { skip: true }, () => {});",
+    'const s = `',
+    "test('in string', () => {});",
+    '`;',
+  ].join('\n');
+  const names = mod.executingNamesOf(sample);
+  assert.deepEqual(names, ['real title', 'rescued between globs']);
+  const usage = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--parity', '--nope'], { encoding: 'utf8' });
+  assert.equal(usage.status, 2, `parity usage exit ${usage.status}`);
+  assert.ok(String(usage.stderr).includes('--parity'), 'parity usage dropped --parity');
+});
+
+// why: guards rule:agent-role-table (every role denies Workflow, every role except the orchestrator denies Agent, and a sweep fault names the exact fix and the next command)
+test('kit-rules enforces non-orchestrator Agent and Workflow deny across roles and agent files', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.resolve('kit.config.json'), 'utf8'));
+  for (const [name, row] of Object.entries(cfg.roles)) {
+    assert.ok(row.denied.includes('Workflow'), `${name} denied lacks Workflow`);
+    if (name === 'orchestrator') assert.ok(!row.denied.includes('Agent'), 'orchestrator denied must not include Agent');
+    else assert.ok(row.denied.includes('Agent'), `${name} denied lacks Agent`);
+  }
+  for (const file of fs.readdirSync(path.resolve('user/agents')).filter((f) => f.endsWith('.md'))) {
+    const text = fs.readFileSync(path.resolve('user/agents', file), 'utf8');
+    const header = text.split('\n').find((l) => l.startsWith('disallowedTools:'));
+    assert.ok(header, `${file} has no disallowedTools`);
+    const tools = header.slice('disallowedTools:'.length).split(',').map((s) => s.trim());
+    assert.ok(tools.includes('Workflow'), `${file} disallowedTools lacks Workflow`);
+    if (file === 'orchestrator.md') assert.ok(!tools.includes('Agent'), 'orchestrator.md disallowedTools must not include Agent');
+    else assert.ok(tools.includes('Agent'), `${file} disallowedTools lacks Agent`);
+  }
+  const dims = ['Privacy and data boundary', 'Supply chain and bundle', 'Other', 'Code security', 'Gaps and scaling', 'Version goal alignment'];
+  const report = `# Sweep: offline sync\n\n- **Tier:** feature\n- **Date:** 2026-12-05\n- **Layers:** plan 0, CI 0, sweep 0, escaped 0\n\n${dims.map((d, i) => `## ${i + 1}. ${d}\n\nPASS\n`).join('\n')}\n**Still aligned with the version goals?** YES - only the planned scope shipped.\n`;
+  const out = runAudit('pre-pr-sweep', report);
+  assert.equal(out.status, 1, out.stdout.slice(0, 180));
+  const lines = out.stdout.split('\n').filter((l) => l.trim());
+  const branchLine = lines.find((l) => /branch/i.test(l));
+  const dimLine = lines.find((l) => /dimension 3/i.test(l));
+  assert.ok(branchLine, `no branch fault: ${out.stdout.slice(0, 180)}`);
+  assert.ok(dimLine, `no dimension fault: ${out.stdout.slice(0, 180)}`);
+  assert.ok(/Branch:|at `?<[0-9a-fc]|`[^`]+` at `[0-9a-f]/i.test(branchLine) && /audit\.mjs/.test(branchLine), `branch fault lacks the springboard recipe: ${branchLine}`);
+  assert.ok(/legal|content|licen[cs]e/i.test(dimLine) && /audit\.mjs/.test(dimLine), `dimension fault lacks the springboard recipe: ${dimLine}`);
+  for (const line of [branchLine, dimLine]) {
+    assert.ok(Buffer.byteLength(line) <= 250, `diagnostic line is ${Buffer.byteLength(line)} bytes`);
+    assert.ok(!/bypass|override|no-verify/i.test(line), `bypass hint: ${line.slice(0, 80)}`);
+  }
+});
+
+// why: guards rule:test-integrity (the same diff mapped twice returns the same draft bytes, and mapped and unmapped tests both appear)
+test('repeat: build-record --draft-tests run twice on identical diff yields deterministic draft mapping', () => {
+  const dir = kitTemp.makeTemp('draft-map-');
+  const git = (args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_AUTHOR_DATE: '2026-12-05T12:00:00Z', GIT_COMMITTER_DATE: '2026-12-05T12:00:00Z' },
+  });
+  assert.equal(git(['init', '-q', '-b', 'main']).status, 0, 'git init failed');
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'docs', 'plans'), { recursive: true });
+  const planPath = path.join(dir, 'docs', 'plans', 'sample.md');
+  fs.writeFileSync(planPath, ['# Batch plan - sample', '', '## Units', '', '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |', '|---|---|---|---|---|---|---|---|---|', '| U1 | alpha | `tests/a.test.mjs` | two | done | low | tester | alone | builder |', ''].join('\n'));
+  const testFile = path.join(dir, 'tests', 'a.test.mjs');
+  fs.writeFileSync(testFile, "test('one', () => {});\n");
+  assert.equal(git(['add', '.']).status, 0, 'git add failed');
+  assert.equal(git(['commit', '-qm', 'base']).status, 0, 'base commit failed');
+  assert.equal(git(['update-ref', 'refs/remotes/origin/main', 'HEAD']).status, 0, 'origin/main ref failed');
+  fs.writeFileSync(testFile, "test('one', () => {});\ntest('two', () => {});\n");
+  fs.writeFileSync(path.join(dir, 'tests', 'orphan.test.mjs'), "test('orphan case', () => {});\n");
+  assert.equal(git(['add', '.']).status, 0, 'second git add failed');
+  assert.equal(git(['commit', '-qm', 'draft']).status, 0, 'draft commit failed');
+  const run = () => spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--draft-tests', '--plan', planPath], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, KIT_RECORD_ROOT: dir },
+  });
+  const first = run();
+  const second = run();
+  assert.equal(first.status, 0, `draft-tests exit ${first.status}: ${String(first.stderr).slice(0, 160)}`);
+  assert.equal(second.status, 0, `draft-tests exit ${second.status}: ${String(second.stderr).slice(0, 160)}`);
+  assert.equal(first.stdout, second.stdout, 'two draft-tests runs differed on stdout');
+  assert.equal(first.stderr, second.stderr, 'two draft-tests runs differed on stderr');
+  const parsed = JSON.parse(first.stdout);
+  assert.ok(Array.isArray(parsed.items), 'draft mapping has no items array');
+  assert.ok(Array.isArray(parsed.unmapped), 'draft mapping has no unmapped array');
+  assert.ok(JSON.stringify(parsed.items).includes('tests/a.test.mjs::two'), 'draft mapping did not map tests/a.test.mjs::two to an item');
+  assert.ok(parsed.unmapped.includes('tests/orphan.test.mjs::orphan case'), 'draft mapping did not place unmapped test in unmapped[]');
+});
+
+// why: guards rule:test-integrity (a unit merged under requireClose with no close step, or with close after merged, is a fault)
+test('fail-closed: checklist given merged without prior close fails closed and fault is logged', async () => {
+  const { checklist } = await import(pathToFileURL(path.resolve('user/kit-tools/checklist.mjs')).href);
+  const plan = [
+    '# Batch plan - x', '', '## Units', '',
+    '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |',
+    '| U2 | t2 | `src/b.mjs` | tests/b.test.mjs | done | low | tester | alone | builder |',
+    '',
+  ].join('\n');
+  const line = (unit, step, at) => JSON.stringify({ at, unit, step, by: 'lead' });
+  const closed = (unit) => [
+    line(unit, 'tests', '2026-12-05T12:00:00Z'),
+    line(unit, 'review', '2026-12-05T12:01:00Z'),
+    line(unit, 'build', '2026-12-05T12:02:00Z'),
+    line(unit, 'close', '2026-12-05T12:03:00Z'),
+    line(unit, 'merged', '2026-12-05T12:04:00Z'),
+  ];
+  const u2NoClose = [
+    ...closed('U1'),
+    line('U2', 'tests', '2026-12-05T12:00:00Z'),
+    line('U2', 'review', '2026-12-05T12:01:00Z'),
+    line('U2', 'build', '2026-12-05T12:02:00Z'),
+    line('U2', 'merged', '2026-12-05T12:03:00Z'),
+  ].join('\n');
+  const result = checklist(plan, u2NoClose, null, { requireClose: true });
+  assert.equal(result.faults.length, 1, result.faults.join('; '));
+  assert.match(result.faults[0], /\bU2\b.*close/);
+  assert.doesNotMatch(result.faults[0], /\bU1\b/);
+  const lateClose = [
+    line('U1', 'tests', '2026-12-05T12:00:00Z'),
+    line('U1', 'review', '2026-12-05T12:01:00Z'),
+    line('U1', 'build', '2026-12-05T12:02:00Z'),
+    line('U1', 'merged', '2026-12-05T12:03:00Z'),
+    line('U1', 'close', '2026-12-05T12:04:00Z'),
+    ...closed('U2'),
+  ].join('\n');
+  const late = checklist(plan, lateClose, null, { requireClose: true });
+  assert.equal(late.faults.length, 1, late.faults.join('; '));
+  assert.match(late.faults[0], /\bU1\b.*close/);
+  assert.doesNotMatch(late.faults[0], /\bU2\b/);
+});
+
+// why: guards rule:kit-standards (offloaded build reference resolves every relative link, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and stays within 14KB)
+test('patterns-and-dispatch.md resolves every relative link on disk, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and fits 14KB', () => {
+  const offPath = path.resolve('user/skills/agent-team-build/references/patterns-and-dispatch.md');
+  assert.ok(fs.existsSync(offPath), 'patterns-and-dispatch.md exists');
+  const text = fs.readFileSync(offPath, 'utf8');
+  const bytes = Buffer.byteLength(text);
+  assert.ok(bytes <= 14000, `patterns-and-dispatch.md is ${bytes} bytes, cap is 14000`);
+  assert.ok(bytes >= 13025, `patterns-and-dispatch.md is ${bytes} bytes, floor is 13025`);
+  const links = [...text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)]
+    .map((m) => m[1].split('#')[0].trim())
+    .filter((href) => href && !/^(?:https?:|mailto:)/i.test(href));
+  assert.ok(links.length >= 6, `expected at least 6 relative links, found ${links.length}`);
+  const broken = links.filter((href) => !fs.existsSync(path.resolve(path.dirname(offPath), href)));
+  assert.deepEqual(broken, [], `broken relative links in patterns-and-dispatch.md: ${broken.join(', ')}`);
+  assert.doesNotMatch(text, /`orchestrated\.md`/, 'bare orchestrated.md lacks ../ prefix');
+  assert.ok(text.includes('../orchestrated.md'), 'missing ../orchestrated.md link');
+  assert.ok(text.includes('omitClaudeMd'), 'patterns-and-dispatch.md must keep literal omitClaudeMd key');
+  assert.doesNotMatch(text, /the omit-instructions setting/, 'patterns-and-dispatch.md still carries scrubbed omit-instructions wording');
+  assert.doesNotMatch(text, /experimental\.cacheTtl|ephemeral_1h_input_tokens/, 'patterns-and-dispatch.md carries vendor cache keys');
+  assert.doesNotMatch(text, /\b(the|a|an)\s+\1\b/i, 'patterns-and-dispatch.md has a doubled article');
+  assert.doesNotMatch(text, /\bno the\b|\bfile files\b/i, 'patterns-and-dispatch.md has copy-scrub prose typos');
+});
+
+// why: guards rule:finding-pipeline (the sweep skill lanes.jsonl contract matches the L<positive integer> lane format lanes.mjs writes)
+test('pre-pr-sweep SKILL.md lanes.jsonl contract matches lanes.mjs L<positive integer> lane strings', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/SKILL.md'), 'utf8');
+  assert.ok(Buffer.byteLength(skill) <= 14000, `pre-pr-sweep SKILL.md is ${Buffer.byteLength(skill)} bytes`);
+  assert.doesNotMatch(skill, /\ban integer lane\b/i, 'pre-pr-sweep SKILL.md still specifies an integer lane instead of L<positive integer>');
+  assert.match(skill, /'L<positive integer>'/, 'pre-pr-sweep SKILL.md must specify string lane L<positive integer>');
+});
+
+// why: guards rule:ci-gate (the build skill close commands carry --base <sha> and the kit-tools path prefix so the lead runs them as written)
+test('agent-team-build SKILL.md close checks include --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/agent-team-build/SKILL.md'), 'utf8');
+  assert.ok(Buffer.byteLength(skill) <= 14000, `agent-team-build SKILL.md is ${Buffer.byteLength(skill)} bytes`);
+  // pin: 1 a machine reads it
+  assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/flow-check.mjs close <unit> --base <sha> --reexec'), 'close check lacks --base <sha> or {{CLAUDE_HOME}}/kit-tools/ prefix');
+  assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/plan-check.mjs <plan.md> --check-coverage'), 'coverage check lacks {{CLAUDE_HOME}}/kit-tools/ prefix');
+});
+
+// why: guards rule:sdd-triangle (the stage guide clarifies that Stage 0 Plan-Lock gates batch execution rather than blocking Stages 1-5 design)
+test('stage-guide.md clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1-5 design', () => {
+  const guidePath = path.resolve('user/skills/plan-feature/references/stage-guide.md');
+  assert.ok(fs.existsSync(guidePath), 'stage-guide.md exists');
+  const guide = fs.readFileSync(guidePath, 'utf8');
+  assert.ok(/^[\x00-\x7F]*$/.test(guide), 'stage-guide.md is not pure ASCII');
+  assert.doesNotMatch(guide, /Nothing in Stage 1.*until Stage 0/i, 'stage-guide.md still blocks Stage 1-5 on Stage 0 Plan-Lock');
+  assert.match(guide, /Stage 0[^\n]*Plan-Lock[\s\S]{0,160}Stage 6/i, 'stage-guide.md must state Stage 0 Plan-Lock gates Stage 6 execution');
+  assert.match(guide, /(?:does not block|rather than blocking).*Stages 1-5/i, 'stage-guide.md must clarify Stage 0 does not block Stages 1-5');
+  assert.doesNotMatch(guide, /\b(?:Claude|Anthropic|OpenAI|Gemini|Grok)\b/, 'stage-guide.md carries vendor prose');
+  assert.doesNotMatch(guide, /\b(?:Opus|Sonnet|Haiku|LLM|AI)\b/, 'stage-guide.md carries tier or AI prose');
+});
+
+// why: guards rule:agent-role-table (the orchestrator role body uses vendor-free tier wording while keeping frontmatter model and tool settings)
+test('orchestrator.md body uses vendor-free role and tier terms while keeping frontmatter intact', () => {
+  const text = fs.readFileSync(path.resolve('user/agents/orchestrator.md'), 'utf8');
+  const parts = text.split(/^---$/m);
+  const fm = parts[1] ?? '';
+  const body = parts.slice(2).join('---');
+  assert.doesNotMatch(body, /\b(?:Haiku|Sonnet|Opus)\b/, 'orchestrator.md body still names vendor model tiers');
+  assert.match(fm, /^model:\s*\S+/m, 'orchestrator.md frontmatter lost model');
+  assert.match(fm, /^effort:\s*\S+/m, 'orchestrator.md frontmatter lost effort');
+  assert.match(fm, /^disallowedTools:\s*Workflow$/m, 'orchestrator.md frontmatter lost disallowedTools');
+  assert.match(fm, /^omitClaudeMd:\s*true$/m, 'orchestrator.md frontmatter lost omitClaudeMd');
+});

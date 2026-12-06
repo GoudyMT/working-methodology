@@ -21,6 +21,14 @@ const os = require('os');
 const path = require('path');
 const { price, dollars, reportDollars } = require('./prices.cjs');
 
+// Effort, agy and build suffixes name the model under them. gemini-flash-worker is the 3.8 flash price. An unknown
+// family stays unknown, so prices.cjs still prices it at the dearest row. The strip is end-anchored.
+function priceModel(model) {
+	let m = String(model || '').trim().replace(/-(?:xhigh|high|agy|build)$/i, '');
+	if (/(^|\/)gemini-flash-worker$/i.test(m)) m = 'gemini-3.8-flash';
+	return m;
+}
+
 const LARGE_READ = 40 * 1024;
 const IDLE_MS = 5 * 60 * 1000;
 const WARM_PATH = path.join(__dirname, '..', 'kit-tools', 'warm.mjs');
@@ -199,6 +207,7 @@ function fenceFault(command, tool) {
 // and, once it passes the line, write the lead state record once and say so in one line. The line is the lower of 350,000
 // and 75 percent of the compact window in force; the local settings file beats the project's, as use-check reads them.
 const WATCH_CAP = 350000;
+const GEMINI_WATCH_CAP = 360000;
 const WATCH_SHARE = 0.75;
 const LEAD_STATE = path.join(__dirname, '..', 'kit-tools', 'lead-state.mjs');
 
@@ -210,10 +219,11 @@ const TOKENS_MEMO = new Map();
 function leadTokens(file) {
 	const size = fs.statSync(file).size;
 	const seen = TOKENS_MEMO.get(file);
-	if (seen && seen.size === size) return seen.tokens;
-	const tokens = leadTokensIn(readTail(file, size));
-	TOKENS_MEMO.set(file, { size, tokens });
-	return tokens;
+	if (seen && seen.size === size) return seen;
+	const scan = leadScan(readTail(file, size));
+	const rec = { size, tokens: scan.tokens, gemini: scan.gemini };
+	TOKENS_MEMO.set(file, rec);
+	return rec;
 }
 
 function readTail(file, size) {
@@ -227,14 +237,34 @@ function readTail(file, size) {
 }
 
 function leadTokensIn(lines) {
-	let last = null;
+	return leadScan(lines).tokens;
+}
+
+// Claude: the last assistant call's input, cache read and cache creation (output stays out). Gemini: prompt + candidates
+// + thoughts, with the cached count not added again. A Gemini transcript uses the 360000 line.
+function leadScan(lines) {
+	let claude = null;
+	let gemini = null;
+	let sawGemini = false;
+	const n = (x) => Math.max(0, Number(x) || 0);
 	for (const line of lines) {
 		if (!line.trim()) continue;
-		let m;
-		try { m = JSON.parse(line).message; } catch { continue; }
-		if (m && m.role === 'assistant' && m.usage) last = m.usage;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || typeof row !== 'object') continue;
+		if (row.type === 'PLANNER_RESPONSE') {
+			sawGemini = true;
+			const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
+			if (u && (u.promptTokenCount != null || u.candidatesTokenCount != null || u.thoughtsTokenCount != null)) {
+				gemini = n(u.promptTokenCount) + n(u.candidatesTokenCount) + n(u.thoughtsTokenCount);
+			}
+		}
+		const m = row.message;
+		if (m && m.role === 'assistant' && m.usage) claude = m.usage;
 	}
-	return last ? ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((t, k) => t + (Number(last[k]) || 0), 0) : 0;
+	if (sawGemini) return { tokens: gemini || 0, gemini: true };
+	const tokens = claude ? ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((t, k) => t + n(claude[k]), 0) : 0;
+	return { tokens, gemini: false };
 }
 
 // The top-level autoCompactWindow of the nearest .claude settings above the folder, local file first; null when none sets it.
@@ -273,9 +303,11 @@ function recordPlan(cwd) {
 function watch(input) {
 	if (!input.transcript_path) return;
 	const cwd = String(input.cwd || process.cwd());
-	const tokens = leadTokens(String(input.transcript_path));
+	const rec = leadTokens(String(input.transcript_path));
+	const tokens = rec.tokens;
 	const window = windowOf(cwd);
-	const line = window === null ? WATCH_CAP : Math.min(WATCH_CAP, Math.floor(WATCH_SHARE * window));
+	const cap = rec.gemini ? GEMINI_WATCH_CAP : WATCH_CAP;
+	const line = window === null ? cap : Math.min(cap, Math.floor(WATCH_SHARE * window));
 	const sid = String(input.session_id || '').replace(/[^\w.-]/g, '_');
 	if (!sid) return;
 	const dir = path.join(os.tmpdir(), 'kit-context-watch');
@@ -557,10 +589,36 @@ function readCalls(file, input) {
 	return { briefText, calls };
 }
 
+// A Gemini planner transcript is capped at 60 calls and $1, not the Claude role table. candidatesTokenCount is the output.
+function geminiRoleCalls(file) {
+	const calls = [];
+	let saw = false;
+	for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+		if (!line.trim()) continue;
+		let row;
+		try { row = JSON.parse(line); } catch { continue; }
+		if (!row || row.type !== 'PLANNER_RESPONSE') continue;
+		saw = true;
+		const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : {};
+		calls.push({ output_tokens: Math.max(0, Number(u.candidatesTokenCount) || 0), model: row.model || '' });
+	}
+	return saw ? calls : null;
+}
+
 function roleMeter(input, type, alreadyLoggedOpen = false) {
 	const roleName = type.includes(':') ? type.split(':').pop().toLowerCase() : type.toLowerCase();
 	const lim = ROLE_LIMITS[roleName];
 	if (!lim || !input.transcript_path) return null;
+	const tp = String(input.transcript_path);
+	if (fs.existsSync(tp) && !fs.statSync(tp).isDirectory()) {
+		const gemini = geminiRoleCalls(tp);
+		if (gemini) {
+			if (gemini.length >= 60) return deny(`Role call ceiling reached for ${roleName} (${gemini.length} of 60 calls). hand in your report.`);
+			const spent = gemini.reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
+			if (spent >= 1) return deny(`Dollar ceiling reached ($${spent.toFixed(2)} of $1.00). hand in your report.`);
+			return null;
+		}
+	}
 	const file = claudeSubagentFile(input);
 	if (!file || !fs.statSync(file).isFile()) {
 		if (!alreadyLoggedOpen && fs.existsSync(String(input.transcript_path)) && !fs.statSync(String(input.transcript_path)).isDirectory()) {
@@ -573,7 +631,7 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	if (calls.size >= lim.calls) {
 		return deny(`Role call ceiling reached for ${roleName} (${calls.size} of ${lim.calls} calls). Only SubagentHandback still works: hand back your findings now.`);
 	}
-	const spent = [...calls.values()].reduce((t, u) => t + dollars(u, u.model), 0);
+	const spent = [...calls.values()].reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
 	if (spent >= lim.dollars) {
 		return deny(`Role dollar ceiling reached for ${roleName} ($${spent.toFixed(2)} of $${lim.dollars.toFixed(2)}). Only SubagentHandback still works: hand back your findings now.`);
 	}
@@ -609,7 +667,7 @@ function meter(input) {
 	// The transcript holds the calls before this one, and this one is spent already: refused, it still counts, and the
 	// report is one call more (build 11: the 1.36.0 and 1.36.1 sweeps each ran a stopped role two calls past its stop).
 	// So the cap's last two calls are this refused one and the report.
-	if (cap !== null && calls.size >= cap - 2) return deny(`Call cap reached (${calls.size} of ${cap}). Only your hand-back still works: hand in your report now, with what you did not get to as "not checked".`);
+	if (cap !== null && calls.size >= cap - 2) return deny(`Call cap reached (${calls.size} of ${cap}). hand in your report.`);
 	// The token ceiling (M22 C): every call re-reads the context, so the next call costs about what the last one did.
 	// Allowed, this call is followed by one more and the report; refused, by the report alone. The reviewer is stopped
 	// while all three still fit, so its report lands under the ceiling.
@@ -618,21 +676,21 @@ function meter(input) {
 	// K182: in dollars, each call at its own model's list price (an unknown model at the dearest), and the report's room
 	// as 5,000 output tokens at the last call's model.
 	if (inDollars) {
-		const spend = [...calls.values()].map((u) => dollars(u, u.model));
+		const spend = [...calls.values()].map((u) => dollars(u, priceModel(u.model)));
 		const used = spend.reduce((t, x) => t + x, 0);
 		const dearest = spend.length ? Math.max(...spend) : 0;
 		const lastCall = calls.size ? [...calls.values()].pop() : {};
-		const model = lastCall.model || '';
+		const model = priceModel(lastCall.model || '');
 		// The next call can cost as much as the dearest so far, and a second one of that cost is kept back too. The
 		// report is one more call: its output (reportDollars) and its input, the last call's whole context re-read at
 		// the cache-read price of the last call's model.
 		const context = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((t, k) => t + (Number(lastCall[k]) || 0), 0);
 		const reserve = 2 * dearest + reportDollars(model) + (context * price(model).cacheRead) / 1e6;
 		// An unknown model is priced at the dearest, which the reserve follows; the row says so, once per evaluation.
-		const unknown = [...calls.values()].find((u) => !price(u.model).known);
+		const unknown = [...calls.values()].find((u) => !price(priceModel(u.model)).known);
 		if (unknown) logOpen(input, `model ${String(unknown.model || 'none')} is not in the price table: priced at the dearest`);
 		const usd = (x) => `$${x.toFixed(2)}`;
-		if (used + reserve >= ceiling) return deny(`Dollar ceiling reached (${usd(used)} of ${usd(ceiling)}): more work would take your report past it. Only your hand-back still works: hand in your report now, with what you did not get to as "not checked".`);
+		if (used + reserve >= ceiling) return deny(`Dollar ceiling reached (${usd(used)} of ${usd(ceiling)}). hand in your report.`);
 		return;
 	}
 	const size = (u) => ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((t, k) => t + (Number(u[k]) || 0), 0);

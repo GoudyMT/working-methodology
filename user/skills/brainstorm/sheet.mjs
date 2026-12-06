@@ -230,8 +230,26 @@ function main([cmd, ...args]) {
     const sheet = parseSheet(text);
     if (sheet.sealed) fail('this sheet is already sealed');
     if (sheet.questions.some((q) => q.choice || q.answer || q.thought) || sheet.missed) fail('a sheet is sealed blank, before the owner answers');
-    fs.writeFileSync(args[0], text.replace(/^(asked by: .*?)(\r?\n)/m, (m, line, end) => `${line}${end}sealed: ${sealOf(sheet)}${end}`));
-    console.log(`sealed: ${sheet.questions.length} questions`);
+    const sealLine = `sealed: ${sealOf(sheet)}`;
+    const groundingMatch = text.match(/^## Grounding\r?$/m);
+    if (!groundingMatch) {
+      console.error('this sheet has no Grounding section, so the seal was not written');
+      process.exitCode = 1;
+      return;
+    }
+    const head = text.slice(0, groundingMatch.index);
+    const body = text.slice(groundingMatch.index);
+    let newHead = head.replace(/^(asked by: .*?)(\r?\n)/m, (m, line, end) => `${line}${end}${sealLine}${end}`);
+    if (newHead === head) newHead = head.replace(/^(id: .*?)(\r?\n)/m, (m, line, end) => `${line}${end}${sealLine}${end}`);
+    const written = newHead + body;
+    if (newHead === head || !/^sealed: /m.test(newHead)) {
+      console.error('this sheet has no id line, so the seal was not written');
+      process.exitCode = 1;
+    } else {
+      parseSealed(written);
+      fs.writeFileSync(args[0], written);
+      console.log(`sealed: ${sheet.questions.length} questions`);
+    }
   } else if (cmd === 'check' && args.length === 1) {
     const r = checkComplete(parseSealed(readSheet(args[0])));
     const thought = r.thoughtOnly.length ? ` (${r.thoughtOnly.map((n) => `Q${n}`).join(', ')}: a thought but no answer)` : '';

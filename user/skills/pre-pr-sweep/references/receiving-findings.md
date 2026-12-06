@@ -59,6 +59,10 @@ honest disagreement over comfort (rule:owners-rules).
 
 Why: the record should show what was checked and what changed, not how agreeable anyone was.
 
+## intra-file and auto-delete
+
+An intra-file finding asks whether a new hunk inside an existing file changes a side behavior. Do not auto-delete that code. Adjudicate first: either the removal is bloat with no caller, or the right fix is a failing test written first and then the code that makes it pass. Blind auto-delete is refused.
+
 ## After the ruling
 
 Fixing follows rule:finding-pipeline from G2 on (diagnose, cluster, method, blast radius, one root per commit)

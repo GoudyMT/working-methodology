@@ -41,6 +41,10 @@ const AGENTS_CAP = 22000;
 // K111 (1.42.0): the compact window the kit sets, and Claude Code's floor (a value under it is ignored, not raised).
 const WINDOW_MAX = 400000;
 const WINDOW_MIN = 100000;
+// Weekly item 12: the bash output cap the session tool honors, and the env keys that move those limits.
+const BASH_OUTPUT_MIN = 15000;
+const BASH_OUTPUT_MAX = 40000;
+const LIMIT_ENV = ['BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT'];
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } };
 const settingsOf = (name) => readJson(path.join(dir, '.claude', name));
 
@@ -252,6 +256,30 @@ const PARTS = [
 		present: () => (has('.claude/plan-graph.mjs') ? [true, 'plan-graph.mjs'] : [false, 'missing .claude/plan-graph.mjs (run kit.mjs install project)']),
 		wired: () => [true, 'run by the lead on a batch plan (agent-team-build)'],
 		used: () => (hasGit('kit-plan-graph.jsonl') ? [true, 'a plan was checked'] : [null, 'no plan checked yet']),
+	},
+	{
+		// Weekly item 12: a session can turn its own limits off from the project file, the personal file, the config
+		// folder, or the environment it starts in. An unset cap stays the tool's own; a false compact or a cap outside
+		// 15000 to 40000, or one of the env keys, is named here.
+		name: 'session-limits',
+		what: 'auto compact stays on and the bash output cap stays from 15000 to 40000 (Weekly item 12)',
+		present: () => [null, 'a setting, not a file'],
+		wired: () => {
+			const faults = [];
+			const look = (label, s) => {
+				if (!s || typeof s !== 'object') return;
+				if (s.autoCompactEnabled === false) faults.push(`${label} sets autoCompactEnabled false`);
+				if (s.bashOutputMaxChars !== undefined && (!Number.isInteger(s.bashOutputMaxChars) || s.bashOutputMaxChars < BASH_OUTPUT_MIN || s.bashOutputMaxChars > BASH_OUTPUT_MAX)) faults.push(`${label} sets bashOutputMaxChars ${s.bashOutputMaxChars}`);
+				const env = s.env && typeof s.env === 'object' ? s.env : null;
+				if (env) for (const key of LIMIT_ENV) if (env[key] !== undefined) faults.push(`${label} sets ${key}`);
+			};
+			look('.claude/settings.json', settingsOf('settings.json'));
+			look('.claude/settings.local.json', settingsOf('settings.local.json'));
+			look('the config folder settings.json', readJson(path.join(HOME, 'settings.json')));
+			for (const key of LIMIT_ENV) if (process.env[key]) faults.push(`the environment sets ${key}`);
+			return faults.length ? [false, faults.join('; ')] : [true, 'auto compact stays on and the bash output cap stays in range'];
+		},
+		used: () => [null, 'nothing to trace'],
 	},
 ];
 

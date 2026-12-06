@@ -28,6 +28,7 @@ import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
 import { filesOf } from '../user/kit-tools/test-budget.mjs';
 import { findingsOf } from '../user/kit-tools/closeout.mjs';
+import { readRedRunKey, shaIsAncestor, verifyProofRow } from '../user/kit-tools/contracts.mjs';
 import safeSpawn from '../user/kit-tools/safe-spawn.cjs';
 import kitTemp from '../user/kit-tools/kit-temp.cjs';
 import whyRule from '../user/kit-hooks/why-rule.cjs';
@@ -423,11 +424,16 @@ const PARITY_BASE = 'origin/main';
 const TEST_PATH = /^tests\/.*\.test\.mjs$/;
 
 // The names of the tests that run in one test file's text, as test-check.mjs reads them: a test( at the margin with a literal name,
-// less one marked skip or todo and less a line inside a block comment (E-4).
-function executingNamesOf(text) {
+// less one marked skip or todo. Strings, templates and comments are blanked by whyRule.codeLines first, so a test( inside
+// one of those, or a /* inside a string, is not a test that runs (E-4).
+export function executingNamesOf(text) {
+	const raw = String(text).split('\n');
+	const code = whyRule.codeLines(raw);
 	const out = [];
-	const blanked = String(text).replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
-	for (const m of blanked.matchAll(/^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/gm)) {
+	for (let i = 0; i < code.length; i++) {
+		if (!/^test\(\s*(['"`])/.test(code[i])) continue;
+		const m = /^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/.exec(raw[i]);
+		if (!m) continue;
 		const opt = /^\s*,\s*\{([^}]*)\}/.exec(m[3]);
 		if (opt && /\b(skip|todo)\s*:\s*(?!false\b)/.test(opt[1])) continue;
 		out.push(m[2].replace(/\\(.)/g, '$1'));
@@ -555,11 +561,168 @@ function parityMain(args) {
 	}
 }
 
+// --draft-tests: new test names on origin/main..HEAD, mapped to plan units by a disjoint Files cell, else unmapped.
+// A kit-unit-close.jsonl in the git common dir limits which units may receive a test. A closeout file maps a name
+// that contains one of its finding ids onto fixes first.
+function draftTestsMain(args) {
+	let planPath = null;
+	let closeoutPath = null;
+	const validFlagVal = (v) => typeof v === 'string' && v.trim() !== '' && !v.startsWith('-');
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--plan' && planPath === null && validFlagVal(args[i + 1])) planPath = args[++i];
+		else if (args[i] === '--closeout' && closeoutPath === null && validFlagVal(args[i + 1])) closeoutPath = args[++i];
+		else {
+			process.stderr.write('usage: node scripts/build-record.mjs --draft-tests [--plan <plan.md>] [--closeout <file>]\n');
+			return 2;
+		}
+	}
+	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;
+	const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
+	const git = (gitArgs) => spawnSync('git', ['-C', root, ...gitArgs], { encoding: 'utf8', env, windowsHide: true, maxBuffer: 1 << 28 });
+	const diff = git(['diff', '--name-only', '-z', '--end-of-options', PARITY_BASE, 'HEAD', '--', 'tests']);
+	if (diff.status !== 0) {
+		process.stderr.write(`build-record --draft-tests: git diff failed: ${String(diff.stderr).trim()}\n`);
+		return 2;
+	}
+	const changed = diff.stdout.split('\0').filter((p) => TEST_PATH.test(p)).sort();
+	const specs = [];
+	for (const f of changed) { specs.push(`HEAD:${f}`); specs.push(`${PARITY_BASE}:${f}`); }
+	const blobs = specs.length ? catBatch(root, env, specs) : new Map();
+	if (blobs === null) {
+		process.stderr.write('build-record --draft-tests: git cat-file --batch failed\n');
+		return 2;
+	}
+	const namesOf = (spec) => {
+		const t = blobs.get(spec);
+		return t ? whyRule.tests(t) : new Map();
+	};
+	const newKeys = [];
+	for (const f of changed) {
+		const now = namesOf(`HEAD:${f}`);
+		const was = namesOf(`${PARITY_BASE}:${f}`);
+		for (const name of [...now.keys()].sort()) if (!was.has(name)) newKeys.push(`${f}::${name}`);
+	}
+	newKeys.sort();
+	let units = [];
+	if (planPath) {
+		let planText;
+		try { planText = fs.readFileSync(planPath, 'utf8'); }
+		catch (e) {
+			process.stderr.write(`build-record --draft-tests: cannot read the plan: ${e.message}\n`);
+			return 2;
+		}
+		try { units = planUnits(planText); }
+		catch (e) {
+			process.stderr.write(`build-record --draft-tests: ${e.message}\n`);
+			return 2;
+		}
+	}
+	let eligible = null;
+	const common = git(['rev-parse', '--git-common-dir']);
+	if (common.status === 0) {
+		const commonDir = path.resolve(root, common.stdout.trim());
+		const closeLog = path.join(commonDir, 'kit-unit-close.jsonl');
+		const st = fs.lstatSync(closeLog, { throwIfNoEntry: false });
+		if (st) {
+			if (st.isSymbolicLink() || !st.isFile()) {
+				process.stderr.write('build-record --draft-tests: kit-unit-close.jsonl is not a plain file\n');
+				return 2;
+			}
+			let rawClose;
+			try { rawClose = fs.readFileSync(closeLog, 'utf8'); } catch (e) {
+				process.stderr.write(`build-record --draft-tests: cannot read kit-unit-close.jsonl: ${e.message}\n`);
+				return 2;
+			}
+			const key = readRedRunKey([root, path.dirname(commonDir), process.cwd()]);
+			eligible = new Set();
+			const closeLines = rawClose.split(/\r?\n/);
+			for (let i = 0; i < closeLines.length; i++) {
+				const line = closeLines[i].trim();
+				if (!line) continue;
+				let row;
+				try { row = JSON.parse(line); } catch {
+					process.stderr.write(`build-record --draft-tests: kit-unit-close.jsonl line ${i + 1} is corrupt JSON\n`);
+					return 2;
+				}
+				if (!row || typeof row !== 'object' || Array.isArray(row) || typeof row.unit !== 'string' || !row.unit.trim()) {
+					process.stderr.write(`build-record --draft-tests: kit-unit-close.jsonl line ${i + 1} is invalid\n`);
+					return 2;
+				}
+				if (key !== null && !verifyProofRow(row, key)) continue;
+				if (typeof row.head !== 'string' || !/^[0-9a-f]{40}$/i.test(row.head) || !shaIsAncestor(root, row.head)) continue;
+				eligible.add(row.unit.trim());
+			}
+		}
+	}
+	const normDraftPath = (f) => path.posix.normalize(String(f || '').trim().replace(/\\/g, '/')).replace(/^(\.\/)+/, '');
+	const owners = new Map();
+	for (const u of units) {
+		const seenFiles = new Set();
+		for (const f of filesOf(u.files)) {
+			const p = normDraftPath(f);
+			if (!p || p === '.' || seenFiles.has(p)) continue;
+			seenFiles.add(p);
+			if (!owners.has(p)) owners.set(p, []);
+			const list = owners.get(p);
+			if (!list.includes(u.id)) list.push(u.id);
+		}
+	}
+	const used = new Set();
+	const fixes = [];
+	if (closeoutPath) {
+		let co = null;
+		try { co = JSON.parse(fs.readFileSync(closeoutPath, 'utf8')); } catch (e) {
+			process.stderr.write(`build-record --draft-tests: cannot read the closeout: ${e.message}\n`);
+			return 2;
+		}
+		if (!co || typeof co !== 'object' || Array.isArray(co)) {
+			process.stderr.write('build-record --draft-tests: closeout is not a JSON object\n');
+			return 2;
+		}
+		const ids = [...new Set(
+			(Array.isArray(co.findings) ? co.findings : [])
+				.filter((f) => f && typeof f.id === 'string' && f.id.trim())
+				.map((f) => f.id.trim()),
+		)].sort((a, b) => b.length - a.length || a.localeCompare(b));
+		for (const key of newKeys) {
+			const name = key.slice(key.indexOf('::') + 2);
+			let matched = false;
+			for (const cand of ids) {
+				const re = new RegExp(`(?<![A-Za-z0-9._-])${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9._-])`);
+				if (!re.test(name)) continue;
+				fixes.push({ id: cand, finding: cand, test: key });
+				matched = true;
+			}
+			if (matched) used.add(key);
+		}
+	}
+	const byUnit = new Map();
+	const unmapped = [];
+	for (const key of newKeys) {
+		if (used.has(key)) continue;
+		const file = normDraftPath(key.slice(0, key.indexOf('::')));
+		const who = owners.get(file) || [];
+		if (who.length === 1 && (!eligible || eligible.has(who[0]))) {
+			const id = who[0];
+			if (!byUnit.has(id)) byUnit.set(id, []);
+			byUnit.get(id).push(key);
+		} else unmapped.push(key);
+	}
+	const items = [...byUnit.keys()].sort().map((id) => ({ id, tests: byUnit.get(id).slice().sort() }));
+	const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+	fixes.sort((a, b) => cmp(a.id, b.id) || cmp(a.test, b.test));
+	unmapped.sort();
+	process.stdout.write(`${JSON.stringify({ items, fixes, unmapped }, null, 2)}\n`);
+	return 0;
+}
+
 const RUN_DIRECTLY = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 	process.exitCode = fromPlanMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY && process.argv[2] === '--parity') {
 	process.exitCode = parityMain(process.argv.slice(3));
+} else if (RUN_DIRECTLY && process.argv[2] === '--draft-tests') {
+	process.exitCode = draftTestsMain(process.argv.slice(3));
 } else if (RUN_DIRECTLY) {
 	const [cmd, file] = process.argv.slice(2);
 	const root = process.env.KIT_RECORD_ROOT ? path.resolve(process.env.KIT_RECORD_ROOT) : ROOT;

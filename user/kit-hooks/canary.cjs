@@ -1,9 +1,4 @@
-// The agent canary (rule:agent-canary). Each kit agent opens every message with a phrase found only on the last line
-// of the project's "Rules every brief carries" block, which it must Read; role files and skills never carry it.
-// - Stop (SubagentStop): the last message opens with the phrase. A miss blocks the stop once with close-out steps that
-//   never name it; the next stop goes through. Each result is one line in <git common dir>/kit-canary.log.
-// - PreToolUse on Agent, Task and SendMessage (leak guard): a brief or message carrying the phrase is denied, logged.
-// A project with no phrase line has the check off. A hook that throws answers by its tier (hook-error.cjs).
+// The agent canary (rule:agent-canary). A miss blocks once. A hook that throws answers by its tier.
 const fs = require('fs');
 const path = require('path');
 // Kit modules load in run(), inside the caller's try, so a load crash answers by the tier (K375).
@@ -60,20 +55,27 @@ const CLOSE_OUT = [
 	'3. Then stop. The one who started you saves the hand-off and starts a fresh agent from your note.',
 ].join('\n');
 
-// The final report: last_assistant_message, else the transcript's latest turn: its first assistant entry with content
-// decides, its hand-back message, else its text when it calls no tool.
+// Final report: last_assistant_message, else latest turn from transcript.
 function finalReport(input) {
 	if (typeof input.last_assistant_message === 'string' && input.last_assistant_message.trim()) return input.last_assistant_message;
 	let lines;
 	try { lines = fs.readFileSync(input.agent_transcript_path, 'utf8').split('\n'); } catch { return null; }
 	for (let i = lines.length - 1; i >= 0; i--) {
 		let entry;
-		try { entry = JSON.parse(lines[i]); } catch { continue; } // a half-written line
+		try { entry = JSON.parse(lines[i]); } catch { continue; }
+		if (entry.type === 'USER_INPUT') return null;
+		if (entry.type === 'PLANNER_RESPONSE') {
+			let gem;
+			try { gem = require('../kit-tools/warm.mjs').geminiReport(entry); } catch { gem = null; }
+			if (gem) return gem;
+			const parts = entry.candidates && entry.candidates[0] && entry.candidates[0].content && entry.candidates[0].content.parts;
+			if (Array.isArray(parts) && parts.some((p) => p && p.functionCall)) return null;
+			continue;
+		}
 		const content = entry.message && entry.message.content;
 		if (entry.type === 'user') {
-			// Tool results (with any note riding on them) and hook notes are not a new prompt.
 			if (entry.isMeta || (Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) continue;
-			return null; // a real prompt: the latest turn has no report yet
+			return null;
 		}
 		if (entry.type !== 'assistant' || !Array.isArray(content)) continue;
 		if (content.every((b) => b.type === 'thinking' || b.type === 'redacted_thinking')) continue;
@@ -119,13 +121,10 @@ function run(input) {
 
 	const who = { role: input.agent_type || 'unknown', agent: String(input.agent_id || ''), session: input.session_id || '' };
 	const key = (who.agent || `${who.session}-${who.role}`).replace(/[^\w.-]/g, '_');
-	// The canary's own block leaves a mark, so the report after it is told apart from a first one.
 	const mark = path.join(found.commonDir, 'kit-canary-blocked', key);
-	// A hand-back checked at its call leaves a seen mark, so the stops after it add nothing to the log.
 	const seen = path.join(found.commonDir, 'kit-canary-seen', key);
 	const touch = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ''); };
 
-	// The desktop app's hand-back, checked at the call: the stop fires before it reaches the transcript.
 	if (input.hook_event_name === 'PreToolUse' && input.tool_name === 'SubagentHandback') {
 		const report = String((input.tool_input || {}).message || '');
 		if (fs.existsSync(mark)) {
@@ -163,7 +162,9 @@ function run(input) {
 		const t = input.tool_input || {};
 		// An agent's own message to its tasker opens with the phrase, as its rules say: that is the check, not a leak.
 		const ownReport = input.tool_name === 'SendMessage' && REPORTING_ROLES.includes(input.agent_type) && words(t.message).startsWith(phrase);
-		if (!ownReport && words([t.prompt, t.message, t.description, t.name].filter(Boolean).join(' ')).includes(phrase)) {
+		const bits = [t.prompt, t.message, t.description, t.name];
+		if (Array.isArray(t.threads)) for (const th of t.threads) if (th && typeof th === 'object') bits.push(th.prompt, th.message);
+		if (!ownReport && words(bits.filter(Boolean).join(' ')).includes(phrase)) {
 			log(found.commonDir, { tool: input.tool_name || 'unknown', session: input.session_id || '', result: 'leak-refused' });
 			return deny('A brief or message to an agent must never carry the confirmation phrase: the agent finds it by reading its rules (rule:agent-canary). Remove it and send again.');
 		}

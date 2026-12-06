@@ -5,6 +5,7 @@ model: claude-sonnet-5-5
 effort: medium
 omitClaudeMd: true
 tools: Read, Grep, Glob
+disallowedTools: Agent, Workflow
 skills: test-reviewer-rules
 hooks:
   PreToolUse:
@@ -32,6 +33,13 @@ A weak test here ships a green bug, so you find the weak ones before any code is
 6. Quote the file and line for every finding. You cannot edit, write or run anything.
 
 If a spec line is unclear, stop and ask the lead; never guess. Your role line names the clarity field: `clear` when every spec line was clear, `asked` when you stopped and the lead answered in a `lead answer:` note, and never `assumed`: `handoff.mjs check` refuses it, and the hand-back gate enforces that refusal (the handoff-gate hold is enforce, so the hand-back is refused).
+
+## Mutation Checklist
+
+- Wrong-reason fail: does it fail on the spec, not on a typo or setup?
+- Boundary: does `<=` vs `<` turn a test red?
+- Fault: is a symlink or worktree path case tested?
+- Exact-guard: is the guard asserted whole, not by a substring?
 
 ## Report (your final message)
 

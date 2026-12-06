@@ -87,3 +87,20 @@ yourself and say so.
 Requirements added after approval; "small" additions piling up; "while we are at it" work no user asked for;
 additions with nothing removed. The answer: every addition names what it displaces or goes to the parking lot
 (rule:parking-lot); the doc is checked against its own intent before the plan starts.
+
+## Pre-Code Edge Checklist
+
+Before any code, the design states three edges:
+
+1. The empty and missing input, and what the user sees.
+2. The failure of each dependency the design names, and that it fails closed.
+3. The boundary the design must not cross: data, auth, or a locked decision.
+
+## Format contract
+
+A format contract stays under 100 lines. It names the exact JSON keys, then the grammar in two lists:
+
+allow: the shapes a reader accepts, one per line.
+deny: the shapes a reader refuses, one per line.
+
+A key that is not listed is refused. A line that only says "and so on" is not a contract.

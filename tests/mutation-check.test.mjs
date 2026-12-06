@@ -434,3 +434,73 @@ test('mutation-check ignores its allow file so a listed line is mutated anyway',
 	const ok = check(dir, ['src/a.cjs']);
 	assert.equal(ok.status, 0, `control: a valid entry: ${ok.stdout}${ok.stderr}`);
 });
+
+// why: guards rule:test-value (an allow entry with file, line, flip and why is read, and a survivor exit names the exact fix and the next command)
+test('mutation-check enforces R7 file line flip why fields and Springboard recipe on exit', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	const root = kitTemp.makeTemp('mutwhy-ok-');
+	const entry = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=', why: 'the test only checks a boolean' };
+	fs.mkdirSync(path.join(root, 'docs', 'evals'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'docs', 'evals', 'mutation-allow.json'), JSON.stringify({ allow: [entry] }));
+	const allow = mod.readAllow(root);
+	assert.equal(allow.length, 1);
+	assert.deepEqual(allow[0], entry);
+	const { dir } = repo();
+	const r = check(dir, ['src/a.cjs']);
+	const out = `${r.stdout}\n${r.stderr}`;
+	assert.equal(r.status, 1, `survivor exit ${r.status}`);
+	assert.ok(out.includes('SURVIVED src/a.cjs:2 > to <='), 'the uncaught flip is not reported as a survivor');
+	assert.ok(/assert|test|planted/i.test(out) && /mutation-check\.mjs/.test(out), 'survivor output lacks a concrete fix and rerun command');
+	for (const line of out.split('\n')) {
+		if (!line.trim()) continue;
+		assert.ok(Buffer.byteLength(line) <= 250, `a CLI diagnostic line is ${Buffer.byteLength(line)} bytes`);
+	}
+	assert.ok(!/bypass|override|no-verify/i.test(out), 'survivor output offers a bypass');
+});
+
+// why: guards rule:test-value (an allow entry whose why is missing, not text, or only whitespace is refused)
+test('bypass: mutation-check entry missing why string is rejected by schema check', async () => {
+	const mod = await import(pathToFileURL(CHECK).href);
+	const put = (allow) => {
+		const dir = kitTemp.makeTemp('mutwhy-bad-');
+		fs.mkdirSync(path.join(dir, 'docs', 'evals'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'docs', 'evals', 'mutation-allow.json'), JSON.stringify({ allow }));
+		return dir;
+	};
+	const line = 'exports.isBig = (x) => x > 10;';
+	const kept = put([{ file: 'src/a.cjs', line, flip: '> to <=', why: 'the test only checks a boolean' }]);
+	assert.equal(mod.readAllow(kept)[0].why, 'the test only checks a boolean');
+	const cases = [
+		['missing why', { file: 'src/a.cjs', line, flip: '> to <=' }],
+		['non-string why', { file: 'src/a.cjs', line, flip: '> to <=', why: 1 }],
+		['empty why', { file: 'src/a.cjs', line, flip: '> to <=', why: '' }],
+		['whitespace why', { file: 'src/a.cjs', line, flip: '> to <=', why: '   ' }],
+	];
+	for (const [label, entry] of cases) {
+		assert.throws(() => mod.readAllow(put([entry])), /why/, `${label} was accepted`);
+	}
+});
+
+// why: catches mutation-check CLI passing an allow entry whose why field is missing, empty, whitespace, or non-string
+test('mutation-check CLI rejects allow entries missing a non-empty why string with exit 2', () => {
+	const { dir } = repo();
+	const allowFile = path.join(dir, 'docs', 'evals', 'mutation-allow.json');
+	fs.mkdirSync(path.dirname(allowFile), { recursive: true });
+	const base = { file: 'src/a.cjs', line: 'exports.isBig = (x) => x > 10;', flip: '> to <=' };
+	const badCases = [
+		['missing why', { ...base }],
+		['empty why', { ...base, why: '' }],
+		['whitespace why', { ...base, why: '   ' }],
+		['non-string why', { ...base, why: 42 }],
+	];
+	for (const [label, entry] of badCases) {
+		fs.writeFileSync(allowFile, JSON.stringify({ allow: [entry] }));
+		const r = check(dir, ['src/a.cjs']);
+		assert.equal(r.status, 2, `${label} must exit 2 via CLI: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /why/i, `${label} stderr must name why: ${r.stderr}`);
+	}
+	// Control: a valid why string allows the listed survivor and exits 0.
+	fs.writeFileSync(allowFile, JSON.stringify({ allow: [{ ...base, why: 'fixture: boolean-only check' }] }));
+	const ok = check(dir, ['src/a.cjs']);
+	assert.equal(ok.status, 0, `control valid why must exit 0: ${ok.stdout}${ok.stderr}`);
+});

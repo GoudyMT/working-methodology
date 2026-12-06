@@ -254,3 +254,76 @@ test('a Stop retry with stop_hook_active reaches the guard and exits 0 with empt
 	assert.equal(r.stdout, '', 'a stop retry is never denied or noted by the guard');
 	assert.equal(fs.existsSync(path.join(repo, '.git', 'kit-guard-open.log')), false, 'no hook ran, so no row');
 });
+
+// why: catches a stale hook-error marker in kit-guard-open.log reaching a commit unflagged because hook-error.cjs has no staleness check (NEW-5 U2-S1)
+test('NEW-5 hook-error checkHookErrorStaleness catches stale marker before commit', async () => {
+	const { createRequire } = await import('node:module');
+	const mod = createRequire(import.meta.url)(path.join(USER_SRC, 'hook-error.cjs'));
+	// Contract: checkHookErrorStaleness(where, nowMs) reads the hook-error rows of <git common dir>/kit-guard-open.log of the
+	// folder `where` and returns { ok, stale }: stale holds each hook-error row older than one day (strictly more than 86400000 ms
+	// before nowMs), ok is true when stale is empty. Other row kinds, no log and a folder in no repo are never stale.
+	assert.equal(typeof mod.checkHookErrorStaleness, 'function', 'hook-error.cjs exports checkHookErrorStaleness(where, nowMs)');
+	const repo = kitTemp.makeTemp('hook-stale-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' }).status, 0);
+	const log = path.join(repo, '.git', 'kit-guard-open.log');
+	const NOW = 1796472000000;
+	const DAY = 86400000;
+	const STAMP = { 1000: '2026-12-05T11:59:59.000Z', 86400000: '2026-12-04T12:00:00.000Z', 432000000: '2026-11-30T12:00:00.000Z', 86400001: '2026-12-04T11:59:59.999Z' };
+	const row = (id, ageMs, kind = 'hook-error') => JSON.stringify({ kind, id, hook: `${id}.cjs`, tier: 'high', error: 'boom', at: STAMP[ageMs] });
+	const verdict = (where = repo) => mod.checkHookErrorStaleness(where, NOW);
+	assert.deepEqual(verdict(), { ok: true, stale: [] }, 'no log: nothing is stale');
+	fs.writeFileSync(log, `${row('fresh', 1000)}\n${row('edge', DAY)}\n${row('old-contract-row', 5 * DAY, 'contract-hold')}\n`);
+	assert.deepEqual(verdict(), { ok: true, stale: [] }, 'a marker exactly one day old (<=) and a row of another kind are not stale');
+	fs.appendFileSync(log, `${row('canary', DAY + 1)}\n`);
+	const hit = verdict();
+	assert.equal(hit.ok, false, 'a marker one millisecond past the day is stale');
+	assert.equal(hit.stale.length, 1, JSON.stringify(hit));
+	assert.equal(hit.stale[0].id, 'canary');
+	assert.deepEqual(verdict(), hit, 'repeat: the same log gives the same verdict');
+	const plain = kitTemp.makeTemp('hook-stale-plain-');
+	assert.deepEqual(verdict(plain), { ok: true, stale: [] }, 'a folder in no repo has no marker to be stale');
+	// Seed a real marker through onError() and verify exact boundary, stale, and future-timestamp verdicts.
+	const seededRepo = kitTemp.makeTemp('hook-stale-seeded-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: seededRepo, encoding: 'utf8' }).status, 0);
+	const denied = mod.onError('canary', new Error('seeded boom'), seededRepo);
+	assert.equal(denied && denied.hookSpecificOutput && denied.hookSpecificOutput.permissionDecision, 'deny');
+	const seededLog = path.join(seededRepo, '.git', 'kit-guard-open.log');
+	const seededRow = JSON.parse(fs.readFileSync(seededLog, 'utf8').trim());
+	const isoMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z$/.exec(String(seededRow.at || ''));
+	assert.ok(isoMatch, `onError writes a UTC ISO timestamp, got ${seededRow.at}`);
+	const [, y0, mo0, d0, hh, mm, ss, msRaw] = isoMatch;
+	const y = Number(y0) - (Number(mo0) <= 2 ? 1 : 0);
+	const era = Math.floor(y / 400);
+	const yoe = y - era * 400;
+	const doy = Math.floor((153 * (Number(mo0) + (Number(mo0) > 2 ? -3 : 9)) + 2) / 5) + Number(d0) - 1;
+	const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+	const seededMs = ((era * 146097 + doe - 719468) * 86400 + Number(hh) * 3600 + Number(mm) * 60 + Number(ss)) * 1000 + Number(msRaw || 0);
+	assert.ok(Number.isFinite(seededMs), 'onError writes an ISO timestamp');
+	assert.deepEqual(mod.checkHookErrorStaleness(seededRepo, seededMs + DAY), { ok: true, stale: [] }, 'onError marker at exact +1 day is not stale');
+	const seededStale = mod.checkHookErrorStaleness(seededRepo, seededMs + DAY + 1);
+	assert.equal(seededStale.ok, false, 'onError marker at +1 day + 1ms is stale');
+	assert.equal(seededStale.stale[0].id, 'canary');
+	const seededFuture = mod.checkHookErrorStaleness(seededRepo, seededMs - 1);
+	assert.equal(seededFuture.ok, false, 'future hook-error timestamp (at > nowMs) fails closed');
+	// Fail-closed edge cases: missing at, unparseable at, future at, corrupt JSON line, non-object JSON line, and non-finite nowMs.
+	const edgeCases = [
+		['missing at', `${JSON.stringify({ kind: 'hook-error', id: 'no-at', hook: 'canary.cjs', tier: 'high', error: 'boom' })}\n`],
+		['unparseable at', `${JSON.stringify({ kind: 'hook-error', id: 'bad-at', hook: 'canary.cjs', tier: 'high', error: 'boom', at: 'not-a-date' })}\n`],
+		['empty at', `${JSON.stringify({ kind: 'hook-error', id: 'empty-at', hook: 'canary.cjs', tier: 'high', error: 'boom', at: '' })}\n`],
+		['future at', `${JSON.stringify({ kind: 'hook-error', id: 'future-at', hook: 'canary.cjs', tier: 'high', error: 'boom', at: '2026-12-05T12:00:01.000Z' })}\n`],
+		['corrupt JSON line', '{corrupt json line\n'],
+		['non-object JSON line', 'null\n'],
+	];
+	for (const [label, content] of edgeCases) {
+		const r = kitTemp.makeTemp('hook-stale-edge-');
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: r, encoding: 'utf8' }).status, 0);
+		fs.writeFileSync(path.join(r, '.git', 'kit-guard-open.log'), content);
+		const res = mod.checkHookErrorStaleness(r, NOW);
+		assert.equal(res.ok, false, `${label}: checkHookErrorStaleness must fail closed, got ${JSON.stringify(res)}`);
+		assert.ok(res.stale.length >= 1, `${label}: stale list is non-empty`);
+	}
+	for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, null, '2026-12-05']) {
+		const res = mod.checkHookErrorStaleness(repo, badNow);
+		assert.equal(res.ok, false, `non-finite nowMs (${String(badNow)}) must fail closed, got ${JSON.stringify(res)}`);
+	}
+});

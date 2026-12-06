@@ -111,3 +111,11 @@ guess. The closing box on every sheet asks the owner the same thing, because the
 
 At the end, write down: the ideas kept and why, the assumptions to test, open questions, the next step, and
 what was set aside. A brainstorm with no record did not happen.
+
+## Pre-Code Edge Checklist
+
+Before the design is called ready, the questions have covered three edges:
+
+1. Empty and missing input: what the user sees, and who is hurt if we guess.
+2. A dependency that fails: what stops, and whether it fails closed.
+3. The boundary that must not move: data, auth, or a decision the owner already locked.

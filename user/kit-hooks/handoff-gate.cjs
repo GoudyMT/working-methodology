@@ -101,6 +101,71 @@ const HEX7 = /^[0-9a-f]{7,40}$/;
  *     { corrupt: true } for a file with a line that is not a JSON object; { rows: null } when there is no file;
  *     else { rows } with the matching rows
  */
+// Candidate red-run keys: toplevel, this folder, the main checkout (the common dir's parent), and every linked worktree.
+// Rows verify against any candidate key; signing uses the first key. No candidate key is the fail-open.
+function candidateDirs(cwd) {
+	const dirs = [];
+	const add = (d) => { if (d && !dirs.includes(d)) dirs.push(d); };
+	const top = git(cwd, 'rev-parse', '--show-toplevel');
+	if (top.status === 0 && top.stdout.trim()) add(path.resolve(top.stdout.trim()));
+	add(path.resolve(cwd));
+	const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+	if (common.status === 0 && common.stdout.trim()) add(path.resolve(path.dirname(common.stdout.trim())));
+	const listed = git(cwd, 'worktree', 'list', '--porcelain');
+	if (listed.status === 0) {
+		for (const line of String(listed.stdout || '').split('\n')) {
+			const m = /^worktree (.+)$/.exec(line);
+			if (m) add(path.resolve(m[1].trim()));
+		}
+	}
+	return dirs;
+}
+function proofApi() {
+	try { return require('../kit-tools/contracts.mjs'); } catch { return null; }
+}
+function proofKeys(cwd, api) {
+	if (!api || typeof api.readRedRunKey !== 'function') return { keys: [], corrupt: false };
+	const keys = [];
+	const seen = new Set();
+	let corrupt = false;
+	const home = process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude');
+	const checkedFiles = new Set();
+	for (const d of candidateDirs(cwd)) {
+		if (typeof api.recordNameOf === 'function') {
+			const names = new Set([api.recordNameOf(d)]);
+			try { names.add(api.recordNameOf(fs.realpathSync.native(d))); } catch { /* folder gone */ }
+			for (const name of names) {
+				const file = path.join(home, 'kit-guard', name, 'red-run.key');
+				if (checkedFiles.has(file)) continue;
+				checkedFiles.add(file);
+				let st;
+				try { st = fs.lstatSync(file, { throwIfNoEntry: false }); } catch { corrupt = true; continue; }
+				if (st === undefined) continue;
+				if (st.isSymbolicLink() || !st.isFile()) { corrupt = true; continue; }
+				try {
+					const buf = fs.readFileSync(file);
+					if (buf.length !== 32) { corrupt = true; continue; }
+					const hex = buf.toString('hex');
+					if (!seen.has(hex)) { seen.add(hex); keys.push(buf); }
+				} catch { corrupt = true; }
+			}
+		} else {
+			try {
+				const k = api.readRedRunKey([d]);
+				if (!k) continue;
+				const hex = Buffer.isBuffer(k) ? k.toString('hex') : String(k);
+				if (!seen.has(hex)) { seen.add(hex); keys.push(k); }
+			} catch { /* an unreadable dir is no key */ }
+		}
+	}
+	return { keys, corrupt };
+}
+// With candidate keys, a row that does not verify against any of them (unsigned, forged, no alg, or edited) is not a run.
+function dropUnsigned(runs, api, keys) {
+	if (!runs || !runs.rows || !keys || !keys.length || !api || typeof api.verifyProofRow !== 'function') return runs;
+	return { rows: runs.rows.filter((r) => keys.some((k) => api.verifyProofRow(r, k))) };
+}
+
 function recordedRuns(common, commit, name = 'kit-red-runs.jsonl') {
 	const file = path.join(common, name);
 	let text;
@@ -299,12 +364,17 @@ function run(input) {
 	// A gate lock is read from the files alone (never written): under it a hand-back's own word is no proof.
 	const lockFiles = gateLockFiles(commonDir, cwd);
 	const locked = lockFiles.some((f) => fs.existsSync(f));
+	// HMAC is checked whenever a candidate key exists; a present-but-corrupt/short key file fails closed. Zero key files on disk stays fail-open.
+	const api = proofApi();
+	const keyState = proofKeys(cwd, api);
+	const keys = keyState.keys;
 	// The agent's own type counts beside the record's role, so a tester cannot step around the rule by naming another role.
 	const tester = [role.role, input.agent_type].some((r) => typeof r === 'string' && TESTER_ROLE.test(r.trim()));
 	if (tester) {
-		const runs = recordedRuns(commonDir, role.commit);
+		const runs = dropUnsigned(recordedRuns(commonDir, role.commit), api, keys);
 		if (redRequired(role, runs, commonDir, cwd, locked)) {
-			if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
+			if (keyState.corrupt) errors.push('red-run proof invalid: red-run.key is corrupt or not 32 bytes');
+			else if (runs.corrupt) errors.push('red-run proof invalid: kit-red-runs.jsonl is corrupt');
 			else {
 				// Under the gate lock a missing record file is an empty one: only a disk row is a red run (its HMAC is read in B5A U2).
 				const v = verifyRedRun(role.tests, locked && runs.rows === null ? [] : runs.rows);
@@ -318,9 +388,10 @@ function run(input) {
 	// Under a gate lock a builder's hand-back needs a disk planted run for each planted test the unit's test: commits added. The
 	// gate only reads kit-planted-runs.jsonl; flow-check planted is what writes it. A file it cannot read is a fault, never a pass.
 	if (locked && [role.role, input.agent_type].some((r) => typeof r === 'string' && BUILDER_ROLE.test(r.trim()))) {
-		const planted = recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl');
+		const planted = dropUnsigned(recordedRuns(commonDir, role.commit, 'kit-planted-runs.jsonl'), api, keys);
 		const commit = typeof role.commit === 'string' ? role.commit.trim() : '';
-		if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
+		if (keyState.corrupt) errors.push('planted-run proof invalid: red-run.key is corrupt or not 32 bytes');
+		else if (planted.corrupt) errors.push('planted-run proof invalid: kit-planted-runs.jsonl is corrupt');
 		else if (!commit) errors.push('planted-run proof invalid: the role line names no commit, so its planted tests cannot be checked');
 		else {
 			const full = HEX7.test(commit.toLowerCase()) ? git(cwd, 'rev-parse', '--verify', '-q', `${commit}^{commit}`) : null;
@@ -349,7 +420,11 @@ function run(input) {
 	}
 	// A hand-back that passes with a red run the disk record backs is kept beside that record; a self-reported one only
 	// gets an open-log row that says so.
-	if (verified) logRow(path.join(common.stdout.trim(), 'kit-handback-reds.jsonl'), { at: row.at, commit: role.commit, source: 'disk', tests: verified });
+	if (verified) {
+		let kept = { at: row.at, commit: role.commit, source: 'disk', tests: verified };
+		if (keys.length && api && typeof api.signProofRow === 'function') kept = api.signProofRow(kept, keys[0]);
+		logRow(path.join(common.stdout.trim(), 'kit-handback-reds.jsonl'), kept);
+	}
 	else if (selfReported) logRow(log, { ...row, selfReported: true, commit: role.commit, tests: selfReported });
 	return null;
 }

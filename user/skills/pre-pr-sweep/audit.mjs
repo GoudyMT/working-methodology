@@ -38,13 +38,14 @@ if ((tier === 'feature' || tier === 'launch gate') && !layers && !before131) {
 if (!/\b\d{4}-\d{2}-\d{2}\b/.test(lines.slice(0, 20).join('\n'))) faults.push('no date near the top (YYYY-MM-DD)');
 // The branch is named outright, or in the `type/name` at `<commit>` form reports use.
 const branchLine = (l) => (/branch/i.test(l) || /\b[\w.-]+\/[\w.-]+`? at `?[0-9a-f]/.test(l)) && /\b[0-9a-f]{7,40}\b/.test(l);
-if (!lines.some(branchLine)) faults.push('no line naming the branch and its commit');
+if (!lines.some(branchLine)) faults.push('no line naming the branch and its commit. Fix: add "- **Branch:** <name> at <7 hex commit>". Rerun: node audit.mjs <report.md>');
 
 // The six fixed dimensions, by the words each one is named with. Every tier names each one: a result, its findings,
 // or "not touched", so a triage label cannot skip them.
 const DIMENSIONS = [/privacy|data boundary/i, /supply chain|bundle|dependenc/i, /legal|content|licen[cs]e/i,
 	/security/i, /gaps|scaling/i, /version goal|alignment/i];
-DIMENSIONS.forEach((re, i) => { if (!re.test(text)) faults.push(`dimension ${i + 1} is not named`); });
+const DIM_WORDS = ['privacy or data boundary', 'supply chain, bundle or dependency', 'legal, content or license', 'security', 'gaps or scaling', 'version goal or alignment'];
+DIMENSIONS.forEach((re, i) => { if (!re.test(text)) faults.push(`dimension ${i + 1} is not named (${DIM_WORDS[i]}). Fix: name dimension ${i + 1}. Rerun: node audit.mjs <report.md>`); });
 if (tier === 'triage') {
 	// A triage pass is short, but it always says the diff was checked for secrets and personal data.
 	if (!/secrets?/i.test(text) || !/personal data|PII/i.test(text)) faults.push('triage: name the secrets and personal-data check of the diff');

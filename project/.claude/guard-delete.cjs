@@ -275,8 +275,10 @@ function discardsWork(sub, own, ctx, state) {
 		return false;
 	});
 	// The build 16 sweep: a glob (*.md) or pathspec magic (:/) is a path git expands itself, and after a move the guard
-	// cannot follow, any word may be a file there (Makefile has no dot), so it asks.
-	const isPath = (w) => /[*?[]|^:/.test(w) || state.moved || [ctx.cwd, ...(state.cwds || [])].some((d) => fs.existsSync(ctx.api.resolve(d, w)));
+	// cannot follow, any word may be a file there (Makefile has no dot), so it asks. A literal git -C still asks for any
+	// checkout word other than a release tag (vX.Y.Z), and asks for a tag too if a file of that name exists there.
+	const isReleaseTag = (w) => /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(w);
+	const isPath = (w) => /[*?[]|^:/.test(w) || state.moved || (state.gitRelocated && !isReleaseTag(w)) || [ctx.cwd, ...(state.cwds || [])].some((d) => fs.existsSync(ctx.api.resolve(d, w)));
 	// A help read alone changes nothing; beside other words it may be an option's value, so it proves nothing.
 	if (/^(checkout|restore|switch|reset|branch|stash)$/.test(sub) && own.length === 1 && (own[0] === '--help' || own[0] === '-h')) return '';
 	if (sub === 'reset' && long('hard')) return `${LOSES_WORK} git reset --hard`;
@@ -474,6 +476,9 @@ function listedTargets(segments, index) {
 
 function findDelete(text, ctx, state, depth) {
 	const segments = tokenize(joinContinuations(text));
+	// K325: a special parameter inside a command another shell was given is a program the guard cannot name.
+	// A printer's own argument is decided before this nested read, so echo "EXIT=${PIPESTATUS[0]}" does not reach it.
+	if (depth > 0 && /\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?/.test(text)) return 'a program held in a variable';
 	// A delete word anywhere in the text, read once: read per command it made a long command quadratic (98 KB of a; took
 	// 7 s, near the hook's 10 s; T2).
 	const textDeletes = DELETE_WORD.test(text);
@@ -521,10 +526,13 @@ function findDelete(text, ctx, state, depth) {
 		// every such ${...} with no sign of a delete, so a quoted path ("${TMPDIR}/n.txt", read again as a nested command)
 		// was refused as a delete. It now takes the rule $G takes, reading the words after the closing brace; a brace it
 		// cannot close (a ${...} inside one) still holds.
-		if (opener === '$' && words.length === 1 && segment.end === '{') {
+		if (opener === '$' && at === words.length - 1 && segment.end === '{') {
 			const name = segments[s + 1];
 			if (!name || name.end !== '}' || name.some((w) => /[${}]/.test(w.value))) return 'a program held in a variable';
+			const nameText = name.map((w) => w.value).join('');
 			const rest = (segments[s + 2] || []).filter((w) => !w.redirect).map((w) => w.value);
+			// K325: ${PIPESTATUS[0]}, ${?}, ${#} and ${1} name a number. In the command position they are a program.
+			if (/^(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)$/.test(nameText)) return 'a program held in a variable';
 			const braceDeletes = textDeletes || rest.some((w) => /^(-[rf]{1,2}|-+recurse|-+force|-+delete|\/s)$/i.test(w));
 			if (rest.length > 0 && !NOT_RUN_AFTER.test(rest[0]) && braceDeletes) return 'a program held in a variable';
 		}
@@ -597,21 +605,41 @@ function findDelete(text, ctx, state, depth) {
 				if (sub === undefined && segment.end === '(') return 'a git subcommand in parentheses';
 				// git's subcommand word (rm) is not the rm program; -C and the tree options move where paths are read.
 				if (p === 0) skip.add(at - 1);
-				if (MOVES_GIT.test(text) || words.slice(p + 1, at).some((w) => /^(-C|--work-tree|--git-dir)(=|$)/.test(w))) state.moved = true;
+				// A literal git -C names a checkout the guard can still see, scoped to this git call only. A variable,
+				// a glob, a tilde, or a work-tree option cannot be placed, so gitMoved stays true for this call.
+				const pre = words.slice(p + 1, at - 1);
+				if (MOVES_GIT.test(text)) state.moved = true;
+				let gitMoved = state.moved || pre.some((w) => /^(--work-tree|--git-dir)(=|$)/.test(w));
+				let gitRelocated = false;
+				let gitCwds = [...state.cwds];
+				for (let i = 0; i < pre.length; i++) {
+					const w = pre[i];
+					let dir = null;
+					if (w === '-C') dir = pre[++i] ?? '';
+					else if (/^-C./.test(w)) dir = w.slice(2).replace(/^=/, '');
+					else continue;
+					if (!dir || /[$%`~@*?\[]/.test(dir) || dir.startsWith('-')) { gitMoved = true; continue; }
+					let t = dir;
+					if (ctx.windows) t = t.replace(/^\/tmp(\/|$)/, ctx.tmpdir + '/').replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
+					if (ctx.windows && /^[A-Za-z]:(?![\\/])/.test(t)) { gitMoved = true; continue; }
+					gitRelocated = true;
+					gitCwds = [...new Set(gitCwds.flatMap((d) => [walk(t, { ...ctx, cwd: d }, false), realOf(ctx.api.resolve(d, t), ctx.api)]))];
+				}
+				const gitState = { ...state, moved: gitMoved, cwds: gitCwds, gitRelocated };
 				const cached = own.slice(0, own.includes('--') ? own.indexOf('--') : own.length).includes('--cached');
 				if (command === 'clean' && (ctx.unclear || !cleanDryRun(own))) return 'git clean';
-				const lost = discardsWork(command, own, ctx, state);
+				const lost = discardsWork(command, own, ctx, gitState);
 				if (lost) return lost;
 				if (definesDeleteAlias(words.slice(p + 1))) return 'a git alias that deletes';
 				if (sub === 'worktree' && own[0] === 'remove') {
 					for (const target of targetsOf('', own, 1)) {
-						const hit = placeOf(target, ctx, state);
+						const hit = placeOf(target, ctx, gitState);
 						if (hit) return hit;
 					}
 				}
 				if (sub === 'rm' && !cached) {
 					for (const target of targetsOf('', own, 0)) {
-						const hit = placeOf(target, ctx, state);
+						const hit = placeOf(target, ctx, gitState);
 						if (hit) return hit;
 					}
 				}
@@ -691,10 +719,16 @@ function findDelete(text, ctx, state, depth) {
 				// does not ask. Anything nested may be fed on by what holds it.
 				const printed = depth === 0 && PRINTERS.has(first) && !FEEDS_ON.test(text) && !DELETE_WORD.test(word.value) && !/\bclean\b/.test(word.value);
 				// K325: a quoted special parameter in argument position (echo "${PIPESTATUS[0]}", test "${?}" -eq 0) names a
-				// number, not a command: ${PIPESTATUS[n|@|*]}, ${?}, ${#}, ${1}, with no substitution or brace inside. The
-				// command position (k === 0) stays read as a program held in a variable, and so does any argument of a command
-				// that can run its argument (bash -c "${1}", xargs "${1}"): only a printer or a test or exit builtin skips.
-				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				// number, not a command: ${PIPESTATUS[n|@|*]}, ${?}, ${#}, ${1}, with no substitution or brace inside. A
+				// literal prefix of that number (echo "EXIT=${PIPESTATUS[0]}", echo "RC=$?") is the same number when this
+				// command does not pipe or redirect it. The command position (k === 0) stays a program, and so does any
+				// argument of a command that can run its argument (bash -c "${1}", xargs).
+				// K325: a special parameter is a number only as a quiet argument. A pipe, a redirect, or printf -v runs it.
+				const specialText = text.replace(/\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}/g, '');
+				const quietSpecial = depth === 0 && !/[(){}`]|\b(eval|iex|invoke-expression|source)\b|\$_\b/i.test(specialText) && segment.end !== '|' && segment.end !== '|&' && !segment.some((w) => w.redirect) && !(first === 'printf' && words.some((w) => w === '-v' || /^-v./.test(w)));
+				const exactSpecial = quietSpecial && /^\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}$/.test(word.value);
+				const prefixSpecial = quietSpecial && /^[A-Za-z_][A-Za-z0-9_]*=(?:\$\{(?:PIPESTATUS\[(?:[0-9]+|@|\*)\]|[?#]|[0-9]+)\}|\$\?)$/.test(word.value);
+				const argSpecial = k > 0 && (PRINTERS.has(first) || ['test', '[', '[[', 'exit', 'return'].includes(first)) && (exactSpecial || prefixSpecial);
 				const said = printed || argSpecial ? [] : [word.value, assigned];
 				for (const inner of said.filter(Boolean)) {
 					const was = ctx.pattern;

@@ -622,3 +622,43 @@ test('install user kit-install.json vouches for an upgraded adapter, subagents n
 	assert.match(leadOutward.reason, /\bantigravity\b/);
 	assert.doesNotMatch(leadOutward.reason, /"pull_request_merge:\s*\{"number":42\}/, 'JSON act is not wrapped in conflicting double quotes');
 });
+
+// why: catches kit-planted-runs.jsonl missing from one of the three subagent write fences (guard.cjs, why-rule.cjs, agy-adapter.cjs), so a builder forges a planted proof (Check G2 3/3 U2-S8)
+test('T-C4 K431 guard why-rule and agy-adapter block subagent writes to kit-planted-runs.jsonl', () => {
+	assert.equal(fs.existsSync(ADAPTER), true, 'user/kit-tools/agy-adapter.cjs is missing');
+	const { handle } = require(ADAPTER);
+	const rule = require(path.resolve('user/kit-hooks/why-rule.cjs'));
+	const repo = kitTemp.makeTemp('planted-fence-');
+	assert.equal(git(repo, 'init', '-q', '-b', 'main').status, 0);
+	const record = path.join(repo, '.git', 'kit-planted-runs.jsonl');
+	const faults = [];
+	// 1 of 3: guard.cjs, a subagent's shell write (kit-red-runs.jsonl is the control the fence already holds).
+	const guard = path.resolve('project/.claude/guard.cjs');
+	const cfg = kitTemp.makeTemp('planted-fence-cfg-');
+	const ask = (command) => {
+		const r = spawnSync(process.execPath, [guard], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: repo, agent_id: 'a1b2c3', agent_type: 'builder' }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg, CLAUDE_PROJECT_DIR: repo } });
+		assert.equal(r.status, 0, `guard.cjs crashed: ${r.stderr}`);
+		const h = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return String(h.permissionDecisionReason || '');
+	};
+	for (const name of ['kit-red-runs.jsonl', 'kit-planted-runs.jsonl']) {
+		const reason = ask(`echo x > ${name}`);
+		if (!reason.includes(`Held: a subagent cannot write, rename, or delete ${name}.`)) faults.push(`guard.cjs ${name}: ${reason.slice(0, 100)}`);
+	}
+	// 2 of 3: why-rule.cjs, the red-run record list.
+	const held = rule.pathHold(record);
+	if (!held || !/kit-planted-runs\.jsonl/.test(String(held.reason))) faults.push(`why-rule pathHold: ${JSON.stringify(held)}`);
+	// 3 of 3: agy-adapter.cjs, a subagent's file write and shell write.
+	const call = (name, args) => handle({ hookEventName: 'PreToolUse', cwd: repo, agentRole: 'builder', conversationId: 'conv-12345678', toolCall: { id: 'toolu_1', name, args } }, { projectDir: KIT, platform: 'win32', now: NOW });
+	for (const file of ['kit-red-runs.jsonl', 'kit-planted-runs.jsonl']) {
+		const w = call('write_file', { Path: path.join(repo, '.git', file), Content: 'x' });
+		if (!w || w.decision !== 'deny' || !String(w.reason).includes(`Held: a subagent cannot write, edit, or rename ${file}.`)) faults.push(`agy-adapter write ${file}: ${w && w.decision} ${w && String(w.reason).slice(0, 90)}`);
+		const s = call('run_command', { CommandLine: `echo x > ${file}` });
+		if (!s || s.decision !== 'deny' || !String(s.reason).includes(`Held: a subagent cannot write, rename, or delete ${file}.`)) faults.push(`agy-adapter shell ${file}: ${s && s.decision} ${s && String(s.reason).slice(0, 90)}`);
+	}
+	// The plain read stays a read in the adapter.
+	const read = call('run_command', { CommandLine: 'cat kit-planted-runs.jsonl' });
+	if (read && /cannot write, rename, or delete kit-planted-runs/.test(String(read.reason))) faults.push('a plain cat of the record was held as a write');
+	assert.deepEqual(faults, []);
+	assert.equal(ask('echo x > kit-planted-runs.jsonl'), ask('echo x > kit-planted-runs.jsonl'), 'repeat: the same write gets the same words');
+});

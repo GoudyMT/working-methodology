@@ -262,12 +262,11 @@ test('T29 spec 3: a pipe inside id, status and fix is kept exactly', () => {
 });
 
 // why: catches a valid record on the CLI failing to exit 0, so the kit's gate step cannot tell it passed.
-test('T30 spec 9: CLI exits 0 on a valid record and prints one line of counts', () => {
+// renamed from: T30 spec 9: CLI exits 0 on a valid record and prints one line of counts
+test('T30 spec 9: CLI file check exits 0 on a valid record with quiet stdout', () => {
 	const res = cli(['check', writeRecord(record(ROLE, finding('K1'), finding('K2')))]);
 	assert.equal(res.status, 0, res.stderr);
-	const lines = res.stdout.trim().split('\n');
-	assert.equal(lines.length, 1);
-	assert.ok(/\b2\b/.test(lines[0]), lines[0]);
+	assert.equal(res.stdout, '');
 });
 
 // why: catches the CLI rewriting the file it reads on the ok path, so a second run reads a different record.
@@ -1287,6 +1286,303 @@ test('R4-F2 handoff-gate under gate lock reads planted tags in a CRLF test file 
 	assert.match(refused.permissionDecisionReason, /planted/i);
 	fs.writeFileSync(path.join(repo, '.git', 'kit-planted-runs.jsonl'), `${JSON.stringify({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: 'assertion-fail' }] })}\n`);
 	assert.equal(send(), null, 'control: a matching planted row was refused for a CRLF test file');
+});
+
+// why: catches the hand-back gate or the canary taking a forged, alg-less, tampered or unsigned red-run or planted-run row once any candidate red-run.key exists, losing the key for a linked worktree, or failing closed when no key exists (T-C4 K431 U2-S8)
+test('T-C4 K431 handoff-gate and canary verifyProofRow enforce HMAC across worktree keys and fail open when null', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	// Each section runs on its own, so one failing section never hides the others; the faults are asserted once at the end.
+	const faults = [];
+	const soft = (label, fn) => {
+		try { fn(); } catch (e) { if (e && e.code === 'ERR_ASSERTION') faults.push(`${label}: ${e.message}`); else throw e; }
+	};
+	const commit = (repo, msg, files = { 'notes.txt': 'x\n' }) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+			fs.writeFileSync(path.join(repo, rel), body);
+		}
+		spawnSync('git', ['-C', repo, 'add', '-A'], { encoding: 'utf8' });
+		const c = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', msg], { encoding: 'utf8' });
+		assert.equal(c.status, 0, c.stderr);
+		return spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	};
+	const keyFor = (home, repo, key) => {
+		const keyDir = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(repo)));
+		fs.mkdirSync(keyDir, { recursive: true });
+		fs.writeFileSync(path.join(keyDir, 'red-run.key'), key);
+	};
+
+	// 1. The tester hand-back gate: kit-red-runs.jsonl and the kit-handback-reds.jsonl the gate keeps.
+	const repo = gateRepo();
+	const sha = commit(repo, 'red');
+	const home = kitTemp.makeTemp('gate-key-home-');
+	const wt = path.join(kitTemp.makeTemp('gate-key-wt-'), 'linked');
+	const added = spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', wt], { encoding: 'utf8' });
+	assert.equal(added.status, 0, added.stderr);
+	const claimed = [{ name: 't1', redState: 'assertion-fail' }];
+	const send = (cwd) => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), finding('K1')) }, cwd }), env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const base = () => ({ at: new Date().toISOString(), commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
+	const disk = (...rows) => fs.writeFileSync(path.join(repo, '.git', 'kit-red-runs.jsonl'), rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+	const reds = path.join(repo, '.git', 'kit-handback-reds.jsonl');
+	const redRows = () => (fs.existsSync(reds) ? fs.readFileSync(reds, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+	// Null key: the B4 fail-open. An unsigned row is the proof, nothing is denied, and the kept row carries no signature to give.
+	soft('red runs: no key', () => {
+		disk(base());
+		assert.equal(send(repo), null, 'no candidate key anywhere: an unsigned disk row still passes (fail-open)');
+		assert.equal(redRows().length, 1);
+		assert.equal(redRows()[0].hmac, undefined, 'with no key there is nothing to sign with');
+	});
+	// A key under the main checkout's record is a candidate key for the main folder and for the linked worktree alike.
+	const key = randomBytes(32);
+	keyFor(home, repo, key);
+	const unprotected = [];
+	const refused = (what, cwd = repo) => {
+		const v = send(cwd);
+		if (!v || v.permissionDecision !== 'deny' || !/red-run proof invalid/.test(String(v.permissionDecisionReason))) unprotected.push(`${what}: ${v ? v.permissionDecisionReason : 'passed'}`);
+	};
+	disk(base());
+	refused('an unsigned row');
+	disk(contracts.signProofRow(base(), randomBytes(32)));
+	refused('a row signed with another key (forged)');
+	const noAlg = contracts.signProofRow(base(), key);
+	delete noAlg.alg;
+	disk(noAlg);
+	refused('a row with an hmac and no alg');
+	disk({ ...contracts.signProofRow(base(), key), tests: [{ name: 't1', redState: 'assertion-fail' }, { name: 'extra', redState: 'assertion-fail' }] });
+	refused('a signed row whose tests were edited afterwards');
+	disk(base());
+	refused('an unsigned row from the linked worktree', wt);
+	soft('red runs: refused once a key exists', () => assert.deepEqual(unprotected, [], 'every unsigned, forged, alg-less or edited row is refused once a key exists'));
+	// A signed row passes from the main folder and from the linked worktree, and the gate signs what it keeps beside it.
+	soft('red runs: a signed row is the proof', () => {
+		disk(contracts.signProofRow(base(), key));
+		const before = redRows().length;
+		assert.equal(send(repo), null, 'a row signed with the key is the proof');
+		assert.equal(send(wt), null, 'the same signed row passes for a call from the linked worktree');
+		const kept = redRows();
+		assert.equal(kept.length, before + 2);
+		const last = kept[kept.length - 1];
+		assert.equal(last.alg, 'hmac-sha256', 'with a key, the gate signs kit-handback-reds.jsonl before it appends');
+		assert.equal(contracts.verifyProofRow(last, key), true, 'and the signature verifies');
+	});
+
+	// 2. The builder hand-back under a gate lock: kit-planted-runs.jsonl is held to the same HMAC rule, and a signed row still has
+	// to show every planted test failing on an assertion (plantState assertion-fail), keyed or not.
+	const TAG = ['//', 'planted:'].join(' ');
+	const SRC = 'export function add(a, b) {\n\treturn a + b;\n}\n';
+	const testHead = "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/add.mjs';\n";
+	const plantedCase = `// why: catches add returning the wrong sum\n${TAG} ${JSON.stringify({ file: 'src/add.mjs', was: 'return a + b;', to: 'return a - b;' })}\ntest('adds two numbers', () => { assert.equal(add(1, 2), 3); });\n`;
+	const prepo = gateRepo();
+	spawnSync('git', ['-C', prepo, 'config', 'core.autocrlf', 'false'], { encoding: 'utf8' });
+	const start = commit(prepo, 'chore: base', { 'src/add.mjs': SRC });
+	commit(prepo, 'test: add the sum case', { 'tests/add.test.mjs': testHead + plantedCase });
+	const psha = commit(prepo, 'feat: note the sum', { 'src/add.mjs': `${SRC}// noop\n` });
+	fs.writeFileSync(path.join(prepo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'docs/plans/p.md', branch: 'main', startedCommit: start, lock: true }));
+	const phome = kitTemp.makeTemp('gate-planted-home-');
+	const builder = () => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: record(JSON.stringify({ role: 'builder', commit: psha }), finding('K1')) }, cwd: prepo }), env: { ...process.env, KIT_CLAUDE_HOME: phome, CLAUDE_CONFIG_DIR: phome } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const plantedFile = path.join(prepo, '.git', 'kit-planted-runs.jsonl');
+	const planted = (state = 'assertion-fail') => ({ at: new Date().toISOString(), commit: psha, short: psha.slice(0, 7), source: 'flow-check planted', tests: [{ name: 'adds two numbers', plants: 1, plantState: state }] });
+	const put = (row) => fs.writeFileSync(plantedFile, `${JSON.stringify(row)}\n`);
+	const proofInvalid = (v) => Boolean(v && v.permissionDecision === 'deny' && /planted-run proof invalid/.test(String(v.permissionDecisionReason)));
+	// No key: the fail-open. An unsigned planted row that failed on an assertion is the proof; one that did not is still refused.
+	soft('planted runs: no key', () => {
+		put(planted());
+		assert.equal(builder(), null, 'no candidate key anywhere: an unsigned planted row passes (fail-open)');
+		put(planted('pass'));
+		const survived = builder();
+		assert.equal(proofInvalid(survived), true, `a planted test that did not fail on an assertion is refused with no key too: ${JSON.stringify(survived)}`);
+	});
+	keyFor(phome, prepo, key);
+	const open = [];
+	const heldUp = (what, row) => {
+		put(row);
+		const v = builder();
+		if (!proofInvalid(v)) open.push(`${what}: ${v ? v.permissionDecisionReason : 'passed'}`);
+	};
+	heldUp('an unsigned planted row', planted());
+	heldUp('a planted row signed with another key (forged)', contracts.signProofRow(planted(), randomBytes(32)));
+	const plantedNoAlg = contracts.signProofRow(planted(), key);
+	delete plantedNoAlg.alg;
+	heldUp('a planted row with an hmac and no alg', plantedNoAlg);
+	heldUp('a signed planted row edited after signing (a survived test turned into a failed one)', { ...contracts.signProofRow(planted('pass'), key), tests: planted().tests });
+	soft('planted runs: refused once a key exists', () => assert.deepEqual(open, [], 'every unsigned, forged, alg-less or edited planted row is refused with /planted-run proof invalid/ once a key exists'));
+	soft('planted runs: a signed row is the proof', () => {
+		put(contracts.signProofRow(planted(), key));
+		assert.equal(builder(), null, 'a planted row signed with the key and failing on an assertion is the proof');
+		put(contracts.signProofRow(planted('pass'), key));
+		assert.equal(proofInvalid(builder()), true, 'a validly signed row whose plantState is not assertion-fail is still refused');
+		const signed = `${JSON.stringify(contracts.signProofRow(planted(), key))}\n`;
+		fs.writeFileSync(plantedFile, signed);
+		builder();
+		assert.equal(fs.readFileSync(plantedFile, 'utf8'), signed, 'the gate only reads kit-planted-runs.jsonl: it never writes it');
+	});
+
+	// 3. The canary route: the same hand-back checked through canary.cjs under an enforce copy of the hooks, from the main checkout and
+	// from a linked worktree (the key sits under the main checkout's record).
+	const { canaryRepo, FAKE_PHRASE, runHook } = await import('./kit-helpers.mjs');
+	const cdir = canaryRepo();
+	const csha = spawnSync('git', ['-C', cdir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const cwt = path.join(kitTemp.makeTemp('canary-linked-'), 'linked');
+	assert.equal(spawnSync('git', ['-C', cdir, 'worktree', 'add', '-q', '--detach', cwt], { encoding: 'utf8' }).status, 0);
+	const ccommon = spawnSync('git', ['-C', cdir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim();
+	const enforce = kitTemp.makeTemp('canary-enforce-');
+	fs.cpSync('user/kit-hooks', path.join(enforce, 'kit-hooks'), { recursive: true });
+	fs.cpSync('user/kit-tools', path.join(enforce, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(enforce, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log' }, { id: 'handoff-gate', hook: 'handoff-gate.cjs', mode: 'enforce' }] }));
+	const cbase = { at: new Date().toISOString(), commit: csha, short: csha.slice(0, 7), source: 'flow-check red', tests: claimed };
+	const cmessage = [FAKE_PHRASE, 'Prose the tester wrote.', 'ROLE: tester', 'Not checked: nothing', 'RECORD:', JSON.stringify({ role: 'tester', commit: csha, clarity: 'clear', tests: claimed }), '{"notChecked":"the scan of tests"}'].join('\n');
+	const canaryLogRows = () => {
+		const f = path.join(ccommon, 'kit-canary.log');
+		return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+	};
+	let n = 0;
+	const viaCanary = (cwd) => {
+		const before = canaryLogRows().length;
+		const r = runHook(path.join(enforce, 'kit-hooks', 'canary.cjs'), { cwd, hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', agent_type: 'reviewer', agent_id: `wt${++n}`, tool_input: { message: cmessage } }, { HOME: enforce, USERPROFILE: enforce, CLAUDE_CONFIG_DIR: enforce, KIT_CLAUDE_HOME: enforce });
+		assert.equal(r.status, 0, `canary exited ${r.status}: ${r.stderr}`);
+		assert.equal(r.stderr, '', `unexpected canary stderr: ${r.stderr}`);
+		const after = canaryLogRows();
+		assert.equal(after.length, before + 1, 'canary logged one check row');
+		assert.equal(after[after.length - 1].result, 'hit', `canary row recorded hit: ${JSON.stringify(after[after.length - 1])}`);
+		const trimmed = (r.stdout || '').trim();
+		if (!trimmed) return null;
+		const o = JSON.parse(trimmed);
+		return o && typeof o === 'object' ? o.hookSpecificOutput : null;
+	};
+	soft('canary: no key anywhere', () => {
+		fs.writeFileSync(path.join(ccommon, 'kit-red-runs.jsonl'), `${JSON.stringify(cbase)}\n`);
+		assert.equal(viaCanary(cwt), null, 'no key anywhere: the unsigned row is let through (the B4 fail-open)');
+	});
+	keyFor(enforce, cdir, key);
+	soft('canary: the key under the main checkout', () => {
+		const unsigned = viaCanary(cwt);
+		assert.ok(unsigned && unsigned.permissionDecision === 'deny', 'the key sits under the main checkout; a call from the linked worktree still finds it, so the unsigned row is refused');
+		assert.match(unsigned.permissionDecisionReason, /red-run proof invalid/);
+	});
+	soft('canary: a signed row', () => {
+		fs.writeFileSync(path.join(ccommon, 'kit-red-runs.jsonl'), `${JSON.stringify(contracts.signProofRow(cbase, key))}\n`);
+		assert.equal(viaCanary(cwt), null, 'a row signed with that key is the proof from the linked worktree too');
+		assert.equal(viaCanary(cdir), null, 'and from the main checkout');
+	});
+	assert.deepEqual(faults, []);
+});
+
+// why: catches handoff-gate stopping at the first candidate red-run.key instead of verifying proof rows against all worktree, main-toplevel, and cwd keys
+test('handoff-gate verifyProofRow verifies against all candidate worktree keys', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	const home = kitTemp.makeTemp('gate-allkeys-home-');
+	const repo = gateRepo();
+	const commitFile = (dir, m, files) => {
+		for (const [rel, body] of Object.entries(files)) {
+			fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+			fs.writeFileSync(path.join(dir, rel), body);
+		}
+		spawnSync('git', ['-C', dir, 'add', '-A'], { encoding: 'utf8' });
+		const c = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', m], { encoding: 'utf8' });
+		assert.equal(c.status, 0, c.stderr);
+		return spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	};
+	const sha = commitFile(repo, 'test: add multi-key case', { 'notes.txt': 'x\n' });
+	const wt = path.join(kitTemp.makeTemp('gate-allkeys-wt-'), 'linked');
+	assert.equal(spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', wt], { encoding: 'utf8' }).status, 0);
+	const keyMain = randomBytes(32);
+	const keyWt = randomBytes(32);
+	const keyOther = randomBytes(32);
+	const putKey = (dir, key) => {
+		const kd = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+		fs.mkdirSync(kd, { recursive: true });
+		fs.writeFileSync(path.join(kd, 'red-run.key'), key);
+	};
+	putKey(repo, keyMain);
+	putKey(wt, keyWt);
+	const claimed = [{ name: 'mk1', redState: 'assertion-fail' }];
+	const msg = record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), finding('K1'));
+	const send = (cwd) => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: msg }, cwd }), env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	const redFile = path.join(repo, '.git', 'kit-red-runs.jsonl');
+	const base = () => ({ at: '2026-12-05T12:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed });
+	// Signed with main checkout key, verified from linked worktree (which has its own distinct key).
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyMain))}\n`);
+	assert.equal(send(wt), null, 'row signed by main key must pass when checked from linked worktree with its own key');
+	// Signed with linked worktree key, verified from main checkout (which has its own distinct key).
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyWt))}\n`);
+	assert.equal(send(repo), null, 'row signed by linked worktree key must pass when checked from main checkout with its own key');
+	// Signed with an unknown key must still be refused from both.
+	fs.writeFileSync(redFile, `${JSON.stringify(contracts.signProofRow(base(), keyOther))}\n`);
+	const badMain = send(repo);
+	const badWt = send(wt);
+	assert.ok(badMain && badMain.permissionDecision === 'deny' && /red-run proof invalid/.test(badMain.permissionDecisionReason), 'unknown key refused from main');
+	assert.ok(badWt && badWt.permissionDecision === 'deny' && /red-run proof invalid/.test(badWt.permissionDecisionReason), 'unknown key refused from linked worktree');
+});
+
+// why: catches a present-but-corrupt, 0-byte, or short red-run.key file silently failing open in handoff-gate and canary instead of denying
+test('handoff-gate and canary fail closed on present-but-corrupt, 0-byte, or short red-run.key while keeping zero-key fail-open', async () => {
+	const contracts = await import('../user/kit-tools/contracts.mjs');
+	const { randomBytes } = await import('node:crypto');
+	const { canaryRepo, FAKE_PHRASE, runHook } = await import('./kit-helpers.mjs');
+	const dir = canaryRepo();
+	const sha = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+	const common = spawnSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).stdout.trim();
+	const enforce = kitTemp.makeTemp('corrupt-key-enforce-');
+	fs.cpSync('user/kit-hooks', path.join(enforce, 'kit-hooks'), { recursive: true });
+	fs.cpSync('user/kit-tools', path.join(enforce, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(enforce, 'kit-hooks', 'holds.json'), JSON.stringify({ holds: [{ id: 'agent-model', hook: 'agent-model.cjs', mode: 'log' }, { id: 'handoff-gate', hook: 'handoff-gate.cjs', mode: 'enforce' }] }));
+	const claimed = [{ name: 'ck1', redState: 'assertion-fail' }];
+	const row = { at: '2026-12-05T12:00:00.000Z', commit: sha, short: sha.slice(0, 7), source: 'flow-check red', tests: claimed };
+	fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), `${JSON.stringify(row)}\n`);
+	const gateMsg = record(JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), finding('K1'));
+	const canaryMsg = [FAKE_PHRASE, 'Prose.', 'ROLE: tester', 'Not checked: nothing', 'RECORD:', JSON.stringify({ role: 'tester', commit: sha, clarity: 'clear', tests: claimed }), '{"notChecked":"nothing"}'].join('\n');
+	const sendGate = (home) => {
+		const r = spawnSync(process.execPath, [GATE], { encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', tool_input: { message: gateMsg }, cwd: dir }), env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	let idx = 0;
+	const sendCanary = (home) => {
+		const r = runHook(path.join(enforce, 'kit-hooks', 'canary.cjs'), { cwd: dir, hook_event_name: 'PreToolUse', tool_name: 'SubagentHandback', agent_type: 'reviewer', agent_id: `ck${++idx}`, tool_input: { message: canaryMsg } }, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home, KIT_CLAUDE_HOME: home });
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(r.stderr, '', r.stderr);
+		return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+	};
+	// Control: zero key files on disk keeps B4 fail-open intact.
+	const emptyHome = kitTemp.makeTemp('corrupt-key-none-');
+	assert.equal(sendGate(emptyHome), null, 'zero key files on disk stays fail-open in handoff-gate');
+	assert.equal(sendCanary(emptyHome), null, 'zero key files on disk stays fail-open in canary');
+	// Present-but-corrupt key files (0-byte, 16-byte short, 48-byte oversized) MUST fail closed.
+	for (const [label, bytes] of [['0-byte key', Buffer.alloc(0)], ['16-byte short key', randomBytes(16)], ['48-byte oversized key', randomBytes(48)]]) {
+		const home = kitTemp.makeTemp('corrupt-key-bad-');
+		const kd = path.join(home, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+		fs.mkdirSync(kd, { recursive: true });
+		fs.writeFileSync(path.join(kd, 'red-run.key'), bytes);
+		const gOut = sendGate(home);
+		assert.ok(gOut && gOut.permissionDecision === 'deny', `handoff-gate must fail closed on ${label}, got ${JSON.stringify(gOut)}`);
+		assert.match(gOut.permissionDecisionReason, /red-run\.key/i, gOut.permissionDecisionReason);
+		const cOut = sendCanary(home);
+		assert.ok(cOut && cOut.permissionDecision === 'deny', `canary must fail closed on ${label}, got ${JSON.stringify(cOut)}`);
+		assert.match(cOut.permissionDecisionReason, /red-run\.key/i, cOut.permissionDecisionReason);
+	}
+	// Control: valid 32-byte key with properly signed row passes.
+	const goodHome = kitTemp.makeTemp('corrupt-key-good-');
+	const goodKey = randomBytes(32);
+	const goodKd = path.join(goodHome, 'kit-guard', contracts.recordNameOf(fs.realpathSync.native(dir)));
+	fs.mkdirSync(goodKd, { recursive: true });
+	fs.writeFileSync(path.join(goodKd, 'red-run.key'), goodKey);
+	fs.writeFileSync(path.join(common, 'kit-red-runs.jsonl'), `${JSON.stringify(contracts.signProofRow(row, goodKey))}\n`);
+	assert.equal(sendGate(goodHome), null, 'valid 32-byte key + signed row passes handoff-gate');
+	assert.equal(sendCanary(goodHome), null, 'valid 32-byte key + signed row passes canary');
 });
 
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)

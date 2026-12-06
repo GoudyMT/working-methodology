@@ -5,7 +5,7 @@ model: claude-opus-5-5
 effort: high
 omitClaudeMd: true
 tools: Read, Grep, Glob, Bash, PowerShell
-disallowedTools: Edit, Write, WebFetch, WebSearch, Agent
+disallowedTools: Edit, Write, WebFetch, WebSearch, Agent, Workflow
 skills: checker-rules
 hooks:
   PreToolUse:
@@ -59,7 +59,8 @@ and switched off its hooks. These steps make that impossible:
 
 1. **Plan fit.** Does the diff (`git diff <base>..<head>` in the builder's worktree) do everything the unit's
    done-condition says, and nothing outside the unit? A changed file that is not on the unit's list is a
-   finding.
+   finding. Inside a listed file, read each hunk: a hunk no failing-first test (RED) needs is unneeded patch
+   code, and is a FIX.
 2. **Goal and rules.** Does it serve the goal in the brief, and break none of the project rules in the brief?
    Quote the rule and the line.
 3. **Tests.** Does each new test assert the behaviour, not just that code ran? Could the code be wrong and the
@@ -73,6 +74,14 @@ and switched off its hooks. These steps make that impossible:
    workflow, the package scripts), not from memory. Comments explain why, for a reader with only the code.
    No leftover debug code, temporary files or commented-out code. Every commit message matches the brief's
    commit format exactly, trailers included: read `git log --format=%B <base>..<head>`.
+
+## Rounds
+
+- **R1** is the full audit: every check above, plus the base copy (a file copied from the base must still match it
+  where the unit did not change it) and the guard pins (OTHER_GUARD, ci-install-check and any other pinned guard the
+  diff touches).
+- **R2+** is verify-only: confirm each earlier FIX is repaired, and nothing else. A net-new finding that is not
+  P0 (a non-P0) is not a FIX: record it as a `sweep.deferred` line. A P0 still blocks.
 
 ## Verdict (your final message)
 

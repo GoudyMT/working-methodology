@@ -392,6 +392,65 @@ function planGraph(text) {
 	return list;
 }
 
+// Normalize one path for ready-queue lock disjointness: backslash to slash, collapse ./ and ../, case folded.
+const normQueuePath = (f) => {
+	const t = String(f || '').trim().replace(/\\/g, '/');
+	if (!t) return '';
+	const n = path.posix.normalize(t).replace(/^(\.\/)+/, '').toLowerCase();
+	return n && n !== '.' ? n : '';
+};
+const pathsTouch = (a, b) => a === b || (a.endsWith('/') && b.startsWith(a)) || (b.endsWith('/') && a.startsWith(b));
+
+// Units that may start now: no unmerged after-unit, longest remaining chain first, plan order among equals, at most 5.
+// Two ready units that share a file: the one first in that order takes the file and the other waits, and takes no slot.
+// A unit with Runs: alone never runs concurrently with another unit; an unknownAfter or invalid Runs unit never starts.
+export function readyQueue(text, { merged = [] } = {}) {
+	const graph = planGraph(text);
+	if (!graph) return [];
+	const mergedSet = new Set([...merged].map((id) => String(id || '').trim().toUpperCase()).filter(Boolean));
+	const active = graph.filter((u) => !mergedSet.has(u.id.toUpperCase()));
+	const index = new Map(active.map((u, i) => [u.id.toUpperCase(), i]));
+	const chain = new Map();
+	const visiting = new Set();
+	const chainOf = (id) => {
+		const key = String(id).toUpperCase();
+		if (chain.has(key)) return chain.get(key);
+		if (visiting.has(key)) return 1;
+		visiting.add(key);
+		let best = 1;
+		for (const v of active) {
+			if ((v.after || []).some((a) => String(a).toUpperCase() === key)) best = Math.max(best, 1 + chainOf(v.id));
+		}
+		visiting.delete(key);
+		chain.set(key, best);
+		return best;
+	};
+	for (const u of active) chainOf(u.id);
+	const startable = active.filter((u) => {
+		if (u.unknownAfter || !u.runsOk) return false;
+		const remaining = (u.after || []).filter((a) => !mergedSet.has(String(a).toUpperCase()));
+		return remaining.length === 0;
+	});
+	startable.sort((a, b) => chain.get(b.id.toUpperCase()) - chain.get(a.id.toUpperCase()) || index.get(a.id.toUpperCase()) - index.get(b.id.toUpperCase()));
+	const taken = [];
+	const out = [];
+	for (const u of startable) {
+		if (u.runs === 'alone') {
+			if (out.length === 0) {
+				out.push(u.id);
+				break;
+			}
+			continue;
+		}
+		const files = [...new Set([...(u.files || [])].map(normQueuePath).filter(Boolean))];
+		if (files.some((f) => taken.some((t) => pathsTouch(f, t)))) continue;
+		if (out.length >= 5) break;
+		for (const f of files) taken.push(f);
+		out.push(u.id);
+	}
+	return out;
+}
+
 // The faults of the plan graph: plan-graph.mjs's own over the full file sets, a unit id on two rows (F3.3: ids are one case),
 // a Runs cell that is no way to run (F3.9), and a Files cell that mixes paths in and outside backticks (F3.4).
 function graphFaults(text, graph) {
@@ -480,6 +539,11 @@ function checkPlan(text, map, repoRoot = process.cwd()) {
 			for (const f of filesOf(row[at.Files] || '')) {
 				if (!TEST_FOLDER.test(f.replace(/\\/g, '/'))) found.push(`unit ${id} is a retest unit (a Tests line starts "retest:") and its Files hold ${f}: a retest changes tests only, so list test files alone`);
 			}
+		}
+		const prodFiles = filesOf(row[at.Files] || '').filter((f) => !TEST_FOLDER.test(String(f).replace(/\\/g, '/')));
+		const stepRow = `${table.raws[n] || ''} ${doneAt >= 0 ? row[doneAt] || '' : ''}`;
+		if (prodFiles.length > 8 && !/\bstepUp:\s*true\b/i.test(stepRow)) {
+			found.push(`unit ${id} has ${prodFiles.length} prod files: set stepUp: true or split the unit, then run plan-check.mjs`);
 		}
 		// Raw cells are read whole, since a local map run and a split measure span a line break (F10, F11); each clause is read alone.
 		const rawCells = [row[at.Tests] || '', doneAt >= 0 ? row[doneAt] || '' : ''];
@@ -701,6 +765,16 @@ function checkRecords(dir, ids) {
 			continue;
 		}
 		const role = roleLineOf(text);
+		if (role && Object.hasOwn(role, 'escapedFindings') && role.escapedFindings !== undefined) {
+			const ef = role.escapedFindings;
+			const validZero = typeof ef === 'number' && Number.isInteger(ef) && ef === 0;
+			if (!validZero) {
+				const badVal = typeof ef !== 'number' || !Number.isInteger(ef) || ef < 0;
+				found.push(badVal
+					? `HOLD V2.1: record ${name} has invalid escapedFindings (${JSON.stringify(ef)}): run plan-check.mjs --records`
+					: `HOLD V2.1: record ${name} has escaped findings: run plan-check.mjs --records`);
+			}
+		}
 		const raw = role.unit;
 		if (raw === undefined || raw === null) {
 			warnings.push(`record without unit: ${name}`);
@@ -884,7 +958,7 @@ function planLockFaults(plan, text, unitCount, degradedFlag) {
 	if (common === null) return { found: [...found, `the plan has ${unitCount} units and needs ${PLAN_LOCK}, but it is not in a git repo`], notice };
 	const file = path.join(common, PLAN_LOCK);
 	const got = readJsonObject(file);
-	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${file} is ${got.why})`], notice };
+	if (got.why) return { found: [...found, `the plan has ${unitCount} units and needs a valid ${PLAN_LOCK} (${got.why}): run plan-check.mjs --preflight`], notice };
 	const verdict = validatePlanLockReceipt(got.doc);
 	for (const e of verdict.errors) found.push(`${PLAN_LOCK}: ${e}`);
 	if (verdict.ok) {
@@ -1060,8 +1134,9 @@ function parseArgs(argv) {
 	let preflight = false;
 	let checkCoverage = false;
 	let degraded = false;
+	let readyQueueFlag = false;
 	for (let i = 0; i < argv.length; i++) {
-		if (['--records', '--lock', '--brief', '--role', '--list', '--base'].includes(argv[i])) {
+		if (['--records', '--lock', '--brief', '--role', '--list', '--base', '--merged'].includes(argv[i])) {
 			if (i + 1 >= argv.length) return null;
 			opt[argv[i].slice(2)] = argv[++i];
 		} else if (argv[i] === '--whys') {
@@ -1078,6 +1153,8 @@ function parseArgs(argv) {
 			checkCoverage = true;
 		} else if (argv[i] === '--degraded-deliberation') {
 			degraded = true;
+		} else if (argv[i] === '--ready-queue') {
+			readyQueueFlag = true;
 		} else if (argv[i].startsWith('--')) {
 			return null;
 		} else {
@@ -1094,21 +1171,30 @@ function parseArgs(argv) {
 	if (lockRows && lock !== null) return null;
 	if ((opt.role !== undefined) !== (brief !== null)) return null;
 	// --unlock-gate and --predict-retests each print and stop, and take no other flag.
-	const alone = [whys, brief !== null, unlockGate, predictRetests].filter(Boolean).length;
-	if ((unlockGate || predictRetests) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
+	const alone = [whys, brief !== null, unlockGate, predictRetests, readyQueueFlag].filter(Boolean).length;
+	if ((unlockGate || predictRetests || readyQueueFlag) && (alone > 1 || records !== null || list !== null || lock !== null || lockRows)) return null;
 	// --preflight (with its --base) and --check-coverage print and stop, alone. The degraded flag belongs to --lock-rows.
 	const base = opt.base ?? null;
-	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
+	const mergedRaw = opt.merged ?? null;
+	if ((preflight || checkCoverage) && (preflight === checkCoverage || whys || brief !== null || unlockGate || predictRetests || readyQueueFlag || records !== null || list !== null || lock !== null || lockRows || degraded)) return null;
 	if (preflight && base !== null && (base === '' || base.startsWith('-'))) return null;
 	if (base !== null && !preflight) return null;
+	if (mergedRaw !== null && !readyQueueFlag) return null;
+	let merged = [];
+	if (mergedRaw !== null) {
+		if (mergedRaw.trim() === '' || mergedRaw.startsWith('-')) return null;
+		const parts = mergedRaw.split(',').map((s) => s.trim());
+		if (parts.some((p) => !/^[A-Za-z][A-Za-z0-9._-]*$/.test(p))) return null;
+		merged = parts;
+	}
 	if (degraded && !lockRows) return null;
-	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base };
+	return { plan: pos[0], records, list, lock, lockRows, whys, brief, role: opt.role ?? null, unlockGate, predictRetests, preflight, checkCoverage, degraded, base, readyQueue: readyQueueFlag, merged };
 }
 
 function main(argv) {
 	const args = parseArgs(argv);
 	if (!args) {
-		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage\n');
+		process.stderr.write('plan-check: usage: node plan-check.mjs <plan.md> [--records <folder>] [--list <tracking list>] [--lock <unit> | --lock-rows [--degraded-deliberation]] | <plan.md> --whys | <plan.md> --brief <unit> --role tester|builder | <plan.md> --unlock-gate | <plan.md> --predict-retests | <plan.md> --preflight [--base <sha>] | <plan.md> --check-coverage | <plan.md> --ready-queue [--merged <ids>]\n');
 		return 2;
 	}
 	try {
@@ -1117,6 +1203,40 @@ function main(argv) {
 			text = fs.readFileSync(args.plan, 'utf8');
 		} catch (e) {
 			throw new Unreadable(`cannot read plan ${args.plan}: ${e.code || e.message}`);
+		}
+		if (args.readyQueue) {
+			const table = unitsTable(text);
+			const graph = planGraph(text);
+			if (table === null || graph === null) {
+				process.stdout.write('fault: the plan has no ## Units table\n');
+				return 1;
+			}
+			if (graph.length === 0) {
+				process.stdout.write('fault: the Units table has no units\n');
+				return 1;
+			}
+			const qFaults = graphFaults(text, graph).filter((f) => !/may run at once and both touch/.test(f));
+			const idAt = table.head.findIndex((h) => h.startsWith('id'));
+			const raw = new Map();
+			if (idAt >= 0) {
+				table.rows.forEach((row, n) => {
+					const id = (row[idAt] || '').replace(/[*_`]/g, '').trim();
+					if (id) raw.set(id, table.raws[n]);
+				});
+			}
+			const locks = readLocks(`${args.plan}.locks.json`);
+			qFaults.push(...lockFaults(locks, raw, rowsLineOf(text), lockedRowsOf(args.plan, locks)));
+			const { common } = gateLockFiles(args.plan);
+			if (common !== null && fs.lstatSync(path.join(common, PLAN_LOCK), { throwIfNoEntry: false })) {
+				qFaults.push(...planLockFaults(args.plan, text, Math.max(graph.length, 2), false).found);
+			}
+			if (qFaults.length) {
+				for (const f of qFaults) process.stdout.write(`fault: ${f}\n`);
+				return 1;
+			}
+			const ids = readyQueue(text, { merged: args.merged });
+			if (ids.length) process.stdout.write(`${ids.join('\n')}\n`);
+			return 0;
 		}
 		if (args.whys) {
 			const all = planUnits(text);
