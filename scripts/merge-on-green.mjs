@@ -175,9 +175,13 @@ export function mergeOnGreen({ home, projectDir, userHome = os.homedir(), gh, pr
 	if (showCloudPush && projectDir) {
 		steps.push({
 			id: 'cloud-push',
-			title: 'Turn on cloud push for this project if cloud workers push branches (K298, off by default):',
+			title: `Turn on cloud push for ${slug} if cloud workers push its branches (K298, off by default; printed at install only):`,
 			state: 'to do',
-			lines: ['In standards/project-adapter.md, record cloud push as enabled on main, then run node scripts/kit-agy-install.mjs.'],
+			lines: [
+				`In standards/project-adapter.md, record cloud push as enabled on main for ${slug}, then run node scripts/kit-agy-install.mjs.`,
+				`In the cloud environment for ${slug}, paste these project instructions, so a cloud worker pushes only its own feature branch:`,
+				`    Push only to a feature branch of ${slug}: never main, never a tag, never a force, never a delete. Open its PR and stop; the owner merges.`,
+			],
 		});
 	}
 	return { steps, gate, psGate, platform };
