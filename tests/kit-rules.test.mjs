@@ -1685,7 +1685,6 @@ test('plan-feature SKILL.md and stage-guide.md encode seven-stage Plan-Lock with
   const skill = fs.readFileSync(skillPath, 'utf8');
   const bytes = Buffer.byteLength(skill);
   assert.ok(bytes < 13000, `plan-feature SKILL.md is ${bytes} bytes, the cap is under 13000`);
-  assert.ok(bytes <= 14000, `plan-feature SKILL.md is ${bytes} bytes, the cap is 14000`);
   assert.ok(/^[\x00-\x7F]*$/.test(skill), 'plan-feature SKILL.md is not pure ASCII');
   assert.ok(skill.includes('Stage 0') && skill.includes('Plan-Lock'), 'plan-feature SKILL.md lacks Stage 0 Plan-Lock');
   assert.ok(/7-stage|seven[- ]stage/i.test(skill), 'plan-feature SKILL.md does not name the seven stages');
@@ -1784,13 +1783,13 @@ test('agent-team-build SKILL.md trims under 14KB preserving Order-A pins and pat
 // why: guards rule:test-value (end-to-end tests split by surface, a new project is read before it is run, and the trials note the second pass)
 test('tdd SKILL.md NEW-PROJECT.md and TRIALS.md document E2E split Read-before-run and Weekly 5', () => {
   const tdd = fs.readFileSync(path.resolve('user/skills/tdd/SKILL.md'), 'utf8');
-  assert.ok(/headless/i.test(tdd) && /UI/.test(tdd), 'tdd SKILL.md lacks the headless-vs-UI split');
+  assert.ok(/\bheadless\b/i.test(tdd) && /\bUI\b/.test(tdd), 'tdd SKILL.md lacks the headless-vs-UI split');
   assert.ok(/pure[- ]logic/i.test(tdd), 'tdd SKILL.md lacks pure-logic retention');
   assert.ok(tdd.includes('security'), 'tdd SKILL.md lacks security-test retention');
   assert.ok(tdd.includes('tests/contracts/gh.json'), 'tdd SKILL.md lacks tests/contracts/gh.json');
   const born = fs.readFileSync(path.resolve('NEW-PROJECT.md'), 'utf8');
   assert.ok(/Read`?-before-run/i.test(born), 'NEW-PROJECT.md lacks Read-before-run');
-  assert.ok(/setup|--ignore-scripts|unrecorded/i.test(born), 'NEW-PROJECT.md lacks unrecorded setup guard');
+  assert.ok(/--ignore-scripts/.test(born) && /\bunrecorded\b/i.test(born), 'NEW-PROJECT.md lacks unrecorded setup guard');
   assert.ok(!born.includes('docs/superpowers/specs/'), 'NEW-PROJECT.md retains stale docs/superpowers/specs/ pointer');
   assert.ok(born.includes('CLAUDE.local.md'), 'NEW-PROJECT.md lacks CLAUDE.local.md');
   assert.ok(born.includes('/init'), 'NEW-PROJECT.md lacks /init');
@@ -1804,14 +1803,42 @@ test('tdd SKILL.md NEW-PROJECT.md and TRIALS.md document E2E split Read-before-r
 test('checklist requires close before merged under requireClose while keeping legacy three-arg calls green', async () => {
   const mod = await import(pathToFileURL(path.resolve('user/kit-tools/checklist.mjs')).href);
   assert.ok(mod.STEPS.includes('close'), `STEPS is ${mod.STEPS.join(',')}`);
-  const plan = ['# Batch plan - x', '', '## Units', '', '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |', '|---|---|---|---|---|---|---|---|---|', '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |', ''].join('\n');
-  const line = (step, at) => JSON.stringify({ at, unit: 'U1', step, by: 'lead' });
-  const withClose = [line('tests', '2026-12-05T12:00:00Z'), line('review', '2026-12-05T12:01:00Z'), line('build', '2026-12-05T12:02:00Z'), line('close', '2026-12-05T12:03:00Z'), line('merged', '2026-12-05T12:04:00Z')].join('\n');
+  const plan = [
+    '# Batch plan - x', '', '## Units', '',
+    '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |',
+    '| U2 | t2 | `src/b.mjs` | tests/b.test.mjs | done | low | tester | alone | builder |',
+    '',
+  ].join('\n');
+  const line = (unit, step, at) => JSON.stringify({ at, unit, step, by: 'lead' });
+  const closedUnit = (unit) => [
+    line(unit, 'tests', '2026-12-05T12:00:00Z'),
+    line(unit, 'review', '2026-12-05T12:01:00Z'),
+    line(unit, 'build', '2026-12-05T12:02:00Z'),
+    line(unit, 'close', '2026-12-05T12:03:00Z'),
+    line(unit, 'merged', '2026-12-05T12:04:00Z'),
+  ];
+  const withClose = [...closedUnit('U1'), ...closedUnit('U2')].join('\n');
   const closed = mod.checklist(plan, withClose, null, { requireClose: true });
-  assert.equal(closed.faults.length, 0, closed.faults.join('; ').slice(0, 180));
-  const legacyLog = [line('tests', '2026-12-05T12:00:00Z'), line('review', '2026-12-05T12:01:00Z'), line('build', '2026-12-05T12:02:00Z'), line('merged', '2026-12-05T12:03:00Z')].join('\n');
+  assert.deepEqual(closed.faults, [], closed.faults.join('; ').slice(0, 180));
+  assert.deepEqual(closed.lines, ['U1: merged', 'U2: merged']);
+  const legacyLog = [
+    line('U1', 'tests', '2026-12-05T12:00:00Z'),
+    line('U1', 'review', '2026-12-05T12:01:00Z'),
+    line('U1', 'build', '2026-12-05T12:02:00Z'),
+    line('U1', 'merged', '2026-12-05T12:03:00Z'),
+    ...closedUnit('U2'),
+  ].join('\n');
   const legacy = mod.checklist(plan, legacyLog, null);
-  assert.equal(legacy.faults.length, 0, legacy.faults.join('; ').slice(0, 180));
+  assert.deepEqual(legacy.faults, [], legacy.faults.join('; ').slice(0, 180));
+  assert.deepEqual(legacy.lines, ['U1: merged', 'U2: merged']);
+  const explicitOff = mod.checklist(plan, legacyLog, null, { requireClose: false });
+  assert.deepEqual(explicitOff.faults, []);
+  const strict = mod.checklist(plan, legacyLog, null, { requireClose: true });
+  assert.equal(strict.faults.length, 1, strict.faults.join('; '));
+  assert.match(strict.faults[0], /\bU1\b.*close/);
+  assert.doesNotMatch(strict.faults[0], /\bU2\b/);
 });
 
 // why: guards rule:test-integrity (draft mapping is exported, a test inside a comment or a string is not a test that runs, and parity still answers)
@@ -1821,18 +1848,17 @@ test('build-record --draft-tests auto-maps rows and executingNamesOf handles why
   const sample = [
     "test('real title', () => {});",
     "// test('hidden title', () => {});",
+    "/*\ntest('in block comment', () => {});\n*/",
     "const globA = 'a/*';",
     "test('rescued between globs', () => {});",
-    "const globB = 'b/*';",
+    "const globB = '*/b';",
+    "test('skipped title', { skip: true }, () => {});",
     'const s = `',
     "test('in string', () => {});",
     '`;',
   ].join('\n');
   const names = mod.executingNamesOf(sample);
-  assert.ok(names.includes('real title'), `names missed real title: ${names.join(', ')}`);
-  assert.ok(names.includes('rescued between globs'), `glob /* strings blanked a live test: ${names.join(', ')}`);
-  assert.ok(!names.includes('hidden title'), `a commented test was counted: ${names.join(', ')}`);
-  assert.ok(!names.includes('in string'), `a test inside a string was counted: ${names.join(', ')}`);
+  assert.deepEqual(names, ['real title', 'rescued between globs']);
   const usage = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--parity', '--nope'], { encoding: 'utf8' });
   assert.equal(usage.status, 2, `parity usage exit ${usage.status}`);
   assert.ok(String(usage.stderr).includes('--parity'), 'parity usage dropped --parity');
@@ -1915,15 +1941,104 @@ test('repeat: build-record --draft-tests run twice on identical diff yields dete
 // why: guards rule:test-integrity (a unit merged under requireClose with no close step, or with close after merged, is a fault)
 test('fail-closed: checklist given merged without prior close fails closed and fault is logged', async () => {
   const { checklist } = await import(pathToFileURL(path.resolve('user/kit-tools/checklist.mjs')).href);
-  const plan = ['# Batch plan - x', '', '## Units', '', '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |', '|---|---|---|---|---|---|---|---|---|', '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |', ''].join('\n');
-  const line = (step, at) => JSON.stringify({ at, unit: 'U1', step, by: 'lead' });
-  const noClose = [line('tests', '2026-12-05T12:00:00Z'), line('review', '2026-12-05T12:01:00Z'), line('build', '2026-12-05T12:02:00Z'), line('merged', '2026-12-05T12:03:00Z')].join('\n');
-  const result = checklist(plan, noClose, null, { requireClose: true });
-  assert.ok(result.faults.length > 0, 'expected a fault naming the missing close step');
-  assert.match(result.faults.join('\n'), /close/);
-  assert.match(result.faults.join('\n'), /U1/);
-  const lateClose = [line('tests', '2026-12-05T12:00:00Z'), line('review', '2026-12-05T12:01:00Z'), line('build', '2026-12-05T12:02:00Z'), line('merged', '2026-12-05T12:03:00Z'), line('close', '2026-12-05T12:04:00Z')].join('\n');
+  const plan = [
+    '# Batch plan - x', '', '## Units', '',
+    '| Id | Title | Files | Tests | Done when | Risk | Tester | Runs | Built by |',
+    '|---|---|---|---|---|---|---|---|---|',
+    '| U1 | t | `src/a.mjs` | tests/a.test.mjs | done | low | tester | alone | builder |',
+    '| U2 | t2 | `src/b.mjs` | tests/b.test.mjs | done | low | tester | alone | builder |',
+    '',
+  ].join('\n');
+  const line = (unit, step, at) => JSON.stringify({ at, unit, step, by: 'lead' });
+  const closed = (unit) => [
+    line(unit, 'tests', '2026-12-05T12:00:00Z'),
+    line(unit, 'review', '2026-12-05T12:01:00Z'),
+    line(unit, 'build', '2026-12-05T12:02:00Z'),
+    line(unit, 'close', '2026-12-05T12:03:00Z'),
+    line(unit, 'merged', '2026-12-05T12:04:00Z'),
+  ];
+  const u2NoClose = [
+    ...closed('U1'),
+    line('U2', 'tests', '2026-12-05T12:00:00Z'),
+    line('U2', 'review', '2026-12-05T12:01:00Z'),
+    line('U2', 'build', '2026-12-05T12:02:00Z'),
+    line('U2', 'merged', '2026-12-05T12:03:00Z'),
+  ].join('\n');
+  const result = checklist(plan, u2NoClose, null, { requireClose: true });
+  assert.equal(result.faults.length, 1, result.faults.join('; '));
+  assert.match(result.faults[0], /\bU2\b.*close/);
+  assert.doesNotMatch(result.faults[0], /\bU1\b/);
+  const lateClose = [
+    line('U1', 'tests', '2026-12-05T12:00:00Z'),
+    line('U1', 'review', '2026-12-05T12:01:00Z'),
+    line('U1', 'build', '2026-12-05T12:02:00Z'),
+    line('U1', 'merged', '2026-12-05T12:03:00Z'),
+    line('U1', 'close', '2026-12-05T12:04:00Z'),
+    ...closed('U2'),
+  ].join('\n');
   const late = checklist(plan, lateClose, null, { requireClose: true });
-  assert.ok(late.faults.length > 0, 'expected a fault when close appears after merged');
-  assert.match(late.faults.join('\n'), /close/);
+  assert.equal(late.faults.length, 1, late.faults.join('; '));
+  assert.match(late.faults[0], /\bU1\b.*close/);
+  assert.doesNotMatch(late.faults[0], /\bU2\b/);
+});
+
+// why: guards rule:kit-standards (offloaded build reference resolves every relative link, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and stays within 14KB)
+test('patterns-and-dispatch.md resolves every relative link on disk, keeps omitClaudeMd, drops vendor cache keys and doubled articles, and fits 14KB', () => {
+  const offPath = path.resolve('user/skills/agent-team-build/references/patterns-and-dispatch.md');
+  const text = fs.readFileSync(offPath, 'utf8');
+  const bytes = Buffer.byteLength(text);
+  assert.ok(bytes <= 14000, `patterns-and-dispatch.md is ${bytes} bytes, cap is 14000`);
+  assert.ok(bytes >= 13025, `patterns-and-dispatch.md is ${bytes} bytes, floor is 13025`);
+  const links = [...text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)]
+    .map((m) => m[1].split('#')[0].trim())
+    .filter((href) => href && !/^(?:https?:|mailto:)/i.test(href));
+  assert.ok(links.length >= 6, `expected at least 6 relative links, found ${links.length}`);
+  const broken = links.filter((href) => !fs.existsSync(path.resolve(path.dirname(offPath), href)));
+  assert.deepEqual(broken, [], `broken relative links in patterns-and-dispatch.md: ${broken.join(', ')}`);
+  assert.doesNotMatch(text, /`orchestrated\.md`/, 'bare orchestrated.md lacks ../ prefix');
+  assert.ok(text.includes('../orchestrated.md'), 'missing ../orchestrated.md link');
+  assert.ok(text.includes('omitClaudeMd'), 'patterns-and-dispatch.md must keep literal omitClaudeMd key');
+  assert.doesNotMatch(text, /the omit-instructions setting/, 'patterns-and-dispatch.md still carries scrubbed omit-instructions wording');
+  assert.doesNotMatch(text, /experimental\.cacheTtl|ephemeral_1h_input_tokens/, 'patterns-and-dispatch.md carries vendor cache keys');
+  assert.doesNotMatch(text, /\b(the|a|an)\s+\1\b/i, 'patterns-and-dispatch.md has a doubled article');
+  assert.doesNotMatch(text, /\bno the\b|\bfile files\b/i, 'patterns-and-dispatch.md has copy-scrub prose typos');
+});
+
+// why: guards rule:finding-pipeline (the sweep skill lanes.jsonl contract matches the L<positive integer> lane format lanes.mjs writes)
+test('pre-pr-sweep SKILL.md lanes.jsonl contract matches lanes.mjs L<positive integer> lane strings', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/pre-pr-sweep/SKILL.md'), 'utf8');
+  assert.ok(Buffer.byteLength(skill) <= 14000, `pre-pr-sweep SKILL.md is ${Buffer.byteLength(skill)} bytes`);
+  assert.doesNotMatch(skill, /\ban integer lane\b/i, 'pre-pr-sweep SKILL.md still specifies an integer lane instead of L<positive integer>');
+  assert.match(skill, /'L<positive integer>'/, 'pre-pr-sweep SKILL.md must specify string lane L<positive integer>');
+});
+
+// why: guards rule:ci-gate (the build skill close commands carry --base <sha> and the kit-tools path prefix so the lead runs them as written)
+test('agent-team-build SKILL.md close checks include --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes', () => {
+  const skill = fs.readFileSync(path.resolve('user/skills/agent-team-build/SKILL.md'), 'utf8');
+  assert.ok(Buffer.byteLength(skill) <= 14000, `agent-team-build SKILL.md is ${Buffer.byteLength(skill)} bytes`);
+  assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/flow-check.mjs close <unit> --base <sha> --reexec'), 'close check lacks --base <sha> or {{CLAUDE_HOME}}/kit-tools/ prefix');
+  assert.ok(skill.includes('node {{CLAUDE_HOME}}/kit-tools/plan-check.mjs <plan.md> --check-coverage'), 'coverage check lacks {{CLAUDE_HOME}}/kit-tools/ prefix');
+});
+
+// why: guards rule:sdd-triangle (the stage guide clarifies that Stage 0 Plan-Lock gates batch execution rather than blocking Stages 1-5 design)
+test('stage-guide.md clarifies Stage 0 Plan-Lock gates batch execution without blocking Stages 1-5 design', () => {
+  const guide = fs.readFileSync(path.resolve('user/skills/plan-feature/references/stage-guide.md'), 'utf8');
+  assert.ok(/^[\x00-\x7F]*$/.test(guide), 'stage-guide.md is not pure ASCII');
+  assert.doesNotMatch(guide, /Nothing in Stage 1 or later starts until Stage 0 Plan-Lock/i, 'stage-guide.md still blocks Stage 1-5 on Stage 0 Plan-Lock');
+  assert.match(guide, /Stage 0[^\n]*Plan-Lock[\s\S]{0,160}Stage 6/i, 'stage-guide.md must state Stage 0 Plan-Lock gates Stage 6 execution');
+  assert.match(guide, /does not block Stages 1-5|rather than blocking Stages 1-5/i, 'stage-guide.md must clarify Stage 0 does not block Stages 1-5');
+  assert.doesNotMatch(guide, /\b(?:Claude|Anthropic|OpenAI|Gemini|Grok|Opus|Sonnet|Haiku|LLM|AI)\b/, 'stage-guide.md carries vendor or AI prose');
+});
+
+// why: guards rule:agent-role-table (the orchestrator role body uses vendor-free tier wording while keeping frontmatter model and tool settings)
+test('orchestrator.md body uses vendor-free role and tier terms while keeping frontmatter intact', () => {
+  const text = fs.readFileSync(path.resolve('user/agents/orchestrator.md'), 'utf8');
+  const parts = text.split(/^---$/m);
+  const fm = parts[1] ?? '';
+  const body = parts.slice(2).join('---');
+  assert.doesNotMatch(body, /\b(?:Haiku|Sonnet|Opus)\b/, 'orchestrator.md body still names vendor model tiers');
+  assert.match(fm, /^model:\s*\S+/m, 'orchestrator.md frontmatter lost model');
+  assert.match(fm, /^effort:\s*\S+/m, 'orchestrator.md frontmatter lost effort');
+  assert.match(fm, /^disallowedTools:\s*Workflow$/m, 'orchestrator.md frontmatter lost disallowedTools');
+  assert.match(fm, /^omitClaudeMd:\s*true$/m, 'orchestrator.md frontmatter lost omitClaudeMd');
 });
