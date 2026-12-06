@@ -1,4 +1,4 @@
-// The call cap (rule:sweep-auto-approval). Spend grows with the square of a reviewer's calls, so a sweep's budget is
+// The call cap (rule:swarm-contract). Spend grows with the square of a reviewer's calls, so a sweep's budget is
 // set from a call cap per role. A cap only in the brief is not enough: a probe (2026-11-03) showed the top model
 // keeping its own count and the mid model's count running up to 8 behind, on to no report at all. This hook counts
 // the real calls and refuses tools near the cap, so the reviewer stops and still hands in its report.
@@ -589,7 +589,7 @@ function readCalls(file, input) {
 	return { briefText, calls };
 }
 
-// A Gemini planner transcript is capped at 60 calls and $1, not the Claude role table. candidatesTokenCount is the output.
+// A Gemini planner transcript is capped at 60 calls and $1, not the Claude role table.
 function geminiRoleCalls(file) {
 	const calls = [];
 	let saw = false;
@@ -600,7 +600,11 @@ function geminiRoleCalls(file) {
 		if (!row || row.type !== 'PLANNER_RESPONSE') continue;
 		saw = true;
 		const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : {};
-		calls.push({ output_tokens: Math.max(0, Number(u.candidatesTokenCount) || 0), model: row.model || '' });
+		const prompt = Math.max(0, Number(u.promptTokenCount) || 0);
+		const cached = Math.max(0, Number(u.cachedContentTokenCount) || 0);
+		const input_tokens = Math.max(0, prompt - cached);
+		const output_tokens = Math.max(0, Number(u.candidatesTokenCount) || 0) + Math.max(0, Number(u.thoughtsTokenCount) || 0);
+		calls.push({ input_tokens, cache_read_input_tokens: cached, output_tokens, model: row.model || '' });
 	}
 	return saw ? calls : null;
 }

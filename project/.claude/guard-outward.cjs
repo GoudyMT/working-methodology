@@ -125,9 +125,26 @@ function imageBuildPush(rest) {
 // of these, so it stays a read.
 const MOUNT_VALUELESS = new Set(['ro', 'readonly', 'bind-nonrecursive', 'volume-nocopy', 'nocopy']);
 function hostMountSource(src) {
-	if (!src || !src.startsWith('/')) return false;
-	const norm = path.posix.normalize(src.replace(/\\/g, '/')).replace(/\/+$/, '') || '/';
-	return norm === '/' || /^\/(?:var\/run|run|etc|proc)(?:\/|$)/.test(norm);
+	const raw = String(src || '').trim().toLowerCase();
+	if (!raw) return false;
+	if (/^[a-z]:[\\/]/.test(raw)) return true;
+	if (/^(?:\/\/|\\\\)/.test(raw)) return true;
+	if (raw.startsWith('~')) return true;
+	if (!raw.startsWith('/')) return false;
+	const norm = path.posix.normalize(raw.replace(/\\/g, '/')).replace(/\/+$/, '') || '/';
+	return norm === '/'
+		|| /^\/mnt\/[a-z](?:\/|$)/.test(norm)
+		|| /^\/[a-z](?:\/|$)/.test(norm)
+		|| /^\/(?:home|users|root)(?:\/|$)/.test(norm)
+		|| /^\/(?:var\/run|var\/lib|run|etc|proc|sys|dev|boot|lib|usr)(?:\/|$)/.test(norm);
+}
+function volumeSource(vol) {
+	if (!vol || !vol.includes(':')) return '';
+	if (/^[a-z]:[\\/]/i.test(vol)) {
+		const sep = vol.indexOf(':', 2);
+		return sep > 2 ? vol.slice(0, sep) : '';
+	}
+	return vol.slice(0, vol.indexOf(':'));
 }
 function containerEscape(args) {
 	const asRoot = (v) => /^(0+|root)(:.*)?$/.test(v);
@@ -139,6 +156,12 @@ function containerEscape(args) {
 		if (w === '--net=host' || w === '--network=host' || ((w === '--net' || w === '--network') && next === 'host')) return 'a container run on the host network';
 		if (w === '--pid=host' || (w === '--pid' && next === 'host')) return 'a container run in the host pid namespace';
 		if (w === '--ipc=host' || (w === '--ipc' && next === 'host')) return 'a container run in the host ipc namespace';
+		if (w === '--userns=host' || (w === '--userns' && next === 'host')) return 'a container run in the host user namespace';
+		if (w === '--device' || w.startsWith('--device=')) return 'a container run with a host device';
+		const secOpt = w === '--security-opt' ? next : w.startsWith('--security-opt=') ? w.slice('--security-opt='.length) : '';
+		if (secOpt && /^(?:seccomp[:=]unconfined|apparmor[:=]unconfined|label[:=]disable|no-new-privileges[:=](?:false|0|f))$/.test(secOpt)) {
+			return 'a container run with security options relaxed';
+		}
 		if (w.startsWith('--cap-add=')) { if (hostCap(w.slice('--cap-add='.length))) return 'a container run with a host capability'; }
 		else if (w === '--cap-add' && hostCap(next)) return 'a container run with a host capability';
 		let user = '';
@@ -160,11 +183,15 @@ function containerEscape(args) {
 			if (w.startsWith('--mount=')) parts.push(w.slice('--mount='.length));
 			for (let j = i + 1; j < args.length; j++) {
 				const n = args[j];
-				if (n.startsWith('-') || (!n.includes('=') && !MOUNT_VALUELESS.has(n) && !/(docker|podman)\.sock/.test(n))) break;
+				if (n.startsWith('-') || (!n.includes('=') && !MOUNT_VALUELESS.has(n) && !/(docker|podman)\.sock/.test(n) && !n.includes(','))) break;
 				parts.push(n);
 			}
-			vol = parts.join(',');
-			mountSrcs = parts.filter((p) => /^(src|source)=/.test(p)).map((p) => p.slice(p.indexOf('=') + 1));
+			const kvParts = parts.flatMap((p) => p.split(',')).filter(Boolean);
+			vol = kvParts.join(',');
+			mountSrcs = kvParts.filter((p) => /^(src|source)=/.test(p)).map((p) => p.slice(p.indexOf('=') + 1));
+			if (parts.length === 0 || kvParts.every((p) => !p.includes('=') && !MOUNT_VALUELESS.has(p) && !/(docker|podman)\.sock/.test(p))) {
+				return 'a container run with a malformed mount';
+			}
 		}
 		// A short cluster (-itv) still binds the volume to -v, attached or as the next word.
 		else if (!w.startsWith('--') && /^-[a-z]*v/.test(w)) {
@@ -174,7 +201,8 @@ function containerEscape(args) {
 		if (vol.includes('docker.sock')) return 'a container run with the docker socket';
 		if (vol.includes('podman.sock')) return 'a container run with the podman socket';
 		if (mountSrcs.some(hostMountSource)) return 'a container run with a host directory mount';
-		if (vol && !mountSrcs.length && vol.includes(':') && hostMountSource(vol.split(':')[0])) return 'a container run with a host directory mount';
+		const volSrc = volumeSource(vol);
+		if (volSrc && !mountSrcs.length && hostMountSource(volSrc)) return 'a container run with a host directory mount';
 	}
 	return '';
 }
@@ -363,7 +391,7 @@ const NON_EXEC = new Set([
 	'pip', 'pip3', 'brew', 'apt', 'apt-get', 'cargo', 'gem',
 ]);
 const CONTAINER_READ_SUBS = new Set(['ps', 'images', 'pull', 'inspect', 'logs', 'rm', 'rmi', 'tag', 'build', 'buildx', 'history', 'version', 'info', 'stats', 'top', 'port', 'diff', 'search', 'network', 'volume', 'system']);
-function commandHere(words, i) {
+function commandHere(words, i, raw = words) {
 	if (i === 0) return true;
 	let j = 0;
 	while (j < i && (/^[a-z_][a-z0-9_]*=/.test(words[j]) || SHELL_LEADERS.has(words[j]))) j++;
@@ -375,6 +403,37 @@ function commandHere(words, i) {
 	if ((head === 'docker' || head === 'podman') && CONTAINER_READ_SUBS.has(words[j + 1] ?? '')) return false;
 	if ((head === 'npm' || head === 'pnpm' || head === 'yarn') && words[j + 1] !== 'exec' && words[j + 1] !== 'x') return false;
 	if (TEXT_SEARCHERS.has(head) && words.slice(j + 1, i).some((w) => /^--(pre|hostname-bin)(=|$)/.test(w))) return true;
+	if (head === 'git') {
+		const subAt = gitSubAt(words, j + 1);
+		const sub = words[subAt];
+		if (sub === 'bisect') {
+			let k = subAt + 1;
+			while (k < i && words[k].startsWith('-')) k++;
+			if (words[k] === 'run' && i > k) return commandHere(words.slice(k + 1), i - (k + 1), raw.slice(k + 1));
+		}
+		if (sub === 'submodule') {
+			let k = subAt + 1;
+			while (k < i && words[k].startsWith('-')) k++;
+			if (words[k] === 'foreach') {
+				let m = k + 1;
+				while (m < i && words[m].startsWith('-')) {
+					if (words[m] === '--') { m++; break; }
+					m++;
+				}
+				if (i >= m) return commandHere(words.slice(m), i - m, raw.slice(m));
+			}
+		}
+		if (sub === 'rebase') {
+			for (let k = subAt + 1; k < i; k++) {
+				if (words[k] === '--') break;
+				const rw = raw[k] ?? words[k];
+				if (words[k] === '--exec' || words[k] === '--exe' || rw === '-x' || /^-[a-rt-wyz]*x$/.test(rw)) {
+					if (i === k + 1) return true;
+					k++;
+				}
+			}
+		}
+	}
 	return !NON_EXEC.has(head);
 }
 
@@ -1069,7 +1128,8 @@ function findOutward(text, depth, tool = '', strict = true) {
 	for (let s = 0; s < kinds.length; s++) {
 		const all = kinds[s];
 		const segment = all.filter((word) => !word.redirect);
-		const words = segment.map((word) => word.value.toLowerCase());
+		const rawWords = segment.map((word) => word.value);
+		const words = rawWords.map((word) => word.toLowerCase());
 		for (let i = 0; i < segment.length; i++) {
 			const name = programName(segment[i].value);
 			let hit = '';
@@ -1079,7 +1139,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 			// git-svn and git-p4 are the bridges' own programs: git-svn dcommit is git svn dcommit.
 			else if (/^git-(svn|p4)$/.test(bare)) hit = gitOutward([bare.slice(4), ...words.slice(i + 1)], 0);
 			else if (name === 'git' || name === 'git.exe') {
-				hit = gitOutward(words, i + 1, segment.map((word) => word.value), { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), bare: segment.map((word) => word.bare), ps: psShell, paren: all.end === '(', tool });
+				hit = gitOutward(words, i + 1, rawWords, { quoted: segment.map((word) => word.quoted), double: segment.map((word) => word.double), bare: segment.map((word) => word.bare), ps: psShell, paren: all.end === '(', tool });
 				// A pipe or a redirect is not an argument ls-remote or git grep can show is safe.
 				const subAt = gitSubAt(words, i + 1);
 				const fed = segmentFed(all);
@@ -1091,7 +1151,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 				if (!hit && x >= 0 && (gitSubAt(words, i + 1) >= words.length || words.slice(x + 1, i).some((w) => /^(-[a-z0-9]*[ij]|--replace)/.test(w)))) hit = 'git through xargs';
 			}
 			else if (name === 'gh' || name === 'gh.exe') hit = ghOutward(words, i + 1);
-			else if (PACKAGERS.has(name)) hit = registryWrite(segment.map((word) => word.value), i + 1);
+			else if (PACKAGERS.has(name)) hit = registryWrite(rawWords, i + 1);
 			// gem runs any unique start of a command's name: gem pu is gem push.
 			else if (pub === 'gem' && words.slice(i + 1).some((w) => gemWrite(w))) hit = 'gem ' + gemWrite(words.slice(i + 1).find((w) => gemWrite(w)));
 			else if (pub && words.slice(i + 1).some((w) => PUBLISHERS[pub].includes(w)) && !(pub === 'cargo' && words.slice(i + 1).includes('publish') && cargoDryRun(words.slice(i + 1)))) {
@@ -1100,22 +1160,43 @@ function findOutward(text, depth, tool = '', strict = true) {
 			else if (IMAGE_BUILDERS.has(pub) && imageBuildPush(words.slice(i + 1))) hit = pub + ' build to a registry';
 			// Intake 14: ssh, sftp, and a docker or podman run that shares the host. Only when that word is the program,
 			// so a mention inside echo is not a session. A plain docker ps, images, pull or build has no escape flag.
-			else if ((bare === 'docker' || bare === 'podman') && commandHere(words, i)) {
+			else if ((bare === 'docker' || bare === 'podman') && commandHere(words, i, rawWords)) {
 				const escape = containerEscape(words.slice(i + 1));
 				if (escape) hit = escape;
 			}
-			else if ((bare === 'ssh' || bare === 'sftp') && commandHere(words, i)) hit = bare + ' to another host';
+			else if ((bare === 'ssh' || bare === 'sftp') && commandHere(words, i, rawWords)) hit = bare + ' to another host';
 			// scp always copies to or from another host; rsync does when a word names one (host:path, rsync://).
 			else if (bare === 'scp') hit = 'scp';
 			else if (bare === 'rsync' && words.slice(i + 1).some((w) => remoteWord(w) || (w.startsWith('--') && w.includes('=') && remoteWord(w.slice(w.indexOf('=') + 1))))) hit = 'rsync to another host';
 			else if (HTTP_CLIENTS.test(name)) {
 				const httpWords = segment.slice(i + 1).map((word) => word.value);
 				hit = httpWrite(name, httpWords);
-				if (!hit && commandHere(words, i)) hit = netEscape(httpWords.map((w) => w.toLowerCase()), name.startsWith('curl'), all.end === '{');
+				if (!hit && commandHere(words, i, rawWords)) hit = netEscape(httpWords.map((w) => w.toLowerCase()), name.startsWith('curl'), all.end === '{');
 			}
 			if (hit) return hit;
 		}
 		if (depth < MAX_DEPTH) {
+			for (let g = 0; g < words.length; g++) {
+				if (base(programName(words[g])) !== 'git') continue;
+				const subAt = gitSubAt(words, g + 1);
+				if (words[subAt] !== 'rebase') continue;
+				for (let k = subAt + 1; k < rawWords.length; k++) {
+					if (words[k] === '--') break;
+					let payload = '';
+					if (/^--exec?=/.test(words[k])) {
+						payload = rawWords[k].slice(rawWords[k].indexOf('=') + 1);
+					} else if (words[k] === '--exec' || words[k] === '--exe' || rawWords[k] === '-x' || /^-[a-rt-wyz]*x$/.test(rawWords[k])) {
+						if (k + 1 < rawWords.length) { payload = rawWords[k + 1]; k++; }
+					} else {
+						const mx = /^-[a-rt-wyz]*x([\s\S]+)$/.exec(rawWords[k]);
+						if (mx) payload = mx[1];
+					}
+					if (payload) {
+						const reHit = findOutward(payload, depth + 1, tool, false);
+						if (reHit) return reHit;
+					}
+				}
+			}
 			const spCmd = startProcessCommand(kinds, s);
 			if (spCmd) {
 				const spHit = findOutward(spCmd, depth + 1, tool, false);
@@ -1493,7 +1574,7 @@ function outwardTextFault(input) {
 	// Any other spelling (gh -R x pr create, GH_REPO=x gh, "gh", gh.exe, two spaces, after cd &&) is read here no
 	// surer than gh reads it, and gh api writes a PR with no title or body file at all: each is held (the K61 sweep).
 	if (!m) return /\sapi\s/.test(command) && /\/pulls\b/.test(command)
-		? 'a PR written through gh api is never audited: open or edit it with gh pr create or gh pr edit, --title and --body-file (rule:pr-body)'
+		? 'a PR written through gh api is never audited: open or edit it with gh pr create or gh pr edit, --title and --body-file (rule:outward-acts)'
 		: 'PR text or a repo name is audited only in one plain gh command on its own: gh pr create --title "<title>" --body-file <file> (or gh pr edit, gh repo create, gh repo rename), with nothing before it';
 	const cwd = input && input.cwd ? path.resolve(String(input.cwd)) : null;
 	if (!cwd) return '';
@@ -1536,7 +1617,7 @@ function outwardTextFault(input) {
 		const r = node(kitFile('name-check.mjs'), 'repo', name.split('/').pop());
 		return r.status === 0 ? '' : `the repo name ${JSON.stringify(name)} fails the name check: ${r.stderr.trim().replace(/^name-check: /gm, '')}`;
 	}
-	if (args.some((w) => PR_TYPED.test(w))) return 'a PR body typed into the command is never audited: write it to a .md file in the repo, run its audit, and pass it with --body-file (rule:pr-body)';
+	if (args.some((w) => PR_TYPED.test(w))) return 'a PR body typed into the command is never audited: write it to a .md file in the repo, run its audit, and pass it with --body-file (rule:outward-acts)';
 	// gh reads a short option joined to its value (-bx) or several in one word (-fd), and the last of a repeated flag:
 	// each is read here only one way, so any other spelling is held (the K61 security review).
 	if (args.some((w) => /^-[^-]./.test(w))) return 'a short option joined to its value or to other options cannot be read for sure: spell each one on its own (-t "title" -F body.md)';
@@ -1550,8 +1631,8 @@ function outwardTextFault(input) {
 	const title = value(['-t', '--title']);
 	const file = value(['-F', '--body-file']);
 	if (m[2] === 'edit' && title === null && file === null) return '';
-	if (m[2] !== 'edit' && args.some((w) => PR_GH_WRITES.test(w))) return 'a PR body gh writes itself (--fill, --web, --editor, a template) is never audited: write the body to a .md file in the repo and pass it with --title and --body-file (rule:pr-body)';
-	if (title === null || file === null) return 'PR text is audited as a pair: give both --title and --body-file, so the audit reads the title with its body (rule:pr-body)';
+	if (m[2] !== 'edit' && args.some((w) => PR_GH_WRITES.test(w))) return 'a PR body gh writes itself (--fill, --web, --editor, a template) is never audited: write the body to a .md file in the repo and pass it with --title and --body-file (rule:outward-acts)';
+	if (title === null || file === null) return 'PR text is audited as a pair: give both --title and --body-file, so the audit reads the title with its body (rule:outward-acts)';
 	// gh reads a body file of - from stdin, which no audit sees, and a value starting with - is another flag.
 	if (file === '-' || file.startsWith('-') || title.startsWith('-')) return 'a title or body file that is - or starts with - is read by gh from stdin or as another flag, never audited: give a .md file in the repo';
 	// The title first: it is the squash commit's subject on main, and its fault is the plainest to fix.
@@ -1565,7 +1646,7 @@ function outwardTextFault(input) {
 	const r = node(kitFile(audit), path.resolve(cwd, file), title, ...(number ? [number] : []));
 	if (r.status !== 0) {
 		const failed = String(r.stdout || '').split('\n').filter((l) => /^FAIL\b/.test(l)).map((l) => l.replace(/^FAIL\s+/, '').replace(/\s{2,}/g, ': '));
-		return `the PR text fails its audit (${audit}): ${failed.join('; ') || String(r.stderr || '').trim().slice(0, 300)}. Fix the body file or title and run it again (rule:pr-body)`;
+		return `the PR text fails its audit (${audit}): ${failed.join('; ') || String(r.stderr || '').trim().slice(0, 300)}. Fix the body file or title and run it again (rule:outward-acts)`;
 	}
 	return '';
 }
@@ -1595,7 +1676,7 @@ function check(input) {
 		else if (reason && (hookFreeMainWrite(text) || hookFreeMainWrite(canon) || pushOutsideProject(text, input))) reason = 'a write to main that runs no pre-push hook';
 		// A push or a PR is where a PR body goes out: name the skill that writes and audits it.
 		const command = String((input.tool_input && input.tool_input.command) ?? '');
-		if (/\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+(create|edit)\b/.test(command)) prNote = 'Before a PR: its body comes from the pr-body skill, with its audit shown (rule:pr-body).';
+		if (/\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+(create|edit)\b/.test(command)) prNote = 'Before a PR: its body comes from the pr-body skill, with its audit shown (rule:outward-acts).';
 		// Inside the push bound a feature-branch push goes without a yes; anything else held needs the owner's
 		// own pop-up answer for this exact command (T1). A subagent's pop-up is no owner's, so it always hands back.
 		if (reason && boundedPush(input)) reason = uncheckedRepo(input) ? 'a push from a repo whose git hooks are not the kit\'s' : originMoved(input) ? 'a push that origin sends somewhere other than it fetches from' : '';
