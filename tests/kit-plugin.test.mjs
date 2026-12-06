@@ -227,6 +227,7 @@ test('the plugin hooks.json blocks on failure for PreToolUse and ConfigChange, a
   assert.match(hooks.PreSkillShellCommand[0].hooks[0].command, started('skill-shell'));
   // A typed command expands into a prompt, so it meets the prompt check too, and a check that cannot run stops it.
   assert.equal(hooks.UserPromptExpansion[0].hooks[0].onFailure, 'block');
+  // pin: 1 (Claude Code runs this exact command line)
   assert.match(hooks.UserPromptExpansion[0].hooks[0].command, /^NODE_OPTIONS= node "\$\{CLAUDE_PLUGIN_ROOT\}\/launch\.cjs" prompt$/);
   assert.match(hooks.SessionStart[0].hooks[0].command, /launch\.cjs" session-start$/);
   assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /launch\.cjs" prompt$/);

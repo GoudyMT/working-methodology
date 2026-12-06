@@ -1282,7 +1282,7 @@ test('the prompt hook cues a rule in its own words when a message names its topi
   // typed words) and Q5 (a rendered wireframe decides a layout), get their rules' own words; ordinary words stay quiet.
   // pin: 4 (each cue quotes its rule's owner-set words, and the loop above holds them to the source)
   assert.match(cue('How does a session ask the owner for a yes to an outward act?'), /^rule:outward-acts \(AGENTS\.md\): .*choice pop-up quoting the act exactly/m);
-  // 2.0.0 folded the blocked-prompts rule into outward-acts, so its words come under that one cue.
+  // pin: 4 (2.0.0 folded blocked-prompts into outward-acts; cue quotes owner-set words)
   assert.match(cue('How does a session ask the owner for a yes to an outward act?'), /^rule:outward-acts \(AGENTS\.md\): .*Typed words only where the tool or model has no pop-up/m);
   assert.equal(cue('How does a session ask the owner for a yes to an outward act?').match(/^rule:/gm).length, 1, 'one cue, no second copy under a retired rule');
   assert.match(cue('I need to choose a new screen layout. How do we decide it?'), /^rule:visual-design-collaboration \(\.claude\/rules\/design-and-ux\.md\): .*decided from a rendered wireframe, never prose/m);
@@ -1677,6 +1677,7 @@ test('K338 K298: install user lands agy-adapter and merge-on-green filters platf
   assert.ok(cloud.steps.map((s) => s.id).includes('cloud-push'));
   const printed = renderMergeOnGreen(cloud).join('\n');
   assert.match(printed, /Turn on cloud push for /);
+  // pin: 2 (the stop's exact cloud-push boundary words printed to the owner)
   assert.match(printed, /project instructions[\s\S]*never main, never a tag, never a force, never a delete/);
 });
 

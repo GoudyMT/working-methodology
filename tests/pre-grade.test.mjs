@@ -138,6 +138,7 @@ test('rules/agent-teams.md security.md testing.md git-and-release.md and builder
 	assert.match(lessons, /exit-masking/, 'Weekly 12 is in builder-lessons.md');
 	assert.ok(isAscii(lessons) && lessons.trim().length > 200, 'builder-lessons.md is ASCII and real');
 	assert.doesNotMatch(lessons, tagRe, 'builder-lessons.md cites no retired rule id');
+	// pin: 4 (owner-locked Weekly 6 precedence clause)
 	for (const f of ['rules/core.md', 'user/CLAUDE.md']) assert.match(need(f), /verified live code beats stale docs or notes/, `${f} carries the Weekly 6 split`);
 	const userMd = need('user/CLAUDE.md');
 	assert.match(userMd, /@AGENTS\.md/, 'Weekly 11 names @AGENTS.md');
@@ -263,6 +264,7 @@ test('kit.mjs build deterministically regenerates 18 derived outputs and tracked
 	const stale = [];
 	for (const k of [...derived, 'project/AGENTS.md', 'project/standards/INDEX.md']) if (lf(String(out.get(k))) !== need(k)) stale.push(k);
 	assert.deepEqual(stale, [], 'the committed derived outputs equal what the build makes');
+	// pin: 4 (owner-locked Weekly 6 precedence clause carried into built skills)
 	for (const k of ['builder-rules', 'tester-rules', 'reviewer-rules']) assert.match(out.get(`user/skills/${k}/SKILL.md`), /verified live code beats stale docs or notes/, `${k} carries the builder-lessons text`);
 	const mirror = 'project/.agents/skills/pre-pr-sweep/approve.mjs';
 	assert.equal(out.has(mirror), true, 'the build makes the approve.mjs mirror');
@@ -284,6 +286,7 @@ test('U3 preserves three structural parity pins kit-recall kit-rules-block and w
 	for (const f of ['rules/agent-teams.md', 'rules/reviews-and-findings.md']) {
 		const text = need(f);
 		assert.match(text, /`approve\.mjs` \(its command.*"Kit tools this session"\)/, f);
+		// pin: 4 (structural parity pin matching kit-recall:680-686 owner-locked wording)
 		assert.match(text, /not there, the kit's user layer is not installed: say so; the owner says yes/, f);
 	}
 	const sweep = need('rules/reviews-and-findings.md');
@@ -355,6 +358,7 @@ test('fail-closed: pre-grade-check given corrupt 2.0.0-retired.json or deleted g
 	assert.match(faultsOf(preGradeCheck(fixture({ 'docs/migrations/2.0.0-retired.json': null }), { baseRef: 'HEAD' })).join('\n'), /retired map unreadable/, 'a missing retired map fails closed');
 	assert.match(faultsOf(preGradeCheck(fixture({ 'kit.config.json': 'not json' }), { baseRef: 'HEAD' })).join('\n'), /kit\.config\.json/, 'a corrupt kit.config.json fails closed');
 	const gone = fixture({ 'user/skills/pr-body/SKILL.md': null });
+	// pin: 1 (machine-checked pre-grade fault format naming the missing path)
 	assert.match(faultsOf(preGradeCheck(gone, { baseRef: 'HEAD' })).join('\n'), /graded file missing: user\/skills\/pr-body\/SKILL\.md/, 'a deleted graded file is named');
 	// The command line says the same: exit 1, the fault on stderr, the fault in the log.
 	const cliLog = path.join(kitTemp.makeTemp('pregrade-cli-'), 'cli.log');
