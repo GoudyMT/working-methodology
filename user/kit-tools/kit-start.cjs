@@ -25,6 +25,8 @@ const SCRUB = /^(node_options|node_path|node_repl_external_module)$/i;
 const KIT_START_PROTOCOL = '1';
 // The events whose answer can stop a call or a settings change: there, no ack means no guard ran.
 const NEEDS_ACK = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange']);
+// Blocking CLI modes: if stdin has no hook_event_name or is not JSON, these modes still require an ack.
+const BLOCKING_MODES = new Set(['', 'pre-tool', 'skill-shell', 'config-change']);
 // The events that read a permission decision; the other events read continue and decision.
 const PERMISSION_EVENTS = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest']);
 
@@ -185,8 +187,10 @@ function main() {
 	try { input = JSON.parse(raw); } catch { /* the launcher answers for input it cannot read */ }
 	const event = input && typeof input === 'object' ? input.hook_event_name : null;
 	const cwd = input && typeof input === 'object' ? input.cwd : null;
+	const mode = process.argv[3] || '';
+	const denyEvent = event || (mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null);
 	const bad = launcherProblem();
-	if (bad) { logBlock(cwd, bad); deny(event, bad); return; }
+	if (bad) { logBlock(cwd, bad); deny(denyEvent, bad); return; }
 	if (event === 'SessionStart') {
 		const cause = hookProblem();
 		if (cause) {
@@ -205,19 +209,34 @@ function main() {
 	const run = () => spawnSync(process.execPath, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
 	let r = run();
 	if (r.status !== 0 && !(r.error && r.error.code === 'ENOENT')) r = run();
-	countStart(r.status === 0);
+	const needsAck = NEEDS_ACK.has(event) || (!event && BLOCKING_MODES.has(mode));
 	if (r.status === 0) {
-		if (!NEEDS_ACK.has(event)) { process.stdout.write(r.stdout || ''); return; }
+		if (!needsAck) { countStart(true); process.stdout.write(r.stdout || ''); return; }
 		const answer = acked(r.stdout);
-		if (answer === null) { deny(event, 'the kit guard launcher gave no answer it acknowledged (empty, unreadable or {})'); return; }
+		if (answer === null) {
+			const cause = 'the kit guard launcher gave no answer it acknowledged (empty, unreadable or {})';
+			countStart(false);
+			logBlock(cwd, cause);
+			deny(denyEvent, cause);
+			return;
+		}
+		countStart(true);
 		process.stdout.write(answer);
 		return;
 	}
 	const cause = r.error && r.error.code === 'ETIMEDOUT' ? 'the kit guard launcher did not answer within 4 seconds, twice'
 		: r.error ? 'node could not be started for the kit guard launcher (missing or not runnable)'
 		: `the kit guard launcher stopped with exit ${r.status}, twice`;
-	deny(event, cause);
+	countStart(false);
+	logBlock(cwd, cause);
+	deny(denyEvent, cause);
 }
 
-try { main(); } catch (e) { deny(null, `the kit guard start script failed (${String((e && e.message) || e)})`); }
+try { main(); } catch (e) {
+	const msg = `the kit guard start script failed (${String((e && e.message) || e)})`;
+	const mode = process.argv[3] || '';
+	const ev = mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null;
+	logBlock(null, msg);
+	deny(ev, msg);
+}
 process.exitCode = 0;

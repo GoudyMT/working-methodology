@@ -465,14 +465,27 @@ export function guardDir(home, projectDir) {
  *     'kept' or 'made'
  */
 function provisionRedRunKey(home, projectDir) {
+  const guardRoot = path.join(home, 'kit-guard');
   const dir = guardDir(home, projectDir);
   const file = path.join(dir, 'red-run.key');
-  fs.mkdirSync(dir, { recursive: true });
   const outsideOf = (a, b) => { const r = path.relative(b, a); return r.startsWith('..') || path.isAbsolute(r); };
+  const refuse = (p) => {
+    throw new Error(`Install refused: the guard folder for red-run.key (${toPosix(p)}) is a link or leads out of the Claude folder, so no key was written.`);
+  };
+  fs.mkdirSync(home, { recursive: true });
+  const realHome = fs.realpathSync.native(home);
+  const guardSt = fs.lstatSync(guardRoot, { throwIfNoEntry: false });
+  if (guardSt && (!guardSt.isDirectory() || guardSt.isSymbolicLink())) refuse(guardRoot);
+  if (!guardSt) fs.mkdirSync(guardRoot, { recursive: true });
+  const guardAfter = fs.lstatSync(guardRoot);
+  const realGuard = fs.realpathSync.native(guardRoot);
+  if (!guardAfter.isDirectory() || guardAfter.isSymbolicLink() || outsideOf(realGuard, realHome) || realGuard === realHome) refuse(guardRoot);
+  const dirSt = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (dirSt && (!dirSt.isDirectory() || dirSt.isSymbolicLink())) refuse(dir);
+  if (!dirSt) fs.mkdirSync(dir, { recursive: true });
+  const dirAfter = fs.lstatSync(dir);
   const realDir = fs.realpathSync.native(dir);
-  if (fs.lstatSync(dir).isSymbolicLink() || outsideOf(realDir, fs.realpathSync.native(home))) {
-    throw new Error(`Install refused: the guard folder for red-run.key (${toPosix(dir)}) is a link or leads out of the Claude folder, so no key was written.`);
-  }
+  if (!dirAfter.isDirectory() || dirAfter.isSymbolicLink() || outsideOf(realDir, realGuard) || realDir === realGuard || outsideOf(realDir, realHome)) refuse(dir);
   // A Claude folder kept inside the project would put the key where a session in the project reads it: none is made.
   if (!outsideOf(realDir, fs.realpathSync.native(projectDir))) return 'inside';
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
