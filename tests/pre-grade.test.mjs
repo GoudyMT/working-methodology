@@ -286,7 +286,7 @@ test('U3 preserves three structural parity pins kit-recall kit-rules-block and w
 	for (const f of ['rules/agent-teams.md', 'rules/reviews-and-findings.md']) {
 		const text = need(f);
 		assert.match(text, /`approve\.mjs` \(its command.*"Kit tools this session"\)/, f);
-		// pin: 4 (structural parity pin matching kit-recall:680-686 owner-locked wording)
+		// pin: 2 (structural parity pin matching kit-recall:685 lead stop order when approve.mjs is missing)
 		assert.match(text, /not there, the kit's user layer is not installed: say so; the owner says yes/, f);
 	}
 	const sweep = need('rules/reviews-and-findings.md');
