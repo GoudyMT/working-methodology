@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.55.2 - 2026-12-05
+
+Hardened size-band, HMAC proof verification, 3/3 planted-run fences, isolated unit locks, comment-label lexer, cross-family sweep pooling, outward guards, settings and resume fixes, and 7-stage plan skills ship.
+
+### Added
+- K349, K402, NEW-1, NEW-15, and K433 add `scripts/comment-label-check.mjs` in root `.githooks/pre-commit`, `design-audit.mjs` telemetry, hardened `loop.mjs`, `sheet.mjs`, and `preview-test/audit.mjs`, and cross-family `approve.mjs` pooling.
+
+### Changed
+- K404, K405, K406, K407, K411, K422, and K423 add `handoff.mjs` phase pairing, `lanes.mjs` `--dispatch`, `plan-check.mjs` plan locks and ready queues, 4-step canary lookup, reserve tracking, and Springboard diagnostics.
+- Upgrades 7-stage `plan-feature`, `pre-pr-sweep`, `agent-team-build` (under 14KB with offload reference), and `tdd` skills, adds `checklist.mjs` `requireClose`, `build-record.mjs` `--draft-tests`, and `mutation-check.mjs` `why` fields.
+
+### Fixed
+- K325, K515, K527, and K528 block `ssh`, container, socket, and IMDS egress, allow safe `PIPESTATUS` and read-only `core.hooksPath` checks, harden `use-check.mjs`, and parse closed `resume-packet.mjs` notices cleanly.
+
+### Security
+- NEW-7 hardens `project/.claude/size-band.mjs` containment, integer baselines, and 22KB/24KB caps, syncs `Workflow` and non-lead `Agent` denies across `kit.config.json` and role files, and adds refutation and mutation checks.
+- NEW-5, T-C4, K431, and K515 add `hook-error.cjs` staleness checks, HMAC `verifyProofRow` across worktree keys, 3/3 `kit-planted-runs.jsonl` fences, signed unit-lock staging, and narrow read-only `guard.cjs` allows.
+
 ## 1.55.1 - 2026-12-04
 
 Tracked-kit CI test-integrity port, active kit-policy pin parsing, setup gate hardening, strict release-check exit, narrow config reads, argument PIPESTATUS, locked handoff proofs, and clock-free retests ship.

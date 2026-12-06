@@ -1,0 +1,35 @@
+{
+  "version": "1.55.2",
+  "head": "4c943bdd72d2ffdf32d7d40a54ae909696864b03",
+  "findings": [
+    { "id": "F1.1", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs -C exemption, comma-split hooks, ls-remote flags, wrapper chains, plainSearcher env overrides, and container or net escapes allowed bypasses (R2-F1..F6, R5-F1..F4)" },
+    { "id": "F1.2", "severity": "high", "security": true, "owner": false, "text": "guard-delete.cjs missed wrapped braced vars, Windows drive-relative git -C paths, and symlinked git -C traversal (R2-F7, R5-F8)" },
+    { "id": "F1.3", "severity": "high", "security": true, "owner": false, "text": "comment-label-check.mjs scanned non-JS files, omitted core.quotepath=false, had five lexer edge bugs, and root pre-commit lacked a missing-script guard (R2-F8, R4-F1, R7-F6)" },
+    { "id": "F2.1", "severity": "high", "security": true, "owner": false, "text": "agent-model.cjs check() did not turn closed, replay, link, or missing-key stageIsolatedUnitLock refusals into explicit denials and unlinked staged lists before gates cleared (R1-F1, R1-F2, R7-F1..F5)" },
+    { "id": "F2.2", "severity": "high", "security": true, "owner": false, "text": "handoff-gate.cjs and canary.cjs failed open when a present red-run.key file was empty, short, or corrupt instead of failing closed (R6-F2)" },
+    { "id": "F2.3", "severity": "medium", "security": true, "owner": false, "text": "canary.cjs walked past Gemini USER_INPUT and functionCall PLANNER_RESPONSE markers while canary-phrase.mjs and hook-error.cjs needed path and timestamp hardening (R4-F6, R4-F7, R3-F1, R1-F6, R6-F5)" },
+    { "id": "F2.4", "severity": "low", "security": false, "owner": false, "text": "handoff.test.mjs T30 label, handoff-canary.test.mjs controls, size-band.test.mjs caps, and why-at-write.test.mjs log checks needed tighter assertions (R6-F1, R6-F3, R6-F4, R10-F1, R10-F2, R10-F8, R11-F5, R11-F6)" },
+    { "id": "F3.1", "severity": "high", "security": false, "owner": false, "text": "design-audit.mjs lacked a summary consumer reading kit-design-audit.jsonl (Check G2 orphan) and needed boundary cap and non-git refusal coverage (CHECK-G2, R4-F3, R5-F5)" },
+    { "id": "F3.2", "severity": "high", "security": true, "owner": false, "text": "build-record.mjs --draft-tests needed full-plan ownership normalization, close-log HMAC and ancestry verification, strict flag parsing, and safe closeout ID matching (R12-F1, R12-F2, R3-F7)" },
+    { "id": "F3.3", "severity": "high", "security": true, "owner": false, "text": "plan-check.mjs --ready-queue needed fault refusal, alone/unknownAfter/--merged handling, path normalization, and strict escapedFindings checks (R3-F3, R3-F8, R9-F1, R9-F3, R9-F4)" },
+    { "id": "F3.4", "severity": "medium", "security": false, "owner": false, "text": "lanes.mjs needed posix path normalization, 5x1 files-only cap tests, bad-flag refusal, and combined --dispatch packing coverage (R3-F4, R11-F1, R11-F3, R11-F4)" },
+    { "id": "F3.5", "severity": "medium", "security": true, "owner": false, "text": "warm.mjs warmContinue and rolloverEligible did not fail closed on missing, non-finite, or malformed fields (R3-F5, R9-F2, R11-F2)" },
+    { "id": "F3.6", "severity": "medium", "security": false, "owner": false, "text": "sheet.mjs seal replaced asked by/id lines past ## Grounding and did not verify parseSealed before writing (R4-F2, R9-F6)" },
+    { "id": "F3.7", "severity": "medium", "security": false, "owner": false, "text": "resume-packet.mjs did not split CRLF lines or validate ISO closed: lines against malformed or duplicate entries (R4-F4, R9-F7)" },
+    { "id": "F3.8", "severity": "medium", "security": false, "owner": false, "text": "merge-on-green.mjs readyMergePlan did not flag unmapped units and tests lacked explicit cloudPush true/false coverage (R8-F1, R8-F2)" },
+    { "id": "F3.9", "severity": "medium", "security": false, "owner": false, "text": "mutation-check.test.mjs lacked a CLI test confirming exit 2 when allow entries omit a non-empty why string (R8-F5)" },
+    { "id": "F3.10", "severity": "medium", "security": false, "owner": false, "text": "lead-state.test.mjs lacked K406 edge coverage for unit isolation, superseded hash, flag validation, and non-git refusal (R8-F6)" },
+    { "id": "F3.11", "severity": "medium", "security": false, "owner": false, "text": "preview-test-audit.test.mjs did not assert specific fault texts for shots-dir, Shots, Visual inspection, PNG, folder, and traversal failures (R9-F5)" },
+    { "id": "F4.1", "severity": "high", "security": false, "owner": false, "text": "patterns-and-dispatch.md had eight broken relative links, dropped literal omitClaudeMd, retained vendor cache keys and doubled articles, and risked 14KB cap (R4-F5, R12-F7)" },
+    { "id": "F4.2", "severity": "medium", "security": false, "owner": false, "text": "pre-pr-sweep/SKILL.md lanes.jsonl contract described integer lane values instead of lanes.mjs L<positive integer> strings (R12-F3)" },
+    { "id": "F4.3", "severity": "medium", "security": false, "owner": false, "text": "agent-team-build/SKILL.md omitted --base <sha> and {{CLAUDE_HOME}}/kit-tools/ prefixes on close and coverage commands (R12-F4)" },
+    { "id": "F4.4", "severity": "medium", "security": false, "owner": false, "text": "plan-feature/references/stage-guide.md wording implied Stage 0 Plan-Lock blocked fresh Stages 1-5 feature design (R12-F5)" },
+    { "id": "F4.5", "severity": "medium", "security": false, "owner": false, "text": "user/agents/orchestrator.md body retained vendor model names instead of vendor-free role and tier terms (R12-F6, R8-F3, R8-F4, R8-F7)" }
+  ],
+  "tickets": [
+    "F1.1", "F1.2", "F1.3",
+    "F2.1", "F2.2", "F2.3",
+    "F3.1", "F3.2", "F3.3", "F3.5",
+    "F4.1"
+  ]
+}
