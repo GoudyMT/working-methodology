@@ -524,7 +524,7 @@ function findDelete(text, ctx, state, depth) {
 		// every such ${...} with no sign of a delete, so a quoted path ("${TMPDIR}/n.txt", read again as a nested command)
 		// was refused as a delete. It now takes the rule $G takes, reading the words after the closing brace; a brace it
 		// cannot close (a ${...} inside one) still holds.
-		if (opener === '$' && words.length === 1 && segment.end === '{') {
+		if (opener === '$' && at === words.length - 1 && segment.end === '{') {
 			const name = segments[s + 1];
 			if (!name || name.end !== '}' || name.some((w) => /[${}]/.test(w.value))) return 'a program held in a variable';
 			const nameText = name.map((w) => w.value).join('');
@@ -618,7 +618,8 @@ function findDelete(text, ctx, state, depth) {
 					if (!dir || /[$%`~@*?\[]/.test(dir) || dir.startsWith('-')) { gitMoved = true; continue; }
 					let t = dir;
 					if (ctx.windows) t = t.replace(/^\/tmp(\/|$)/, ctx.tmpdir + '/').replace(/^\/([A-Za-z])(\/|$)/, '$1:/');
-					gitCwds = [...new Set(gitCwds.map((d) => ctx.api.resolve(d, t)))];
+					if (ctx.windows && /^[A-Za-z]:(?![\\/])/.test(t)) { gitMoved = true; continue; }
+					gitCwds = [...new Set(gitCwds.flatMap((d) => [walk(t, { ...ctx, cwd: d }, false), realOf(ctx.api.resolve(d, t), ctx.api)]))];
 				}
 				const gitState = { ...state, moved: gitMoved, cwds: gitCwds };
 				const cached = own.slice(0, own.includes('--') ? own.indexOf('--') : own.length).includes('--cached');
