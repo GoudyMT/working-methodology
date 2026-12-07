@@ -5,8 +5,103 @@
 // Usage: node audit.mjs <notes.md> <version>   (run from the project folder, so package.json is found)
 // Exit 0 = clean; 1 = faults, one per line.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import safeSpawn from '../../kit-tools/audits/safe-spawn.cjs';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+const toPosix = (p) => p.split(path.sep).join('/');
+const fold = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+function hasLink(p) {
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
+    }
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+const realOf = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+function gitRootOf(startDir) {
+  let cur = realOf(startDir);
+  for (;;) {
+    try { if (fs.existsSync(path.join(cur, '.git'))) return cur; } catch { /* keep walking */ }
+    const up = path.dirname(cur);
+    if (up === cur) return null;
+    cur = up;
+  }
+}
+function insideDir(child, parent) {
+  if (!child || !parent) return false;
+  const c = fold(path.resolve(child));
+  const p = fold(path.resolve(parent));
+  const sep = p.endsWith(path.sep) ? p : p + path.sep;
+  return c === p || c.startsWith(sep);
+}
+const MIRROR_SKILL_RE = /^(.*)\/(\.agents|\.codex|\.claude)\/skills\//i;
+const AGENTS_DIR_RE = /(?:^|\/)\.(?:agents|codex)(?:\/|$)/i;
+const USER_CLAUDE_REAL = realOf(path.join(os.homedir(), '.claude'));
+const MIRROR_INFO = (() => {
+  for (const p of [SELF, realOf(SELF)]) {
+    const m = MIRROR_SKILL_RE.exec(toPosix(p));
+    if (!m) continue;
+    const parent = m[1] || '/';
+    if (m[2].toLowerCase() === '.claude') {
+      const dotClaude = path.join(parent, m[2]);
+      if (!fs.existsSync(path.join(parent, '.git')) || fold(realOf(dotClaude)) === fold(USER_CLAUDE_REAL)) continue;
+    }
+    return { mirror: true, repoRoot: gitRootOf(parent) || realOf(parent) };
+  }
+  return { mirror: false, repoRoot: null };
+})();
+const IS_MIRROR = MIRROR_INFO.mirror;
+function kitRoot() {
+  if (!IS_MIRROR) return path.resolve(path.dirname(SELF), '..', '..');
+  const rawHome = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+  if (AGENTS_DIR_RE.test(toPosix(rawHome))) throw new Error('K539: refusing kit home inside .agents');
+  if (hasLink(rawHome)) throw new Error('K539: invalid or linked kit home');
+  let stHome, realHome;
+  try { stHome = fs.lstatSync(rawHome); realHome = fs.realpathSync.native(rawHome); } catch { throw new Error(`K539: installed kit home missing at ${rawHome}`); }
+  if (stHome.isSymbolicLink() || !stHome.isDirectory() || AGENTS_DIR_RE.test(toPosix(realHome))) throw new Error('K539: invalid or linked kit home');
+  if (insideDir(realHome, MIRROR_INFO.repoRoot) || insideDir(realHome, gitRootOf(process.cwd()))) throw new Error('K539: refusing kit home inside repository');
+  for (const [name, fn] of [['kit-install.json', 'isFile'], ['kit-tools', 'isDirectory'], ['kit-hooks', 'isDirectory']]) {
+    let st;
+    try { st = fs.lstatSync(path.join(realHome, name)); } catch { throw new Error(`K539: missing ${name} in ${realHome}`); }
+    if (st.isSymbolicLink() || !st[fn]()) throw new Error(`K539: invalid or linked ${name} in ${realHome}`);
+  }
+  let installMeta;
+  try { installMeta = JSON.parse(fs.readFileSync(path.join(realHome, 'kit-install.json'), 'utf8')); } catch { throw new Error(`K539: invalid kit-install.json in ${realHome}`); }
+  if (!installMeta || typeof installMeta !== 'object' || Array.isArray(installMeta) || typeof installMeta.version !== 'string' || !installMeta.version.trim()) {
+    throw new Error(`K539: invalid kit-install.json in ${realHome}`);
+  }
+  return realHome;
+}
+const KIT_ROOT = kitRoot();
+const req = createRequire(import.meta.url);
+function kitPath(...parts) {
+  const target = path.resolve(KIT_ROOT, ...parts);
+  if (!IS_MIRROR) return target;
+  const base = fold(KIT_ROOT.endsWith(path.sep) ? KIT_ROOT : KIT_ROOT + path.sep);
+  if (!fold(target).startsWith(base)) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  const relParts = path.relative(KIT_ROOT, target).split(path.sep).filter(Boolean);
+  let cur = KIT_ROOT;
+  for (let i = 0; i < relParts.length - 1; i++) {
+    cur = path.join(cur, relParts[i]);
+    let stSeg;
+    try { stSeg = fs.lstatSync(cur); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+    if (stSeg.isSymbolicLink() || !stSeg.isDirectory()) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  }
+  let st, realTarget;
+  try { st = fs.lstatSync(target); realTarget = fs.realpathSync.native(target); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+  if (st.isSymbolicLink() || !st.isFile() || fold(realTarget) !== fold(target) || !fold(realTarget).startsWith(base) || AGENTS_DIR_RE.test(toPosix(realTarget))) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  return realTarget;
+}
+const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
 const [file, version] = process.argv.slice(2);
 if (!file || !version) {
@@ -61,9 +156,9 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
   const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
   let phrases = null;
   try {
-    const { canaryPhrases } = await import(new URL('../../kit-tools/audits/canary-phrase.mjs', import.meta.url).href);
+    const { canaryPhrases } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'canary-phrase.mjs')).href);
     phrases = canaryPhrases(process.cwd());
-  } catch { /* standalone copy without canary-phrase.mjs */ }
+  } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; /* standalone copy without canary-phrase.mjs */ }
   if (phrases === null) {
     phrases = [];
     const seen = new Set();
@@ -156,12 +251,12 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
 // K125: a Visuals section is checked by the script that writes it, kept beside the PR audits in the Claude folder.
 // Any heading named Visuals, or a Visuals fold, is checked, so a wrong level or form is named, never skipped.
 if (/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text)) {
-  const { checkSection, repoOf } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const { checkSection, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
   faults.push(...checkSection(text.replace(/\r\n/g, '\n'), '##', { repo: repoOf(origin.stdout) }));
 } else if (/->|\||\bto\b/.test(text)) {
   // K149: notes that claim a measured number moved carry the section too.
-  const { claimedMoves } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const { claimedMoves } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const moves = claimedMoves(text);
   if (moves.length) faults.push(`a measured move with no Visuals: "${moves[0]}" needs a Visuals section`);
 }
