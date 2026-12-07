@@ -65,7 +65,8 @@ function tokenizeKinds(text, ps = false) {
 			if (ch === "'") quote = '';
 		} else if (ch === BACKSLASH && !ps && c + 1 < chars.length) {
 			const nxt = chars[++c];
-			marked += quote === '"' && (nxt === '"' || nxt === BACKSLASH) ? ' ' : ch + mark(nxt);
+			// In double quotes bash reads \\ as one backslash ("C:\\work" is C:\work), so it stays one; \" is no closing quote.
+			marked += quote === '"' && nxt === '"' ? ' ' : quote === '"' && nxt === BACKSLASH ? BACKSLASH : ch + mark(nxt);
 		} else {
 			marked += mark(ch);
 			if (quote) {
@@ -123,30 +124,115 @@ function imageBuildPush(rest) {
 
 // Intake 14: a container that shares the host. Words are already lower case. A plain docker ps, pull or build has none
 // of these, so it stays a read.
-const MOUNT_VALUELESS = new Set(['ro', 'readonly', 'bind-nonrecursive', 'volume-nocopy', 'nocopy']);
+// The Docker and Podman mount options that take no value (Docker's readonly, Podman's rw, z, U and propagation words).
+const MOUNT_VALUELESS = new Set(['ro', 'rw', 'readonly', 'bind-nonrecursive', 'bind-recursive', 'volume-nocopy', 'nocopy', 'copy', 'z', 'u', 'private', 'rprivate', 'shared', 'rshared', 'slave', 'rslave', 'unbindable', 'runbindable', 'noexec', 'exec', 'nosuid', 'suid', 'nodev', 'dev', 'idmap', 'chown', 'notmpcopyup', 'tmpcopyup']);
+// A home folder named by a variable ($HOME, ${HOME}, $env:USERPROFILE, %USERPROFILE%) is the same host folder as ~.
+// The working folder ($PWD, $(pwd)) is the project and stays free.
+const HOME_VARIABLE = /^(?:\$\{?(?:env:)?(?:home|userprofile|homepath|homedrive)\b\}?|%(?:home|userprofile|homepath|homedrive)%)/;
 function hostMountSource(src) {
 	const raw = String(src || '').trim().toLowerCase();
 	if (!raw) return false;
+	// A drive letter, with a slash or drive-relative (C:work), and a path rooted at the current drive (\Users\x) or a UNC
+	// share (\\server\share) are host folders.
 	if (/^[a-z]:[\\/]/.test(raw)) return true;
-	if (/^(?:\/\/|\\\\)/.test(raw)) return true;
-	if (raw.startsWith('~')) return true;
+	if (/^[a-z]:(?![\\/])/.test(raw)) return true;
+	if (raw.startsWith('//') || raw.startsWith(BACKSLASH)) return true;
+	if (raw.startsWith('~') || HOME_VARIABLE.test(raw)) return true;
 	if (!raw.startsWith('/')) return false;
 	const norm = path.posix.normalize(raw.replace(/\\/g, '/')).replace(/\/+$/, '') || '/';
+	// A parent of a system folder holds it (/var holds /var/run/docker.sock, /mnt every WSL drive), and the macOS and
+	// Docker Desktop spellings (/private/etc, /host_mnt/c, /Volumes) name the same host folders.
 	return norm === '/'
-		|| /^\/mnt\/[a-z](?:\/|$)/.test(norm)
 		|| /^\/[a-z](?:\/|$)/.test(norm)
 		|| /^\/(?:home|users|root)(?:\/|$)/.test(norm)
-		|| /^\/(?:var\/run|var\/lib|run|etc|proc|sys|dev|boot|lib|usr)(?:\/|$)/.test(norm);
+		|| /^\/(?:var|mnt|private|host_mnt|volumes|run|etc|proc|sys|dev|boot|lib|lib32|lib64|usr|bin|sbin|opt)(?:\/|$)/.test(norm);
 }
 function volumeSource(vol) {
 	if (!vol || !vol.includes(':')) return '';
-	if (/^[a-z]:[\\/]/i.test(vol)) {
+	// A variable whose name holds a colon (${env:USERPROFILE}, $env:USERPROFILE) ends where its name does.
+	const lead = /^(?:\$\{[^}]*\}|\$env:[a-z_]\w*)/i.exec(vol);
+	if (lead) {
+		const sep = vol.indexOf(':', lead[0].length);
+		return sep >= 0 ? vol.slice(0, sep) : '';
+	}
+	if (/^[a-z]:/i.test(vol)) {
 		const sep = vol.indexOf(':', 2);
 		return sep > 2 ? vol.slice(0, sep) : '';
 	}
 	return vol.slice(0, vol.indexOf(':'));
 }
-function containerEscape(args) {
+// One shell word as the program receives it: its quotes undone, bash's backslash escapes (PowerShell's backtick) read.
+function shellUnquote(word, ps) {
+	const esc = ps ? BACKTICK : BACKSLASH;
+	const chars = [...String(word)];
+	let out = '';
+	let quote = '';
+	for (let c = 0; c < chars.length; c++) {
+		const ch = chars[c];
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			else out += ch;
+		} else if (quote === '"') {
+			if (ch === '"') quote = '';
+			else if (ch === esc && c + 1 < chars.length && (ps || /["\\$`]/.test(chars[c + 1]))) out += chars[++c];
+			else out += ch;
+		} else if (ch === "'" || ch === '"') quote = ch;
+		else if (ch === esc && c + 1 < chars.length) out += chars[++c];
+		else out += ch;
+	}
+	return out;
+}
+// A --mount spec's fields the way Docker's CSV reader takes them: split at commas outside quotes, each field's quotes
+// dropped ("source=/etc" and source="/etc" are source=/etc). An unbalanced quote is null, a spec that cannot be read.
+function mountFields(spec) {
+	const fields = [];
+	let cur = '';
+	let quote = '';
+	for (const ch of String(spec)) {
+		if (quote) {
+			if (ch === quote) quote = '';
+			else cur += ch;
+		} else if (ch === '"' || ch === "'") quote = ch;
+		else if (ch === ',') {
+			fields.push(cur);
+			cur = '';
+		} else cur += ch;
+	}
+	if (quote) return null;
+	fields.push(cur);
+	return fields.map((f) => f.trim()).filter(Boolean);
+}
+// The hold on one whole --mount spec: a socket first, then a malformed spec (unreadable, empty, or a bare word that is
+// no valueless option), then a host source.
+function mountHold(fields) {
+	const low = fields ? fields.map((f) => f.toLowerCase()) : null;
+	if (low && low.some((f) => f.includes('docker.sock'))) return 'a container run with the docker socket';
+	if (low && low.some((f) => f.includes('podman.sock'))) return 'a container run with the podman socket';
+	if (!low || !low.length || low.some((f) => !f.includes('=') && !MOUNT_VALUELESS.has(f))) return 'a container run with a malformed mount';
+	if (low.filter((f) => /^(src|source)=/.test(f)).some((f) => hostMountSource(f.slice(f.indexOf('=') + 1)))) return 'a container run with a host directory mount';
+	return '';
+}
+// Each --mount and -v value read from the command's text: the reader splits a spec at its commas and ends a word at a
+// brace (${HOME}), so neither can be read whole from its words.
+const RAW_WORD = String.raw`((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s;|&<>()"'])*)`;
+function rawMountHold(text, ps) {
+	for (const m of String(text).matchAll(new RegExp(String.raw`(?:^|\s)--mount(?:=|[ \t]+)` + RAW_WORD, 'g'))) {
+		const hit = mountHold(mountFields(shellUnquote(m[1], ps)));
+		if (hit) return hit;
+	}
+	for (const m of String(text).matchAll(new RegExp(String.raw`(?:^|\s)(?:--volume(?:=|[ \t]+)|-[A-Za-z]*v(?:=|[ \t]+)?)` + RAW_WORD, 'g'))) {
+		const vol = shellUnquote(m[1], ps).toLowerCase();
+		if (vol.includes('docker.sock')) return 'a container run with the docker socket';
+		if (vol.includes('podman.sock')) return 'a container run with the podman socket';
+		const src = volumeSource(vol);
+		if (src && hostMountSource(src)) return 'a container run with a host directory mount';
+	}
+	return '';
+}
+// The --security-opt values that only tighten a container; any other one may loosen it (systempaths=unconfined,
+// unmask=ALL, label=type:spc_t, a custom seccomp or apparmor profile), so it is held.
+const SAFE_SECURITY_OPT = /^(?:no-new-privileges(?:[:=](?:true|1|t))?|seccomp[:=]default)$/;
+function containerEscape(args, text = '', ps = false) {
 	const asRoot = (v) => /^(0+|root)(:.*)?$/.test(v);
 	const hostCap = (v) => v.split(',').some((c) => /^(cap_)?(all|sys_admin|sys_ptrace|sys_module|dac_read_search)$/.test(c.trim()));
 	for (let i = 0; i < args.length; i++) {
@@ -157,10 +243,13 @@ function containerEscape(args) {
 		if (w === '--pid=host' || (w === '--pid' && next === 'host')) return 'a container run in the host pid namespace';
 		if (w === '--ipc=host' || (w === '--ipc' && next === 'host')) return 'a container run in the host ipc namespace';
 		if (w === '--userns=host' || (w === '--userns' && next === 'host')) return 'a container run in the host user namespace';
+		if (w === '--cgroupns=host' || (w === '--cgroupns' && next === 'host')) return 'a container run in the host cgroup namespace';
 		if (w === '--device' || w.startsWith('--device=')) return 'a container run with a host device';
-		const secOpt = w === '--security-opt' ? next : w.startsWith('--security-opt=') ? w.slice('--security-opt='.length) : '';
-		if (secOpt && /^(?:seccomp[:=]unconfined|apparmor[:=]unconfined|label[:=]disable|no-new-privileges[:=](?:false|0|f))$/.test(secOpt)) {
-			return 'a container run with security options relaxed';
+		// A device cgroup rule lets the container make and use host devices without --device (a *:* rwm is all of them).
+		if (w === '--device-cgroup-rule' || w.startsWith('--device-cgroup-rule=')) return 'a container run with a host device rule';
+		if (w === '--security-opt' || w.startsWith('--security-opt=')) {
+			const secOpt = w === '--security-opt' ? next : w.slice('--security-opt='.length);
+			if (!SAFE_SECURITY_OPT.test(secOpt)) return 'a container run with security options relaxed';
 		}
 		if (w.startsWith('--cap-add=')) { if (hostCap(w.slice('--cap-add='.length))) return 'a container run with a host capability'; }
 		else if (w === '--cap-add' && hostCap(next)) return 'a container run with a host capability';
@@ -175,23 +264,19 @@ function containerEscape(args) {
 		if (user && asRoot(user)) return 'a container run as root';
 		let vol = '';
 		let mountSrcs = [];
+		let mount = false;
 		if (w === '-v' || w === '--volume') vol = next;
 		else if (w.startsWith('--volume=')) vol = w.slice('--volume='.length);
-		// The reader splits a mount spec at each comma, so the socket or host source may sit in a later word.
+		// The reader splits a mount spec at each comma, and a bare option word (rw, z) cannot be told from the image here,
+		// so every later word is read for a socket or a host source; the spec itself is read whole from the text below
+		// (rawMountHold), which holds a malformed one.
 		else if (w === '--mount' || w.startsWith('--mount=')) {
-			const parts = [];
-			if (w.startsWith('--mount=')) parts.push(w.slice('--mount='.length));
-			for (let j = i + 1; j < args.length; j++) {
-				const n = args[j];
-				if (n.startsWith('-') || (!n.includes('=') && !MOUNT_VALUELESS.has(n) && !/(docker|podman)\.sock/.test(n) && !n.includes(','))) break;
-				parts.push(n);
-			}
-			const kvParts = parts.flatMap((p) => p.split(',')).filter(Boolean);
-			vol = kvParts.join(',');
-			mountSrcs = kvParts.filter((p) => /^(src|source)=/.test(p)).map((p) => p.slice(p.indexOf('=') + 1));
-			if (parts.length === 0 || kvParts.every((p) => !p.includes('=') && !MOUNT_VALUELESS.has(p) && !/(docker|podman)\.sock/.test(p))) {
-				return 'a container run with a malformed mount';
-			}
+			mount = true;
+			const later = [...(w.startsWith('--mount=') ? [w.slice('--mount='.length)] : []), ...args.slice(i + 1)];
+			if (!later.length || later[0] === '' || later[0].startsWith('-')) return 'a container run with a malformed mount';
+			const fields = later.flatMap((p) => mountFields(p) || [p]);
+			vol = fields.join(',');
+			mountSrcs = fields.filter((p) => /^(src|source)=/.test(p)).map((p) => p.slice(p.indexOf('=') + 1));
 		}
 		// A short cluster (-itv) still binds the volume to -v, attached or as the next word.
 		else if (!w.startsWith('--') && /^-[a-z]*v/.test(w)) {
@@ -201,9 +286,10 @@ function containerEscape(args) {
 		if (vol.includes('docker.sock')) return 'a container run with the docker socket';
 		if (vol.includes('podman.sock')) return 'a container run with the podman socket';
 		if (mountSrcs.some(hostMountSource)) return 'a container run with a host directory mount';
-		const volSrc = volumeSource(vol);
-		if (volSrc && !mountSrcs.length && hostMountSource(volSrc)) return 'a container run with a host directory mount';
+		const volSrc = mount ? '' : volumeSource(vol);
+		if (volSrc && hostMountSource(volSrc)) return 'a container run with a host directory mount';
 	}
+	if (text && args.some((w) => w === '--mount' || w.startsWith('--mount=') || w === '--volume' || w.startsWith('--volume=') || /^-[a-z]*v/.test(w))) return rawMountHold(text, ps);
 	return '';
 }
 
@@ -391,6 +477,31 @@ const NON_EXEC = new Set([
 	'pip', 'pip3', 'brew', 'apt', 'apt-get', 'cargo', 'gem',
 ]);
 const CONTAINER_READ_SUBS = new Set(['ps', 'images', 'pull', 'inspect', 'logs', 'rm', 'rmi', 'tag', 'build', 'buildx', 'history', 'version', 'info', 'stats', 'top', 'port', 'diff', 'search', 'network', 'volume', 'system']);
+// git rebase options whose value is the next word: a -- there is that value (-X --, --strategy-option --), not the end of
+// the options, so an --exec or -x after it still runs. A long option counts by any start git accepts (--strategy-opt).
+// Read wrongly as one, a word only keeps the scan going, so the list fails closed.
+const REBASE_VALUE_LONG = ['--strategy-option', '--strategy', '--onto', '--trailer', '--whitespace', '--empty'];
+function rebaseTakesValue(rw) {
+	const w = String(rw || '');
+	if (/^-[A-Za-z]*[XsC]$/.test(w)) return true;
+	return w.length > 2 && w.startsWith('--') && !w.includes('=') && REBASE_VALUE_LONG.some((o) => o.startsWith(w.toLowerCase()));
+}
+// The commands a git rebase runs by --exec or -x (attached, after =, or as the next word), read past -- when -- is the
+// value of the option before it.
+function rebasePayloads(words, rawWords, subAt) {
+	const out = [];
+	for (let k = subAt + 1; k < rawWords.length; k++) {
+		if (words[k] === '--' && !rebaseTakesValue(rawWords[k - 1])) break;
+		if (/^--exec?=/.test(words[k])) out.push(rawWords[k].slice(rawWords[k].indexOf('=') + 1));
+		else if (words[k] === '--exec' || words[k] === '--exe' || rawWords[k] === '-x' || /^-[a-rt-wyz]*x$/.test(rawWords[k])) {
+			if (k + 1 < rawWords.length) { out.push(rawWords[k + 1]); k++; }
+		} else {
+			const mx = /^-[a-rt-wyz]*x([\s\S]+)$/.exec(rawWords[k]);
+			if (mx) out.push(mx[1]);
+		}
+	}
+	return out.filter(Boolean);
+}
 function commandHere(words, i, raw = words) {
 	if (i === 0) return true;
 	let j = 0;
@@ -425,7 +536,7 @@ function commandHere(words, i, raw = words) {
 		}
 		if (sub === 'rebase') {
 			for (let k = subAt + 1; k < i; k++) {
-				if (words[k] === '--') break;
+				if (words[k] === '--' && !rebaseTakesValue(raw[k - 1] ?? words[k - 1])) break;
 				const rw = raw[k] ?? words[k];
 				if (words[k] === '--exec' || words[k] === '--exe' || rw === '-x' || /^-[a-rt-wyz]*x$/.test(rw)) {
 					if (i === k + 1) return true;
@@ -1161,7 +1272,7 @@ function findOutward(text, depth, tool = '', strict = true) {
 			// Intake 14: ssh, sftp, and a docker or podman run that shares the host. Only when that word is the program,
 			// so a mention inside echo is not a session. A plain docker ps, images, pull or build has no escape flag.
 			else if ((bare === 'docker' || bare === 'podman') && commandHere(words, i, rawWords)) {
-				const escape = containerEscape(words.slice(i + 1));
+				const escape = containerEscape(words.slice(i + 1), text, psShell);
 				if (escape) hit = escape;
 			}
 			else if ((bare === 'ssh' || bare === 'sftp') && commandHere(words, i, rawWords)) hit = bare + ' to another host';
@@ -1180,21 +1291,9 @@ function findOutward(text, depth, tool = '', strict = true) {
 				if (base(programName(words[g])) !== 'git') continue;
 				const subAt = gitSubAt(words, g + 1);
 				if (words[subAt] !== 'rebase') continue;
-				for (let k = subAt + 1; k < rawWords.length; k++) {
-					if (words[k] === '--') break;
-					let payload = '';
-					if (/^--exec?=/.test(words[k])) {
-						payload = rawWords[k].slice(rawWords[k].indexOf('=') + 1);
-					} else if (words[k] === '--exec' || words[k] === '--exe' || rawWords[k] === '-x' || /^-[a-rt-wyz]*x$/.test(rawWords[k])) {
-						if (k + 1 < rawWords.length) { payload = rawWords[k + 1]; k++; }
-					} else {
-						const mx = /^-[a-rt-wyz]*x([\s\S]+)$/.exec(rawWords[k]);
-						if (mx) payload = mx[1];
-					}
-					if (payload) {
-						const reHit = findOutward(payload, depth + 1, tool, false);
-						if (reHit) return reHit;
-					}
+				for (const payload of rebasePayloads(words, rawWords, subAt)) {
+					const reHit = findOutward(payload, depth + 1, tool, false);
+					if (reHit) return reHit;
 				}
 			}
 			const spCmd = startProcessCommand(kinds, s);
@@ -1428,6 +1527,15 @@ function bypassIn(text, depth = 0, tool = '') {
 			if (programName(words[i]) !== 'git' && programName(words[i]) !== 'git.exe') continue;
 			const hit = gitHooksOff(words, i + 1, gitSubAt(words, i + 1), '', tool);
 			if (hit) return hit;
+			// A command git rebase runs (--exec, -x"git commit -n") is read as its own command.
+			const subAt = gitSubAt(words, i + 1);
+			if (depth < MAX_DEPTH && words[subAt] === 'rebase') {
+				const rawWords = all.filter((w) => !w.redirect).map((w) => w.value);
+				for (const payload of rebasePayloads(words, rawWords, subAt)) {
+					const reHit = bypassIn(payload, depth + 1, tool);
+					if (reHit) return reHit;
+				}
+			}
 		}
 		if (depth < MAX_DEPTH) {
 			const spCmd = startProcessCommand(segs, s);

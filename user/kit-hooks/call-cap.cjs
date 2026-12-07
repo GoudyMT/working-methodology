@@ -599,14 +599,34 @@ function geminiRoleCalls(file) {
 		try { row = JSON.parse(line); } catch { continue; }
 		if (!row || row.type !== 'PLANNER_RESPONSE') continue;
 		saw = true;
-		const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : {};
-		const prompt = Math.max(0, Number(u.promptTokenCount) || 0);
+		const u = row.usageMetadata && typeof row.usageMetadata === 'object' ? row.usageMetadata : null;
+		const n = (x) => Math.max(0, Number(x) || 0);
+		// A row with no usage token fields carries its counts flat (input_tokens, cache_read_tokens, output_tokens), the
+		// shape warm.mjs reads too: billed as written, so a flat row never bills $0.
+		const meta = u && ['promptTokenCount', 'cachedContentTokenCount', 'toolUsePromptTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount'].some((k) => u[k] != null);
+		if (!meta) {
+			calls.push({ input_tokens: n(row.input_tokens), cache_read_input_tokens: n(row.cache_read_tokens), output_tokens: n(row.output_tokens), model: row.model || '' });
+			continue;
+		}
+		const prompt = n(u.promptTokenCount);
 		const cached = Math.max(0, Number(u.cachedContentTokenCount) || 0);
-		const input_tokens = Math.max(0, prompt - cached);
-		const output_tokens = Math.max(0, Number(u.candidatesTokenCount) || 0) + Math.max(0, Number(u.thoughtsTokenCount) || 0);
+		// Tool-use prompt tokens are counted apart from promptTokenCount and billed as input.
+		const input_tokens = Math.max(0, prompt - cached) + n(u.toolUsePromptTokenCount);
+		const output_tokens = n(u.candidatesTokenCount) + n(u.thoughtsTokenCount);
 		calls.push({ input_tokens, cache_read_input_tokens: cached, output_tokens, model: row.model || '' });
 	}
 	return saw ? calls : null;
+}
+
+// The Gemini hold on a transcript: { held } (a refusal or null) when it is a Gemini planner's transcript, else null.
+function geminiHold(tp, roleName, callCap, dollarCap) {
+	if (!fs.existsSync(tp) || fs.statSync(tp).isDirectory()) return null;
+	const gemini = geminiRoleCalls(tp);
+	if (!gemini) return null;
+	if (gemini.length >= callCap) return { held: deny(`Role call ceiling reached for ${roleName} (${gemini.length} of ${callCap} calls). hand in your report.`) };
+	const spent = gemini.reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
+	if (spent >= dollarCap) return { held: deny(`Dollar ceiling reached ($${spent.toFixed(2)} of $${dollarCap.toFixed(2)}). hand in your report.`) };
+	return { held: null };
 }
 
 function roleMeter(input, type, alreadyLoggedOpen = false) {
@@ -614,15 +634,9 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 	const lim = ROLE_LIMITS[roleName];
 	if (!lim || !input.transcript_path) return null;
 	const tp = String(input.transcript_path);
-	if (fs.existsSync(tp) && !fs.statSync(tp).isDirectory()) {
-		const gemini = geminiRoleCalls(tp);
-		if (gemini) {
-			if (gemini.length >= 60) return deny(`Role call ceiling reached for ${roleName} (${gemini.length} of 60 calls). hand in your report.`);
-			const spent = gemini.reduce((t, u) => t + dollars(u, priceModel(u.model)), 0);
-			if (spent >= 1) return deny(`Dollar ceiling reached ($${spent.toFixed(2)} of $1.00). hand in your report.`);
-			return null;
-		}
-	}
+	// A Gemini role is held at 60 calls and $1, or at its own role's limits when they are lower (explore, researcher).
+	const gemini = geminiHold(tp, roleName, Math.min(60, lim.calls), Math.min(1, lim.dollars));
+	if (gemini) return gemini.held;
 	const file = claudeSubagentFile(input);
 	if (!file || !fs.statSync(file).isFile()) {
 		if (!alreadyLoggedOpen && fs.existsSync(String(input.transcript_path)) && !fs.statSync(String(input.transcript_path)).isDirectory()) {
@@ -645,7 +659,14 @@ function roleMeter(input, type, alreadyLoggedOpen = false) {
 // The cap and the ceiling, from the reviewer's own transcript: a refusal, or nothing.
 function meter(input) {
 	const file = path.join(String(input.transcript_path).replace(/\.jsonl$/, ''), 'subagents', `agent-${input.agent_id}.jsonl`);
-	const { briefText, calls } = readCalls(file, input);
+	// A Gemini reviewer writes no Claude subagent transcript (or one with no Claude usage rows): its own planner rows are
+	// metered at 60 calls and $1, so it never runs unmetered.
+	const claude = fs.existsSync(file) ? readCalls(file, input) : null;
+	if (!claude || claude.calls.size === 0) {
+		const gemini = geminiHold(String(input.transcript_path), 'reviewer', 60, 1);
+		if (gemini) return gemini.held;
+	}
+	const { briefText, calls } = claude || readCalls(file, input);
 	let cap = null;
 	let ceiling = null;
 	let inDollars = false;
