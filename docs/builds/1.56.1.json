@@ -1,0 +1,59 @@
+{
+  "version": "1.56.1",
+  "date": "2026-12-07",
+  "level": "patch",
+  "area": "Guard and mirrored skill hardening",
+  "title": "fix: calibrate brace-group timing and harden mount and mirror guards",
+  "headline": "Calibrates the brace-group timing check, blocks relative parent container bind mounts, and hardens mirrored skill helper resolution.",
+  "alignment": "v1.56.1 patches CI runner timing flake and closes mount and mirrored skill helper security gaps.",
+  "mustCoverIds": ["K538", "K539"],
+  "items": [
+    {"id": "U1", "kind": "fixed", "reach": "projects", "text": "K535 replaces the brittle wall-clock ceiling on 12,000 brace groups with an in-process CPU scaling check preserving both planted mutation specs.", "evidence": "tests/guard-prompts.test.mjs", "where": "Brace-group timing test", "before": "5000 ms wall-clock ceiling", "after": "Min-of-three CPU scaling check and 15s cap", "tests": ["tests/guard-prompts.test.mjs::past the brace-group cap the rest of a command asks, and a long run of groups answers in time"]},
+    {"id": "U2", "kind": "security", "reach": "projects", "text": "K538 blocks relative parent, shell-expanded, and post-directory-change container bind mounts in `project/.claude/guard-outward.cjs` while keeping project mounts and named volumes free.", "evidence": "project/.claude/guard-outward.cjs, tests/kit-hooks.test.mjs", "where": "Container bind-mount guard", "before": "Allows relative parent and post-cd mounts", "after": "Holds relative parents, expansions, and post-cd mounts", "tests": ["tests/kit-hooks.test.mjs::K538 guard-outward holds relative parent bind mounts and pwd parent traversals keeping project mounts and volumes free"]},
+    {"id": "U3", "kind": "security", "reach": "projects", "text": "K539 hardens mirrored skill scripts (`approve.mjs`, `audit.mjs`) under `.agents`, `.codex`, and repo `.claude` to load verified kit-home helpers and refuse repo decoys, symlinks, and masked hooks.", "evidence": "user/skills/pre-pr-sweep/approve.mjs, project/.agents/skills/pre-pr-sweep/approve.mjs, user/skills/release-notes/audit.mjs, project/.agents/skills/release-notes/audit.mjs, tests/kit-hooks.test.mjs", "where": "Mirrored skill helper resolution", "before": "Relative helper lookup in `.agents` mirrors", "after": "Verified installed kit-home containment", "tests": ["tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"]}
+  ],
+  "decisions": [
+    {"decision": "Calibrate K535 with min-of-three CPU sampling and a 15s ceiling", "why": "Avoids slow CI runner wall-clock flakes while decision assertions catch uncapped group expansion."},
+    {"decision": "Keep `.agents/skills/` mirrors synced via `kit.mjs build`", "why": "Maintains byte-identical tracked mirrors while resolving helpers strictly from the verified installed kit home."},
+    {"decision": "Defer out-of-repo manifest signing and full mount parser", "why": "Keeps v1.56.1 minimal-bedrock while routing V2.1 manifest hashing and balanced-quote parsing cleanly."}
+  ],
+  "verification": [
+    "Unit and sweep-fix tests failed first before their fixes on base or prior commits.",
+    "`build-record.mjs`, `closeout.mjs`, `test-integrity.mjs`, and `audit.mjs` pass.",
+    "`pre-pr-step6.mjs` C1..C4, C6, and C7 pass with targeted `K535`, `K538`, `K539`, and parity tests."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to apply the hardened mount guard and mirrored skill helper checks.",
+  "limits": "Out-of-repo manifest signing, arbitrary-depth mount parsing, and pre-existing K124 long-run regex timing are tracked for follow-up.",
+  "tests": {"before": 3059, "after": 3061, "flips": "unit red proofs on origin/main and HEAD; CI runs the full suite"},
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "4ebbffe893a4c27efcd56eede2643b3f5ba65165",
+    "dimensions": [
+      {"name": "Privacy", "result": "Mirror containment rejects repo decoys, symlinks, and in-repo `CLAUDE_CONFIG_DIR`."},
+      {"name": "Supply chain", "result": "Zero new dependencies; dynamic `slots.mjs` load and `kit-install.json` validation."},
+      {"name": "Legal", "result": "Pure ASCII prose across `CHANGELOG.md` and `docs/builds/1.56.1.json`."},
+      {"name": "Code security", "result": "2 critical, 5 high, 1 medium security fixes harden mirror containment and mount guards."},
+      {"name": "Gaps, scaling, test value", "result": "K535 min-of-three CPU scaling and expanded K538/K539 assertions pass cleanly."},
+      {"name": "Alignment", "result": "YES"}
+    ],
+    "findings": {"critical": 2, "high": 5, "medium": 2, "low": 1},
+    "accepted": [],
+    "deferred": [
+      "V2.1 manifest SHA-256 signing and verified-bytes loading (Intake 100 Items 1 and 2).",
+      "V2.1 balanced-quote `readRawWord` and `volumeSource` parser rebuild (Intake 100 Item 5).",
+      "Pre-existing K124 long-unbroken-run regex timing test tracked as follow-up note."
+    ],
+    "fixes": [
+      {"id": "fix-SF-1", "finding": "SF-1", "severity": "critical", "security": true, "owner": false, "text": "`approve.mjs` loads `slots.mjs` dynamically after `kitRoot` and `kitPath` containment guards initialize", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-2", "finding": "SF-2", "severity": "critical", "security": true, "owner": false, "text": "`approve.mjs` and `audit.mjs` reject in-repo `CLAUDE_CONFIG_DIR` and validate `kit-install.json` schema", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-3", "finding": "SF-3", "severity": "high", "security": true, "owner": false, "text": "`approve.mjs` and `audit.mjs` use `fs.realpathSync.native` and case-fold `darwin` alongside `win32`", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-4", "finding": "SF-4", "severity": "high", "security": true, "owner": false, "text": "`approve.mjs` and `audit.mjs` reject ancestor and intermediate segment symlinks in `kitRoot` and `kitPath`", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-5", "finding": "SF-5", "severity": "high", "security": true, "owner": false, "text": "`approve.mjs` and `audit.mjs` fail closed on K539 helper errors and check default `disableAllHooks` in `hookState`", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-6", "finding": "SF-6", "severity": "medium", "security": true, "owner": false, "text": "`approve.mjs` and `audit.mjs` detect `.codex/skills` and repo-local `.claude/skills` as mirror mode", "commit": "2bd30e9c", "test": "tests/kit-hooks.test.mjs::K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve helpers from installed kit home"},
+      {"id": "fix-SF-7", "finding": "SF-7", "severity": "high", "security": true, "owner": false, "text": "`guard-outward.cjs` blocks shell expansions in mount sources and expands `RAW_WORD` for PowerShell and nested commands", "commit": "9422acf0", "test": "tests/kit-hooks.test.mjs::K538 guard-outward holds relative parent bind mounts and pwd parent traversals keeping project mounts and volumes free"},
+      {"id": "fix-SF-8", "finding": "SF-8", "severity": "high", "security": true, "owner": false, "text": "`guard-outward.cjs` tracks prior `cd`, `pushd`, `Set-Location`, and `env -C` directory changes before mounts", "commit": "9422acf0", "test": "tests/kit-hooks.test.mjs::K538 guard-outward holds relative parent bind mounts and pwd parent traversals keeping project mounts and volumes free"},
+      {"id": "fix-SF-9", "finding": "SF-9", "severity": "medium", "security": false, "owner": false, "text": "`guard-prompts.test.mjs` uses min-of-three CPU scaling with 15s cap and `kit-hooks.test.mjs` expands K538/K539 proofs", "commit": "1797a1fe", "test": "no test: no real input"},
+      {"id": "fix-SF-10", "finding": "SF-10", "severity": "low", "security": false, "owner": false, "text": "`CHANGELOG.md` tightens K538 and K539 security descriptions to match post-sweep behavior", "commit": "5171c760", "test": "no test: no real input"}
+    ]
+  }
+}
