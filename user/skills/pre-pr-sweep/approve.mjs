@@ -45,26 +45,58 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-// The record check a hand-back's RECORD: block must pass (the kit's tools folder sits beside the skills folder).
-let checkRecord = null, findingAbove = null, namedBy = null;
-try { ({ check: checkRecord, findingAbove, namedBy } = await import('../../kit-tools/handoff.mjs')); } catch { /* no checker: a RECORD report is not tallied */ }
 // K315: the template slots a rules block must not still hold (one list, shared with install).
 import { slotsIn, adapterValueSlots } from './slots.mjs';
-// E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
-import { rank as catalogRank, modelFamilyOf, resolvePool } from '../../kit-tools/model-table.mjs';
-export { modelFamilyOf, resolvePool };
-// K182: the one price table, beside the call-cap hook that meters with it (kit-hooks sits two folders up, in the kit
-// source and in the Claude folder alike).
-const { price, dollars, reportDollars } = createRequire(import.meta.url)('../../kit-hooks/prices.cjs');
 
 const SELF = fileURLToPath(import.meta.url);
-// The owner's pop-up answers, read the way the guards read them (an exact copy the kit's build keeps in kit-tools).
-const { sessionYes, unquotedYes, sessionGap, sessionAnswers, sessionLatest, home: ownerHome } = createRequire(import.meta.url)('../../kit-tools/owner-yes.cjs');
-// git starts from node's own folder, never the repo, through the helper the PR audits use (build 23).
-const safeSpawn = createRequire(import.meta.url)('../../kit-tools/audits/safe-spawn.cjs');
 const toPosix = (p) => p.split(path.sep).join('/');
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const AGENTS_SKILL_RE = /(?:^|\/)\.agents\/skills\//i;
+const AGENTS_DIR_RE = /(?:^|\/)\.agents(?:\/|$)/i;
+const IS_MIRROR = (() => {
+	let realSelf = SELF;
+	try { realSelf = fs.realpathSync(SELF); } catch { /* keep logical */ }
+	return AGENTS_SKILL_RE.test(toPosix(SELF)) || AGENTS_SKILL_RE.test(toPosix(realSelf));
+})();
+function kitRoot() {
+	if (!IS_MIRROR) return path.resolve(path.dirname(SELF), '..', '..');
+	const rawHome = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+	if (AGENTS_DIR_RE.test(toPosix(rawHome))) throw new Error('K539: refusing kit home inside .agents');
+	let stHome, realHome;
+	try { stHome = fs.lstatSync(rawHome); realHome = fs.realpathSync(rawHome); } catch { throw new Error(`K539: installed kit home missing at ${rawHome}`); }
+	if (stHome.isSymbolicLink() || !stHome.isDirectory() || AGENTS_DIR_RE.test(toPosix(realHome))) throw new Error('K539: invalid or linked kit home');
+	for (const [name, fn] of [['kit-install.json', 'isFile'], ['kit-tools', 'isDirectory'], ['kit-hooks', 'isDirectory']]) {
+		let st;
+		try { st = fs.lstatSync(path.join(realHome, name)); } catch { throw new Error(`K539: missing ${name} in ${realHome}`); }
+		if (st.isSymbolicLink() || !st[fn]()) throw new Error(`K539: invalid or linked ${name} in ${realHome}`);
+	}
+	return realHome;
+}
+const KIT_ROOT = kitRoot();
+const req = createRequire(import.meta.url);
+function kitPath(...parts) {
+	const target = path.resolve(KIT_ROOT, ...parts);
+	if (!IS_MIRROR) return target;
+	let st, realTarget;
+	try { st = fs.lstatSync(target); realTarget = fs.realpathSync(target); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+	const base = fold(KIT_ROOT.endsWith(path.sep) ? KIT_ROOT : KIT_ROOT + path.sep);
+	if (st.isSymbolicLink() || !st.isFile() || !fold(realTarget).startsWith(base) || AGENTS_DIR_RE.test(toPosix(realTarget))) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+	return realTarget;
+}
+// The record check a hand-back's RECORD: block must pass (the kit's tools folder sits beside the skills folder).
+let checkRecord = null, findingAbove = null, namedBy = null;
+try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileURL(kitPath('kit-tools', 'handoff.mjs')).href)); } catch { /* no checker: a RECORD report is not tallied */ }
+// E36 and E40: the model catalog's rank and family, the one table the whole kit reads.
+const { rank: catalogRank, modelFamilyOf, resolvePool } = await import(pathToFileURL(kitPath('kit-tools', 'model-table.mjs')).href);
+export { modelFamilyOf, resolvePool };
+// K182: the one price table, beside the call-cap hook that meters with it.
+const { price, dollars, reportDollars } = req(kitPath('kit-hooks', 'prices.cjs'));
+// The owner's pop-up answers, read the way the guards read them (an exact copy the kit's build keeps in kit-tools).
+const { sessionYes, unquotedYes, sessionGap, sessionAnswers, sessionLatest, home: ownerHome } = req(kitPath('kit-tools', 'owner-yes.cjs'));
+// git starts from node's own folder, never the repo, through the helper the PR audits use.
+const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
 // A tier's cap counts only the roles beyond its floor (2026-11-03): a cap below the floor made a
 // security-sensitive fix unapprovable. A project may only LOWER it, in .kit/sweep-approval.json
@@ -614,10 +646,10 @@ function hookState(base) {
 	// guard from the Claude config folder's kit-hooks: wired when that entry is whole and both hooks are there.
 	// The launcher and the folder are the ones this script was installed with (its own skills folder's home), never a
 	// folder an environment variable names, so no fake launcher can answer for them (the review of fa37f84).
-	const cfg = path.resolve(path.dirname(SELF), '..', '..');
-	const launcher = path.join(cfg, 'kit-tools', 'kit-launch.cjs');
+	const cfg = KIT_ROOT;
 	try {
-		const { launcherWired } = createRequire(import.meta.url)(launcher);
+		const launcher = kitPath('kit-tools', 'kit-launch.cjs');
+		const { launcherWired } = req(launcher);
 		const node = json(fs.readFileSync(path.join(cfg, 'kit-install.json'), 'utf8')).node;
 		const own = fs.readFileSync(path.join(cfg, 'settings.json'), 'utf8');
 		if (!json(own).disableAllHooks && launcherWired(json(own), launcher, node) && ['call-cap.cjs', 'sweep-guard.cjs'].every((f) => fs.existsSync(path.join(cfg, 'kit-hooks', f)))) return 'wired';

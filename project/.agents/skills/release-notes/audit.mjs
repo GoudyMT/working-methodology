@@ -5,8 +5,47 @@
 // Usage: node audit.mjs <notes.md> <version>   (run from the project folder, so package.json is found)
 // Exit 0 = clean; 1 = faults, one per line.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import safeSpawn from '../../kit-tools/audits/safe-spawn.cjs';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+const toPosix = (p) => p.split(path.sep).join('/');
+const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const AGENTS_SKILL_RE = /(?:^|\/)\.agents\/skills\//i;
+const AGENTS_DIR_RE = /(?:^|\/)\.agents(?:\/|$)/i;
+const IS_MIRROR = (() => {
+	let realSelf = SELF;
+	try { realSelf = fs.realpathSync(SELF); } catch { /* keep logical */ }
+	return AGENTS_SKILL_RE.test(toPosix(SELF)) || AGENTS_SKILL_RE.test(toPosix(realSelf));
+})();
+function kitRoot() {
+	if (!IS_MIRROR) return path.resolve(path.dirname(SELF), '..', '..');
+	const rawHome = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+	if (AGENTS_DIR_RE.test(toPosix(rawHome))) throw new Error('K539: refusing kit home inside .agents');
+	let stHome, realHome;
+	try { stHome = fs.lstatSync(rawHome); realHome = fs.realpathSync(rawHome); } catch { throw new Error(`K539: installed kit home missing at ${rawHome}`); }
+	if (stHome.isSymbolicLink() || !stHome.isDirectory() || AGENTS_DIR_RE.test(toPosix(realHome))) throw new Error('K539: invalid or linked kit home');
+	for (const [name, fn] of [['kit-install.json', 'isFile'], ['kit-tools', 'isDirectory'], ['kit-hooks', 'isDirectory']]) {
+		let st;
+		try { st = fs.lstatSync(path.join(realHome, name)); } catch { throw new Error(`K539: missing ${name} in ${realHome}`); }
+		if (st.isSymbolicLink() || !st[fn]()) throw new Error(`K539: invalid or linked ${name} in ${realHome}`);
+	}
+	return realHome;
+}
+const KIT_ROOT = kitRoot();
+const req = createRequire(import.meta.url);
+function kitPath(...parts) {
+	const target = path.resolve(KIT_ROOT, ...parts);
+	if (!IS_MIRROR) return target;
+	let st, realTarget;
+	try { st = fs.lstatSync(target); realTarget = fs.realpathSync(target); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+	const base = fold(KIT_ROOT.endsWith(path.sep) ? KIT_ROOT : KIT_ROOT + path.sep);
+	if (st.isSymbolicLink() || !st.isFile() || !fold(realTarget).startsWith(base) || AGENTS_DIR_RE.test(toPosix(realTarget))) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+	return realTarget;
+}
+const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
 const [file, version] = process.argv.slice(2);
 if (!file || !version) {
@@ -61,7 +100,7 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
   const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
   let phrases = null;
   try {
-    const { canaryPhrases } = await import(new URL('../../kit-tools/audits/canary-phrase.mjs', import.meta.url).href);
+    const { canaryPhrases } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'canary-phrase.mjs')).href);
     phrases = canaryPhrases(process.cwd());
   } catch { /* standalone copy without canary-phrase.mjs */ }
   if (phrases === null) {
@@ -156,12 +195,12 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
 // K125: a Visuals section is checked by the script that writes it, kept beside the PR audits in the Claude folder.
 // Any heading named Visuals, or a Visuals fold, is checked, so a wrong level or form is named, never skipped.
 if (/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text)) {
-  const { checkSection, repoOf } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const { checkSection, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
   faults.push(...checkSection(text.replace(/\r\n/g, '\n'), '##', { repo: repoOf(origin.stdout) }));
 } else if (/->|\||\bto\b/.test(text)) {
   // K149: notes that claim a measured number moved carry the section too.
-  const { claimedMoves } = await import(new URL('../../kit-tools/audits/visuals.mjs', import.meta.url).href);
+  const { claimedMoves } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
   const moves = claimedMoves(text);
   if (moves.length) faults.push(`a measured move with no Visuals: "${moves[0]}" needs a Visuals section`);
 }
