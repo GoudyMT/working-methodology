@@ -1,15 +1,18 @@
 'use strict';
 // Starts the kit's guard launcher for every hook call without a shell (the shell-free successor of kit-start.sh).
-// Not wired in Build 1: install writes the sh entry (kit-start.sh), which clears NODE_OPTIONS before node loads, and
-// launcherWired does not count this node entry. It is accepted only when Build 5 retires kit-start.sh.
-// Usage (settings.json, written by install user):
-//   { "type": "command", "command": "<node>", "args": ["<home>/kit-tools/kit-start.cjs", "<launcher>"], "onFailure": "block" }
+// Install user wires it as one env-clearing shell line, with no "args" list (launcherWired counts only an entry with
+// !h.args, so a node-with-args form that leaves NODE_OPTIONS set never counts as wired):
+//   { "type": "command", "command": "NODE_OPTIONS= '<node>' '<home>/kit-tools/kit-start.cjs' '<launcher>' [mode]", "onFailure": "block" }
+// The kit-start.sh entry (R7.2) stays installed beside it.
 // The hook input is read once from stdin. The launcher runs with process.execPath from node's own folder, so a program
 // planted in a project folder cannot answer for it, and with the module-loading variables removed (Windows folds the
 // case of an environment name, so every spelling goes). A host that sends toolName and toolInput gets tool_name and
-// tool_input handed on. At SessionStart each user hook is hashed against the install record first: a changed protected
-// file blocks the start, and the block is logged in the git folder. A launcher that cannot start or does not answer in
-// 4 seconds gets one fresh try, then the call is denied with the cause named.
+// tool_input handed on. Before any launch, this script and the launcher are held to the hashes the install record
+// (kit-install.json "files") keeps, and the launcher must be a file with bytes in it; at SessionStart each user hook is
+// hashed too. A changed or missing file blocks the call, and the block is logged in the git folder. The launcher runs
+// with KIT_START_PROTOCOL=1 and answers an allow with {"kitAck":true}, which is stripped here: on an event that can
+// stop a call, an empty, blank, unreadable or {} answer is no answer, and the call is denied. A launcher that cannot
+// start or does not answer in 4 seconds gets one fresh try, then the call is denied with the cause named.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -18,6 +21,14 @@ const { spawnSync } = require('child_process');
 const HOME = path.dirname(__dirname);
 const LAUNCHER = process.argv[2];
 const SCRUB = /^(node_options|node_path|node_repl_external_module)$/i;
+// The handshake version the launcher reads: with it set, an allow is {"kitAck":true}, never silence.
+const KIT_START_PROTOCOL = '1';
+// The events whose answer can stop a call or a settings change: there, no ack means no guard ran.
+const NEEDS_ACK = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange']);
+// Blocking CLI modes: if stdin has no hook_event_name or is not JSON, these modes still require an ack.
+const BLOCKING_MODES = new Set(['', 'pre-tool', 'skill-shell', 'config-change']);
+// The events that read a permission decision; the other events read continue and decision.
+const PERMISSION_EVENTS = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest']);
 
 function readStdin() {
 	try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }
@@ -89,9 +100,85 @@ function normalize(input) {
 	return out;
 }
 
+// The git folder of the call's project gets one line per block, so a hold is never silent.
+function logBlock(cwd, cause) {
+	try {
+		const dir = commonDir(cwd);
+		if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'kit-start', cause })}\n`);
+	} catch { /* the open log failed: the block still stands */ }
+}
+
+// Why the launcher cannot be trusted, or '': it must be a plain file with bytes in it, under this Claude folder, and
+// it and this script must still hash to what the install record holds.
+function launcherProblem() {
+	if (!LAUNCHER) return 'the kit guard launcher is missing (no launcher was named)';
+	let st = null;
+	try { st = fs.statSync(LAUNCHER); } catch { /* below */ }
+	if (!st || !st.isFile() || st.size <= 0) return `the kit guard launcher ${path.basename(String(LAUNCHER))} is missing or not a file with bytes in it`;
+	let files = null;
+	try { files = JSON.parse(fs.readFileSync(path.join(HOME, 'kit-install.json'), 'utf8')).files; } catch { /* below */ }
+	if (!files || typeof files !== 'object') return 'the install record is missing or unreadable, so the kit guard launcher could not be checked';
+	const rel = path.relative(HOME, path.resolve(LAUNCHER)).split(path.sep).join('/');
+	if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return `the kit guard launcher ${path.basename(String(LAUNCHER))} is outside the Claude folder the install record covers`;
+	const checks = [['kit-tools/kit-start.cjs', __filename, 'the kit guard start script kit-start.cjs'], [rel, path.resolve(LAUNCHER), `the kit guard launcher ${rel}`]];
+	for (const [key, file, what] of checks) {
+		const want = files[key];
+		if (typeof want !== 'string') return `${what} has no install record`;
+		let now = null;
+		try { now = sha(fs.readFileSync(file)); } catch { /* gone */ }
+		if (now !== want) return `${what} no longer matches what install wrote (changed or tampered)`;
+	}
+	// R7.2: every other start script the record holds (kit-start.sh) stays as install wrote it; one gone or changed
+	// means the install was touched, so no call goes through until it is repaired.
+	for (const key of Object.keys(files).filter((k) => /^kit-tools\/kit-start\.[a-z]+$/.test(k) && k !== 'kit-tools/kit-start.cjs').sort()) {
+		let now = null;
+		try { now = sha(fs.readFileSync(path.join(HOME, key))); } catch { /* gone */ }
+		if (now !== files[key]) return `the kit guard start script could not run (${key.slice('kit-tools/'.length)} is ${now ? 'changed since install, tampered' : 'missing'})`;
+	}
+	return '';
+}
+
+// R7.2: the miss count kit-start.sh keeps beside the guard records, kept the same way here: a good start sets it to
+// 0, a launcher that failed twice adds one. A link is never written through.
+function countStart(ok) {
+	const dir = path.join(HOME, 'kit-guard');
+	const file = path.join(dir, 'start-fails');
+	try {
+		if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) return;
+		const st = fs.lstatSync(file, { throwIfNoEntry: false });
+		if (st && !st.isFile()) return;
+		const n = ok ? 0 : (parseInt(st ? fs.readFileSync(file, 'utf8') : '0', 10) || 0) + 1;
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(file, String(n));
+	} catch { /* the count is only a hint */ }
+}
+
+// One answer per event, in the shape that event reads: a permission decision where the host asks for one, a block
+// where it reads continue/decision. An event no one named (input that could not be read) is answered as a tool call.
 function deny(event, cause) {
 	const next = 'Stop retrying and ask the owner to run kit.mjs status in the kit folder, then kit.mjs install user from the release copy.';
-	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event || 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Held: ${cause}, so no guard could check this call. ${next}` } }));
+	const reason = `Held: ${cause}, so no guard could check this call. ${next}`;
+	if (!event || PERMISSION_EVENTS.has(event)) {
+		process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event || 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+		return;
+	}
+	process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
+}
+
+// The launcher's answer on an event that needs the ack: '' for a bare ack, the answer without the ack otherwise, or
+// null when it is no answer (empty, blank, not JSON, not an object, or {}).
+function acked(stdout) {
+	const text = String(stdout || '').trim();
+	if (!text) return null;
+	let o = null;
+	try { o = JSON.parse(text); } catch { return null; }
+	if (!o || typeof o !== 'object' || Array.isArray(o) || !Object.keys(o).length) return null;
+	if (o.kitAck === true) {
+		const rest = { ...o };
+		delete rest.kitAck;
+		return Object.keys(rest).length ? JSON.stringify(rest) : '';
+	}
+	return Object.hasOwn(o, 'kitAck') ? null : text;
 }
 
 function main() {
@@ -99,30 +186,57 @@ function main() {
 	let input = null;
 	try { input = JSON.parse(raw); } catch { /* the launcher answers for input it cannot read */ }
 	const event = input && typeof input === 'object' ? input.hook_event_name : null;
+	const cwd = input && typeof input === 'object' ? input.cwd : null;
+	const mode = process.argv[3] || '';
+	const denyEvent = event || (mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null);
+	const bad = launcherProblem();
+	if (bad) { logBlock(cwd, bad); deny(denyEvent, bad); return; }
 	if (event === 'SessionStart') {
 		const cause = hookProblem();
 		if (cause) {
-			try {
-				const dir = commonDir(input.cwd);
-				if (dir) fs.appendFileSync(path.join(dir, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'kit-start', cause })}\n`);
-			} catch { /* the open log failed: the block still stands */ }
+			logBlock(cwd, cause);
 			const reason = `Blocked: ${cause}. Ask the owner to run kit.mjs install user from the release copy.`;
 			process.stdout.write(JSON.stringify({ continue: false, stopReason: reason, decision: 'block', reason }));
 			return;
 		}
 	}
 	const body = input && typeof input === 'object' ? JSON.stringify(normalize(input)) : raw;
-	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SCRUB.test(k) && !/^path$/i.test(k)));
+	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SCRUB.test(k) && !/^path$/i.test(k) && !/^kit_start_protocol$/i.test(k)));
 	env[process.platform === 'win32' ? 'Path' : 'PATH'] = safePath();
-	const run = () => spawnSync(process.execPath, [LAUNCHER], { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
+	env.KIT_START_PROTOCOL = KIT_START_PROTOCOL;
+	// The launcher gets the mode after its own path (session-start, config-change, pre-tool, skill-shell).
+	const argv = [LAUNCHER, ...process.argv.slice(3)];
+	const run = () => spawnSync(process.execPath, argv, { input: body, encoding: 'utf8', env, cwd: path.dirname(process.execPath), windowsHide: true, timeout: 4000 });
 	let r = run();
 	if (r.status !== 0 && !(r.error && r.error.code === 'ENOENT')) r = run();
-	if (r.status === 0) { process.stdout.write(r.stdout || ''); return; }
+	const needsAck = NEEDS_ACK.has(event) || (!event && BLOCKING_MODES.has(mode));
+	if (r.status === 0) {
+		if (!needsAck) { countStart(true); process.stdout.write(r.stdout || ''); return; }
+		const answer = acked(r.stdout);
+		if (answer === null) {
+			const cause = 'the kit guard launcher gave no answer it acknowledged (empty, unreadable or {})';
+			countStart(false);
+			logBlock(cwd, cause);
+			deny(denyEvent, cause);
+			return;
+		}
+		countStart(true);
+		process.stdout.write(answer);
+		return;
+	}
 	const cause = r.error && r.error.code === 'ETIMEDOUT' ? 'the kit guard launcher did not answer within 4 seconds, twice'
 		: r.error ? 'node could not be started for the kit guard launcher (missing or not runnable)'
 		: `the kit guard launcher stopped with exit ${r.status}, twice`;
-	deny(event, cause);
+	countStart(false);
+	logBlock(cwd, cause);
+	deny(denyEvent, cause);
 }
 
-try { main(); } catch (e) { deny(null, `the kit guard start script failed (${String((e && e.message) || e)})`); }
+try { main(); } catch (e) {
+	const msg = `the kit guard start script failed (${String((e && e.message) || e)})`;
+	const mode = process.argv[3] || '';
+	const ev = mode === 'config-change' ? 'ConfigChange' : mode === 'skill-shell' ? 'PreSkillShellCommand' : null;
+	logBlock(null, msg);
+	deny(ev, msg);
+}
 process.exitCode = 0;

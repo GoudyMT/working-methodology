@@ -54,7 +54,7 @@ Before you declare "I do not know" or no cause, or before locking a root cause, 
 11. **Verify with fresh output.** Rerun the original reproduction and the affected suites; read the result,
     do not recall it. Done when: the original symptom is gone and nothing new failed (rule:failure-response
     step 3).
-12. **Close out.** Record the cause and the fix where the project keeps lessons (rule:snag-response). For a
+12. **Close out.** Record the cause and the fix where the project keeps lessons (rule:failure-response). For a
     live incident also write the postmortem. Done when: a reader who was not there can see cause, fix and
     prevention.
 

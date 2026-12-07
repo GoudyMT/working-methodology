@@ -559,7 +559,7 @@ test('builder, checker and reviewer wire the gate under SubagentHandback beside 
 	assert.equal(gateLog(repo).length, 1);
 });
 
-// why: guards rule:agent-team-adapter (brief template drops the RECORD line or finding keys)
+// why: guards rule:swarm-contract (brief template drops the RECORD line or finding keys)
 test('the builder and checker brief templates name the RECORD line and the seven finding keys', () => {
 	for (const f of ['builder-brief.md', 'checker-brief.md']) {
 		const lines = fs.readFileSync(path.resolve('user/skills/agent-team-build/templates', f), 'utf8').split(/\r?\n/);

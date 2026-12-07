@@ -13,6 +13,6 @@ The findings rules live in the standards; this file points to them.
 - Fix shared findings at the root -> rule:finding-pipeline
 - One sweep per branch; no re-sweep -> rule:finding-pipeline
 - Findings ride inside their PR -> rule:features-first
-- Small and easy findings fixed now -> rule:autonomous-fixes
+- Small and easy findings fixed now -> rule:kit-standards
 
 Related: [[review-and-sweeps]], [[scope-and-value]], [[testing-discipline]].

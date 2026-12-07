@@ -24,7 +24,7 @@ function runFixture(source, env) {
 	return { status: r.status, stdout: r.stdout, stderr: r.stderr, log };
 }
 
-// why: guards rule:test-and-review-cadence (a cloud run fails a test that needs another machine)
+// why: guards rule:ci-gate (a cloud run fails a test that needs another machine)
 // planted: {"file":"tests/harness.mjs","was":"name === 'posix' && live.platform === 'win32'","to":"name === 'posix' && live.platform === 'never'"}
 // planted: {"file":"tests/harness.mjs","was":"name === 'non-root' && live.uid === 0","to":"name === 'non-root' && false"}
 // planted: {"file":"tests/harness.mjs","was":"name === 'local-host' && live.remote === 'true'","to":"name === 'local-host' && live.remote === 'yes'"}
@@ -38,7 +38,7 @@ test('K274 a missing need skips with skipped: needs that need and a met need run
 	assert.deepEqual(skipped(['non-root', 'local-host'], ctx({ uid: 0, remote: 'true' })), { skip: 'skipped: needs non-root' });
 });
 
-// why: guards rule:test-and-review-cadence (a Windows cloud run executes a test that needs posix)
+// why: guards rule:ci-gate (a Windows cloud run executes a test that needs posix)
 // planted: {"file":"tests/harness.mjs","was":"name === 'posix' && live.platform === 'win32'","to":"name === 'posix' && live.platform === 'never'"}
 test('test() reports a posix need as skipped and does not run the body', () => {
 	const r = runFixture("test('posix one', { needs: 'posix' }, () => { fs.appendFileSync(log, 'posix\\n'); });", { KIT_TEST_PLATFORM: 'win32' });
@@ -47,7 +47,7 @@ test('test() reports a posix need as skipped and does not run the body', () => {
 	assert.equal(fs.existsSync(r.log), false);
 });
 
-// why: guards rule:test-and-review-cadence (a Linux run skips a test whose posix need is met)
+// why: guards rule:ci-gate (a Linux run skips a test whose posix need is met)
 // planted: {"file":"tests/harness.mjs","was":"return {}; // no unmet need","to":"return { skip: 'skipped: needs posix' }; // no unmet need"}
 test('test() runs a posix need when the machine is not Windows', () => {
 	const r = runFixture("test('posix one', { needs: 'posix' }, () => { fs.appendFileSync(log, 'posix\\n'); });", { KIT_TEST_PLATFORM: 'linux' });
@@ -55,7 +55,7 @@ test('test() runs a posix need when the machine is not Windows', () => {
 	assert.equal(fs.existsSync(r.log) ? fs.readFileSync(r.log, 'utf8') : '', 'posix\n');
 });
 
-// why: guards rule:test-and-review-cadence (a declared skip reason is replaced by a need)
+// why: guards rule:ci-gate (a declared skip reason is replaced by a need)
 // planted: {"file":"tests/harness.mjs","was":"needs !== undefined && own.skip === undefined","to":"needs !== undefined"}
 test('test() keeps an explicit skip reason when a need would also skip', () => {
 	const r = runFixture("test('kept', { skip: 'kept reason', needs: 'posix' }, () => { fs.appendFileSync(log, 'ran\\n'); });", { KIT_TEST_PLATFORM: 'win32' });
@@ -64,7 +64,7 @@ test('test() keeps an explicit skip reason when a need would also skip', () => {
 	assert.equal(fs.existsSync(r.log), false);
 });
 
-// why: guards rule:test-and-review-cadence (CLAUDE_CODE_REMOTE skips a local-host test when KIT_TEST_REMOTE is unset)
+// why: guards rule:ci-gate (CLAUDE_CODE_REMOTE skips a local-host test when KIT_TEST_REMOTE is unset)
 // planted: {"file":"tests/harness.mjs","was":"(process.env.CLAUDE_CODE_REMOTE || '')","to":"''"}
 test('test() skips a local-host need under real CLAUDE_CODE_REMOTE when KIT_TEST_REMOTE is unset', () => {
 	const remote = runFixture("test('local one', { needs: 'local-host' }, () => { fs.appendFileSync(log, 'local\\n'); });", { CLAUDE_CODE_REMOTE: 'true' });

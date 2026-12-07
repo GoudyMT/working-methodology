@@ -195,7 +195,7 @@ test('C9 spec C9: test-reviewer.md names swap and redundant and says an add name
 	assert.match(text, /add[^.]*names? (its|the) break/i);
 });
 
-// why: guards rule:agent-team-adapter (builder-brief.md: one test per plan line, a floor, builder never adds or drops)
+// why: guards rule:swarm-contract (builder-brief.md: one test per plan line, a floor, builder never adds or drops)
 test('C10 spec C10: builder-brief.md says one test per plan line, tests are a floor, and the builder never adds or drops a test', () => {
 	assert.ok(fs.existsSync(BRIEF), 'builder-brief.md is missing');
 	const text = fs.readFileSync(BRIEF, 'utf8');

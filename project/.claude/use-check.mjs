@@ -276,7 +276,14 @@ const PARTS = [
 			look('.claude/settings.json', settingsOf('settings.json'));
 			look('.claude/settings.local.json', settingsOf('settings.local.json'));
 			look('the config folder settings.json', readJson(path.join(HOME, 'settings.json')));
-			for (const key of LIMIT_ENV) if (process.env[key]) faults.push(`the environment sets ${key}`);
+			// K530 (v1.56.0): the compact window may come from the environment the session starts in, as a whole number
+			// inside the range Claude Code honors; a settings env block never counts, since every session reads those files.
+			for (const key of LIMIT_ENV) {
+				const v = process.env[key];
+				if (!v) continue;
+				if (key === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' && /^\d+$/.test(v) && Number(v) >= WINDOW_MIN && Number(v) <= WINDOW_MAX) continue;
+				faults.push(key === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' ? `the environment sets ${key} to ${JSON.stringify(v)}: keep it a whole number from ${WINDOW_MIN} to ${WINDOW_MAX}` : `the environment sets ${key}`);
+			}
 			return faults.length ? [false, faults.join('; ')] : [true, 'auto compact stays on and the bash output cap stays in range'];
 		},
 		used: () => [null, 'nothing to trace'],

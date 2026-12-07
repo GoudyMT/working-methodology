@@ -10,7 +10,7 @@ A unit gets at most 2 check rounds; the agent-model hook refuses a third.
 
 ## Project rules (one source - read it, never a pasted copy)
 
-Before anything else, read the "Rules every brief carries" item of rule:agent-team-adapter in full, to its last
+Before anything else, read the "Rules every brief carries" item of rule:swarm-contract in full, to its last
 line, with the Read tool: `<project folder>/standards/INDEX.md` names its file. A project still on one standards file keeps
 it in `<project folder>/_Working Standards.md`. Those rules bind you, and their last line
 says how every message you send opens (rule:agent-canary). If you cannot read it, stop and report that.

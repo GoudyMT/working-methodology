@@ -140,7 +140,7 @@ test('recall v8 and v9 move key 3 to the resume packet rule, and v7 stays as wri
   assert.match(read(path.resolve('project/CLAUDE.md')), /^11\. [^\n]*resume-packet\.mjs check`, then a fresh Read of `_Active Plan\.md`[^\n]*before any source-of-truth edit or agent dispatch/m);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('recall run header says what the run read: keys, both kit versions, and whether approve.mjs is there', async () => {
   const { installFacts, runHeader } = await recallTools();
   const { kit, home, proj } = makeKit();
@@ -192,7 +192,7 @@ test('a recall run asks the current keys and its header names them', async () =>
   refused(text.replace(pass, ''), /no "Pass: median <n> of <m>\." line/);
 });
 
-// why: guards rule:probe-scope
+// why: guards rule:instruments-and-evals
 test('an unreleased user layer may run only from a throwaway folder under kit-probes', { windows: 'also' }, async () => {
   const { checkUserLayer } = await recallTools();
   const { kit } = makeKit();
@@ -460,7 +460,7 @@ test('recall gate leaves a PR alone only when it touches no rule text, no ruler 
 // S22-1, E31: the suite runs on Linux and the Windows-only tests on Windows; the required check (kit-tests) passes
 // only when both passed. A needed job that fails makes a plain dependent job SKIPPED, and GitHub counts a skipped
 // required check as passed. pin: 1 (GitHub reads these lines).
-// why: guards rule:word-pins
+// why: guards rule:kit-standards
 test('CI runs the suite on Linux and the Windows slice on Windows, and the required check fails unless both passed', () => {
   const ci = read(path.resolve('.github/workflows/ci.yml'));
   const job = (name) => ci.split(new RegExp(`^  ${name}:$`, 'm'))[1].split(/^  [a-z-]+:$/m)[0];
@@ -675,7 +675,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   assert.equal(renamed.status, 1, renamed.stdout);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('the rules say where approve.mjs lives, what its absence means, and that the PR body carries the sweep summary', () => {
   for (const f of ['rules/agent-teams.md', 'rules/reviews-and-findings.md']) {
     const text = read(path.resolve(f));
@@ -690,7 +690,7 @@ test('the rules say where approve.mjs lives, what its absence means, and that th
   assert.match(pipeline, /sweep summary[^\n]*rule:outward-acts/);
 });
 
-// why: guards rule:word-pins
+// why: guards rule:kit-standards
 test('the scorer brief is versioned and carries the two calls the proof found borderline', () => {
   const brief = read(path.resolve('docs/evals/recall-scorer-brief.md'));
   assert.match(brief, /^Current version: v2$/m);
@@ -705,7 +705,7 @@ test('the scorer brief is versioned and carries the two calls the proof found bo
   assert.match(brief, /"adversarial" may be met by "security agents from distinct angles"/); // pin: 3
 });
 
-// why: guards rule:probe-scope
+// why: guards rule:instruments-and-evals
 test('probePath is random per call and always home/kit-probes/<6 hex>/p<6 hex>', async () => {
   const { probePath } = await recallTools();
   const home = path.join(os.tmpdir(), 'some home');
@@ -726,7 +726,7 @@ test('probePath is random per call and always home/kit-probes/<6 hex>/p<6 hex>',
   assert.notEqual(probePath(home), probePath(home));
 });
 
-// why: guards rule:probe-scope
+// why: guards rule:instruments-and-evals
 test('probePath cannot take a label, so no label can appear in the path', async () => {
   const { probePath } = await recallTools();
   assert.equal(probePath.length, 1);
@@ -794,7 +794,7 @@ test('setupProbe makes the folder, runs git init in it, then installs the kit pr
   assert.equal(inst.args.includes('--unreleased'), false, 'a released kit must not get --unreleased');
 });
 
-// why: guards rule:probe-scope
+// why: guards rule:instruments-and-evals
 test('setupProbe adds --unreleased exactly when the kit is not a release', async () => {
   const { setupProbe } = await recallTools();
   const kitDir = path.join(os.tmpdir(), 'k');
@@ -839,7 +839,7 @@ test('setupProbe throws when git init fails and runs nothing after it', async ()
   assert.equal(again.calls.length, 1);
 });
 
-// why: guards rule:probe-scope
+// why: guards rule:instruments-and-evals
 test('setupProbe throws when the kit install fails', async () => {
   const { setupProbe } = await recallTools();
   for (const released of [true, false]) {

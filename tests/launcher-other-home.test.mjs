@@ -2,6 +2,7 @@
 // got past it, and reads it held by mistake. Each test runs a copy of the launcher whose home is a throwaway folder.
 import { test } from './harness.mjs';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -144,6 +145,11 @@ process.stdin.on('data', (d) => { s += d; }).on('end', () => {
 	process.stdout.write(JSON.stringify({ hooks: require('fs').readdirSync(require('path').join(cwd, '.claude')).sort(), env: Object.keys(process.env).filter((k) => /^node_options$/i.test(k)) }));
 });
 `);
+	const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+	} }));
 	const proj = kitTemp.makeTemp('rp-proj-');
 	fs.mkdirSync(path.join(proj, '.claude'));
 	for (const f of ['guard.cjs', 'owner-proof.cjs', 'task-gate.cjs']) fs.writeFileSync(path.join(proj, '.claude', f), f);

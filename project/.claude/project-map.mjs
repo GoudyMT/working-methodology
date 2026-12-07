@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The project map (rule:diagrams; the owner chose a simple, trackable map on 2026-10-31). One data file per project,
+// The project map (rule:visual-design-collaboration; the owner chose a simple, trackable map on 2026-10-31). One data file per project,
 // .kit/project-map.json, holds the goal, the success bar, the parts and how they connect, and the progress. The check
 // holds it to the repo - every file a part names exists, every link joins known parts with a verb, every "done" has
 // evidence - so the page never shows a claim nobody can check. The closeout runs check and render.

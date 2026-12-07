@@ -1,0 +1,480 @@
+{
+  "version": "1.56.0",
+  "date": "2026-12-06",
+  "level": "minor",
+  "area": "Kit rules and engine",
+  "title": "feat: consolidate graded rules and harden kit engine",
+  "headline": "Consolidates 89 graded rules into 47 modules with a retired-rule map, hardens the multi-target kit engine, guards, Gemini metering, and pre-grade check, and preserves recall parity.",
+  "alignment": "v1.56.0 delivers Build 5B consolidated rules, engine hardening, pre-grade gates, and recall parity.",
+  "mustCoverIds": [
+    "NEW-5",
+    "NEW-7",
+    "K295",
+    "K296",
+    "K298",
+    "K349",
+    "K402",
+    "K492",
+    "K511",
+    "K530",
+    "K531",
+    "K532",
+    "K533",
+    "R3-F8",
+    "O5b",
+    "L6b",
+    "I2"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "security",
+      "reach": "projects",
+      "text": "K295, K296, K298, K492, K511, K530, L6b, I2, and R3-F8 harden `scripts/kit.mjs`, `kit-start.cjs` handshake checks, `merge-on-green.mjs` setup output, and `use-check.mjs` session limits.",
+      "evidence": "scripts/kit.mjs, user/kit-tools/kit-start.cjs, scripts/merge-on-green.mjs, project/.claude/use-check.mjs",
+      "where": "Kit engine and startup guards",
+      "before": "Legacy path checks and open startup",
+      "after": "Fail-closed engine, start handshake, scoped limits",
+      "tests": [
+        "tests/kit-multi-install.test.mjs::K295 kit.mjs assertZeroUnmergedSkips --strict blocks unmerged skip markers during build -> U1-S1",
+        "tests/kit-multi-install.test.mjs::K296 K492 kit.mjs walkSafe and foldBack contain EISDIR and junctions on ctx.home -> U1-S1",
+        "tests/kit-multi-install.test.mjs::kit.mjs build repoints lines 904 and 2439 guards missing builder-lessons and validates cues and .agents/skills -> U1-S1",
+        "tests/kit-multi-install.test.mjs::K511 kit.mjs guardFaults hashes kit-start.cjs and buildPlugin lists launch.cjs in files -> U1-S2",
+        "tests/kit-multi-install.test.mjs::kit-start.cjs enforces KIT_START_PROTOCOL kitAck handshake event-aware deny and LAUNCHER file check -> U1-S2",
+        "tests/kit-multi-install.test.mjs::kit.mjs wireGate and pluginHooks propagate Workflow deny promptCacheTtl UserPromptExpansion and ship-local off -> U1-S3",
+        "tests/kit-multi-install.test.mjs::kit.mjs wireGate semver-gates PreSkillShellCommand and scans markdown skill-shell directives and imports -> U1-S3",
+        "tests/kit-multi-install.test.mjs::L6b I2 R3-F8 kit.mjs preserves custom model skips compact network calls adds origin self -> U1-S4",
+        "tests/kit-multi-install.test.mjs::kit.mjs provisions out-of-repo 0600 red-run.key and writes kitScripts 64-hex allowlist in kit-install.json -> U1-S4",
+        "tests/kit-multi-install.test.mjs::kit.mjs sessionStartReport surfaces key coexistence notice and read-only detectAgentsMdShadow without leaking secrets -> U1-S4",
+        "tests/kit-multi-install.test.mjs::K298 merge-on-green prints per-repo cloud-push setup keeping B5A ready-list merges intact -> U1-S5",
+        "tests/kit-multi-install.test.mjs::fail-closed: kit-start.cjs given missing LAUNCHER or tampered hash denies hook and failure is logged -> U1-S2",
+        "tests/kit-multi-install.test.mjs::kit-multi-install tests multi-target install and guards-outside standalone retest updates lines 945 to 948 keeping R7.2 intact -> U1-S2",
+        "tests/use-check.test.mjs::K530 use-check allows CLAUDE_CODE_AUTO_COMPACT_WINDOW only in 100000..400000 env and rejects settings blocks -> U1-S6"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "security",
+      "reach": "projects",
+      "text": "K531, K532, and K533 harden `guard-outward.cjs` exec and container mount checks and Gemini token billing in `call-cap.cjs`, while moving offloaded skill references and repointing non-rules docs.",
+      "evidence": "project/.claude/guard-outward.cjs, user/kit-hooks/call-cap.cjs, project/.claude/canary-phrase.mjs, user/kit-tools/audits/canary-phrase.mjs, project/.claude/visuals.mjs, user/kit-tools/audits/visuals.mjs, memory/agent-teams.md",
+      "where": "Outward guards, billing, and moved references",
+      "before": "Mount and exec gaps; monolithic skills",
+      "after": "Hardened egress, Gemini billing, offloaded guides",
+      "tests": [
+        "tests/call-cap-reserve.test.mjs::K532 call-cap geminiRoleCalls bills prompt cached and thinking tokens without double-counting cached reads",
+        "tests/call-cap-reserve.test.mjs::K532 call-cap crosses one dollar via prompt thinking and cached tokens preserving B5A reserve tests",
+        "tests/call-cap-reserve.test.mjs::repeat: guard-outward K531/K533 and call-cap K532 run twice return identical hold and dollar verdicts",
+        "tests/kit-hooks.test.mjs::K531 guard-outward holds unquoted quoted and attached git rebase --exec=/-x egress in submodule bisect rebase",
+        "tests/kit-hooks.test.mjs::K531 guard-outward allows safe git bisect run ./test.sh submodule status and rebase echo",
+        "tests/kit-hooks.test.mjs::K533 guard-outward holds Windows drive UNC home POSIX host bind mounts keeping docker.sock first and workspace free",
+        "tests/kit-hooks.test.mjs::K533 guard-outward holds container --device unsafe --security-opt and --userns=host keeping benign flags free",
+        "tests/kit-hooks.test.mjs::fail-closed: guard-outward given malformed container mount and call-cap given negative cached count fail closed and error is logged",
+        "tests/kit-hooks.test.mjs::guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and eight rule:outward-acts",
+        "tests/plan-check.test.mjs::U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guidance cleanly",
+        "tests/plan-check.test.mjs::U2 memory/agent-teams.md and non-rules docs repoint all retired tags preserving G3-10..G3-24 G3-38 pins",
+        "tests/plan-check.test.mjs::U2 exact-copy twins canary-phrase and visuals plus comment-only scripts stay identical and base-compatible"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "changed",
+      "reach": "projects",
+      "text": "Consolidates 89 graded rules into 47 modules with `2.0.0-retired.json`, `kit.config.json` `retiredRules`, `scripts/pre-grade-check.mjs`, `size-baseline.json`, NEW-5, NEW-7, K349, K402, and O5b.",
+      "evidence": "rules/core.md, rules/code.md, rules/evidence-and-failures.md, rules/project-adapter.md, rules/agent-teams.md, rules/cues.json, docs/migrations/2.0.0-retired.json, scripts/pre-grade-check.mjs, kit.config.json, docs/rule-map.json",
+      "where": "Consolidated 47-rule set and pre-grade check",
+      "before": "89 rules without retired bijection map",
+      "after": "47 rules, retired map, fail-closed pre-grade gate",
+      "tests": [
+        "tests/pre-grade.test.mjs::NEW-5 rules/evidence-and-failures.md keeps dump-5-whys-fix typo carve-out snag stop-line and 2-tries-vs-2-rounds -> U3-S1",
+        "tests/pre-grade.test.mjs::K349 K402 rules/code.md carries W2.8 added-lines scan and code-wins vs Tier-0 ADR supremacy -> U3-S1",
+        "tests/pre-grade.test.mjs::K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restore all v12 R2F-1 clauses -> U3-S1",
+        "tests/pre-grade.test.mjs::docs/migrations/2.0.0-retired.json enforces exact 47 surviving plus 43 retired equals 90 bijection -> U3-S4",
+        "tests/pre-grade.test.mjs::scripts/pre-grade-check.mjs exports PINNED_U0A_ALLOWLIST of 17 frozen occurrences across 5 files skips docs/builds/*.json and fails closed on caps.skill -> U3-S4",
+        "tests/pre-grade.test.mjs::kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.skill 14000 preserving retired.project/user and B5A denied -> U3-S5",
+        "tests/pre-grade.test.mjs::O5b 15 memory/*.md files and static project docs repoint all retired tags with zero slots.mjs regressions -> U3-S5",
+        "tests/pre-grade.test.mjs::U3 preserves three structural parity pins kit-recall kit-rules-block and what-holds under 14000 B -> U3-S6",
+        "tests/pre-grade.test.mjs::bypass: pre-grade-check rejects unallowlisted retired tag missing baseRef or non-positive caps.skill -> U3-S4",
+        "tests/pre-grade.test.mjs::repeat: kit.mjs build and pre-grade-check run twice produce byte-identical outputs and verdicts -> U3-S6",
+        "tests/pre-grade.test.mjs::fail-closed: pre-grade-check given corrupt 2.0.0-retired.json or deleted graded file fails closed and fault is logged -> U3-S4"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "Repoints retired rule tags across existing test suites and aligns the Windows plugin PreToolUse check with `kit-start.cjs`.",
+      "evidence": "tests/kit-rules.test.mjs, tests/kit-plugin.test.mjs, tests/kit-install.test.mjs, tests/size-band.test.mjs, tests/model-table.test.mjs",
+      "where": "Test suite retired-tag alignment",
+      "before": "Tests pinning retired rule names",
+      "after": "All test suites aligned to 47-rule set",
+      "tests": [
+        "tests/kit-plugin.test.mjs::Windows plugin PreToolUse starts through kit-start.cjs and blocks on failure (K286)"
+      ]
+    }
+  ],
+  "verification": [
+    "Unit and review tests failed first on base before their fixes.",
+    "Recall v12 and behaviour v2 pass on `056791f3` (14 vs 14, control 0 / 8) and `recall.mjs gate` exits 0.",
+    "`build-record`, `closeout`, `pre-grade-check.mjs`, `rule-map`, `kit.mjs build`, `scrub`, and `project-map` pass."
+  ],
+  "decisions": [
+    {
+      "decision": "Keep `retired` and add `retiredRules` in `kit.config.json`",
+      "why": "Preserves `retired` (`{project, user}`) for `scripts/kit.mjs` while mapping 43 retired IDs with `2.0.0-retired.json`."
+    },
+    {
+      "decision": "Restore three recall clauses in `056791f3`",
+      "why": "Restoring `agents-head.md`, `CLAUDE.md` rule 13, and `cues.json` K192 lifted recall to 14/14 at 20,105 B."
+    },
+    {
+      "decision": "Leave frozen gate files untouched in v1.56.0",
+      "why": "`kit-launch.cjs`, `round-zero.mjs`, `pr-body-audit*.mjs`, and workflows stay frozen with follow-ups queued."
+    }
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to apply the consolidated 47-rule set, hardened engine, and refreshed mirrors.",
+  "limits": "Seven `action: \"remove\"` entries in `docs/migrations/2.0.0-retired.json` carry `pending-saturday-signoff`, `round-zero.mjs` keeps 6 waived `.agents/skills` duplicate-basename lines, and `approve.mjs` `--outcome` T3 telemetry plus frozen `kit-launch.cjs` / `PINNED_U0A_ALLOWLIST` items queue to the next build.",
+  "tests": {
+    "before": 2994,
+    "after": 3059,
+    "flips": "declared tests via why-rule on origin/main and HEAD; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive)",
+    "commit": "0e34ce00a7f423501881ea2f56738efbf1371d38",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Outward guards block mount/exec escapes, `.agents/skills/` skips home expansion, and `scrub` passes clean."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; `kitScripts` SHA-256 allowlist, `2.0.0-retired.json` bijection, and 14KB/22KB caps."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across all 47 rules, moved references, and build records with clean `word-check.mjs`."
+      },
+      {
+        "name": "Code security",
+        "result": "14 high and 15 medium findings fixed across guards, `kit.mjs`, `pre-grade-check.mjs`, and docs (`fe8b18c2`, `056791f3`)."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "29 post-review tests lock fixes; `pre-pr-step6.mjs` C1..C4/C6, Check G, and Recall #2 pass."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 14,
+      "medium": 15,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [
+      "Next wave: `approve.mjs` `--outcome` T3 telemetry (`fe8b18c2` 14/14 logged without `--none-ran`) and `kit-launch.cjs` `#1..#7`.",
+      "Post-recall restore `056791f3` stands under second-review waiver; 6 `.agents/skills` dup lines waived in `round-zero.mjs`.",
+      "Owner sign-off: 7 `pending-saturday-signoff` removals in `2.0.0-retired.json`; `R3-F7`, `R6-F8`/`R7-F8`, `R10-F1/F2/F4` queued."
+    ],
+    "fixes": [
+      {
+        "id": "fix-F1.1",
+        "finding": "F1.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`guard-outward.cjs` handles rebase value options before `--exec` and unwraps `bypassIn`",
+        "commit": "c9233c7d",
+        "test": "tests/kit-hooks.test.mjs::K531 guard-outward reads git rebase exec payloads past a value option that takes -- as its value"
+      },
+      {
+        "id": "fix-F1.2",
+        "finding": "F1.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`guard-outward.cjs` hardens `--mount` tokens, CSV quotes, parent dirs, and env-var mounts",
+        "commit": "c9233c7d",
+        "test": "tests/kit-hooks.test.mjs::K533 guard-outward reads every --mount field and each host path spelling keeping volumes and workspace free"
+      },
+      {
+        "id": "fix-F1.3",
+        "finding": "F1.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`guard-outward.cjs` blocks quoted Windows backslash, UNC, drive mounts, and bisect egress",
+        "commit": "c9233c7d",
+        "test": "tests/kit-hooks.test.mjs::bypass: guard-outward blocks quoted git bisect egress and C:/work:/dst host bind mounts on their own"
+      },
+      {
+        "id": "fix-F1.4",
+        "finding": "F1.4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`guard-outward.cjs` blocks `--cgroupns=host`, `--device-cgroup-rule`, and unsafe `--security-opt`",
+        "commit": "c9233c7d",
+        "test": "tests/kit-hooks.test.mjs::K533 guard-outward holds --cgroupns host --device-cgroup-rule and any --security-opt outside the tightening list"
+      },
+      {
+        "id": "fix-F1.5",
+        "finding": "F1.5",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`call-cap.cjs` bills flat Gemini rows, `toolUsePromptTokenCount`, role limits, and Gemini fallback in `meter()`",
+        "commit": "c9233c7d",
+        "test": "tests/call-cap-reserve.test.mjs::K532 call-cap bills flat and tool-use Gemini tokens, keeps each role's own lower limits, and meters a Gemini reviewer"
+      },
+      {
+        "id": "fix-F1.6",
+        "finding": "F1.6",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`call-cap.cjs` sums every Gemini billing row so multiple sub-dollar rows crossing $1.00 are refused",
+        "commit": "c9233c7d",
+        "test": "tests/call-cap-reserve.test.mjs::K532 call-cap sums every Gemini row: two rows each under $1.00 and together over it are refused"
+      },
+      {
+        "id": "fix-F2.1",
+        "finding": "F2.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` skips `{{CLAUDE_HOME}}` in `.agents/skills/` and prunes retired skill mirrors",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::install project retires the .agents/skills mirror of a retired user skill"
+      },
+      {
+        "id": "fix-F2.2",
+        "finding": "F2.2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` invokes `validateCues()` fail-closed inside `build()` reporting every fault",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::build() refuses a kit whose rules/cues.json holds an invalid cue, naming every fault"
+      },
+      {
+        "id": "fix-F2.3",
+        "finding": "F2.3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` `scrub()` skips worktree `.git` pointer files via `walkSafe()`",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::scrub skips a .git pointer file at any depth and still names a home path in a kit file"
+      },
+      {
+        "id": "fix-F2.4",
+        "finding": "F2.4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` clears kit `disableSkillShellExecution` on upgrade to `>= 2.1.332`",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::an upgrade past 2.1.332 clears the skill-shell switch the kit set, and keeps one the owner set"
+      },
+      {
+        "id": "fix-F2.5",
+        "finding": "F2.5",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`kit.mjs` normalizes CRLF in `parseModule`, `roleLines`, `roleHooksOf`, `measure()`, and `build()`",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::a CRLF checkout builds the same LF outputs, keeps role hooks and measures a path-scoped rule as scoped"
+      },
+      {
+        "id": "fix-F2.6",
+        "finding": "F2.6",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` disables skill shell commands on unknown versions and enables `PreSkillShellCommand` at `2.1.332`",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::an unknown Claude Code version gets skill shell commands turned off, and 2.1.332 is the first that gets the hook"
+      },
+      {
+        "id": "fix-F2.7",
+        "finding": "F2.7",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` blocks `red-run.key` writes through linked guard folders or project-local directories",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::install project writes no red-run.key through a linked guard folder, or into a Claude folder inside the project"
+      },
+      {
+        "id": "fix-F2.8",
+        "finding": "F2.8",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`kit.mjs` `install project --strict` exits 1 naming clashing files and passes once clean",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::install project --strict exits 1 naming a clashing file, and the same install without it exits 0",
+        "reason": "Isolates strict project clash exit behavior into a dedicated install fixture"
+      },
+      {
+        "id": "fix-F2.9",
+        "finding": "F2.9",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`kit.mjs` omits `.kit/size-baseline.json` from project install and skips `.agents/skills/` in `unfilledSlotLines()`",
+        "commit": "41363857",
+        "test": "tests/slots.test.mjs::install project reports no slot in the .agents/skills mirror, keeps its Claude folder slot and leaves the size baseline out",
+        "reason": "Verifies installed project slot scanning and excluded size-baseline output"
+      },
+      {
+        "id": "fix-F2.10",
+        "finding": "F2.10",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`canary-phrase.mjs` twins, `canary.cjs`, `approve.mjs`, and `audit.mjs` resolve `swarm-contract` index rows",
+        "commit": "41363857",
+        "test": "tests/kit-multi-install.test.mjs::the canary and both phrase readers follow a swarm-contract index row, and an adapter row still wins over it"
+      },
+      {
+        "id": "fix-F2.11",
+        "finding": "F2.11",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`slots.mjs` brief writer resolves the rules file named by a `swarm-contract` index row",
+        "commit": "41363857",
+        "test": "tests/slots.test.mjs::the brief writer reads the rules file a swarm-contract index row names",
+        "reason": "Covers brief-writer index lookup separately from canary phrase twins"
+      },
+      {
+        "id": "fix-F2.12",
+        "finding": "F2.12",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`kit.mjs` `scanMarkdown()` catches skill-shell directives following code spans or leading backticks",
+        "commit": "c9d3ca2a",
+        "test": "tests/kit-multi-install.test.mjs::bypass: kit-start.cjs rejects empty stdout and kit.mjs rejects symlinked red-run.key or bang-fence directive -> U1-S2"
+      },
+      {
+        "id": "fix-F3.1",
+        "finding": "F3.1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` fails closed on invalid `2.0.0-retired.json` lists, overlaps, and missing targets",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::fail-closed: a retired map with empty lists, bad ids, overlaps or a lost destination is unreadable"
+      },
+      {
+        "id": "fix-F3.2",
+        "finding": "F3.2",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` verifies rule anchors at HEAD and base match `2.0.0-retired.json`",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::fail-closed: rule anchors at the head and at the base must match the retired map"
+      },
+      {
+        "id": "fix-F3.3",
+        "finding": "F3.3",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` fails closed when a graded file leaves the git index or `git diff` errors",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::fail-closed: a graded file removed from the index, or a diff git cannot run, fails the check"
+      },
+      {
+        "id": "fix-F3.4",
+        "finding": "F3.4",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` decodes UTF-16 BOM and NUL files, faults oversized files, and ignores tag case",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::bypass: pre-grade-check reads UTF-16 and NUL-holding files, faults an oversized one and ignores tag case"
+      },
+      {
+        "id": "fix-F3.5",
+        "finding": "F3.5",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` fails closed on missing `user/skills`, missing `SKILL.md`, or raised `caps.skill`",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::fail-closed: a missing user/skills, a skill folder with no SKILL.md or a raised caps.skill fails"
+      },
+      {
+        "id": "fix-F3.6",
+        "finding": "F3.6",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`pre-grade-check.mjs` enforces Step 7 LF byte caps on every file in `size-baseline.json`",
+        "commit": "a1bbc63d",
+        "test": "tests/pre-grade.test.mjs::fail-closed: pre-grade-check holds every size-baseline file to the cap, counted with LF line ends"
+      },
+      {
+        "id": "fix-F3.7",
+        "finding": "F3.7",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`use-check.test.mjs` pins repeatable session-limits verdicts alongside tightened pre-grade and plan checks",
+        "commit": "a1d3873a",
+        "test": "tests/use-check.test.mjs::repeat: use-check session-limits run twice returns identical verdicts -> U1-S1",
+        "reason": "Isolates repeatable session-limits determinism check in dedicated test case"
+      },
+      {
+        "id": "fix-F4.1",
+        "finding": "F4.1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`agents-head.md` and `project/AGENTS.md` trim under 22,000 B cap after `056791f3`",
+        "commit": "9d34c183",
+        "test": "tests/pre-grade.test.mjs::NEW-7 K295 size-baseline.json project AGENTS.md CLAUDE.md and INDEX.md stay under 22000 B -> U3-S3"
+      },
+      {
+        "id": "fix-F4.2",
+        "finding": "F4.2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`closeout`, `ui-craft`, `ui-review`, and `tracking-and-handoff.md` link moved files",
+        "commit": "9d34c183",
+        "test": "tests/plan-check.test.mjs::U2 move destinations receive tiers craft-floor diagrams handoff-template and patterns-and-dispatch with balanced fences"
+      },
+      {
+        "id": "fix-F4.3",
+        "finding": "F4.3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`agent-teams.md`, `loop-mode.md`, and moved docs clean repo-only paths and stale links",
+        "commit": "9d34c183",
+        "test": "tests/pre-grade.test.mjs::rules/agent-teams.md security.md testing.md git-and-release.md and builder-lessons.md embed Weekly 6 9 11 12 13 18 19 H3 Intake 37 50 -> U3-S2"
+      },
+      {
+        "id": "fix-F4.4",
+        "finding": "F4.4",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`docs/rule-map.json` updates to 47 fresh rules and `kit.mjs build` outputs sync",
+        "commit": "9d34c183",
+        "test": "tests/pre-grade.test.mjs::kit.mjs build deterministically regenerates 18 derived outputs and tracked project/.agents/skills/ mirror -> U3-S6"
+      }
+    ]
+  }
+}

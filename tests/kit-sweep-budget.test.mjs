@@ -16,7 +16,7 @@ import { APPROVE, FIX_EXIT, ageTranscript, approvalLog, approveIn, approveRun, a
 // started far from the shared one so no id repeats.
 let agentSeq = 100000;
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a committed contract, the caps file and a docs json do not move a fix or triage sweep up a tier', () => {
   const dir = fixRepo({ '.kit/sweep-approval.json': '{"caps":{}}\n', 'docs/migrations/1.0.0.json': '{"a":1}\n' });
   const f = path.join(dir, 'sweeps', 'contract.json');
@@ -31,7 +31,7 @@ test('a committed contract, the caps file and a docs json do not move a fix or t
   assert.equal(approveIn(t, [tf]).status, 0, 'a triage sweep counts neither the contract file nor its lines');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('any other added json is still source: a fix tier asks the owner', () => {
   const r = approveRun(fixContract(), fixRepo({ 'src/schema.json': '{}\n' }));
   assert.equal(r.status, 1, r.stdout);
@@ -43,7 +43,7 @@ test('any other added json is still source: a fix tier asks the owner', () => {
 });
 
 // A mistake Claude can fix is not the owner's. Its own answer and exit code, no triage report, no owner yes.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a contract mistake answers FIX THE CONTRACT with its own exit code, and the owner is not asked', () => {
   const cases = [
     [(c) => { c.roles.pop(); }, /novel/i],
@@ -72,7 +72,7 @@ test('a contract mistake answers FIX THE CONTRACT with its own exit code, and th
   }
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('work not committed and a run from the wrong checkout are Claude\'s to fix', () => {
   const dir = fixRepo();
   fs.writeFileSync(path.join(dir, 'src/page.ts'), 'export const page = 3;\n');
@@ -87,7 +87,7 @@ test('work not committed and a run from the wrong checkout are Claude\'s to fix'
   assert.match(r.stdout, /no changes against/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the last sweep\'s missing outcome is Claude\'s to log, not an owner ask', () => {
   const r = approveRun(featureContract());
   assert.equal(r.status, 0, r.stdout);
@@ -96,7 +96,7 @@ test('the last sweep\'s missing outcome is Claude\'s to log, not an owner ask', 
   assert.match(next.stdout, /FIX THE CONTRACT[\s\S]*outcome of the last approved sweep/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a real out-of-bounds reason still asks the owner, and a fixable mistake beside it is fixed first', () => {
   const asFix = { tier: 'fix', modifiers: [], roles: fixFloor() };
   const r = approveRun(asFix, sweepRepo());
@@ -108,7 +108,7 @@ test('a real out-of-bounds reason still asks the owner, and a fixable mistake be
   assert.equal(approveRun({ tier: 'first push', roles: [] }).status, 1, 'an owner tier is always the owner\'s');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('FIX THE CONTRACT clears nothing: the guard refuses a reviewer and there is no owner yes to log', () => {
   const c = featureContract();
   c.roles.pop();
@@ -123,7 +123,7 @@ test('FIX THE CONTRACT clears nothing: the guard refuses a reviewer and there is
 
 // The owner, 2026-11-03 (option B) and 2026-11-04 (the hook): a role's spend is about 14k x calls + g x calls^2 / 2,
 // so its budget comes from a call cap the script computes from, never a typed number.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a role\'s budget is computed from its call cap, and a typed budget changes nothing', () => {
   const c = featureContract();
   c.roles.forEach((x) => { x.calls = 12; x.budget = 1; });
@@ -135,7 +135,7 @@ test('a role\'s budget is computed from its call cap, and a typed budget changes
   assert.match(r.stdout, /12 calls, budget 384,000/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a role that must read a file over 40 KB gets the larger growth, read from the branch and not the contract', () => {
   const dir = sweepRepo({ 'src/big.ts': 'x'.repeat(41 * 1024), 'src/small.ts': 'x\n', 'src/sync.test.ts': 'test\n' });
   const c = featureContract();
@@ -147,7 +147,7 @@ test('a role that must read a file over 40 KB gets the larger growth, read from 
   assert.equal(approvalLog(dir).pop().budget, (14000 * 12 + 6000 * 72) + 4 * (14000 * 12 + 3000 * 72));
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a call cap is a whole number; over the standard needs a reason; never over 2x', () => {
   for (const bad of [undefined, 0, 4, 1.5, '12', true]) {
     const c = featureContract();
@@ -171,7 +171,7 @@ test('a call cap is a whole number; over the standard needs a reason; never over
   assert.match(beyond.stdout, /ASK THE OWNER[\s\S]*over 2x the standard of 15/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the 25% trip stays on the whole sweep: one role over its own budget does not pause', () => {
   const r = approveRun(featureContract());
   const budget = approvalLog(r.dir).pop().budget;
@@ -189,7 +189,7 @@ test('the 25% trip stays on the whole sweep: one role over its own budget does n
 
 // F37 (the 1.23.0 sweep): the cap and the ceiling come from the brief alone. A later message is a tool's answer,
 // which may hold any text (a file that reads "Call cap: 2"), so it never sets either.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the call cap and the token ceiling are read from the brief, never from a later message', () => {
   const dir = makeTemp('cap-');
   const session = path.join(dir, 'session-1');
@@ -209,7 +209,7 @@ test('the call cap and the token ceiling are read from the brief, never from a l
 // Token audit #7 and #8 (workbench results/token-audit, W5 and W6): results over 40 KB were 57% of reviewer tool
 // bytes, re-read from cache on every later call; and 50 times a reviewer sat over 5 minutes and rewrote its whole
 // cache. A reviewer reads a large file by range, and runs nothing that waits past 5 minutes.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a reviewer reads a file over 40 KB by range, and runs nothing in the background or past 5 minutes', () => {
   const dir = makeTemp('cap-');
   const big = path.join(dir, 'big.txt');
@@ -239,7 +239,7 @@ test('a reviewer reads a file over 40 KB by range, and runs nothing in the backg
 
 // N1's other half: a checker reads like a reviewer, so it waits on nothing past 5 minutes either; a builder's own
 // test run may be long, but a background run or a monitor leaves it idle, and its cache is written again.
-// why: guards rule:sub-agent-verification
+// why: guards rule:tdd
 test('a checker runs nothing that waits past 5 minutes, and a builder runs nothing in the background', () => {
   const dir = makeTemp('cap-');
   const as = (type, tool, input) => capHook(dir, 1, 12, { agent_type: type, tool_name: tool, tool_input: { command: 'npm test', ...input } }).permissionDecision;
@@ -267,7 +267,7 @@ test('no agent may log the owner\'s yes or a resume, in any shell', () => {
   assert.equal(capHook(dir, 1, 12, { agent_type: 'reviewer', tool_name: 'Bash', tool_input: { command: 'node approve.mjs c.json --outcome --agents a' } }).permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the call-cap hook counts real calls and refuses tools near the cap, but never the report', () => {
   const dir = makeTemp('cap-');
   // The hook sees the calls before the one it is asked about, and that one is spent already: refused, it still costs a
@@ -284,7 +284,7 @@ test('the call-cap hook counts real calls and refuses tools near the cap, but ne
   assert.equal(capHook(dir, 20, 12, { transcript_path: path.join(dir, 'nope.jsonl') }).permissionDecision, 'allow', 'no transcript: the sweep trip stands behind it');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the sweep guard starts a reviewer only with a brief that carries a call cap from the cleared contract', () => {
   const r = approveRun(featureContract());
   const run = (prompt) => sweepGuard(r.dir, { tool_input: { subagent_type: 'reviewer', prompt } });
@@ -295,7 +295,7 @@ test('the sweep guard starts a reviewer only with a brief that carries a call ca
   assert.equal(run('review this. Call cap: 5.').permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a role\'s token ceiling is the p90 of the last 60 roles measured, or 1.25x its budget before 20 are', () => {
   const dir = sweepRepo();
   // Ten old roles far over everything, then 60 from 10,000 to 600,000: only the last 60 count.
@@ -312,7 +312,7 @@ test('a role\'s token ceiling is the p90 of the last 60 roles measured, or 1.25x
   assert.match(cold.stdout, /fewer than 20 roles measured/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the sweep guard starts a reviewer only with its role\'s token ceiling from the cleared contract', () => {
   // Role 2 has a larger cap, so a larger budget and ceiling than role 1's.
   const contract = featureContract();
@@ -339,7 +339,7 @@ test('the sweep guard starts a reviewer only with its role\'s token ceiling from
   assert.equal(run(brief(` Token ceiling: ${e.ceilings[0]}.`)).permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a sweep the owner cleared in the pop-up starts its reviewers under the ask\'s token ceilings', () => {
   const r = approveRun(askContract());
   const code = r.stdout.match(/`sweep yes ([0-9a-f]{6})`/)[1];
@@ -382,7 +382,7 @@ test('a pop-up yes line with no ceilings of its own still holds its reviewers to
   assert.equal(run(brief(` Token ceiling: ${d.ceilings[0]}.`)).permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the call-cap hook stops a reviewer before a call would take it past its token ceiling', () => {
   const dir = makeTemp('ceil-');
   const session = path.join(dir, 'session-1');
@@ -578,7 +578,7 @@ test('the outcome holds each role to its dollar ceiling and the sweep to a dolla
 
 // The build 11 sweep: the message making a call may be in the transcript when the hook reads it, or not yet. A call
 // still waiting on its answer is the one asked about, so it never counts twice and the cap lands on the same call.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the call cap counts the calls before this one, whether or not this one is written yet', () => {
   const dir = makeTemp('cap-');
   const session = path.join(dir, 'session-1');
@@ -619,7 +619,7 @@ test('the call cap leaves out the call asked about by its id, even when a later 
   assert.equal(r.stdout, '', 'two calls before this one, under the cap');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('under token ceilings a sweep 40% over its budget does not pause: the bound holds each role instead', () => {
   const { o, line } = driftSweep(Array(5).fill(0).map(usual));
   assert.equal(line.tokens, 750000, 'over 1.25x the 537,500 budget');
@@ -630,7 +630,7 @@ test('under token ceilings a sweep 40% over its budget does not pause: the bound
   assert.equal(line.roles[0].stopped, false);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the drift signals pause a sweep, each by name', () => {
   const over = driftSweep([[[10000, 0, 0, 0], ...Array(5).fill([0, 60000, 0, 0])], usual(), usual(), usual(), usual()]);
   assert.match(over.o.stdout, /paused: .*ceiling did not hold[^\n]*310,000 against 200,000/, '310,000 is past 200,000 plus one 60,000 call');
@@ -871,7 +871,7 @@ test('a finding above the RECORD line with every key escaped, and no plain id ke
 });
 
 // The 1.23.0 sweep's findings on the drift signals.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a reviewer that only read the hook\'s words was not stopped: only the hook\'s refusal counts', () => {
   // Roles that read call-cap.cjs or this script see the words in a tool's plain answer.
   const reader = () => [[10000, 0, 0, 0], { read: 'deny(`Token ceiling reached (${n(used)} of ${n(ceiling)}): ...`)' }, { read: 'Token ceiling reached (122,000 of 200,000)' }, ...Array(5).fill([0, 28000, 0, 0])];
@@ -889,7 +889,7 @@ test('the ceiling\'s check allows one call past it, the margin the hook works wi
 
 // Build 11: the 1.36.0 triage said "the hook is missing or did not fire" for roles whose transcripts held the hook's
 // own refusal. A role the hook did stop is named as stopped too late, which points at the hook's margin, not its wiring.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a role past its ceiling that the hook did stop is named as stopped too late, not as unhooked', () => {
   const late = [[10000, 0, 0, 0], ...Array(4).fill([0, 50000, 0, 0]), { refused: 'Token ceiling reached (210,000 of 200,000): one more call would pass it.' }, [0, 60000, 0, 0], [0, 70000, 0, 0]];
   const { o } = driftSweep([late, usual(), usual(), usual(), usual()]);
@@ -900,14 +900,14 @@ test('a role past its ceiling that the hook did stop is named as stopped too lat
   assert.match(open.o.stdout, /auto-approval paused: [^\n]*the call-cap meter let 1 call\(s\) of [^\n]+ through unread \(ENOENT\)/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a role past its call cap pauses the sweep under ceilings too: the cap did not hold', () => {
   // 8 calls of 10,000 against a cap of 5: inside the token ceiling, past the cap's one-call margin.
   const { o } = driftSweep([[[10000, 0, 0, 0], ...Array(7).fill([0, 10000, 0, 0])], usual(), usual(), usual(), usual()]);
   assert.match(o.stdout, /paused: .*ran 8 calls against its cap of 5[^\n]*no call-cap hook/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('ceilings set from the budgets keep the whole-sweep trip, however many roles were measured since', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -920,7 +920,7 @@ test('ceilings set from the budgets keep the whole-sweep trip, however many role
   assert.match(o.stdout, /paused: .*tokens 750000 ran 40% over the budget/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 // renamed from: the one guard process runs the call-cap hook on every tool an agent calls, and never for the main session
 test('the one guard process runs the call-cap hook on every tool an agent calls, and for the main session too, for the context watch', () => {
   const { routes } = require(path.resolve('project/.claude/guard.cjs'));
@@ -928,7 +928,7 @@ test('the one guard process runs the call-cap hook on every tool an agent calls,
   assert.ok(routes('Read').includes('call-cap.cjs'), 'the main session reaches call-cap for the context watch');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 // From 1.37.0 (T6) the wording is in the brief approve.mjs writes (checked in the brief test); the skill sends the lead there.
 test('the sweep skill gives the lead the brief\'s call-cap wording', () => {
   const skill = read(path.resolve('user/skills/pre-pr-sweep/SKILL.md'));
@@ -936,7 +936,7 @@ test('the sweep skill gives the lead the brief\'s call-cap wording', () => {
   assert.match(skill, /FIX THE CONTRACT/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a transcript from another repo is not this sweep\'s spend', () => {
   const r = approveRun(featureContract());
   const ids = cheapRoles(5);
@@ -952,7 +952,7 @@ test('a transcript from another repo is not this sweep\'s spend', () => {
   assert.equal(ok.status, 0, ok.stdout);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a round starts at its clearing, so a reviewer started before it is not this sweep\'s', () => {
   const dir = sweepRepo();
   const bad = featureContract();
@@ -989,7 +989,7 @@ test('the model check reads what the decision cleared, in both directions', () =
   assert.doesNotMatch(higher, /paused/, 'the lead reruns it; no pause');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('outcome numbers are whole and not negative; a reused id is caught in any case', () => {
   const r = approveRun(featureContract());
   const ids = cheapRoles(5);
@@ -1007,7 +1007,7 @@ test('outcome numbers are whole and not negative; a reused id is caught in any c
   assert.match(o.stdout, /already logged for an earlier outcome/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('--none-ran needs an approval, and an unreadable spend writes its triage report', () => {
   const dir = sweepRepo();
   const c = featureContract();
@@ -1021,7 +1021,7 @@ test('--none-ran needs an approval, and an unreadable spend writes its triage re
   assert.match(approveIn(dir, [r.f, '--outcome', '--none-ran']).stdout, /has none/, 'closed once, there is nothing left to close');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the summary leaves old hand-typed outcomes out of tokens against budget', () => {
   const r = approveRun(featureContract());
   outcome(r, '200000');
@@ -1034,7 +1034,7 @@ test('the summary leaves old hand-typed outcomes out of tokens against budget', 
 });
 
 // The 1.17.0 sweep's fix round. Each test names what the sweep found.
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('an owner tier gets a real budget, its trip fires, and its call caps are checked', () => {
   const r = approveRun({ ...featureContract(), tier: 'first push' });
   assert.equal(r.status, 1, r.stdout);
@@ -1050,7 +1050,7 @@ test('an owner tier gets a real budget, its trip fires, and its call caps are ch
   assert.match(b.stdout, /no call cap[\s\S]*owner decides: the launch gate tier/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a model outside the reviewer model rule asks the owner, and an unknown model at the outcome pauses', () => {
   for (const model of ['claude-haiku-5-5', '']) {
     const c = featureContract();
@@ -1067,7 +1067,7 @@ test('a model outside the reviewer model rule asks the owner, and an unknown mod
   assert.doesNotMatch(ran, /paused/, 'the lead reruns it; no pause');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the guard binds each start to one role\'s cap, and the owner\'s yes carries the caps', () => {
   const c = featureContract();
   c.roles.forEach((x, i) => { x.calls = [5, 5, 6, 7, 8][i]; });
@@ -1086,7 +1086,7 @@ test('the guard binds each start to one role\'s cap, and the owner\'s yes carrie
   assert.equal(sweepGuard(a.dir, { tool_input: { subagent_type: 'reviewer', prompt: 'no cap line' } }).permissionDecision, 'deny');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 // Build 18 (I9, plan section 4): docs data is triage at any size; code under docs/ still counts as an added file.
 // renamed from: M14 stays narrow: only docs/migrations is left out, and a contract's own lines never count against triage
 test('M14 stays narrow: docs data is left out but never docs code, and a contract\'s own lines never count against triage', () => {
@@ -1104,7 +1104,7 @@ test('M14 stays narrow: docs data is left out but never docs code, and a contrac
   assert.match(approveRun(t, nested).stdout, /ASK THE OWNER/, 'a contract in another folder is not this sweep\'s');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a branch cannot drop a cap the project set on its base', () => {
   const dir = makeTemp('approve-');
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
@@ -1122,7 +1122,7 @@ test('a branch cannot drop a cap the project set on its base', () => {
   assert.match(r.stdout, /over its cap of 0/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('going lighter after FIX THE CONTRACT is the owner\'s; adding what it named is not', () => {
   const sec = { tier: 'fix', modifiers: ['security-sensitive'], roles: fixFloor() };
   const a = approveRun(sec, fixRepo());
@@ -1140,7 +1140,7 @@ test('going lighter after FIX THE CONTRACT is the owner\'s; adding what it named
   assert.match(approveIn(d.dir, ['--summary']).stdout, /sent back to fix: 1/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a crashed reviewer gets one more start for its role, and its spend stays on that role', () => {
   const s = crashedSweep();
   assert.equal(s.start(1), 'allow');
@@ -1177,7 +1177,7 @@ test('a crashed reviewer gets one more start for its role, and its spend stays o
   assert.match(s.retry(1, 'r1').stdout, /r1 \(already logged/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a crash and its retry each had the whole token ceiling: the check reads the retry alone (the 1.23.0 sweep)', () => {
   const s = crashedSweep();
   const ceiling = approvalLog(s.dir).filter((e) => e.kind === 'decision').pop().ceilings[0];
@@ -1198,7 +1198,7 @@ test('a crash and its retry each had the whole token ceiling: the check reads th
 
 // A still-running reviewer has no `finished` either, so only a quiet transcript reads as a crash. Both clocks must be
 // old: the file's mtime and the last entry's timestamp, whichever is later.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a reviewer that may still be running is refused a retry until its transcript has gone quiet', () => {
   const s = crashedSweep();
   const before = sweepLog(s.dir).length;
@@ -1221,7 +1221,7 @@ test('a reviewer that may still be running is refused a retry until its transcri
   assert.match(read(path.resolve('user/skills/pre-pr-sweep/SKILL.md')), /its transcript quiet for 10 minutes\)[^\n]*A crash's tokens count against its role's budget;/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a second retry of a role is refused and goes to the owner through --cut-short', () => {
   const s = crashedSweep();
   transcripts({ r1b: [[0, 100, 0, 0]] }, { r1b: { finished: false } }, s.cfg);
@@ -1237,7 +1237,7 @@ test('a second retry of a role is refused and goes to the owner through --cut-sh
   assert.equal(approveIn(s.dir, [s.f, '--outcome', '--cut-short']).status, 0);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a retry needs a crashed reviewer of this sweep, in the role it names', () => {
   const s = crashedSweep();
   const refused = (r, re) => { assert.equal(r.status, 1, r.stdout); assert.match(r.stdout, re); };
@@ -1257,7 +1257,7 @@ test('a retry needs a crashed reviewer of this sweep, in the role it names', () 
   assert.equal(sweepLog(s.dir).length, before, 'a refusal logs nothing');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a retry needs an open sweep, and the crashed id cannot also stand as the role\'s report', () => {
   const s = crashedSweep();
   assert.equal(s.retry(1, 'r1').status, 0);
@@ -1272,7 +1272,7 @@ test('a retry needs an open sweep, and the crashed id cannot also stand as the r
   assert.match(late.stdout, /no cleared sweep is open/);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a sweep cut short has a way out: the next contract asks the owner, and the yes closes it unmeasured', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -1296,7 +1296,7 @@ test('a sweep cut short has a way out: the next contract asks the owner, and the
   assert.equal(approveIn(short.dir, [n2]).status, FIX_EXIT, 'a wrong id count alone marks nothing');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('an outcome is measured against the clearing, whatever is decided after it', () => {
   const r = approveRun(featureContract());
   approveIn(r.dir, [r.f, '--escape', 'a bug slipped through']);
@@ -1316,7 +1316,7 @@ test('an outcome is measured against the clearing, whatever is decided after it'
   assert.equal(logOutcome(f, ids, cfg).status, 0, 'a later FIX line never stands for the sweep that ran');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a reviewer started before the owner\'s yes is not this round\'s, and a second round starts fresh', () => {
   const a = approveRun(askContract());
   const ids = cheapRoles(3);
@@ -1332,7 +1332,7 @@ test('a reviewer started before the owner\'s yes is not this round\'s, and a sec
   assert.match(logOutcome(r, old, oldCfg).stdout, /before this sweep was cleared/, 'the first clearing after the last outcome');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 // renamed from: what the rules bound stays with the owner: a re-sweep that grows, a rebased HEAD, project caps, a big triage
 test('what the rules bound stays with the owner: context over the limit, project caps, a big triage', () => {
   const c = featureContract();
@@ -1348,7 +1348,7 @@ test('what the rules bound stays with the owner: context over the limit, project
   assert.equal(approveRun(t, fixRepo({ 'src/page.ts': Array.from({ length: 30 }, (_, i) => `export const r${i} = ${i};`).join('\n') })).status, 1, 'a triage over its lines');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the 25% trip sits at 25%', () => {
   const under = approveRun(featureContract());
   assert.doesNotMatch(outcome(under, String(Math.floor(537500 * 1.25) - 1)).stdout, /paused/);
@@ -1356,7 +1356,7 @@ test('the 25% trip sits at 25%', () => {
   assert.match(outcome(at, String(Math.ceil(537500 * 1.25))).stdout, /paused/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a project whose settings lack the call-cap hook is sent back to wire it', () => {
   const dir = sweepRepo();
   fs.mkdirSync(path.join(dir, '.claude'));
@@ -1370,7 +1370,7 @@ test('a project whose settings lack the call-cap hook is sent back to wire it', 
   assert.equal(approveIn(dir, [r.f]).status, 0);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the call-cap hook reads a real transcript: other lines, a half-written line, and a quoted cap change nothing', () => {
   const dir = makeTemp('cap-');
   const session = path.join(dir, 's');
@@ -1395,7 +1395,7 @@ test('the settings wire the hook at its installed path', () => {
   assert.ok(fs.existsSync(path.resolve('user/kit-hooks/call-cap.cjs')));
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a reviewer past its cap is named at the outcome, and the notice shows modifiers and base', () => {
   const r = approveRun(featureContract());
   assert.match(r.stdout, /Modifiers: none; diff against main/);
@@ -1426,7 +1426,7 @@ test('a removed worktree is read from its nearest folder, and the shell\'s GIT_D
 });
 
 // The 1.17.0 re-sweep's fixes and test gaps.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a lighter sweep stays the owner\'s across reruns, a second mistake and a new file name', () => {
   const sec = { tier: 'fix', modifiers: ['security-sensitive'], roles: fixFloor() };
   const a = approveRun(sec, fixRepo());
@@ -1450,7 +1450,7 @@ test('a lighter sweep stays the owner\'s across reruns, a second mistake and a n
   assert.equal(approveIn(y.dir, [y.f, '--owner-yes', 'yes lighter is right']).status, 0, 'the owner can agree');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('with no project settings the notice says the cap has no hook; a hook in the local settings counts', () => {
   const r = approveRun(featureContract());
   assert.equal(r.status, 0, r.stdout);
@@ -1465,7 +1465,7 @@ test('with no project settings the notice says the cap has no hook; a hook in th
   assert.doesNotMatch(w.stdout, /no call-cap hook/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 // renamed from: an out-of-trial model cleared by the owner still pauses at the outcome
 test('an out-of-trial model cleared by the owner does not pause at the outcome and names no rerun', () => {
   const c = askContract();
@@ -1482,7 +1482,7 @@ test('an out-of-trial model cleared by the owner does not pause at the outcome a
   assert.doesNotMatch(out.stdout, /it ran on claude-haiku-5-5/, 'and no rerun names it');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a branch cannot raise a cap it inherited, and the outcome holds to an owner\'s clearing', () => {
   const dir = makeTemp('approve-');
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); };
@@ -1505,7 +1505,7 @@ test('a branch cannot raise a cap it inherited, and the outcome holds to an owne
   assert.equal(approvalLog(a.dir).filter((e) => e.kind === 'outcome').pop().budget, budget);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 // Build 18 (I9): what docs/ leaves out is its data; code in any docs folder still asks.
 // renamed from: the notice prints the real modifiers, M14 leaves no other docs folder out, and a quoted path still counts
 test('the notice prints the real modifiers, M14 leaves no docs code out, and a quoted path still counts', () => {
@@ -1521,7 +1521,7 @@ test('the notice prints the real modifiers, M14 leaves no docs code out, and a q
 });
 
 // The 1.17.0 re-sweep's second half. Covered by tests; by the owner's rule there is no third pass.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('a stop at this HEAD binds whatever comes after it: an outcome, an ask, a typo fixed, another branch', () => {
   const dir = fixRepo();
   const a = approveRun({ tier: 'fix', modifiers: [], roles: fixFloor() }, dir);
@@ -1552,7 +1552,7 @@ test('a stop at this HEAD binds whatever comes after it: an outcome, an ask, a t
   assert.equal(approveIn(moved, [m.f]).status, 0, 'a new commit starts clean');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('closing a sweep cut short says what started, and a sweep that ran is not logged as none ran', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -1581,7 +1581,7 @@ test('closing a sweep cut short says what started, and a sweep that ran is not l
 // 1.21.0 handoff item 29: an outcome named any reviewer transcript whose brief carried the tag, so a cheap decoy
 // could stand in for the reviewer the guard started. The guard writes the start's tool id into the role's slot, and
 // the outcome counts only the transcript Claude Code wrote for that start.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('an outcome counts only the reviewer the guard started for each role, not a decoy with the same tag', () => {
   const r = approveRun(featureContract());
   const at = lastClearing(r.dir);
@@ -1602,7 +1602,7 @@ test('an outcome counts only the reviewer the guard started for each role, not a
 
 // 1.21.0 handoff item 35: a second run on a contract already cleared at this HEAD, with reviewers still to start, is
 // told to log the outcome first, and its line leaves the clearing standing for the roles still to start.
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('running approve.mjs again on a live cleared contract keeps its clearing, so the other roles still start', () => {
   const r = approveRun(featureContract());
   assert.equal(r.status, 0, r.stdout);
@@ -1621,7 +1621,7 @@ test('running approve.mjs again on a live cleared contract keeps its clearing, s
 });
 
 // 1.21.0 handoff item 34: git reads a plain "main" or "origin/main" as a tag of that name first.
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a tag named like the default branch does not pick the base the diff is read from', () => {
   for (const tag of ['main', 'origin/main']) {
     const dir = sweepRepo();
@@ -1634,7 +1634,7 @@ test('a tag named like the default branch does not pick the base the diff is rea
 
 // 1.21.0 handoff item 33: the uncommitted check skipped every .md and .json under the contract's folder, so work
 // kept there passed unseen. Only the sweep's own paper beside the contract is left out: reports, and contracts.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('uncommitted work in the contract\'s folder counts, except the reports and contracts beside the contract', () => {
   for (const [file, text, counts] of [
     ['sweeps/settings.json', '{"apiUrl":"https://example.test"}\n', true],
@@ -1653,7 +1653,7 @@ test('uncommitted work in the contract\'s folder counts, except the reports and 
 
 // The 1.22.0 sweep (T1): the helper above plays the guard for every outcome, so this one runs approve.mjs itself: a
 // tagged reviewer the guard never started (no slot at all) is not counted.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('an outcome refuses a tagged reviewer when the guard recorded no start for its role', () => {
   const r = approveRun(featureContract());
   const hash = approvalLog(r.dir).pop().hash;
@@ -1665,7 +1665,7 @@ test('an outcome refuses a tagged reviewer when the guard recorded no start for 
   assert.match(o.stdout, /reviewer the guard started for role 1/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the sweep guard refuses a reviewer brief under another agent type, and a reviewer started outside git', () => {
   const dir = makeTemp('guard-');
   const r = approveRun(featureContract());
@@ -1679,7 +1679,7 @@ test('the sweep guard refuses a reviewer brief under another agent type, and a r
   assert.equal(sweepGuard(dir).permissionDecision, 'deny', 'a reviewer outside git has no log to clear it');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the hook check needs the sweep guard too, and hooks off in the local or user settings is not wired', () => {
   const both = '{"hooks":{"PreToolUse":[{"args":["/opt/kit/kit-hooks/call-cap.cjs"]},{"args":["/opt/kit/kit-hooks/sweep-guard.cjs"]}]}}\n';
   const setUp = (text) => {
@@ -1709,7 +1709,7 @@ test('the hook check needs the sweep guard too, and hooks off in the local or us
 
 // The 1.25.1 sweep: since V3 the call cap and the sweep guard run through the launcher the user settings wire (and
 // guard.cjs before it), never from a project's settings, so the hook check reads that wiring too.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the hook check reads the call cap and sweep guard the guard launcher runs from the Claude config folder', () => {
   const dir = sweepRepo();
   fs.mkdirSync(path.join(dir, '.claude'));
@@ -1785,7 +1785,7 @@ test('the hook check reads real wiring, and a branch cannot delete its way out o
   assert.match(approveRun(askContract()).stdout, /no call-cap hook/, 'an ask says it too');
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a smaller contract tried while an outcome is owed opens no second clearing, and the outcome measures the first', () => {
   const big = featureContract();
   big.roles.forEach((x) => { x.calls = 15; });
@@ -1803,7 +1803,7 @@ test('a smaller contract tried while an outcome is owed opens no second clearing
   assert.equal(approvalLog(dir).filter((e) => e.kind === 'outcome').pop().budget, 2737500, 'the big contract is the only clearing');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:swarm-contract
 test('the reviewer role keeps clear of the prompt it cannot answer', () => {
   // pin: 2 (the reviewer's order: it never logs an owner yes)
   assert.match(read(path.resolve('user/agents/reviewer.md')), /Never run a shell command naming `approve\.mjs` with `--owner-yes`/);

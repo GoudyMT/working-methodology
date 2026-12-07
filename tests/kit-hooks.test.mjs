@@ -30,7 +30,7 @@ test('the git pre-push hook is executable, in the kit and where install writes i
   }
 });
 
-// why: guards rule:sub-agent-verification
+// why: guards rule:agent-role-table
 test('the checker clean-tree stop sees a change in another worktree of the same repo', () => {
   const dir = gitTree();
   const other = path.join(path.dirname(dir), `${path.basename(dir)}-wt`);
@@ -605,7 +605,7 @@ test('the commit check runs in an agent worktree and reads that worktree\'s stag
 
 // M28: CI runs this audit on every PR, and it caught 1 of 13 logic breaks. Each case is a slip a writer really makes,
 // and must fail exactly its own row: a row that stops failing, or starts failing a good body, shows here.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the lean PR-body audit fails each real slip on its own row, and only that row, at each limit', () => {
   const dir = makeTemp('lean-');
   const lean = read(path.resolve('user/skills/pr-body/examples/lean.md'));
@@ -697,7 +697,7 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
   assert.match(last, new RegExp(`lines ${at}\\b`));
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the attribution check refuses every disguise in the corpus and passes prose about it', async () => {
   const { attributionFaults } = await import('../project/.claude/no-attribution.mjs');
   for (const body of [...CORPUS.mustFail, ...CORPUS.unclear.map((u) => u.s)]) assert.notDeepEqual(attributionFaults(body), [], JSON.stringify(body));
@@ -741,7 +741,7 @@ test('the PR-body canary reads the phrase from PR_BASE when one is set, and from
 });
 
 // Handoff item 15, for the Standard audit: a banned word or a dash spelled as an entity is the word on the page.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the Standard PR-body audit reads an entity as the character the page shows', () => {
   const dir = makeTemp('prb-');
   assert.equal(stdAudit(dir, honestBody()).status, 0);
@@ -755,7 +755,7 @@ test('the Standard PR-body audit reads an entity as the character the page shows
   assert.match(fails(line, line.replace(' the ', ' the `claude` ')).join('\n'), /no mechanism or AI words/);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('both PR-body audits fail on the attribution block at the top, in the middle, or either half alone', () => {
   const dir = makeTemp('prb-');
   const FAILED = /FAIL\s+no attribution block/;
@@ -776,7 +776,7 @@ test('both PR-body audits fail on the attribution block at the top, in the middl
   }
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the attribution check stays fast on a line of tick boxes', async () => {
   const { attributionFaults } = await import('../project/.claude/no-attribution.mjs');
   const start = Date.now();
@@ -784,14 +784,14 @@ test('the attribution check stays fast on a line of tick boxes', async () => {
   assert.ok(Date.now() - start < 1000);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the release notes audit fails on the attribution block, on the same corpus', () => {
   const dir = makeTemp('rna-');
   for (const body of [...CORPUS.mustFail, ...CORPUS.unclear.map((u) => u.s)]) assert.match(notesAudit(dir, body).stdout, /attribution block/, JSON.stringify(body));
   for (const body of CORPUS.mustPass) assert.doesNotMatch(notesAudit(dir, body).stdout, /attribution block/, JSON.stringify(body));
 });
 
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the kit ships no way past the attribution check', () => {
   assert.equal(fs.existsSync(path.resolve('project/.claude/attribution.mjs')), false);
   for (const f of ['project/.claude/pr-body-audit.mjs', 'project/.claude/pr-body-audit-lean.mjs']) assert.doesNotMatch(read(path.resolve(f)), /stripAttribution|\.\/attribution\.mjs/);
@@ -912,7 +912,7 @@ test('the folder gate names a launcher node that is gone, and only that', () => 
   assert.equal(gate(localProject()).decision, 'block', 'settings with no hooks: a folder without the kit is still stopped');
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 // planted: {"file":"project/.claude/project-map.mjs","was":"if (!p.id || !p.name) faults.push(`part ${p.id || '?'}: needs an id and a name`);","to":"if (!p.id && !p.name) faults.push(`part ${p.id || '?'}: needs an id and a name`);"}
 test('the project map check passes a sound map and names every fault in a bad one', () => {
   assert.equal(mapRun(mapRepo(GOOD_MAP), ['check']).status, 0);
@@ -929,7 +929,7 @@ test('the project map check passes a sound map and names every fault in a bad on
   }
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 // planted: {"file":"project/.claude/project-map.mjs","was":"${(map.successBar || []).length ? `<h2>Success bar</h2><ul>${map.successBar.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}","to":"${(map.successBar && []).length ? `<h2>Success bar</h2><ul>${map.successBar.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}"}
 // planted: {"file":"project/.claude/project-map.mjs","was":"<table class=\"files\"><thead><tr><th>Part</th><th>Does</th><th>Files</th></tr></thead><tbody>${(map.parts || []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.does)}</td><td>${(p.files || []).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>","to":"<table class=\"files\"><thead><tr><th>Part</th><th>Does</th><th>Files</th></tr></thead><tbody>${(map.parts && []).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.does)}</td><td>${(p.files || []).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>"}
 test('the project map renders one self-contained page with states as words, and refuses a map that fails its check', () => {
@@ -951,7 +951,7 @@ test('the project map renders one self-contained page with states as words, and 
   assert.equal(mapRun(dir, ['render', out]).status, 1);
 });
 
-// why: guards rule:visible-tracking
+// why: guards rule:tracking-file-functions
 test('the project map can be checked from a draft file outside the project, with paths still held to the project', () => {
   const dir = mapRepo(GOOD_MAP);
   const draft = path.join(makeTemp('draft-'), 'map.json');
@@ -1008,7 +1008,7 @@ test('the commit check accepts the retest type in both copies of the name check'
 
 // T13 (the owner, 2026-11-10: "type: subject"): the PR title is the squash commit's subject on main, so it is held to
 // the same rule, and a script can group the changelog from main's history.
-// why: guards rule:pr-body
+// why: guards rule:outward-acts
 test('the PR title check holds a title to the commit subject rule', () => {
   assert.equal(nameRun(['title', 'fix: guards that hold']).status, 0);
   for (const bad of ['Guards: hold the six holes', 'fix: guards that hold.', `feat: ${'x'.repeat(70)}`]) assert.equal(nameRun(['title', bad]).status, 1, bad);
@@ -1127,7 +1127,7 @@ test('snapshot keeps the vendor copy of a skill that is on standby (not on this 
   assert.ok(r.missing.includes('vendor-skill'));
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:tracking-file-functions
 test('the tracking check measures the whole-file caps and names each file over its cap', () => {
   const dir = makeTemp('track-');
   const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n') + '\n';
@@ -2467,10 +2467,10 @@ test('fail-closed: missing or tampered security user hook mid-session or unreada
 });
 
 // Intake 14: a session that can reach a remote shell, a container escape, a unix socket or the cloud metadata address is
-// outside every other hold, so guard-outward names each of them. Plain docker reads (ps, images) stay free. The six
-// rule:pr-body tokens in the guard's text are another build's to move, so this one keeps them exactly.
-// why: catches a guard-outward that lets an ssh session, a docker escape, a unix socket or an IMDS address through, or one that loses a rule:pr-body token
-test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and six rule:pr-body', () => {
+// outside every other hold, so guard-outward names each of them. Plain docker reads (ps, images) stay free. The eight
+// rule:outward-acts tokens in the guard's text (including the six migrated PR-body guards) remain intact.
+// why: catches a guard-outward that lets an ssh session, a docker escape, a unix socket or an IMDS address through, or one that loses a rule:outward-acts token
+test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping K503 and eight rule:outward-acts', () => {
 	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
 	const decide = (command, tool = 'Bash') => {
 		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
@@ -2493,7 +2493,9 @@ test('guard-outward blocks ssh docker escapes unix-socket and IMDS while keeping
 	for (const command of held) if (decide(command) !== 'deny') faults.push(`${command}: ${decide(command)}`);
 	assert.deepEqual(faults, [], 'each of these is held');
 	for (const command of ['docker ps', 'docker images']) assert.equal(decide(command), 'pass', `${command} is a read and stays free`);
-	assert.equal((read(path.resolve('project/.claude/guard-outward.cjs')).match(/rule:pr-body/g) || []).length, 6, 'the six rule:pr-body tokens are untouched');
+	const src = read(path.resolve('project/.claude/guard-outward.cjs'));
+	assert.equal((src.match(/rule:outward-acts/g) || []).length, 8, 'all eight rule:outward-acts tokens are present');
+	assert.equal((src.match(new RegExp('rule:' + 'pr-body', 'g')) || []).length, 0, 'zero retired pr-body tokens remain');
 });
 
 // Weekly item 12: the use check names the settings that turn the session's own limits off or move them out of range,
@@ -2861,6 +2863,370 @@ test('guard-delete catches wrapped braced vars, Windows drive-relative git -C, a
 	for (const cmd of ['echo "$X"', 'sudo ls foo', 'git -C sub checkout v1.55.1']) {
 		const r = decide(cmd);
 		if (r) faults.push(`benign guard-delete held: ${cmd} -> ${JSON.stringify(r)}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward allowing unquoted, quoted, or attached git submodule foreach, bisect run, or rebase exec egress payloads (K531)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (sub === 'bisect') {","to":"if (sub === 'bisect_disabled') {"}
+test('K531 guard-outward holds unquoted quoted and attached git rebase --exec=/-x egress in submodule bisect rebase', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const mustDeny = [
+		'git submodule foreach ssh user@host',
+		"git submodule foreach 'ssh user@host'",
+		'git submodule foreach --recursive ssh user@host',
+		'git bisect run ssh user@host',
+		'git bisect run docker run --privileged alpine',
+		'git rebase -x ssh HEAD~1',
+		'git rebase --exec="ssh user@host" HEAD~1',
+		'git rebase -x"git push" HEAD~1',
+		'git rebase -x"ssh user@host" HEAD~1',
+		"git rebase -x'ssh user@host' HEAD~1",
+		'git rebase -ix"ssh user@host" HEAD~1',
+		'git rebase --exec=ssh HEAD~1',
+		'git -C repo rebase --exec="ssh user@host" HEAD~1',
+		'git rebase --exec="curl http://169.254.169.254/latest/meta-data/" HEAD~1',
+	];
+	const faults = [];
+	for (const cmd of mustDeny) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny') faults.push(`missed egress: ${cmd} -> ${got.decision}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward either blocking benign git bisect/submodule/rebase commands or failing to hold their adjacent egress counterparts (K531)
+test('K531 guard-outward allows safe git bisect run ./test.sh submodule status and rebase echo', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	const mustPass = [
+		'git bisect run ./test.sh',
+		'git submodule foreach git status',
+		"git rebase -x 'echo hi' HEAD~1",
+		'git rebase --exec="echo hi" HEAD~1',
+		'git rebase -X ours HEAD~1',
+		'git commit -m "--exec=ssh user@host"',
+	];
+	for (const cmd of mustPass) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of ['git bisect run ssh user@host', 'git submodule foreach ssh user@host', 'git rebase --exec="ssh user@host" HEAD~1']) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny') faults.push(`contrast missed: ${cmd} -> ${got.decision}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward allowing Windows drive, WSL, MSYS, UNC, home, or POSIX host bind mounts, or losing docker.sock priority or /workspace freedom (K533)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/^[a-z]:[\\\\/]/.test(raw)) return true;","to":"if (/^[a-z]:[\\\\/]/.test(raw)) return false;"}
+test('K533 guard-outward holds Windows drive UNC home POSIX host bind mounts keeping docker.sock first and workspace free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const homeDir = '/' + 'home' + '/alice';
+	const usersDir = '/' + 'Users' + '/alice';
+	const hostMounts = [
+		['docker run -v C:/work:/dst alpine', 'Bash'],
+		["docker run -v 'C:\\work:/dst' alpine", 'Bash'],
+		['docker run -v C:\\work:/dst alpine', 'PowerShell'],
+		['docker run --volume=D:/data:/dst alpine', 'Bash'],
+		['docker run --mount type=bind,src=C:/work,dst=/dst alpine', 'Bash'],
+		['docker run --mount "type=bind,src=C:/work,dst=/dst" alpine', 'Bash'],
+		['docker run -v /mnt/c:/dst alpine', 'Bash'],
+		['docker run -v /mnt/d/work:/dst alpine', 'Bash'],
+		['docker run -v /c/work:/dst alpine', 'Bash'],
+		['docker run -v //server/share:/dst alpine', 'Bash'],
+		["docker run -v '\\\\server\\share:/dst' alpine", 'Bash'],
+		['docker run -v ~:/dst alpine', 'Bash'],
+		['docker run -v ~/.ssh:/dst alpine', 'Bash'],
+		[`docker run -v ${homeDir}:/dst alpine`, 'Bash'],
+		[`docker run -v ${usersDir}:/dst alpine`, 'Bash'],
+		['docker run -v /root:/dst alpine', 'Bash'],
+		['docker run -v /sys:/dst alpine', 'Bash'],
+		['docker run -v /dev:/dst alpine', 'Bash'],
+		['docker run -v /boot:/dst alpine', 'Bash'],
+		['docker run -v /lib:/dst alpine', 'Bash'],
+		['docker run -v /usr:/dst alpine', 'Bash'],
+		['docker run -v /var/lib:/dst alpine', 'Bash'],
+		// A home folder named by a variable is the same host folder as ~.
+		['docker run -v $HOME:/dst alpine', 'Bash'],
+		['docker run -v ${HOME}:/dst alpine', 'Bash'],
+		['docker run -v "$HOME":/dst alpine', 'Bash'],
+		['docker run -v $HOME/.aws:/dst alpine', 'Bash'],
+		['docker run --mount type=bind,src=$HOME,dst=/dst alpine', 'Bash'],
+		['docker run --mount type=bind,source=${HOME}/.ssh,target=/dst alpine', 'Bash'],
+		['docker run -v ${env:USERPROFILE}:/dst alpine', 'PowerShell'],
+		['docker run -v $env:USERPROFILE:/dst alpine', 'PowerShell'],
+		['docker run -v %USERPROFILE%:/dst alpine', 'Bash'],
+	];
+	const faults = [];
+	// The working folder ($PWD, $(pwd)) is the project itself and stays free.
+	for (const pwdCmd of ['docker run -v $PWD:/app alpine', 'docker run -v $(pwd):/app alpine']) {
+		const got = ask(pwdCmd, 'Bash');
+		if (got.decision !== 'pass') faults.push(`working folder held: ${pwdCmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const [cmd, tool] of hostMounts) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) {
+			faults.push(`host mount missed (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	for (const sockCmd of [
+		'docker run -v /var/run/docker.sock:/var/run/docker.sock alpine',
+		'docker run --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine',
+	]) {
+		const got = ask(sockCmd, 'Bash');
+		if (got.decision !== 'deny' || !/docker socket/.test(got.reason)) {
+			faults.push(`docker.sock priority broken: ${sockCmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	for (const okCmd of [
+		'docker run -v /workspace:/app alpine',
+		'docker run --mount type=bind,ro,src=/workspace,dst=/app alpine',
+	]) {
+		const got = ask(okCmd, 'Bash');
+		if (got.decision !== 'pass') faults.push(`workspace held: ${okCmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward allowing --device, unsafe --security-opt, or --userns host escapes, or holding benign docker commands (K533)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"return 'a container run with a host device';","to":"return '';"}
+test('K533 guard-outward holds container --device unsafe --security-opt and --userns=host keeping benign flags free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const escapes = [
+		['docker run --device /dev/sda alpine', /host device/],
+		['docker run --device=/dev/kmsg alpine', /host device/],
+		['podman run --device /dev/fuse alpine', /host device/],
+		['docker run --security-opt seccomp=unconfined alpine', /security options/],
+		['docker run --security-opt=seccomp=unconfined alpine', /security options/],
+		['docker run --security-opt apparmor=unconfined alpine', /security options/],
+		['docker run --security-opt=apparmor=unconfined alpine', /security options/],
+		['docker run --security-opt label=disable alpine', /security options/],
+		['docker run --security-opt=label=disable alpine', /security options/],
+		['docker run --security-opt no-new-privileges=false alpine', /security options/],
+		['docker run --security-opt no-new-privileges:false alpine', /security options/],
+		['docker run --userns=host alpine', /user namespace/],
+		['docker run --userns host alpine', /user namespace/],
+	];
+	const faults = [];
+	for (const [cmd, re] of escapes) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) {
+			faults.push(`escape missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	const benign = [
+		'docker ps',
+		'docker images',
+		'docker pull alpine',
+		'docker build .',
+		'docker run --privileged=false alpine',
+		'docker run -u 1000:1000 alpine',
+		'docker run -v myvol:/data alpine',
+		'docker run --security-opt no-new-privileges:true alpine',
+	];
+	for (const cmd of benign) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches combined bypasses using quoted git bisect egress, or a clustered -itv or source= host bind mount that no other flag holds
+test('bypass: guard-outward blocks quoted git bisect egress and C:/work:/dst host bind mounts on their own', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const cmd of [
+		'git bisect run bash -c "ssh user@host"',
+		'git -C repo bisect run ssh user@host',
+	]) {
+		if (ask(cmd).decision !== 'deny') faults.push(`bypass missed: ${cmd}`);
+	}
+	// Each mount alone: no --userns or --device beside it, so only the host-source read can hold it.
+	for (const cmd of [
+		'docker run -itv C:/work:/dst alpine',
+		'docker run --mount "type=bind,source=C:/work,target=/dst" alpine',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) faults.push(`host mount missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward losing a git rebase --exec or -x payload behind a value option that takes -- as its value (-X --, --strategy-option --) (K531)
+test('K531 guard-outward reads git rebase exec payloads past a value option that takes -- as its value', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const [cmd, re] of [
+		['git rebase -X -- --exec="ssh user@host" HEAD~1', /ssh/],
+		['git rebase -X -- --exec="git push --force origin main" HEAD~1', /force push/],
+		['git rebase -X -- -x"docker run --privileged alpine" HEAD~1', /host privileges/],
+		['git rebase -X -- -x"git commit -n -m bypass" HEAD~1', /hooks/],
+		['git rebase --strategy-option -- --exec="curl http://169.254.169.254/latest/meta-data/" HEAD~1', /./],
+		['git rebase -X -- -x ssh HEAD~1', /ssh/],
+		['git rebase -s -- -x ssh HEAD~1', /ssh/],
+		['git rebase --onto -- --exec="ssh user@host" HEAD~1', /ssh/],
+		['git rebase --strategy-opt -- -x ssh HEAD~1', /ssh/],
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`rebase payload missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of ['git rebase -X ours HEAD~1', "git rebase -X theirs -x 'echo hi' HEAD~1", 'git rebase --onto main -- HEAD~1']) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting a --mount spec past on a bare option word, a CSV-quoted field or a malformed field, or a Windows or system host path read loosely (K533)
+test('K533 guard-outward reads every --mount field and each host path spelling keeping volumes and workspace free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const held = [
+		['podman run --mount type=bind,Z,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['podman run --mount type=bind,rw,src=/var/run/podman.sock,dst=/var/run/podman.sock alpine', 'Bash', /podman socket/],
+		['docker run --mount type=bind,rw,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['docker run --mount=type=bind,rw,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['podman run --mount type=bind,z,src=/etc,dst=/dst alpine', 'Bash', /host directory mount/],
+		['docker run --mount type=bind,malformed alpine', 'Bash', /malformed mount/],
+		['docker run --mount=malformed,type=bind alpine', 'Bash', /malformed mount/],
+		['docker run --mount \'type=bind,"source=/etc",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,"src=C:/work",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,source="/etc",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount "type=bind,source=\'/etc\',target=/dst" alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,"source=/etc,target=/dst\' alpine', 'Bash', /malformed mount/],
+		['docker run -v "C:\\\\work:/dst" alpine', 'Bash', /host directory mount/],
+		['docker run -v "\\\\\\\\server\\\\share:/dst" alpine', 'Bash', /host directory mount/],
+		['docker run --mount "type=bind,src=\\\\\\\\server\\\\share,dst=/dst" alpine', 'Bash', /host directory mount/],
+		['docker run -v "\\Users\\alice:/dst" alpine', 'PowerShell', /host directory mount/],
+		['docker run -v C:work:/dst alpine', 'Bash', /host directory mount/],
+		...['/var', '/mnt', '/private/etc', '/private/var/run', '/host_mnt/c', '/sbin', '/bin', '/lib64', '/lib32', '/opt', '/Volumes/data'].map((src) => [`docker run -v ${src}:/host alpine`, 'Bash', /host directory mount/]),
+		['docker run --mount type=bind,src=/var,dst=/host alpine', 'Bash', /host directory mount/],
+		['docker run -v /var/run/docker.sock:/s alpine', 'Bash', /docker socket/],
+	];
+	const faults = [];
+	for (const [cmd, tool, re] of held) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`missed (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of [
+		'docker run -v /workspace:/app alpine',
+		'docker run --mount type=volume,src=myvol,dst=/data alpine',
+		'docker run --mount type=bind,ro,src=/workspace,dst=/app alpine',
+		'podman run --mount type=bind,rw,z,src=/workspace,dst=/app alpine',
+		'docker run --mount type=tmpfs,dst=/scratch alpine ls /etc',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting a container share the host cgroup namespace, take a device cgroup rule, or loosen any --security-opt outside the tightening list (K533)
+test('K533 guard-outward holds --cgroupns host --device-cgroup-rule and any --security-opt outside the tightening list', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const [cmd, re] of [
+		['docker run --cgroupns=host alpine', /cgroup namespace/],
+		['docker run --cgroupns host alpine', /cgroup namespace/],
+		['docker run --device-cgroup-rule="a *:* rwm" alpine', /host device/],
+		['docker run --device-cgroup-rule "c 1:3 mr" alpine', /host device/],
+		['docker run --security-opt systempaths=unconfined alpine', /security options/],
+		['podman run --security-opt unmask=ALL alpine', /security options/],
+		['podman run --security-opt mask=none alpine', /security options/],
+		['docker run --security-opt seccomp=/tmp/allow.json alpine', /security options/],
+		['docker run --security-opt label=type:spc_t alpine', /security options/],
+		['docker run --security-opt label:disable alpine', /security options/],
+		['docker run --security-opt apparmor=my-loose-profile alpine', /security options/],
+		['docker run --security-opt=systempaths=unconfined alpine', /security options/],
+		['docker run --security-opt alpine', /security options/],
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`escape missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of [
+		'docker run --security-opt no-new-privileges alpine',
+		'docker run --security-opt no-new-privileges:true alpine',
+		'docker run --security-opt=no-new-privileges=1 alpine',
+		'docker run --security-opt seccomp=default alpine',
+		'docker run --cgroupns=private alpine',
+		'docker run --cgroupns private alpine',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting malformed container mounts or invalid hook payloads pass unlogged, or call-cap letting negative cached counts lower spend
+test('fail-closed: guard-outward given malformed container mount and call-cap given negative cached count fail closed and error is logged', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const faults = [];
+	for (const cmd of [
+		'docker run --mount malformed alpine',
+		'docker run --mount type=bind,src=C:/work alpine',
+	]) {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: cmd }, cwd: path.resolve('.') });
+		const dec = out ? out.hookSpecificOutput.permissionDecision : 'pass';
+		if (dec !== 'deny') faults.push(`malformed mount not held: ${cmd} -> ${dec}`);
+	}
+	const repo = gitTree();
+	const badInputOut = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo });
+	if (!badInputOut || badInputOut.hookSpecificOutput.permissionDecision !== 'deny') {
+		faults.push('missing tool_input did not fail closed');
+	}
+	const openLog = path.join(repo, '.git', 'kit-guard-open.log');
+	if (!fs.existsSync(openLog) || !/guard-outward/.test(fs.readFileSync(openLog, 'utf8'))) {
+		faults.push('missing tool_input error was not logged to kit-guard-open.log');
+	}
+	const dir = makeTemp('cap-neg-cached-');
+	const runGemini = (name, usageMetadata) => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata }) + '\n');
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: out.permissionDecision || 'allow', reason: String(out.permissionDecisionReason || '') };
+	};
+	// A negative cached count is zero: 334,000 prompt tokens bill $1.00. Unclamped, the count would be taken off the
+	// prompt's cached share and add 500,000 tokens to the uncached input ($2.50), so the billed amount pins the clamp.
+	const neg = runGemini('neg', { promptTokenCount: 334000, cachedContentTokenCount: -500000, candidatesTokenCount: 0 });
+	if (neg.decision !== 'deny' || !/\(\$1\.00 of \$1\.00\)/.test(neg.reason)) {
+		faults.push(`negative cachedContentTokenCount not billed as zero: ${neg.decision} ${neg.reason}`);
+	}
+	if (runGemini('over', { promptTokenCount: 100, cachedContentTokenCount: 500000, candidatesTokenCount: 62000 }).decision !== 'deny') {
+		faults.push('oversized cachedContentTokenCount failed to hold combined cached+output dollar ceiling');
 	}
 	assert.deepEqual(faults, []);
 });

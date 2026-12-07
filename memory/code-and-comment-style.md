@@ -9,7 +9,7 @@ The code rules live in the standards (and the global standards they extend); thi
 
 - Self-contained comments, no cycle labels -> rule:code-standards
 - Comment depth, docstrings, constants -> rule:code-standards
-- Comment labels reworded to the mechanism -> rule:pre-compact-scan
+- Comment labels reworded to the mechanism -> rule:code-standards
 - ASCII only, special characters at run time -> rule:code-standards
 - Comment out, prove, then delete -> rule:code-standards
 - Literal regexes, existing patterns, display transforms -> rule:code-standards

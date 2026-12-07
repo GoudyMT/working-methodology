@@ -382,7 +382,7 @@ function runHook(prompt, opts = {}) {
 const runHookEnforce = (prompt, opts = {}) => runHookRaw(prompt, { ...opts, mode: 'enforce' }).decision;
 const whys = (rows) => rows.map((r) => r.why);
 
-// why: guards rule:agent-team-adapter (the non-risky row fires only for a checker on a non-risky unit, never for a builder or a Risk high unit)
+// why: guards rule:swarm-contract (the non-risky row fires only for a checker on a non-risky unit, never for a builder or a Risk high unit)
 test('L9: on one non-risky unit the checker call logs the row; a builder call and a Risk high unit log nothing', () => {
 	assert.match(hookText(), /checker on a non-risky unit/, 'agent-model.cjs holds the non-risky checker row');
 	const plan = planWith(['src/app.js']);
@@ -397,7 +397,7 @@ test('L9: on one non-risky unit the checker call logs the row; a builder call an
 	assert.equal(runHookEnforce(`Unit: U1\nPlan: ${risky}\n`, { type: 'checker' }), null);
 });
 
-// why: guards rule:agent-team-adapter (checker call with no plan passes under log and denies under enforce)
+// why: guards rule:swarm-contract (checker call with no plan passes under log and denies under enforce)
 test('L9: a checker call with no Plan line logs "checker with no plan named" and is not refused', () => {
 	assert.match(hookText(), /checker with no plan named/, 'agent-model.cjs holds the no-plan checker row');
 	assert.ok(whys(runHook('Review this.\nUnit: U1\n')).includes('checker with no plan named'));
@@ -462,7 +462,7 @@ test('L9: rounds exits 0 with three records holding VERDICT: FIXED or a mid-line
 	assert.match(r.out, /rounds: U1 has 0 FIX round\(s\), max 2/);
 });
 
-// why: guards rule:agent-team-adapter (hook GUARD_PATHS drifts from the tester-model copy)
+// why: guards rule:swarm-contract (hook GUARD_PATHS drifts from the tester-model copy)
 test('L9: the hook GUARD_PATHS equals tester-model GUARD_PATHS', async () => {
 	hookText();
 	const hook = createRequire(import.meta.url)(AGENT_MODEL);
@@ -542,7 +542,7 @@ test('H3 reviews: a second review finding R2 with no fixed line is refused and n
 	assert.equal(ok.code, 0, ok.out);
 });
 
-// why: guards rule:agent-team-adapter (the overwatch steps name plan-check --lock and unit-check, so a builder never runs on an unlocked row)
+// why: guards rule:swarm-contract (the overwatch steps name plan-check --lock and unit-check, so a builder never runs on an unlocked row)
 test('H4 SKILL.md: the overwatch steps name plan-check --lock and unit-check --plan --unit', () => {
 	const text = fs.readFileSync(SKILL, 'utf8');
 	const at = text.indexOf('## The overwatch lead');
@@ -553,7 +553,7 @@ test('H4 SKILL.md: the overwatch steps name plan-check --lock and unit-check --p
 	assert.match(section, /unit-check(\.mjs)?\b[^\n]*--plan[^\n]*--unit/);
 });
 
-// why: guards rule:agent-team-adapter (the plan-and-split step names plan-graph for the unit split, never lanes.mjs, a sweep-findings tool)
+// why: guards rule:swarm-contract (the plan-and-split step names plan-graph for the unit split, never lanes.mjs, a sweep-findings tool)
 test('H5 SKILL.md: the plan-and-split step names plan-graph for the unit split and does not name lanes.mjs there', () => {
 	const text = fs.readFileSync(SKILL, 'utf8');
 	const step = text.split('\n').find((l) => l.includes('**Plan and split.**'));

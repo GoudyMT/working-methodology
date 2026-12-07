@@ -51,7 +51,7 @@ test('a new improvement report starts from the kit template with its facts fille
   assert.equal(fs.readdirSync(path.join(bare, '.kit', 'reports')).length, 1);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:finding-pipeline
 // planted: {"file":"project/.claude/improvement-report.mjs","was":"for (const f of FIELDS) if (!(f in head) || !head[f]) faults.push(`field \"${f}\" is missing or empty`);","to":"for (const f of FIELDS) if (!(f in head) && !head[f]) faults.push(`field \"${f}\" is missing or empty`);"}
 test('the report audit fails a missing field, an unproven cause, a lowered standard and an unclosed close', () => {
   const cases = [
@@ -80,7 +80,7 @@ test('the report audit fails a missing field, an unproven cause, a lowered stand
 });
 
 // Found in review of the sweep guard (2026-10-30).
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard holds reviewers to the cleared team size', () => {
   const dir = sweepRepo({ 'README.md': 'y\n' });
   const one = { tier: 'triage', modifiers: [], roles: [role('triage', 'Any secret or personal data in the diff?')] };
@@ -91,7 +91,7 @@ test('the sweep guard holds reviewers to the cleared team size', () => {
   assert.match(second.permissionDecisionReason, /Role 1 of the cleared contract[\s\S]*started already/);
 });
 
-// why: guards rule:sweep-auto-approval. K48 (a project on the kit, 2026-11-14): a project whose settings still ran the
+// why: guards rule:pre-pr-deep-sweep. K48 (a project on the kit, 2026-11-14): a project whose settings still ran the
 // guards directly checked every start twice, and the second check of the same start found its own slot taken, so no
 // reviewer could ever start. The same start (its tool id in the slot) passes again; any other start is still refused.
 test('the sweep guard counts one start once, however often it is checked', () => {
@@ -106,7 +106,7 @@ test('the sweep guard counts one start once, however often it is checked', () =>
   assert.equal(sweepGuard(dir).permissionDecision, 'deny', 'a start with no tool id is never the recorded one');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard reads HEAD from the contract\'s checkout, so a worktree sweep runs', () => {
   const dir = sweepRepo();
   const wt = path.join(makeTemp('wt-'), 'wt');
@@ -133,13 +133,13 @@ test('the owner\'s yes can be logged when the script could not read the base', (
   assert.equal(sweepGuard(dir).permissionDecision, 'allow');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the sweep guard gates the reviewer type in any spelling', () => {
   const dir = sweepRepo();
   for (const t of ['Reviewer', 'kit:reviewer']) assert.equal(sweepGuard(dir, { tool_input: { subagent_type: t } }).permissionDecision, 'deny', t);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:finding-pipeline
 test('a report title with $ signs is written as typed', () => {
   const dir = reportRepo();
   assert.equal(reportRun(dir, ['new', "Cost $' and $& here"]).status, 0);
@@ -149,7 +149,7 @@ test('a report title with $ signs is written as typed', () => {
   assert.equal(text.match(/^## Summary$/gm).length, 1);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:finding-pipeline
 test('the report audit reads pipes in code spans, allows angle brackets in prose, and catches a backticked placeholder', () => {
   const check = (text) => {
     const f = path.join(makeTemp('ir-'), 'r.md');
@@ -168,7 +168,7 @@ test('the report audit reads pipes in code spans, allows angle brackets in prose
 
 // The reviewer model trial (the owner, 2026-10-30): any role but security and the novel lens may run on the mid
 // model; those two stay on the top model, and the outcome log counts the real findings the mid-model roles found.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a security or novel-lens role on a cheaper model goes back to be fixed; other roles may trial it', () => {
   for (const i of [0, 4]) {
     const c = featureContract();
@@ -213,7 +213,7 @@ test('the version bump check fails shipped code with no bump, unless the body sa
 });
 
 // The build 17 sweep: a PR could add .kit/version-bump.json naming no shipped files, and pass its own bump check.
-// why: guards rule:pr-body (a PR that empties its shipped list ships code with no version bump)
+// why: guards rule:post-merge-check (a PR that empties its shipped list ships code with no version bump)
 test('judging a PR, the version bump check reads its settings from the base', async () => {
   const { versionBumpCheck } = await import(pathToFileURL(BUMP).href);
   const loosened = bumpRepo((d) => {
@@ -245,7 +245,7 @@ test('the Standard PR audit passes an honest body for a project with no corpus, 
   assert.doesNotMatch(stdAudit(dir, honestBody(), STD_TITLE.replace('feat:', 'feat(v2):')).stdout, /FAIL\s+title/);
 });
 
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('a project\'s .kit/pr-body.json sets its own review dimensions, audit line and checked lines', () => {
   const dir = makeTemp('prb-');
   fs.mkdirSync(path.join(dir, '.kit'));
@@ -273,7 +273,7 @@ test('a project\'s .kit/pr-body.json sets its own review dimensions, audit line 
   fs.writeFileSync(path.join(old, '.kit', 'pr-body.json'), JSON.stringify({ gates: ['Code security', 'Accessibility'] }));
   assert.match(stdAudit(old, honestBody()).stdout, /FAIL.*"gates" is now "dimensions"/);
   // A project with no file needs only a code security row in a Fix or Triage review, so no row is written to say "not
-  // touched"; build 20 holds a Feature review with no file to the six dimensions the tier names (rule:sweep-tiers).
+  // touched"; build 20 holds a Feature review with no file to the six dimensions the tier names (rule:pre-pr-deep-sweep).
   const plain = makeTemp('prb-');
   const oneRow = honestBody().replace(/\| (Privacy|Supply|Legal|Test value).*\n/g, '').replace('Feature review of', 'Fix review of');
   assert.equal(stdAudit(plain, oneRow).status, 0, stdAudit(plain, oneRow).stdout);
@@ -283,7 +283,7 @@ test('a project\'s .kit/pr-body.json sets its own review dimensions, audit line 
 
 // The build 17 sweep: CI runs the base copy of the audit, but it read .kit/pr-body.json from the PR's own tree, so a
 // PR could name the rows its body is held to. Judging a PR (PR_BASE set), the file is read from the base.
-// why: guards rule:pr-body (a PR that sets its own review rows passes a body with no security row)
+// why: guards rule:post-merge-check (a PR that sets its own review rows passes a body with no security row)
 test('judging a PR, the audit reads the project\'s review rows from the base, not the PR', () => {
   const dir = makeTemp('prb-');
   const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', `core.hooksPath=${os.devNull}`, ...a], { cwd: dir, encoding: 'utf8' });
@@ -304,7 +304,7 @@ test('judging a PR, the audit reads the project\'s review rows from the base, no
 
 // The Review section carries the sweep summary a reviewer needs (the commit covered, a result per dimension, high and
 // critical findings, deferred items, accepted risks), and never a link to the private report.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the Standard PR audit holds the Review section to the sweep summary and refuses a private report link', () => {
   const dir = makeTemp('prb-');
   const ok = stdAudit(dir, honestBody());
@@ -321,7 +321,7 @@ test('the Standard PR audit holds the Review section to the sweep summary and re
   assert.match(stdAudit(dir, honestBody().replace('Feature review of', 'Fix (security-sensitive) review of')).stdout, /PASS\s+Review names the sweep tier/);
   assert.match(stdAudit(dir, honestBody().replace('Feature review of', 'Featured review of')).stdout, /FAIL\s+Review names the sweep tier/);
   // Build 20 (PR 58 lost its Supply chain and Legal rows): a Feature, First push or Launch gate review covers all six
-  // dimensions (rule:sweep-tiers); a Fix may name what it touched.
+  // dimensions (rule:pre-pr-deep-sweep); a Fix may name what it touched.
   const four = honestBody().replace(/\| Supply chain[^\n]*\n/, '').replace(/\| Legal[^\n]*\n/, '');
   assert.match(stdAudit(dir, four).stdout, /FAIL\s+Review covers the six[^\n]*Feature[^\n]*supply chain, legal/i);
   assert.match(stdAudit(dir, four.replace('Feature review of', 'Fix review of')).stdout, /PASS\s+Review covers/);
@@ -338,7 +338,7 @@ test('the Standard PR audit holds the Review section to the sweep summary and re
 
 // Found in a course project closeout (2026-10-30): the lead sent the coordinator a file path instead of the handoff,
 // and a new session may not read that path. The audit can print the exact text to send, so the step is checkable.
-// why: guards rule:word-pins
+// why: guards rule:kit-standards
 test('the handoff audit prints the full text to send, and only for a clean handoff', () => {
   const good = '# Notes - Continuation Handoff\n\n## REQUIRED FIRST ACTIONS\nRun the Post-Compact Orientation Protocol.\n\n## Working Mode: Plan\n\n## State Snapshot\n- Git: main at a1b2c3d, pushed\n\n## Newly-Established Working Standards\nnone\n\n## Critical In-Flight Context\n- none\n\n## Reading Order\n1. _Start Here.md\n\n## Next Step\n- What: the next PR\n\n## Anti-Hallucination Discipline\n- verified\n';
   const ok = runAudit('closeout', good, ['--send']);
@@ -387,7 +387,7 @@ test('while paused, every ask says how the owner resumes and what to review firs
   assert.doesNotMatch(ask.stdout, /KIT_OWNER_RESUME|--thread/, 'the retired ways');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('an owner-decided sweep can log its outcome, so the trial sees every sweep', () => {
   const r = approveRun(askContract());
   assert.equal(r.status, 1);
@@ -398,7 +398,7 @@ test('an owner-decided sweep can log its outcome, so the trial sees every sweep'
 
 // The owner, 2026-11-03: the meter is processed tokens, read by the script from each reviewer's own transcript. A
 // hand-typed number was the Agent result's context size, so every budget tripped on the wrong meter.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the outcome reads each role\'s spend from its own transcript, counting each streamed message once', () => {
   const c = featureContract();
   c.roles[3].model = 'sonnet';
@@ -421,7 +421,7 @@ test('the outcome reads each role\'s spend from its own transcript, counting eac
   assert.match(approveIn(r.dir, ['--summary']).stdout, /security x3: up to 1,108 over 1 calls/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the outcome asks the owner when a transcript is missing, and refuses a hand-typed token count', () => {
   const r = approveRun(featureContract());
   const before = approvalLog(r.dir).length;
@@ -441,7 +441,7 @@ test('the outcome asks the owner when a transcript is missing, and refuses a han
   assert.equal(approvalLog(r.dir).filter((e) => e.kind !== 'unread').length, before, 'nothing logged');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a cap counts the roles beyond the floor: a security fix with tests approves, extras past the cap ask', () => {
   const sec = { tier: 'fix', modifiers: ['security-sensitive'], roles: [...fixFloor(), ...threeSecurity()] };
   assert.equal(approveRun(sec, fixRepo()).status, 0, approveRun(sec, fixRepo()).stdout);
@@ -469,7 +469,7 @@ test('a cap counts the roles beyond the floor: a security fix with tests approve
   assert.match(approveRun({ ...featureContract(), roles: [...featureContract().roles, ...extras(6)] }).stdout, /6 roles beyond the feature floor[\s\S]*cap of 5/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 // renamed from: the one-sweep loop: a re-sweep or a second sweep on the branch asks the owner, and a rebase does not hide the first
 test('the one-sweep loop: a second sweep on the branch asks the owner, and a rebase does not hide the first', () => {
   const first = firstSweep();
@@ -502,7 +502,7 @@ test('the one-sweep loop: a second sweep on the branch asks the owner, and a reb
   }
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a carry already in the log shows at each sweep start until a later outcome closes it', () => {
   const first = firstSweep();
   const logFile = path.join(first.dir, '.git', 'kit-sweep-approvals.jsonl');
@@ -517,7 +517,7 @@ test('a carry already in the log shows at each sweep start until a later outcome
 });
 
 // The owner, 2026-11-03: every approve.mjs stop hands the owner a triage report, not just a line.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('every ask and every pause writes a triage report beside the contract; an approval writes none', () => {
   const triage = (f) => f.replace(/\.json$/, '.triage.md');
   const ok = approveRun(featureContract());
@@ -555,7 +555,7 @@ test('every ask and every pause writes a triage report beside the contract; an a
 });
 
 // Found by the 1.16.0 branch's own feature sweep (2026-11-03).
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a tier that is an object\'s built-in name is unknown, and goes back to be fixed', () => {
   for (const tier of ['constructor', '__proto__', 'toString']) {
     const r = approveRun({ ...featureContract(), tier });
@@ -565,7 +565,7 @@ test('a tier that is an object\'s built-in name is unknown, and goes back to be 
   assert.match(approveRun({ ...featureContract(), modifiers: ['constructor'] }).stdout, /unknown modifier "constructor"/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the outcome reads only this sweep\'s finished reviewers, each once in the log', () => {
   const r = approveRun({ tier: 'triage', modifiers: [], roles: [role('triage', 'Any secret or personal data in the diff?', { model: 'claude-opus-5-5' })] }, sweepRepo({ 'README.md': 'y\n' }));
   assert.equal(r.status, 0, r.stdout);
@@ -591,7 +591,7 @@ test('the outcome reads only this sweep\'s finished reviewers, each once in the 
   asks('g1', transcripts({ g1: [[1, 1, 1, 1]] }), /already logged/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a reviewer that ran on another model than its role names pauses for the owner', () => {
   const r = approveRun(featureContract());
   const cfg = transcripts({ m1: [[1, 1, 1, 1]], m2: [[1, 1, 1, 1]], m3: [[1, 1, 1, 1]], m4: [{ model: 'claude-haiku-4-5', u: [1, 1, 1, 1] }], m5: [[1, 1, 1, 1]] });
@@ -601,7 +601,7 @@ test('a reviewer that ran on another model than its role names pauses for the ow
   assert.doesNotMatch(o.stdout, /paused/, 'the lead reruns it; no pause');
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('an approved sweep that never started can be closed with --none-ran, and only then', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -619,7 +619,7 @@ test('an approved sweep that never started can be closed with --none-ran, and on
   assert.match(ran.stdout, /started/);
 });
 
-// why: guards rule:sweep-auto-approval. K50 (reported by a project on the kit, 2026-11-14): starts the guard recorded
+// why: guards rule:pre-pr-deep-sweep. K50 (reported by a project on the kit, 2026-11-14): starts the guard recorded
 // but that never ran (another guard or the owner refused them) left the owner no way to close the round. A slot counts
 // as never ran only on proof: the lead's transcript holds a refused result for its tool id, and no reviewer's meta file
 // names it. With no transcript to read (another Claude folder, transcripts cleaned up) it counts as ran (the 1.31.0
@@ -653,7 +653,7 @@ test('--none-ran closes a round only on proof that its recorded starts were refu
   assert.match(measured.stdout, /started/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('project caps lower every limit', () => {
   const lowered = (capsFor) => { const d = sweepRepo(); fs.mkdirSync(path.join(d, '.kit')); fs.writeFileSync(path.join(d, '.kit', 'sweep-approval.json'), JSON.stringify({ caps: { feature: capsFor } })); return d; };
   const plusOne = { ...featureContract(), roles: [...featureContract().roles, role('privacy', 'Which fields leave the device now?')] };
@@ -668,7 +668,7 @@ test('project caps lower every limit', () => {
 // K114 (1.42.0, the token proof: 92 of 119 reviewer runs since 1.31.0 were on the top model, while MC3 found mid-model
 // reviewers equal): a role that names no model runs on the mid model, except security and the novel lens, which stay on
 // the top model with no model named; a reviewer that ran on another model than its role's is caught at the outcome.
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('a sweep role with no model runs on the mid model; security and the novel lens on the top model', () => {
   const ok = approveRun(featureContract());
   assert.equal(ok.status, 0, ok.stdout);
@@ -677,7 +677,7 @@ test('a sweep role with no model runs on the mid model; security and the novel l
   assert.match(ok.stdout, /novel-lens, claude-opus-5-5/);
 });
 
-// why: guards rule:sweep-auto-approval
+// why: guards rule:pre-pr-deep-sweep
 test('the default reviewer model in approve.mjs is the reviewer role\'s own model', () => {
   const m = read('user/agents/reviewer.md').match(/^model:\s*(\S+)/m)[1];
   assert.match(read(APPROVE), new RegExp(`DEFAULT_MODEL = '${m}'`));
@@ -711,7 +711,7 @@ test('a re-sweep contract is refused flat with no owner override, and --carried 
 });
 
 // Found by the 1.16.0 branch's re-sweep (2026-11-03): an approval closed with --none-ran is not a sweep that ran.
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('--none-ran reads every clearing of this round, and only an approved contract has one', () => {
   const dir = sweepRepo();
   const r = approveRun(featureContract(), dir);
@@ -726,7 +726,7 @@ test('--none-ran reads every clearing of this round, and only an approved contra
   assert.match(approveIn(asked.dir, [asked.f, '--outcome', '--none-ran']).stdout, /has none/);
 });
 
-// why: guards rule:sweep-tiers
+// why: guards rule:pre-pr-deep-sweep
 test('a modifiers value that is not a list goes back to be fixed; the fix options fit the reason', () => {
   const r = approveRun({ tier: 'fix', modifiers: 'security-sensitive', roles: fixFloor() }, fixRepo());
   assert.equal(r.status, FIX_EXIT, r.stdout);

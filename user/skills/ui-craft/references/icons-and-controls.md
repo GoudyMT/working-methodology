@@ -1,7 +1,7 @@
 # Icons and Controls
 
 Load at step 3 or 5 for buttons, icon buttons, toggles, checkboxes, toolbars, tooltips, menus and anything
-tapped. Icon style (drawn, one stroke weight, no emoji) is in rule:craft-floor. Keys and focus are in
+tapped. Icon style (drawn, one stroke weight, no emoji) is in rule:visual-design-collaboration. Keys and focus are in
 [keyboard-and-focus.md](keyboard-and-focus.md).
 
 Why: a control people miss, cannot name or can only reach by hover is a control that does not exist for them.

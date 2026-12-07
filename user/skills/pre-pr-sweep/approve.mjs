@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Sweep auto-approval (rule:sweep-auto-approval). Approves a Swarm Contract (rule:swarm-contract) that stays inside
+// Sweep auto-approval (rule:swarm-contract). Approves a Swarm Contract (rule:swarm-contract) that stays inside
 // its tier's rules, so a routine sweep need not wait for the owner, and hands back to the owner on anything else.
 // It is a script on purpose: the same contract always gets the same answer, at no token cost.
 //
@@ -690,7 +690,7 @@ function check(c, facts, log = []) {
 		if (!Array.isArray(r.context) || !r.context.length || !r.context.every((x) => filled(x, 2))) fix.push(`${name}: no context (the files, rule and spec its lens needs)`);
 		else if (r.context.length > MAX_CONTEXT) why.push(`${name}: ${r.context.length} context entries, over ${MAX_CONTEXT}: a role's context is what its lens needs`);
 		if (!filled(r.finding, 8)) fix.push(`${name}: no finding shape`);
-		// The reviewer model rule (rule:test-and-review-cadence): security and the novel lens stay on the top model.
+		// The reviewer model rule (rule:ci-gate): security and the novel lens stay on the top model.
 		// Read from the model catalog's rank (rule E36), so a reviewer from any provider the catalog names counts by its rank.
 		if (r.model !== undefined) {
 			const got = catalogRank(r.model, r.effort);
@@ -992,7 +992,7 @@ function decide() {
 	const entry = { kind: 'decision', contract: contractFile, branch: currentBranch(), hash: sha(raw), tier: c.tier, agents: runRoles.length, budget: runTotal, modifiers: Array.isArray(c.modifiers) ? c.modifiers : [], calls: runRoles.map((r) => r.calls), budgets: runBudgets, ceilings, ceilingFrom, ceilingUnit, ...(split.roleOf ? { roleOf: split.roleOf } : {}), sliceHash: sliceHash(split.roles), patches: facts ? branchPatches(facts.base) : [], models: runRoles.map(roleModel), decision: fix.length ? 'fix' : why.length ? 'owner' : 'approved', reasons: [...fix, ...why], base: facts && facts.mergeBase, lines: facts && facts.lines, roles: runRoles.map((r) => r.role || r.kind), head };
 	write(entry);
 	if (fix.length) {
-		console.log('FIX THE CONTRACT - Claude\'s to fix and rerun; nothing here goes to the owner (rule:sweep-auto-approval):');
+		console.log('FIX THE CONTRACT - Claude\'s to fix and rerun; nothing here goes to the owner (rule:swarm-contract):');
 		for (const w of fix) console.log(`    ${w}`);
 		for (const o of fixOptions(fix)) console.log(`    How: ${o}`);
 		for (const w of why) console.log(`    Then the owner decides: ${w}`);
@@ -1000,7 +1000,7 @@ function decide() {
 	}
 	if (why.length) {
 		if (hookState(facts && facts.base) === 'none') console.log(HOOK_NONE);
-		console.log('ASK THE OWNER - this Swarm Contract is outside the approved rules (rule:sweep-auto-approval):');
+		console.log('ASK THE OWNER - this Swarm Contract is outside the approved rules (rule:swarm-contract):');
 		for (const w of why) console.log(`    ${w}`);
 		if (spendLine) console.log(`    Spend: ${spendLine}`);
 		console.log(`    The owner answers in the pop-up: ${popUpHow(`sweep yes ${askCode(state().log, state().log.length - 1)}`)}; after their Yes, log it with --owner-yes.`);
@@ -1052,7 +1052,7 @@ const FINDING_CAP = 8;
 // Every line break a field could carry, written as escapes so this file stays ASCII.
 const LINE_BREAKS = new RegExp('[\r\n\u2028\u2029]+', 'g');
 // The rules block every brief points at, by file and line range, so the reviewer reads the block and not the module
-// around it: the file the rule index names for rule:agent-team-adapter, else the module where the kit puts it.
+// around it: the file the rule index names for rule:swarm-contract, else the module where the kit puts it.
 // K218: a file git tracks is read as the merge base has it (the K128 pattern), so a branch cannot edit the rules its
 // own reviewers work under; with a sweep hash the base copy is written to the sweep's scratch folder and the brief
 // points there. A file git does not track (a project's untracked notes) is not part of the change under review, so it is
@@ -1082,7 +1082,8 @@ function rulesBlock(facts, hash) {
 	};
 	let file = null;
 	const index = readRule('standards/INDEX.md');
-	const row = index && index.text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+	// An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+	const row = index && (index.text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || index.text.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m));
 	if (row) file = row[1];
 	const inside = (f) => { const r = path.relative(top, path.resolve(top, f)); return r && !r.startsWith('..') && !path.isAbsolute(r); };
 	for (const f of [file, 'standards/agent-teams.md', 'rules/agent-teams.md'].filter((f) => f && inside(f))) {
@@ -1790,7 +1791,7 @@ function outcome() {
 	const read = refused.length ? { bad: refused } : spend([...ids, ...lost], since, decision.hash, Number(decision.agents), new Set(lost), clearAts.length ? startIds(clearAts) : null, { roles: briefNames(decision), head: decision.head });
 	if (read.bad) {
 		const why = [`the spend cannot be read, so it is not guessed: ${read.bad.join(', ')}`];
-		console.log('ASK THE OWNER - the spend cannot be read, so it is not guessed (rule:sweep-auto-approval):');
+		console.log('ASK THE OWNER - the spend cannot be read, so it is not guessed (rule:swarm-contract):');
 		console.log(`    ${read.bad.join(', ')}${read.root ? ` under ${toPosix(read.root)}` : ''}. Check the agent ids, or run it from the install home the session ran under (the folder owner-yes.cjs reads). Nothing logged. A sweep cut short: --outcome --cut-short.`);
 		console.log(`    Triage report for the owner: ${triage('a sweep outcome that cannot be measured', why, [`agents given: ${ids.join(', ')}`, `this round began at ${since}`])}`);
 		return 1;

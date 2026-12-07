@@ -6,7 +6,7 @@ Use this format for every new component design doc in `<docs/components/>`.
 
 ---
 
-```markdown
+````markdown
 # Component Spec: [Component Name]
 
 - **Version target:** [vX.Y]
@@ -74,7 +74,7 @@ export function buildItems(input: Input): Item[];
 - [...]
 
 ### Human error
-- [Exact-entry fields: how a person sees and fixes a typo; how a person who forgets recovers - rule:design-for-human-error]
+- [Exact-entry fields: how a person sees and fixes a typo; how a person who forgets recovers - the human-factor skill]
 
 ## Data Model
 
@@ -121,7 +121,7 @@ export function buildItems(input: Input): Item[];
 
 - YYYY-MM-DD - Created
 - YYYY-MM-DD - Status -> implementing
-```
+````
 
 ---
 

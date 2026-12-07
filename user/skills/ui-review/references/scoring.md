@@ -2,7 +2,7 @@
 
 Used in steps 6-8.
 
-## Ranks (from rule:craft-floor)
+## Ranks (from rule:visual-design-collaboration)
 
 P0 blocks the task; P1 fix before release (a user would ask for help); P2 annoying, has a workaround; P3 polish.
 
@@ -87,7 +87,7 @@ Direction: <the change, not the code>
 Specific and measured, like the findings.
 
 ## Craft floor and state coverage
-<the rule:craft-floor check result; the state table from frontend-and-perf.md>
+<the rule:visual-design-collaboration check result; the state table from frontend-and-perf.md>
 
 ## Performance
 <measures with build, profile, run count>

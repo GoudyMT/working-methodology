@@ -48,7 +48,7 @@ Done when: `git -C <literal absolute path> rev-parse HEAD` prints the plan's bas
 
 ## 3. Set up and baseline
 
-- Shell setup and the install command come from the project adapter's field 3 (rule:agent-team-adapter). Never
+- Shell setup and the install command come from the project adapter's field 3 (rule:swarm-contract). Never
   guess an installer from the files in the folder. Gitignored files a worktree needs are listed in
   `.worktreeinclude`; never secrets unless a unit truly needs them.
 - Run every command as `git -C <literal absolute path> ...` or with the project tool's own `--dir <path>` flag. Do

@@ -260,7 +260,7 @@ test('builder checker tester and test-reviewer prose include Intake 37 47 and We
 
 	// Weekly #5: a same-turn refutation step before "No findings", and the sweep tiers rule kept.
 	const reviewer = agentText('reviewer');
-	assert.match(reviewer, /rule:sweep-tiers/, 'reviewer keeps rule:sweep-tiers');
+	assert.match(reviewer, /rule:pre-pr-deep-sweep/, 'reviewer keeps rule:pre-pr-deep-sweep');
 	assert.match(reviewer, /same[- ]turn/i, 'reviewer: the refutation runs in the same turn');
 	assert.match(reviewer, /dropped leads?/i, 'reviewer: revisit dropped leads');
 	assert.match(reviewer, /refut/i, 'reviewer: try to refute the top dismissal');

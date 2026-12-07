@@ -109,7 +109,7 @@ Every `<PROJECT ...>` placeholder and every `PROJECT ADAPTER` block gets a real 
    `_Templates/_Decision Record Template.md`), and a Success Charter for the first version.
 2. Set up the gate first: tests, lint, type checks and CI, so "green" means something from day one. The commit
    hook and the full gate start with `node .claude/load-guard.cjs`, and the hook's related-tests selection is
-   proved by breaking one test on purpose (rule:test-and-review-cadence).
+   proved by breaking one test on purpose (rule:ci-gate).
 3. Seed the tracking files: `_Working Memory.md` (session 1), `_Active Plan.md` (the first concrete action),
    `_Master Roadmap.md` (the versions as checkboxes), `_Session Log.md` (session 1).
 
@@ -121,7 +121,7 @@ On an unrecorded repo, read the setup before you run it. Do not run a setup scri
 
 Every session after this one starts with the Post-Compact Orientation Protocol (rule:post-compact-orientation):
 the resume packet check, fresh reads of what it names, a visible checklist, then the first action confirmed with the owner. Every
-session ends with the pre-compact closeout, whose rule sort (scan step 5b) sends portable rule changes back to
+session ends with the pre-compact closeout, whose rule sort (the closeout skill's rule sort) sends portable rule changes back to
 the kit.
 
 When the project's standards improve, fold them back into the kit (README, "Update pipeline").

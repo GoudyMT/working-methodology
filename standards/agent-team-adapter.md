@@ -1,6 +1,6 @@
 # Agent-Team Build: Project Adapter
 
-The kit repo's own filled project adapter for the agent-team build (rule:agent-team-adapter). The shipped template
+The kit repo's own filled project adapter for the agent-team build (rule:swarm-contract). The shipped template
 is `rules/agent-teams.md`, which keeps its slots for installs to fill.
 
 8. **Rules every brief carries** (one home: every kit-role brief tells the agent to read this block here, to its last line, never a pasted copy):

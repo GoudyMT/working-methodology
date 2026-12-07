@@ -303,7 +303,7 @@ export function readyProject(tracking) {
   return dir;
 }
 
-// Sweep auto-approval (rule:sweep-auto-approval): a script approves a Swarm Contract that stays inside the tier's
+// Sweep auto-approval (rule:pre-pr-deep-sweep): a script approves a Swarm Contract that stays inside the tier's
 // rules, at no token cost, logs every decision, and hands back to the owner on anything outside them. The review of
 // its first version showed an agent could clear its own pause, raise its own caps and pick a lighter tier, so the
 // log has a fixed home, the caps only go down, the diff sets the floor, and only the owner's own terminal resumes.

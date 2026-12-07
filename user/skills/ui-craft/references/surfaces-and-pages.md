@@ -3,7 +3,7 @@
 Load at step 1 (before any markup) to choose where a task lives and, for a page, its pattern. The app's
 existing pattern for the same class of action wins (rule:visual-design-collaboration, interaction-pattern
 consistency); the defaults below are the proposal for a class the app has not met yet. The surface's job
-(operate, read, persuade) is named first per rule:craft-floor.
+(operate, read, persuade) is named first per [craft-floor.md](craft-floor.md).
 
 Why: the wrong surface breaks the person's place in the app; a page with no single job is hard to use and to
 keep.
@@ -37,7 +37,7 @@ keep.
 - `role="alertdialog"` (or `dialog`) with `aria-labelledby` (title) and `aria-describedby` (body); focus
   handling per [keyboard-and-focus.md](keyboard-and-focus.md).
 - **Catastrophic actions** (wipe all data, delete an account) may add typing the exact name to confirm. The
-  hurdle is weighed with the human-factor skill (rule:design-for-human-error): the lightest that covers the
+  hurdle is weighed with the human-factor skill (rule:visual-design-collaboration): the lightest that covers the
   realistic mistake.
 
 ## Page patterns
@@ -57,7 +57,7 @@ wrap.
 | 1 | List | Find and act on many records | Search always present; one Filters control with active filters shown as removable chips and a Clear all; a framed table; a default sort; rows that look clickable at rest | Filter rails, summary tiles above the list, cards as the default index, a filter for a column that is not shown | Toolbar wraps; table scrolls in its region |
 | 2 | Detail | Inspect one record | Status and key facts under the title; each tab loads on its own; edits use the surface rules above | One long dump of every field; a card around each section | Facts stack; tabs scroll or become a select |
 | 3 | Form | Enter or edit data | A narrow column (about 640px) with labels above fields; wizard steps listed, validated per step; sign-in screens one task each, with a way back | Full-bleed forms; a card per field group; app navigation on sign-in screens | Column full width; Cancel / Save stay reachable |
-| 4 | Overview | Glance, then go elsewhere | Read-only; the real items and their state, with links out; at most five summary figures as plain labelled values | Date ranges or drill-down (that is 9); editing here; the hero-number layout and stand-in rings or sparklines (rule:craft-floor) | Stacks to one column |
+| 4 | Overview | Glance, then go elsewhere | Read-only; the real items and their state, with links out; at most five summary figures as plain labelled values | Date ranges or drill-down (that is 9); editing here; the hero-number layout and stand-in rings or sparklines ([craft-floor.md](craft-floor.md)) | Stacks to one column |
 | 5 | Settings | Change how the product behaves | Section nav; instant toggles save themselves, grouped fields have Save; a separated danger zone last | Tabs as the only category switch; one card per setting; record fields | Section nav becomes a select or a list |
 | 6 | Board | Move items through stages | Stages stay visible when filtered; live counts; Add in every column; a keyboard way to change stage | Hiding stages; a board for data with no real stages | Columns snap-scroll; none hidden |
 | 7 | Calendar | Work by date | The grid always renders; a Today control; an empty cell creates with its date | A blank page in place of the grid | Grid stays; text stays 12px or more |

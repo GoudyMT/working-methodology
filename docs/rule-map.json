@@ -1,29 +1,34 @@
 {
  "rules": {
-  "multi-agent-discipline": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-rules.test.mjs",
-    "tests/plan-graph.test.mjs"
-   ],
-   "workflows": []
-  },
   "swarm-contract": {
-   "guards": [],
+   "guards": [
+    "user/kit-hooks/call-cap.cjs",
+    "user/kit-hooks/canary.cjs",
+    "user/kit-hooks/sweep-guard.cjs"
+   ],
    "scripts": [
+    "project/.claude/canary-phrase.mjs",
+    "scripts/kit.mjs",
+    "user/kit-tools/audits/canary-phrase.mjs",
     "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
     "tests/call-cap-reserve.test.mjs",
-    "tests/kit-install.test.mjs"
+    "tests/flow-lock.test.mjs",
+    "tests/guard-rows.test.mjs",
+    "tests/handoff.test.mjs",
+    "tests/kit-install.test.mjs",
+    "tests/kit-multi-install.test.mjs",
+    "tests/kit-rules.test.mjs",
+    "tests/kit-sweep-budget.test.mjs",
+    "tests/overwatch.test.mjs",
+    "tests/plan-check.test.mjs",
+    "tests/plan-graph.test.mjs",
+    "tests/test-budget.test.mjs",
+    "tests/test-count.test.mjs",
+    "tests/test-lock.test.mjs",
+    "tests/value-gate.test.mjs"
    ],
-   "workflows": []
-  },
-  "patterns-and-dispatch": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "where-work-runs": {
@@ -52,6 +57,7 @@
     "tests/guard-rows.test.mjs",
     "tests/hold-modes.test.mjs",
     "tests/kit-helpers.mjs",
+    "tests/kit-hooks.test.mjs",
     "tests/kit-plugin.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/model-override.test.mjs",
@@ -82,36 +88,10 @@
    "tests": [
     "tests/handoff-canary.test.mjs",
     "tests/kit-hooks.test.mjs",
+    "tests/kit-multi-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep.test.mjs",
     "tests/slots.test.mjs"
-   ],
-   "workflows": []
-  },
-  "agent-team-adapter": {
-   "guards": [
-    "user/kit-hooks/canary.cjs"
-   ],
-   "scripts": [
-    "project/.claude/canary-phrase.mjs",
-    "scripts/kit.mjs",
-    "user/kit-tools/audits/canary-phrase.mjs",
-    "user/skills/pre-pr-sweep/approve.mjs"
-   ],
-   "tests": [
-    "tests/flow-lock.test.mjs",
-    "tests/guard-rows.test.mjs",
-    "tests/handoff.test.mjs",
-    "tests/kit-helpers.mjs",
-    "tests/kit-install.test.mjs",
-    "tests/kit-rules-block.test.mjs",
-    "tests/kit-rules.test.mjs",
-    "tests/overwatch.test.mjs",
-    "tests/plan-check.test.mjs",
-    "tests/test-budget.test.mjs",
-    "tests/test-count.test.mjs",
-    "tests/test-lock.test.mjs",
-    "tests/value-gate.test.mjs"
    ],
    "workflows": []
   },
@@ -128,17 +108,12 @@
    ],
    "tests": [
     "tests/kit-helpers.mjs",
+    "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep.test.mjs",
     "tests/overwatch.test.mjs",
     "tests/size-band.test.mjs"
    ],
-   "workflows": []
-  },
-  "critical-rules-priority-index": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "instruction-priority": {
@@ -176,12 +151,6 @@
    ],
    "workflows": []
   },
-  "edit-discipline": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "outward-acts": {
    "guards": [
     "project/.claude/guard-delete.cjs",
@@ -191,7 +160,11 @@
    ],
    "scripts": [
     "project/.claude/test-push-scan.mjs",
-    "user/kit-tools/agy-adapter.cjs"
+    "project/.claude/visuals.mjs",
+    "scripts/build-record.mjs",
+    "user/kit-tools/agy-adapter.cjs",
+    "user/kit-tools/audits/visuals.mjs",
+    "user/skills/release-notes/audit.mjs"
    ],
    "tests": [
     "tests/agy-adapter.test.mjs",
@@ -205,6 +178,7 @@
     "tests/guards-outside.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
+    "tests/kit-multi-install.test.mjs",
     "tests/kit-plugin.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-report.test.mjs",
@@ -230,52 +204,20 @@
    ],
    "workflows": []
   },
-  "what-holds-where": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "session-workflow": {
    "guards": [],
    "scripts": [],
    "tests": [],
    "workflows": []
   },
-  "what-this-file-is-not": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/what-holds.test.mjs"
-   ],
-   "workflows": []
-  },
   "visual-design-collaboration": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-install.test.mjs"
-   ],
-   "workflows": []
-  },
-  "craft-floor": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "design-for-human-error": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "diagrams": {
    "guards": [],
    "scripts": [
     "project/.claude/project-map.mjs"
    ],
-   "tests": [],
+   "tests": [
+    "tests/kit-install.test.mjs"
+   ],
    "workflows": []
   },
   "failure-response": {
@@ -286,7 +228,7 @@
    ],
    "workflows": []
   },
-  "enumerate-before-you-count": {
+  "fix-round-limit": {
    "guards": [],
    "scripts": [],
    "tests": [],
@@ -296,6 +238,7 @@
    "guards": [],
    "scripts": [],
    "tests": [
+    "tests/ci-shape.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
@@ -304,50 +247,12 @@
    ],
    "workflows": []
   },
-  "probe-scope": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-recall.test.mjs",
-    "tests/kit-temp.test.mjs"
-   ],
-   "workflows": []
-  },
-  "snag-response": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "blocked-prompts": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-install.test.mjs"
-   ],
-   "workflows": []
-  },
-  "cost-first": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/ci-shape.test.mjs"
-   ],
-   "workflows": []
-  },
-  "fact-check": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/release-check.test.mjs"
-   ],
-   "workflows": []
-  },
   "anti-hallucination": {
    "guards": [],
    "scripts": [],
    "tests": [
-    "tests/ask-dont-guess.test.mjs"
+    "tests/ask-dont-guess.test.mjs",
+    "tests/release-check.test.mjs"
    ],
    "workflows": []
   },
@@ -357,31 +262,7 @@
    "tests": [],
    "workflows": []
   },
-  "goal-before-mechanism": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "success-charter": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "direction-changes": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "re-plan-on-failure": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "simplicity-lens": {
    "guards": [],
    "scripts": [],
    "tests": [],
@@ -426,55 +307,23 @@
    ],
    "workflows": []
   },
-  "pr-body": {
-   "guards": [
-    "project/.claude/guard-outward.cjs"
-   ],
+  "post-merge-check": {
+   "guards": [],
    "scripts": [
-    "project/.claude/pr-body-audit-lean.mjs",
-    "project/.claude/pr-body-audit.mjs",
+    "project/.claude/release-check.mjs",
     "project/.claude/visuals.mjs",
-    "scripts/build-record.mjs",
-    "user/kit-tools/audits/pr-body-audit-lean.mjs",
-    "user/kit-tools/audits/pr-body-audit.mjs",
     "user/kit-tools/audits/visuals.mjs",
     "user/skills/release-notes/audit.mjs"
    ],
    "tests": [
     "tests/build-record.test.mjs",
     "tests/guards-hold.test.mjs",
-    "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/lean-fit-holds.test.mjs",
     "tests/visuals.test.mjs"
    ],
-   "workflows": []
-  },
-  "release-notes": {
-   "guards": [],
-   "scripts": [
-    "project/.claude/pr-body-audit-lean.mjs",
-    "project/.claude/pr-body-audit.mjs",
-    "project/.claude/release-check.mjs",
-    "project/.claude/visuals.mjs",
-    "user/kit-tools/audits/pr-body-audit-lean.mjs",
-    "user/kit-tools/audits/pr-body-audit.mjs",
-    "user/kit-tools/audits/visuals.mjs",
-    "user/kit-tools/merge-gate.mjs",
-    "user/skills/release-notes/audit.mjs"
-   ],
-   "tests": [
-    "tests/build-record.test.mjs",
-    "tests/visuals.test.mjs"
-   ],
-   "workflows": []
-  },
-  "post-merge-check": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "kit-stays-local": {
@@ -535,12 +384,6 @@
    ],
    "workflows": []
   },
-  "remote-mode": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "correction-loop": {
    "guards": [],
    "scripts": [],
@@ -565,31 +408,14 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-report.test.mjs",
     "tests/kit-rules.test.mjs",
+    "tests/kit-sweep-outcome.test.mjs",
+    "tests/pin-check.test.mjs",
+    "tests/rule-cues-quiet.test.mjs",
     "tests/slots.test.mjs",
+    "tests/task-gate.test.mjs",
     "tests/use-check.test.mjs",
     "tests/vendor-prose.test.mjs"
    ],
-   "workflows": []
-  },
-  "context-engineering": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/rule-cues-quiet.test.mjs",
-    "tests/task-gate.test.mjs"
-   ],
-   "workflows": []
-  },
-  "recovery-protocol": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "autonomous-fixes": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "loop-workflow-mode": {
@@ -602,12 +428,6 @@
    "tests": [
     "tests/loop.test.mjs"
    ],
-   "workflows": []
-  },
-  "graduated-loop-lessons": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "loop-driver": {
@@ -630,12 +450,6 @@
    "tests": [
     "tests/owner-proof.test.mjs"
    ],
-   "workflows": []
-  },
-  "cross-tool-mapping": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "finding-pipeline": {
@@ -662,74 +476,31 @@
    "tests": [],
    "workflows": []
   },
-  "milestone-sweep": {
+  "pre-pr-deep-sweep": {
    "guards": [],
    "scripts": [
-    "user/skills/pre-pr-sweep/audit.mjs"
-   ],
-   "tests": [],
-   "workflows": []
-  },
-  "sweep-tiers": {
-   "guards": [],
-   "scripts": [
-    "project/.claude/pr-body-audit-lean.mjs",
-    "project/.claude/pr-body-audit.mjs",
     "scripts/build-record.mjs",
     "scripts/kit.mjs",
-    "user/kit-tools/audits/pr-body-audit-lean.mjs",
-    "user/kit-tools/audits/pr-body-audit.mjs",
     "user/skills/pre-pr-sweep/audit.mjs"
-   ],
-   "tests": [
-    "tests/kit-rules.test.mjs",
-    "tests/kit-sweep-budget.test.mjs",
-    "tests/kit-sweep-outcome.test.mjs",
-    "tests/kit-sweep.test.mjs",
-    "tests/size-band.test.mjs"
-   ],
-   "workflows": []
-  },
-  "sweep-auto-approval": {
-   "guards": [
-    "user/kit-hooks/call-cap.cjs",
-    "user/kit-hooks/sweep-guard.cjs"
-   ],
-   "scripts": [
-    "user/skills/pre-pr-sweep/approve.mjs"
    ],
    "tests": [
     "tests/approve-worktree.test.mjs",
     "tests/guard-dispatch.test.mjs",
     "tests/kit-helpers.mjs",
-    "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
+    "tests/kit-multi-install.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
     "tests/kit-sweep-outcome.test.mjs",
     "tests/kit-sweep.test.mjs",
     "tests/lane-state.test.mjs",
+    "tests/plan-check.test.mjs",
+    "tests/rule-cues-quiet.test.mjs",
+    "tests/size-band.test.mjs",
     "tests/sweep-resume.test.mjs",
     "tests/worker-cloud.test.mjs"
    ],
-   "workflows": []
-  },
-  "pre-pr-deep-sweep": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-helpers.mjs",
-    "tests/kit-install.test.mjs",
-    "tests/kit-sweep-budget.test.mjs",
-    "tests/rule-cues-quiet.test.mjs"
-   ],
-   "workflows": []
-  },
-  "pre-push-op-test": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
    "workflows": []
   },
   "preview-test": {
@@ -739,14 +510,6 @@
    ],
    "tests": [
     "tests/preview-test-audit.test.mjs"
-   ],
-   "workflows": []
-  },
-  "visible-tracking": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-hooks.test.mjs"
    ],
    "workflows": []
   },
@@ -776,6 +539,7 @@
     "tests/launcher-verify.test.mjs",
     "tests/link-scan.test.mjs",
     "tests/owner-proof.test.mjs",
+    "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/recall-ci.test.mjs",
     "tests/resume-packet.test.mjs",
@@ -796,22 +560,31 @@
    "tests": [
     "tests/build-record.test.mjs",
     "tests/comment-label.test.mjs",
+    "tests/kit-sweep-budget.test.mjs",
     "tests/model-scripts.test.mjs"
    ],
    "workflows": []
   },
   "ci-gate": {
    "guards": [],
-   "scripts": [],
+   "scripts": [
+    "scripts/pr-scope.mjs",
+    "user/skills/pre-pr-sweep/approve.mjs"
+   ],
    "tests": [
+    "tests/ci-measure.test.mjs",
+    "tests/cloud-skips.test.mjs",
     "tests/gate-seen-twice.test.mjs",
+    "tests/harness.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
     "tests/mutation-job.test.mjs",
-    "tests/recall-behave.test.mjs"
+    "tests/recall-behave.test.mjs",
+    "tests/test-lock.test.mjs",
+    "tests/test-scope.test.mjs"
    ],
    "workflows": []
   },
@@ -829,32 +602,6 @@
    ],
    "workflows": []
   },
-  "test-and-review-cadence": {
-   "guards": [],
-   "scripts": [
-    "scripts/pr-scope.mjs",
-    "user/skills/pre-pr-sweep/approve.mjs"
-   ],
-   "tests": [
-    "tests/ci-measure.test.mjs",
-    "tests/cloud-skips.test.mjs",
-    "tests/harness.test.mjs",
-    "tests/test-lock.test.mjs",
-    "tests/test-scope.test.mjs"
-   ],
-   "workflows": []
-  },
-  "sub-agent-verification": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-hooks.test.mjs",
-    "tests/kit-rules.test.mjs",
-    "tests/kit-sweep-budget.test.mjs",
-    "tests/model-scripts.test.mjs"
-   ],
-   "workflows": []
-  },
   "test-integrity": {
    "guards": [
     "user/kit-hooks/why-rule.cjs"
@@ -866,6 +613,7 @@
    "tests": [
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
+    "tests/pre-grade.test.mjs",
     "tests/test-integrity.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/unit-check.test.mjs"
@@ -898,17 +646,6 @@
    ],
    "workflows": []
   },
-  "word-pins": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-recall.test.mjs",
-    "tests/kit-rules.test.mjs",
-    "tests/kit-sweep-outcome.test.mjs",
-    "tests/pin-check.test.mjs"
-   ],
-   "workflows": []
-  },
   "sdd-triangle": {
    "guards": [],
    "scripts": [
@@ -919,67 +656,29 @@
    ],
    "workflows": []
   },
-  "tracking-file-size-caps": {
-   "guards": [],
-   "scripts": [
-    "project/.claude/tracking-check.mjs"
-   ],
-   "tests": [],
-   "workflows": []
-  },
-  "session-log-compression": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "tracking-file-functions": {
    "guards": [],
    "scripts": [
     "project/.claude/tracking-check.mjs"
    ],
    "tests": [
+    "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
     "tests/state.test.mjs"
    ],
    "workflows": []
   },
-  "status-files-rot-silently": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "tracking-file-batching": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
-  "decision-documents": {
-   "guards": [],
-   "scripts": [],
-   "tests": [],
-   "workflows": []
-  },
   "compact-ritual": {
    "guards": [],
    "scripts": [
-    "scripts/kit.mjs"
+    "scripts/kit.mjs",
+    "user/skills/closeout/audit.mjs"
    ],
    "tests": [
     "tests/kit-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/resume-packet.test.mjs"
    ],
-   "workflows": []
-  },
-  "pre-compact-scan": {
-   "guards": [],
-   "scripts": [
-    "user/skills/closeout/audit.mjs"
-   ],
-   "tests": [],
    "workflows": []
   },
   "post-compact-orientation": {
@@ -994,47 +693,17 @@
     "tests/resume-packet.test.mjs"
    ],
    "workflows": []
-  },
-  "handoff-message-structure": {
-   "guards": [],
-   "scripts": [],
-   "tests": [
-    "tests/kit-rules.test.mjs"
-   ],
-   "workflows": []
   }
  },
  "prose": [
-  "patterns-and-dispatch",
   "code-standards",
-  "critical-rules-priority-index",
-  "edit-discipline",
-  "what-holds-where",
   "session-workflow",
-  "craft-floor",
-  "design-for-human-error",
-  "enumerate-before-you-count",
-  "snag-response",
+  "fix-round-limit",
   "dual-horizon",
-  "goal-before-mechanism",
-  "success-charter",
-  "direction-changes",
   "re-plan-on-failure",
-  "simplicity-lens",
   "pre-commit",
-  "post-merge-check",
-  "remote-mode",
   "correction-loop",
-  "recovery-protocol",
-  "autonomous-fixes",
-  "graduated-loop-lessons",
-  "cross-tool-mapping",
   "features-first",
-  "pre-push-op-test",
-  "mid-design-red-team",
-  "session-log-compression",
-  "status-files-rot-silently",
-  "tracking-file-batching",
-  "decision-documents"
+  "mid-design-red-team"
  ]
 }

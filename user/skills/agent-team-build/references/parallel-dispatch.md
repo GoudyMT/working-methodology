@@ -22,14 +22,14 @@ Fan out only when every answer is yes:
 Any no: run it in order, or give it to one agent. Three or more groups is the usual point where fan-out pays; two
 small groups are usually faster done directly.
 
-Done when: each group is named in one line with the evidence that it is separate (rule:enumerate-before-you-count:
+Done when: each group is named in one line with the evidence that it is separate (rule:anti-hallucination:
 list the failures, then group them).
 
 ## 2. Read first, write only inside a lane
 
 - The default fan-out is read-only: investigators report the root cause with evidence, and the lead decides the fix
   through the finding pipeline (rule:finding-pipeline). Parallel agents that edit one working tree are forbidden
-  (rule:patterns-and-dispatch).
+  (rule:swarm-contract).
 - When a group needs a fix written, hand it to a builder in its own worktree on a file list no running unit shares
   (`agent-team-build`, flow step 3). Check the file lists against each other before the dispatch.
 - Never let an agent "fix" a failing test by relaxing the test, adding a timeout or skipping it (rule:test-integrity).
@@ -62,7 +62,7 @@ Done when: each brief names a scope, evidence, a goal, a constraint and a return
   growing run record means it is working.
 - Hand large inputs over as files, not pasted text: a pasted brief or diff stays in the lead's context and is
   re-read on every later turn. Put such files in the scratchpad, outside the repo. (Results still come back in the
-  final message, not files: rule:patterns-and-dispatch.)
+  final message, not files: rule:swarm-contract.)
 - Many tiny same-shape edits (one constant changed across files) go to one agent in one brief with every file and its
   change listed, reviewed as one diff. One agent per task is for work with its own judgment or tests.
 

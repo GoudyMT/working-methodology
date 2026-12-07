@@ -111,6 +111,34 @@ test('install project prints one line for a file holding two examples and one sl
 	assert.ok(!(r.stdout + r.stderr).includes('examples.md'), 'a format example was reported as an unfilled slot');
 });
 
+// why: guards rule:kit-standards (install project reports no slot in .agents/skills mirrors, keeps {{CLAUDE_HOME}}, and skips size-baseline.json)
+// planted: {"file":"scripts/kit.mjs","was":"|| e.key.startsWith('.agents/skills/')) continue;","to":") continue;"}
+test('install project reports no slot in the .agents/skills mirror, keeps its Claude folder slot and leaves the size baseline out', () => {
+	const ctx = slotKit({
+		'AGENTS.md': '# Agents\nProject: Ledger App\n',
+		'.agents/skills/closeout/references/handoff-template.md': 'Project: <PROJECT NAME>\nOwner: <fill in>\nTool: {{CLAUDE_HOME}}/kit-tools/x.mjs\n',
+		'standards/home.md': 'Tool: {{CLAUDE_HOME}}/kit-tools/x.mjs\n',
+		'.kit/size-baseline.json': '{}\n',
+	});
+	const r = installProject(ctx);
+	assert.equal(r.status, 0, r.stderr);
+	assert.ok(!/unfilled slot/.test(r.stdout + r.stderr), `a slot line printed: ${r.stdout}`);
+	const here = (rel) => fs.readFileSync(path.join(ctx.proj, rel), 'utf8');
+	assert.ok(here('.agents/skills/closeout/references/handoff-template.md').includes('{{CLAUDE_HOME}}/kit-tools/x.mjs'), 'the mirror holds a machine path');
+	assert.ok(!here('standards/home.md').includes('{{CLAUDE_HOME}}'), 'a file outside the mirror is still rendered');
+	assert.equal(fs.existsSync(path.join(ctx.proj, '.kit', 'size-baseline.json')), false, 'the size baseline was installed');
+});
+
+// why: catches a brief writer that ignores the rules file a swarm-contract index row names, so an unfilled block passes
+test('the brief writer reads the rules file a swarm-contract index row names', () => {
+	const dir = briefRepo(rulesText('   Owner: Pat'));
+	fs.writeFileSync(path.join(dir, 'standards', 'team-rules.md'), rulesText('   Owner: <fill in>'));
+	fs.writeFileSync(path.join(dir, 'standards', 'INDEX.md'), '| swarm-contract | The Swarm Contract | `standards/team-rules.md` | |\n');
+	const r = approveRun(featureContract(), dir);
+	assert.notEqual(r.status, 0, 'the named file was not read');
+	assert.match(r.stdout + r.stderr, /<fill in>/, 'the refusal does not name the slot');
+});
+
 // why: guards rule:kit-standards (slot list copied into a second file that drifts)
 test('the named slot list lives in one non-test script that approve.mjs reads rather than copies', () => {
 	const roots = ['scripts', 'user/skills'].map((d) => path.resolve(d));

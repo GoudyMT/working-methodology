@@ -1,7 +1,7 @@
 # Direction and Generated-Look Tells
 
 Load at step 2 when a screen or product needs a visual direction, and at step 5 when reviewing anything built
-from a template or by an AI. The refuse list and the surface's job are in rule:craft-floor; how a direction is
+from a template or by an AI. The refuse list and the surface's job are in rule:visual-design-collaboration; how a direction is
 locked (references, wireframe first, the owner locks) is rule:visual-design-collaboration. This file adds the
 plan that goes into that lock and the tells to strip out.
 
@@ -13,7 +13,7 @@ to it, and an operate screen still earns its look from clarity, not novelty.
 - **Name the subject, the audience and the surface's one job** before any visual idea. If the brief does not
   say, propose them and confirm. The subject's world (its materials, words, documents, habits) is where honest
   visual choices come from.
-- **Ambition follows the job** (rule:craft-floor): an operate screen wins on familiar patterns and calm; a
+- **Ambition follows the job** (rule:visual-design-collaboration): an operate screen wins on familiar patterns and calm; a
   persuade page may carry one bold idea.
 - **Use the real content** from the start; invented filler hides the design's real problems.
 
@@ -39,7 +39,7 @@ in the real screens for the owner.
 
 ## Tells of a generated or template look
 
-The refuse list in rule:craft-floor applies first. These are further defaults that appear whatever the
+The refuse list in rule:visual-design-collaboration applies first. These are further defaults that appear whatever the
 subject; each is allowed only when the owner's lock asks for it.
 
 | Tell | Plain fix |
@@ -62,7 +62,7 @@ subject; each is allowed only when the owner's lock asks for it.
 | Fade-and-slide-up on every section; hover motion on every card | One motion moment, if any ([motion.md](motion.md)) |
 | Illustrated people or mascots in empty states | Text and an action ([states.md](states.md)) |
 
-**Severity** (rule:craft-floor's scale): a tell on a core path is P1, fixed before release; elsewhere P2.
+**Severity** (rule:visual-design-collaboration's scale): a tell on a core path is P1, fixed before release; elsewhere P2.
 
 ## Search hints for a review
 

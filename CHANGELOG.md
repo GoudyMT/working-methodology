@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.56.0 - 2026-12-06
+
+Consolidates 89 graded rules into 47 modules with a retired-rule map, hardens the multi-target kit engine, guards, Gemini metering, and pre-grade check, and preserves recall parity.
+
+### Changed
+- Consolidates 89 graded rules into 47 modules with `2.0.0-retired.json`, `kit.config.json` `retiredRules`, `scripts/pre-grade-check.mjs`, `size-baseline.json`, NEW-5, NEW-7, K349, K402, and O5b.
+- Repoints retired rule tags across existing test suites and aligns the Windows plugin PreToolUse check with `kit-start.cjs`.
+
+### Security
+- K295, K296, K298, K492, K511, K530, L6b, I2, and R3-F8 harden `scripts/kit.mjs`, `kit-start.cjs` handshake checks, `merge-on-green.mjs` setup output, and `use-check.mjs` session limits.
+- K531, K532, and K533 harden `guard-outward.cjs` exec and container mount checks and Gemini token billing in `call-cap.cjs`, while moving offloaded skill references and repointing non-rules docs.
+
 ## 1.55.2 - 2026-12-05
 
 Hardened size-band, HMAC proof verification, 3/3 planted-run fences, isolated unit locks, comment-label lexer, cross-family sweep pooling, outward guards, settings and resume fixes, and 7-stage plan skills ship.

@@ -18,7 +18,7 @@
 // --installed. Every fact comes from GitHub's API or a git read that runs no program (no fetch, no status): it writes
 // nothing in the project. gh and git start from Node's own folder, so a gh.exe or git.exe planted in the project is
 // not the one found first on Windows.
-// What it cannot see: whether the notes say true things (rule:release-notes has the claim audit), whether the release
+// What it cannot see: whether the notes say true things (rule:post-merge-check has the claim audit), whether the release
 // copy has local changes (release-verify.mjs checks that when it moves the copy), and the user layer's install
 // (release-verify.mjs runs install and status).
 // Exit 0 every step done, 1 a step missing, 2 a usage error.

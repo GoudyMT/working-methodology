@@ -139,7 +139,7 @@ test('P11 spec 2: the batch-plan template with its example row filled passes pla
 });
 
 
-// why: guards rule:agent-team-adapter (SKILL.md drops the every-build-has-a-plan rule)
+// why: guards rule:swarm-contract (SKILL.md drops the every-build-has-a-plan rule)
 test('P13 spec 3: SKILL.md has one paragraph that says every build has a written plan file every agent reads', () => {
 	const paragraphs = fs.readFileSync(SKILL, 'utf8').split(/\r?\n\s*\r?\n/);
 	const hit = paragraphs.some((p) => /every build/i.test(p) && /plan file/i.test(p) && /every agent/i.test(p) && /\bread/i.test(p));
@@ -1834,4 +1834,133 @@ test('build-record --draft-tests enforces full-plan ownership, close-log HMAC an
 		{ id: 'F1.2', finding: 'F1.2', test: 'tests/fix.test.mjs::handles F1.2 and F1-2 safely' },
 		{ id: 'F2', finding: 'F2', test: 'tests/fix.test.mjs::covers F1 and F2 together' },
 	]);
+});
+
+// The retired rule tags left in a text, read from the migration map. results/t12/RESULT.md sits outside the pre-grade
+// scan, so these cases are what holds it.
+function retiredTags(root, text) {
+	const mapFile = path.join(root, 'docs/migrations/2.0.0-retired.json');
+	assert.ok(fs.existsSync(mapFile), 'docs/migrations/2.0.0-retired.json exists');
+	const ids = JSON.parse(fs.readFileSync(mapFile, 'utf8')).retired.map((e) => e.id);
+	assert.ok(ids.length > 0, 'the migration map lists retired ids');
+	return text.match(new RegExp(`\\brule:(${ids.join('|')})(?![a-z0-9-])`, 'g'));
+}
+
+// why: doc claim: move destination reference files receive complete ASCII content, balanced fences, and zero retired tags
+test('U2 move destinations receive tiers craft-floor diagrams handoff-template and patterns-and-dispatch with balanced fences', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const required = [
+		['user/skills/pre-pr-sweep/references/tiers.md', /Sweep Tiers/, /After the sweep:/],
+		['user/skills/ui-craft/references/craft-floor.md', /Craft Floor/, /"looks fine" is not a bar/],
+		['user/skills/ui-craft/references/diagrams.md', /Diagrams That Explain/, /a figure that names parts without showing/],
+		['user/skills/closeout/references/handoff-template.md', /Handoff Message Structure/, /How: the closeout skill/],
+		['user/skills/agent-team-build/references/patterns-and-dispatch.md', /Parallel read-only agents/, /Direct default & one session per prong/],
+	];
+	const faults = [];
+	for (const [rel, pattern, last] of required) {
+		const abs = path.join(root, rel);
+		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
+		const text = fs.readFileSync(abs, 'utf8');
+		if (!pattern.test(text)) faults.push(`${rel} missing expected moved content`);
+		if (!last.test(text)) faults.push(`${rel} is cut short: its last section is gone`);
+		if (!/^[\x00-\x7f]*$/.test(text)) faults.push(`${rel} has non-ASCII bytes`);
+		const fences = text.split(/\r?\n/).filter((l) => /^\s*```/.test(l)).length;
+		if (fences % 2 !== 0) faults.push(`${rel} has unbalanced code fences (${fences})`);
+		if (rel.endsWith('handoff-template.md') && (text.split(/\r?\n/).length < 20 || fences < 2)) {
+			faults.push(`handoff-template.md truncated (${text.split(/\r?\n/).length} lines, ${fences} fences)`);
+		}
+		const left = retiredTags(root, text);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: doc claim: FORMAT_SKILLS pr-body, release-notes, and adr SKILL.md receive moved guidance under 14000 B with zero retired tags
+test('U2 FORMAT_SKILLS pr-body release-notes and adr SKILL.md receive moved guidance cleanly', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const targets = [
+		['user/skills/pr-body/SKILL.md', 'Every outward piece starts from its format'],
+		['user/skills/release-notes/SKILL.md', 'Tag the full SHA CI tested'],
+		['user/skills/adr/SKILL.md', 'Engineering Decisions Documents'],
+	];
+	const faults = [];
+	for (const [rel, needle] of targets) {
+		const abs = path.join(root, rel);
+		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
+		const text = fs.readFileSync(abs, 'utf8');
+		if (!text.includes(needle)) faults.push(`${rel} missing ${JSON.stringify(needle)}`);
+		if (Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} exceeds 14000 B`);
+		const left = retiredTags(root, text);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: doc claim: memory/agent-teams.md, reviewer.md, and non-rules docs repoint all retired tags and keep skills under 14000 B
+test('U2 memory/agent-teams.md and non-rules docs repoint all retired tags preserving G3-10..G3-24 G3-38 pins', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const docs = [
+		'memory/agent-teams.md', 'user/agents/reviewer.md', 'standards/agent-team-adapter.md',
+		'NEW-PROJECT.md', 'TRIALS.md', 'EXISTING-PROJECT.md', 'results/t12/RESULT.md',
+		'user/skills/plan-feature/SKILL.md', 'user/skills/plan-feature/SOURCES.md',
+		'user/skills/plan-feature/references/design-doc.md', 'user/skills/plan-feature/references/executing.md',
+		'user/skills/plan-feature/references/plan-format.md', 'user/skills/pre-pr-sweep/SKILL.md',
+		'user/skills/pre-pr-sweep/references/angles.md', 'user/skills/pre-pr-sweep/references/SOURCES.md',
+		'user/skills/agent-team-build/SKILL.md', 'user/skills/agent-team-build/orchestrated.md',
+		'user/skills/agent-team-build/references/SOURCES.md', 'user/skills/agent-team-build/references/finishing-a-branch.md',
+		'user/skills/agent-team-build/references/parallel-dispatch.md', 'user/skills/agent-team-build/references/worktrees.md',
+		'user/skills/agent-team-build/templates/builder-brief.md', 'user/skills/agent-team-build/templates/checker-brief.md',
+		'user/skills/agent-team-build/templates/orchestrator-brief.md', 'user/skills/agent-team-build/templates/project-adapter.md',
+		'user/skills/agent-team-build/templates/tester-brief.md', 'user/skills/brainstorm/SKILL.md',
+		'user/skills/closeout/SKILL.md', 'user/skills/debugging/SKILL.md', 'user/skills/debugging/references/defense-and-waiting.md',
+		'user/skills/human-factor/SKILL.md', 'user/skills/methodology-kit/SKILL.md',
+		'user/skills/ui-craft/SKILL.md', 'user/skills/ui-craft/SOURCES.md',
+		'user/skills/ui-review/SKILL.md', 'user/skills/ui-review/SOURCES.md',
+	];
+	const faults = [];
+	for (const rel of docs) {
+		const abs = path.join(root, rel);
+		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
+		const text = fs.readFileSync(abs, 'utf8');
+		const left = retiredTags(root, text);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+		if (rel.endsWith('SKILL.md') && Buffer.byteLength(text, 'utf8') > 14000) faults.push(`${rel} > 14000 B`);
+	}
+	const reviewerPath = path.join(root, 'user/agents/reviewer.md');
+	if (!fs.existsSync(reviewerPath)) faults.push('missing user/agents/reviewer.md');
+	else if (!/rule:pre-pr-deep-sweep/.test(fs.readFileSync(reviewerPath, 'utf8'))) faults.push('user/agents/reviewer.md missing rule:pre-pr-deep-sweep');
+	assert.deepEqual(faults, []);
+});
+
+// why: doc claim: exact-copy twins canary-phrase.mjs and visuals.mjs stay identical and U2 scripts hold zero retired tags
+test('U2 exact-copy twins canary-phrase and visuals plus comment-only scripts stay identical and base-compatible', () => {
+	const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+	const faults = [];
+	for (const [a, b] of [
+		['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'],
+		['project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs'],
+	]) {
+		const pa = path.join(root, a);
+		const pb = path.join(root, b);
+		if (!fs.existsSync(pa) || !fs.existsSync(pb)) { faults.push(`missing twin: ${a} vs ${b}`); continue; }
+		if (!fs.readFileSync(pa).equals(fs.readFileSync(pb))) {
+			faults.push(`twin mismatch: ${a} vs ${b}`);
+		}
+	}
+	const scripts = [
+		'project/.claude/tracking-check.mjs', 'project/.claude/project-map.mjs', 'project/.claude/release-check.mjs',
+		'project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs', 'project/.claude/canary-phrase.mjs',
+		'user/kit-tools/audits/canary-phrase.mjs', 'scripts/build-record.mjs', 'scripts/pr-scope.mjs',
+		'user/skills/closeout/audit.mjs', 'user/skills/pre-pr-sweep/audit.mjs', 'user/skills/release-notes/audit.mjs',
+		'user/skills/pre-pr-sweep/approve.mjs', 'user/kit-hooks/canary.cjs', 'user/kit-hooks/call-cap.cjs',
+		'user/kit-hooks/sweep-guard.cjs',
+	];
+	for (const rel of scripts) {
+		const abs = path.join(root, rel);
+		if (!fs.existsSync(abs)) { faults.push(`missing ${rel}`); continue; }
+		const text = fs.readFileSync(abs, 'utf8');
+		const left = retiredTags(root, text);
+		if (left) faults.push(`${rel} still holds retired tags: ${left.join(', ')}`);
+	}
+	assert.deepEqual(faults, []);
 });

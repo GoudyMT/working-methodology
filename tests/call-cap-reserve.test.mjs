@@ -197,3 +197,138 @@ test('K423 call-cap and plan-check enforce reserve and compact Springboard diagn
 	});
 	assert.deepEqual(faults, []);
 });
+
+// why: catches call-cap ignoring Gemini prompt, cached, or thinking tokens, or double-counting cachedContentTokenCount inside promptTokenCount (K532)
+// planted: {"file":"user/kit-hooks/call-cap.cjs","was":"const cached = Math.max(0, Number(u.cachedContentTokenCount) || 0);","to":"const cached = 0;"}
+test('K532 call-cap geminiRoleCalls bills prompt cached and thinking tokens without double-counting cached reads', () => {
+	const dir = kitTemp.makeTemp('cap-k532-billing-');
+	const checkRows = (name, rows) => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+	};
+	const row = (usageMetadata) => ({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata });
+	// At gemini-4-neon ($3/1M input, $0.15/1M cacheRead): prompt 500k w/ 400k cached = 100k uncached ($0.30) + 400k cached ($0.06) = $0.36 (allow).
+	const noDoubleCount = checkRows('cached-no-double', [row({ promptTokenCount: 500000, cachedContentTokenCount: 400000, candidatesTokenCount: 0 })]);
+	assert.equal(noDoubleCount.permissionDecision, 'allow', `cached reads double-counted: ${noDoubleCount.permissionDecisionReason}`);
+	// Prompt 334k uncached = $1.002 >= $1.00 (deny).
+	const promptDeny = checkRows('prompt-over', [row({ promptTokenCount: 334000, cachedContentTokenCount: 0, candidatesTokenCount: 0 })]);
+	assert.equal(promptDeny.permissionDecision, 'deny', 'prompt tokens over $1.00 must deny');
+	assert.match(String(promptDeny.permissionDecisionReason), /Dollar ceiling reached \(\$1\.00 of \$1\.00\)/);
+	// Thinking 66,667 at $15/1M output = $1.000005 >= $1.00 (deny).
+	const thinkDeny = checkRows('think-over', [row({ promptTokenCount: 0, cachedContentTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 66667 })]);
+	assert.equal(thinkDeny.permissionDecision, 'deny', 'thinking tokens over $1.00 must deny');
+});
+
+// why: catches call-cap billing only the last Gemini row, so rows each under $1.00 run past the $1.00 ceiling together (K532)
+test('K532 call-cap sums every Gemini row: two rows each under $1.00 and together over it are refused', () => {
+	const dir = kitTemp.makeTemp('cap-k532-sum-');
+	const tp = path.join(dir, 'two-rows.jsonl');
+	// Each row: 200,000 uncached prompt tokens at gemini-4-neon's $3 per million = $0.60; together $1.20.
+	const row = { type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata: { promptTokenCount: 200000, candidatesTokenCount: 0 } };
+	fs.writeFileSync(tp, [row, row].map((r) => JSON.stringify(r)).join('\n') + '\n');
+	const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: tp, agent_id: 'g-sum', agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+	assert.equal(r.status, 0, r.stderr);
+	const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+	assert.equal(out.permissionDecision, 'deny', 'two $0.60 rows are $1.20, over the $1.00 ceiling');
+	assert.match(String(out.permissionDecisionReason), /Dollar ceiling reached \(\$1\.20 of \$1\.00\)/);
+});
+
+// why: catches call-cap billing $0 for flat Gemini token rows or tool-use prompt tokens, widening explore and researcher past their own limits, or letting a Gemini reviewer run unmetered (K532)
+test('K532 call-cap bills flat and tool-use Gemini tokens, keeps each role\'s own lower limits, and meters a Gemini reviewer', () => {
+	const dir = kitTemp.makeTemp('cap-k532-shapes-');
+	const run = (name, rows, agentType = 'builder') => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: tp, agent_id: `g-${name}`, agent_type: agentType, tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+	};
+	const planner = (extra) => ({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', ...extra });
+	const faults = [];
+	// Flat row: 500k input ($1.50) + 400k cache reads ($0.06) + 100k output ($1.50) = $3.06.
+	const flat = run('flat', [planner({ input_tokens: 500000, cache_read_tokens: 400000, output_tokens: 100000 })]);
+	if (flat.permissionDecision !== 'deny' || !/\(\$3\.06 of \$1\.00\)/.test(String(flat.permissionDecisionReason))) faults.push(`flat row not billed: ${JSON.stringify(flat)}`);
+	// A flat row under the ceiling still passes: 10k input = $0.03.
+	if (run('flat-under', [planner({ input_tokens: 10000, cache_read_tokens: 0, output_tokens: 0 })]).permissionDecision !== 'allow') faults.push('flat row under $1.00 refused');
+	// Negative flat counts are zero: 334k input = $1.00 with a negative output that must not lower it.
+	const flatNeg = run('flat-neg', [planner({ input_tokens: 334000, output_tokens: -500000 })]);
+	if (flatNeg.permissionDecision !== 'deny') faults.push(`negative flat output lowered the spend: ${JSON.stringify(flatNeg)}`);
+	// Tool-use prompt tokens are input: 1,000 prompt + 500,000 tool-use = $1.503.
+	const tool = run('tool-use', [planner({ usageMetadata: { promptTokenCount: 1000, toolUsePromptTokenCount: 500000, candidatesTokenCount: 0 } })]);
+	if (tool.permissionDecision !== 'deny' || !/\(\$1\.50 of \$1\.00\)/.test(String(tool.permissionDecisionReason))) faults.push(`tool-use prompt tokens not billed: ${JSON.stringify(tool)}`);
+	// explore and researcher keep $0.25 and 40 calls: one $0.30 row (20k output) is over, 40 tiny rows are at the cap.
+	for (const role of ['explore', 'researcher']) {
+		const dear = run(`${role}-dear`, [planner({ usageMetadata: { candidatesTokenCount: 20000 } })], role);
+		if (dear.permissionDecision !== 'deny' || !/of \$0\.25\)/.test(String(dear.permissionDecisionReason))) faults.push(`${role} $0.30 not held at $0.25: ${JSON.stringify(dear)}`);
+		const many = run(`${role}-many`, Array.from({ length: 40 }, () => planner({ usageMetadata: { promptTokenCount: 10 } })), role);
+		if (many.permissionDecision !== 'deny' || !/40 of 40 calls/.test(String(many.permissionDecisionReason))) faults.push(`${role} 40 calls not held: ${JSON.stringify(many)}`);
+		if (run(`${role}-ok`, [planner({ usageMetadata: { candidatesTokenCount: 10000 } })], role).permissionDecision !== 'allow') faults.push(`${role} $0.15 refused`);
+	}
+	// A builder still runs to 60 calls and $1.00 on Gemini: 59 tiny rows pass.
+	if (run('builder-59', Array.from({ length: 59 }, () => planner({ usageMetadata: { promptTokenCount: 10 } }))).permissionDecision !== 'allow') faults.push('builder 59 Gemini calls refused');
+	// A Gemini reviewer has no Claude subagent transcript: its own Gemini rows are metered ($13.50 here).
+	const rev = run('reviewer', [planner({ usageMetadata: { promptTokenCount: 4000000, candidatesTokenCount: 100000 } })], 'reviewer');
+	if (rev.permissionDecision !== 'deny' || !/Dollar ceiling reached/.test(String(rev.permissionDecisionReason))) faults.push(`Gemini reviewer unmetered: ${JSON.stringify(rev)}`);
+	if (run('reviewer-ok', [planner({ usageMetadata: { promptTokenCount: 1000 } })], 'reviewer').permissionDecision !== 'allow') faults.push('Gemini reviewer under its ceiling refused');
+	assert.deepEqual(faults, []);
+});
+
+// why: catches call-cap mispricing Gemini prompt, thinking, or mixed cached+prompt+output boundaries around the $1.00 ceiling (K532)
+test('K532 call-cap crosses one dollar via prompt thinking and cached tokens preserving B5A reserve tests', () => {
+	const dir = kitTemp.makeTemp('cap-k532-edges-');
+	const checkRows = (name, rows) => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+	};
+	const row = (usageMetadata) => ({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata });
+	assert.equal(checkRows('p-under', [row({ promptTokenCount: 333000 })]).permissionDecision, 'allow');
+	assert.equal(checkRows('p-over', [row({ promptTokenCount: 334000 })]).permissionDecision, 'deny');
+	assert.equal(checkRows('t-under', [row({ thoughtsTokenCount: 66000 })]).permissionDecision, 'allow');
+	assert.equal(checkRows('t-over', [row({ thoughtsTokenCount: 66667 })]).permissionDecision, 'deny');
+	assert.equal(checkRows('mixed-over', [row({ promptTokenCount: 500000, cachedContentTokenCount: 200000, candidatesTokenCount: 10000 })]).permissionDecision, 'deny');
+	assert.equal(checkRows('mixed-under', [row({ promptTokenCount: 500000, cachedContentTokenCount: 400000, thoughtsTokenCount: 40000 })]).permissionDecision, 'allow');
+	assert.equal(checkRows('c-under', [row({ candidatesTokenCount: 66000 })]).permissionDecision, 'allow');
+	assert.equal(checkRows('c-over', [row({ candidatesTokenCount: 66667 })]).permissionDecision, 'deny');
+});
+
+// why: catches non-deterministic hold or dollar-ceiling answers across repeated runs of guard-outward and call-cap
+test('repeat: guard-outward K531/K533 and call-cap K532 run twice return identical hold and dollar verdicts', () => {
+	const guard = createRequire(import.meta.url)('../project/.claude/guard-outward.cjs');
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return out ? out.hookSpecificOutput : null;
+	};
+	for (const [cmd, want] of [
+		['git rebase --exec="ssh user@host" HEAD~1', 'deny'],
+		['docker run -v C:/work:/dst --userns=host alpine', 'deny'],
+		['git bisect run ./test.sh', null],
+	]) {
+		const r1 = ask(cmd);
+		const r2 = ask(cmd);
+		assert.deepEqual(r1, r2, `guard-outward repeatability mismatch on ${cmd}`);
+		assert.equal(r1 ? r1.permissionDecision : null, want, `expected ${want} on ${cmd}`);
+	}
+	const dir = kitTemp.makeTemp('cap-k532-repeat-');
+	const runCap = (name, usageMetadata) => {
+		const tp = path.join(dir, `${name}.jsonl`);
+		fs.writeFileSync(tp, JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata }) + '\n');
+		const call = () => {
+			const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : { permissionDecision: 'allow' };
+		};
+		return [call(), call()];
+	};
+	const [d1, d2] = runCap('rep-deny', { promptTokenCount: 334000, cachedContentTokenCount: 0, candidatesTokenCount: 0 });
+	assert.deepEqual(d1, d2);
+	assert.equal(d1.permissionDecision, 'deny');
+	const [a1, a2] = runCap('rep-allow', { promptTokenCount: 500000, cachedContentTokenCount: 400000, candidatesTokenCount: 0 });
+	assert.deepEqual(a1, a2);
+	assert.equal(a1.permissionDecision, 'allow');
+});

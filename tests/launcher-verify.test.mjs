@@ -259,6 +259,10 @@ test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE
 		fs.mkdirSync(path.join(home, 'kit-hooks'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+			'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+		} }));
 		const proj = kitTemp.makeTemp('ks-proj-');
 		spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: proj });
 		const run = (input, env = {}) => {
@@ -275,7 +279,8 @@ test('kit-start.cjs scrubs NODE_OPTIONS, NODE_PATH and NODE_REPL_EXTERNAL_MODULE
 	assert.deepEqual(out.env, [], 'no module-loading variable reached the launcher child');
 });
 
-// why: catches kit-start.cjs given camel-case toolName and toolInput fields (U6 passed)
+// why: guard proof: catches kit-start.cjs given camel-case toolName and toolInput fields (U6 passed)
+// planted: {"file":"user/kit-tools/kit-start.cjs","was":"if (out.tool_name === undefined && out.toolName !== undefined) out.tool_name = out.toolName;","to":"if (false && out.toolName !== undefined) out.tool_name = out.toolName;"}
 test('kit-start.cjs hands the launcher tool_name and tool_input when the host sent toolName and toolInput', () => {
 	// A throwaway Claude folder with kit-start.cjs and a stub launcher that reports what it was handed.
 	const startWorld = () => {
@@ -285,6 +290,10 @@ test('kit-start.cjs hands the launcher tool_name and tool_input when the host se
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { let input = null; try { input = JSON.parse(s); } catch { /* not JSON */ } process.stdout.write(JSON.stringify({ stub: true, input })); });\n");
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+			'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+		} }));
 		const proj = kitTemp.makeTemp('ks-proj-');
 		const run = (input) => spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-start.cjs'), path.join(home, 'kit-tools', 'stub-launch.cjs')], { cwd: proj, input: JSON.stringify({ cwd: proj, ...input }), encoding: 'utf8' });
 		return { run };
@@ -325,6 +334,10 @@ test('bypass: node_options, node_path and node_repl_external_module in lower cas
 		fs.mkdirSync(path.join(home, 'kit-tools'));
 		fs.copyFileSync(start, path.join(home, 'kit-tools', 'kit-start.cjs'));
 		fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { process.stdout.write(JSON.stringify({ stub: true, env: Object.keys(process.env).filter((k) => /^(node_options|node_path|node_repl_external_module)$/i.test(k)) })); });\n");
+		fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+			'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+			'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+		} }));
 		const proj = kitTemp.makeTemp('ks-proj-');
 		const run = (input, env = {}) => {
 			const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(node_options|node_path|node_repl_external_module)$/i.test(k)));
@@ -358,7 +371,11 @@ test('fail-closed: kit-start.cjs at SessionStart blocks when a user hook no long
 	const { home, proj, run } = startWorld();
 	const hook = path.join(home, 'kit-hooks', 'agent-model.cjs');
 	fs.writeFileSync(hook, 'as installed\n');
-	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: { 'kit-hooks/agent-model.cjs': sha('as installed\n') } }));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+		'kit-hooks/agent-model.cjs': sha('as installed\n'),
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+	} }));
 	const input = { hook_event_name: 'SessionStart', session_id: 'abc', source: 'startup' };
 	const same = run(input);
 	assert.equal(JSON.parse(same.stdout).stub, true, 'control: an unchanged hook starts the launcher');
@@ -549,12 +566,17 @@ test('a lift whose hook hash differs or whose lifted() throws appends one kit-gu
 });
 
 // why: guard proof: it catches a pinned child PATH built from SystemRoot, windir or ProgramFiles pointed at a planted git (sweep S6F4)
+// planted: {"file":"user/kit-tools/kit-start.cjs","was":"const dirs = [path.dirname(process.execPath)];","to":"const dirs = [path.dirname(process.execPath), process.env.SystemRoot || ''];"}
 test('kit-start.cjs pins the child PATH to the fixed Windows folders, whatever SystemRoot, windir and ProgramFiles say', () => {
 	assert.ok(fs.existsSync(path.resolve('user/kit-tools/kit-start.cjs')), 'user/kit-tools/kit-start.cjs exists');
 	const home = kitTemp.makeTemp('ks-path-home-');
 	fs.mkdirSync(path.join(home, 'kit-tools'));
 	fs.copyFileSync(path.resolve('user/kit-tools/kit-start.cjs'), path.join(home, 'kit-tools', 'kit-start.cjs'));
 	fs.writeFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'), "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => { const k = Object.keys(process.env).find((x) => /^path$/i.test(x)); process.stdout.write(JSON.stringify({ path: process.env[k] })); });\n");
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ files: {
+		'kit-tools/kit-start.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.cjs'))),
+		'kit-tools/stub-launch.cjs': sha(fs.readFileSync(path.join(home, 'kit-tools', 'stub-launch.cjs'))),
+	} }));
 	const planted = kitTemp.makeTemp('ks-planted-');
 	fs.mkdirSync(path.join(planted, 'System32'));
 	fs.mkdirSync(path.join(planted, 'Git', 'cmd'), { recursive: true });

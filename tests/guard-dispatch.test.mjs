@@ -190,7 +190,7 @@ test('a recorded user check runs from the kit\'s own Claude folder', () => {
 	assert.match(r.stdout, /the recorded check ran/);
 });
 
-// why: guards rule:sweep-auto-approval. The 1.31.0 sweep: the K48 skip read only the project guards, so a start the
+// why: guards rule:pre-pr-deep-sweep. The 1.31.0 sweep: the K48 skip read only the project guards, so a start the
 // canary refused (an earlier user hook) still spent its slot. Any refusal before the sweep guard counts.
 test('a start a user hook refuses before the sweep guard spends no slot either', () => {
 	const marker = path.join(kitTemp.makeTemp('slot-'), 'claimed');
@@ -213,7 +213,7 @@ test('a start a user hook refuses before the sweep guard spends no slot either',
 	assert.equal(fs.existsSync(marker), true, 'the sweep guard never ran, so the test proves nothing');
 });
 
-// why: guards rule:sweep-auto-approval. K48 (a project on the kit, 2026-11-14): a reviewer start that the task gate held
+// why: guards rule:pre-pr-deep-sweep. K48 (a project on the kit, 2026-11-14): a reviewer start that the task gate held
 // still claimed its role's one slot, so the start that ran after the lead read the module was refused as "started
 // already". The sweep guard claims only for a call no project guard has refused.
 test('a start a project guard refuses never reaches the sweep guard, so it spends no slot', () => {

@@ -673,17 +673,17 @@ test('an empty config rules list with no skills line gives no fault', () => {
 
 // The access each original role held in the removed markdown role table (rules/agent-teams.md), now in kit.config.json roles.
 const TABLE_ROLES = {
-	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
-	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value', 'anti-hallucination', 'enumerate-before-you-count'] },
+	builder: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
+	checker: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['Edit', 'Write', 'WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value', 'anti-hallucination'] },
 	scanner: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
-	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	reviewer: { tools: ['Read', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebFetch', 'WebSearch'], denied: ['Edit', 'Write', 'Agent', 'Workflow'], rules: ['anti-hallucination'] },
 	orchestrator: { tools: ['Agent', 'SendMessage', 'ToolSearch', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch'], denied: ['Workflow'], rules: [] },
 };
 // The access the new roles must hold, as this unit's spec names it.
 const NEW_ROLES = {
-	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['edit-discipline', 'test-integrity', 'test-value'] },
+	tester: { tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell'], denied: ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
 	'test-reviewer': { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['test-integrity', 'test-value'] },
-	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['anti-hallucination', 'enumerate-before-you-count'] },
+	researcher: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: ['anti-hallucination'] },
 	drafter: { tools: ['Read', 'Grep', 'Glob'], denied: ['Agent', 'Workflow'], rules: [] },
 	writer: { tools: ['Read', 'Grep', 'Glob', 'Write'], denied: ['Agent', 'Workflow'], rules: [] },
 };

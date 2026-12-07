@@ -942,10 +942,10 @@ test('V3 user settings: a launcher entry kept by name but made harmless is refus
 		'ConfigChange narrowed to skills': (u) => { launch(u.hooks.ConfigChange).matcher = 'skills'; },
 		// K216: without block, a settings check that fails to start lets the change through.
 		'ConfigChange onFailure dropped': (u) => { delete launch(u.hooks.ConfigChange).hooks[0].onFailure; },
-		'another node': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/(kit-start\.sh' )'[^']*'/, "$1'/tmp/node'"); },
-		// R7.2: the line without the start script, or without its fallback, is not the line install wrote.
-		'the start script skipped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/\/bin\/sh '[^']*kit-start\.sh' /, '').replace(/ \|\| printf .*$/, ''); },
-		'the fallback dropped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/ \|\| printf .*$/, ''); },
+		'another node': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/'[^']*'( '[^']*kit-start\.cjs')/, "'/tmp/node'$1"); },
+		// R7.2: the line without the start script, or without the NODE_OPTIONS clearing, is not the line install wrote.
+		'the start script skipped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/'[^']*kit-start\.cjs' /, ''); },
+		'the env clearing dropped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/^NODE_OPTIONS= /, ''); },
 	};
 	for (const [name, change] of Object.entries(breakers)) {
 		const { home, proj, session: s } = setup();

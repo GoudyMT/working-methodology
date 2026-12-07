@@ -19,7 +19,7 @@ const check = (rows) => {
 	return { dir, ...spawnSync(process.execPath, [GRAPH, f], { cwd: dir, encoding: 'utf8' }) };
 };
 
-// why: guards rule:multi-agent-discipline (units that run at once never share a file)
+// why: guards rule:swarm-contract (units that run at once never share a file)
 test('the plan graph names parallel units that share a file, and passes units kept apart by order or by running alone', () => {
 	const r = check([
 		row('U1', '`src/a.mjs`, `src/b.mjs` (new)', 'parallel'),
@@ -46,7 +46,7 @@ test('the plan graph names parallel units that share a file, and passes units ke
 // The build 14 sweep (role 5): an escaped pipe shifted the columns, a file outside backticks, a folder, a ./ prefix or
 // another letter case was dropped or missed, a side table under Units was read as units, and "after" took any word
 // starting with u. Each now finds the clash, or names what it could not read.
-// why: guards rule:multi-agent-discipline (units that run at once never share a file)
+// why: guards rule:swarm-contract (units that run at once never share a file)
 test('the plan graph reads escaped pipes, folders, paths in any case and order words, and stops at the units table', () => {
 	const one = (rows, tail = []) => {
 		const dir = kitTemp.makeTemp('plan-graph-');
@@ -66,7 +66,7 @@ test('the plan graph reads escaped pipes, folders, paths in any case and order w
 
 // The build 14 sweep: in a git worktree the plan graph writes its trace to the common git folder, and the use check,
 // reading .git as a folder, said no plan was ever checked there.
-// why: guards rule:multi-agent-discipline (the use check tells the owner the part is used)
+// why: guards rule:swarm-contract (the use check tells the owner the part is used)
 test('the use check finds a plan checked in a worktree', () => {
 	const dir = kitTemp.makeTemp('plan-graph-wt-');
 	const git = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });

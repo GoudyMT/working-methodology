@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Visuals section (rule:pr-body, rule:release-notes; K125, the owner 2026-11-17): a PR body or release note that
+// The Visuals section (rule:outward-acts, rule:post-merge-check; K125, the owner 2026-11-17): a PR body or release note that
 // says a number moved shows it, and leads with what it changes for a person. One command does the work a script can:
 // it measures the tracked metrics on two commits (sizes from git, never a checkout), keeps what moved, derives the
 // chain (tokens, then dollars and the share of the context window), draws the chart and writes the section into the

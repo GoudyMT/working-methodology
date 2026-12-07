@@ -1,7 +1,7 @@
 # Spacing and Layout
 
 Load at step 3 or 5 when a screen sets gaps, padding, alignment, radius, stacking or anything that can shift.
-Line length and heading space are in rule:craft-floor; widths and overflow are in [viewports.md](viewports.md).
+Line length and heading space are in rule:visual-design-collaboration; widths and overflow are in [viewports.md](viewports.md).
 
 Why: a predictable rhythm reads as calm, and a layout that never jumps reads as solid.
 
@@ -15,7 +15,7 @@ Why: a predictable rhythm reads as calm, and a layout that never jumps reads as 
 - **Group by distance:** related controls 4-8px apart, unrelated groups 16-24px apart, sections 32px or more.
   When unsure, add space between sections, not between items inside one.
 - **A shared container makes a group obvious;** use it when distance alone is not enough. A container is not
-  decoration: rule:craft-floor refuses cards inside cards.
+  decoration: rule:visual-design-collaboration refuses cards inside cards.
 - **Prose sits in a capped column** (`max-width` in `ch`); wide screens get a narrower inner column, never
   edge-to-edge body text.
 

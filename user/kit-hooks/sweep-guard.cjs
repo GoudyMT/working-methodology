@@ -1,4 +1,4 @@
-// The sweep guard (rule:sweep-auto-approval). A reviewer agent starts only after approve.mjs cleared a Swarm
+// The sweep guard (rule:swarm-contract). A reviewer agent starts only after approve.mjs cleared a Swarm
 // Contract at the HEAD of the checkout it was run in: an APPROVED line, or the script's ASK followed by the owner's
 // logged yes. Found in a course project: the lead asked the owner first, and the owner approved a team the script
 // would have refused. The guard makes the order mechanical - script first, then the owner only when the script asks.
@@ -38,7 +38,7 @@ function reviewerPin(cwd) {
 	return '';
 }
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-const RUN_FIRST = 'Run approve.mjs on the Swarm Contract before any reviewer starts (rule:sweep-auto-approval): `node <pre-pr-sweep skill folder>/approve.mjs <contract.json>` (add `--base <ref>` when it cannot find the base). FIX THE CONTRACT: fix it and run it again. APPROVED: post its start notice and go. ASK THE OWNER: show the table with its reasons and stop.';
+const RUN_FIRST = 'Run approve.mjs on the Swarm Contract before any reviewer starts (rule:swarm-contract): `node <pre-pr-sweep skill folder>/approve.mjs <contract.json>` (add `--base <ref>` when it cannot find the base). FIX THE CONTRACT: fix it and run it again. APPROVED: post its start notice and go. ASK THE OWNER: show the table with its reasons and stop.';
 
 // Whether a chained outcome or cut short for this contract came after this clearing.
 function closedAfter(lines, i, contract) {

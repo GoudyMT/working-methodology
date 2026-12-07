@@ -13,7 +13,7 @@ const git = (cwd, ...a) => safeSpawn.gitRead(cwd, a, { encoding: 'utf8' });
 // One spelling for comparing: lower case letters and digits, other runs as one space.
 const words = (s) => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 
-// The phrase: the rule index's file for rule:agent-team-adapter, else standards/agent-teams.md, from the main checkout.
+// The phrase: the rule index's file for rule:swarm-contract, else standards/agent-teams.md, from the main checkout.
 function findPhrase(cwd) {
 	const common = git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
 	if (common.status !== 0) return null;
@@ -32,7 +32,9 @@ function findPhrase(cwd) {
 	let file = 'standards/agent-teams.md';
 	const index = path.join(root, 'standards', 'INDEX.md');
 	if (fs.existsSync(index)) {
-		const row = fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+		// An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+		const text = fs.readFileSync(index, 'utf8');
+		const row = text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || text.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m);
 		if (row) file = row[1];
 	}
 	const p = path.join(root, file);

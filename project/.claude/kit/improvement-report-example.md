@@ -9,7 +9,7 @@
 | Kit version | 1.7.1 |
 | Type | both |
 | Severity | high |
-| Kit area | rule:swarm-contract, rule:sweep-auto-approval, the pre-pr-sweep skill (step 2, approve.mjs) |
+| Kit area | rule:swarm-contract, the pre-pr-sweep skill (step 2, approve.mjs) |
 | Status | open |
 | Lesson | L-01 in _Loop Learnings.md |
 | Closed by | - |
@@ -30,7 +30,7 @@ The lead asked the owner to approve a 6-role sweep team before running `approve.
 
 | # | Cause | Evidence | Proven or guess |
 |---|---|---|---|
-| 1 | The Swarm Contract rule led with the stop; auto-approval was a side note in brackets. | `standards/agent-teams.md:11`: "emit this table and STOP for the owner (or rule:sweep-auto-approval clears it)" | proven |
+| 1 | The Swarm Contract rule led with the stop; auto-approval was a side note in brackets. | `standards/agent-teams.md:11`: "emit this table and STOP for the owner (or the approver script clears it)" | proven |
 | 2 | The skill's step 2 put the owner first and the script second. | pre-pr-sweep `SKILL.md` step 2: "emit its table for the owner to read ... then ... run approve.mjs" | proven |
 | 3 | The plan copied the old wording, so the plan itself said to ask. | `docs/superpowers/plans/2026-10-29-pr1-setup-and-generator.md:231`: "a Swarm Contract the owner approves" | proven |
 | 4 | Nothing forced the script to run before a reviewer started; the order rested on the lead's memory. | No hook read `kit-sweep-approvals.jsonl` before an `Agent` call of the `reviewer` type (`.claude/settings.json` PreToolUse: canary only) | proven |
@@ -48,7 +48,7 @@ The lead asked the owner to approve a 6-role sweep team before running `approve.
 
 | # | Fix | Where in the kit | Kind | Standards effect |
 |---|---|---|---|---|
-| 1 | The rule opens script-first: write the contract, run `approve.mjs`; APPROVED -> post its notice and go; ASK -> show the table and reasons, stop. | rule:swarm-contract, rule:sweep-auto-approval | rule text | same |
+| 1 | The rule opens script-first: write the contract, run `approve.mjs`; APPROVED -> post its notice and go; ASK -> show the table and reasons, stop. | rule:swarm-contract | rule text | same |
 | 2 | Skill step 2 in the same order: commit, contract, script, then the notice or the ask. | pre-pr-sweep `SKILL.md` step 2 | skill step | same |
 | 3 | The script prints the owner's start notice from checked data: roles and kinds, model per role, budget against the cap, the floor met. | `approve.mjs` | script | higher |
 | 4 | A hook refuses a `reviewer` agent until the log approves this HEAD and contract, or logs the owner's yes after the script's ASK (`--owner-yes`). | `kit-hooks/sweep-guard.cjs`, project `settings.json` | hook | higher |

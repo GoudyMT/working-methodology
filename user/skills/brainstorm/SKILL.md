@@ -90,5 +90,5 @@ This section is the kit's thin layer; the rest of this skill stands alone.
   the record answer it comes from.
 - The record folder is the docs location in adapter row A22 when it names one, else `docs/brainstorms/`.
 - The grounding follows the plain overview in rule:collaborative-design-locks; questions to the owner follow
-  rule:owners-rules #8; an open question only data can settle follows rule:goal-before-mechanism.
+  rule:owners-rules #8; an open question only data can settle follows rule:dual-horizon.
 - The record is the intent reference for the outside plan inspector and for plan self-approval.

@@ -32,7 +32,8 @@ import { NO_PROGRAMS, SAFE_CWD, safeGh, githubSlug } from './safe-git.mjs';
 const STAMP_USER = 'kit-install.json';
 const STAMP_PROJECT = path.join('.kit', 'kit-version.json');
 // Files that hold the owner's details on purpose, and folders that are not kit content.
-const SCRUB_SKIP = new Set(['kit.config.json', 'scrub.local.json']);
+// .git: in a git worktree it is a file that holds the main checkout's path, not kit content.
+const SCRUB_SKIP = new Set(['kit.config.json', 'scrub.local.json', '.git']);
 // The backup folder (vendor.dir) holds third-party work kept as-is, with its own credits; it is not the owner's content.
 const SCRUB_SKIP_DIRS = new Set(['.git', 'node_modules', 'reports', 'vendor']);
 const SNAPSHOT_SKIP = new Set(['.git', 'node_modules', '.in_use']);
@@ -40,6 +41,8 @@ const PATH_PATTERN = /[A-Za-z]:\\+Users\\+|\/Users\/[^/\s]+|\/home\/[^/\s]+/;
 
 const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
 const toPosix = (p) => p.split(path.sep).join('/');
+// A Windows checkout or editor may write CRLF: front matter is matched, and build writes, with LF only.
+const lf = (text) => String(text).replace(/\r\n?/g, '\n');
 
 function walk(dir, skipDirs = new Set()) {
   if (!fs.existsSync(dir)) return [];
@@ -48,6 +51,62 @@ function walk(dir, skipDirs = new Set()) {
     if (e.isDirectory()) return skipDirs.has(e.name) ? [] : walk(full, skipDirs);
     return [full];
   });
+}
+
+/**
+ * K296, K492 (v1.56.0): a walk that lists plain files only and never follows a link. A junction on Windows reads as
+ * neither a file nor a folder in walk(), so its path came back as a file and the read of it died on EISDIR, or a
+ * folder link led the read out of the Claude folder. Each folder is held to the anchor by its real path too.
+ *
+ * Args:
+ *     dir: the folder to walk
+ *     skipDirs: names never entered or listed (a worktree's .git is a file, not a folder)
+ *     anchor: the folder every path must stay inside (the Claude folder for a fold-back)
+ *
+ * Returns:
+ *     the plain files found, as full paths
+ */
+export function walkSafe(dir, skipDirs = new Set(), anchor = dir) {
+  let root = null;
+  try { root = fs.realpathSync.native(anchor); } catch { return []; }
+  const inside = (p) => { const r = path.relative(root, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+  const out = [];
+  const visit = (d) => {
+    let st = null;
+    try { st = fs.lstatSync(d); } catch { return; }
+    if (st.isSymbolicLink() || !st.isDirectory()) return;
+    let realD = null;
+    try { realD = fs.realpathSync.native(d); } catch { return; }
+    if (!inside(realD)) return;
+    let names = [];
+    try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of names) {
+      const full = path.join(d, e.name);
+      if (e.isSymbolicLink() || skipDirs.has(e.name)) continue;
+      if (e.isDirectory()) { visit(full); continue; }
+      if (e.isFile()) out.push(full);
+    }
+  };
+  visit(dir);
+  return out;
+}
+
+/**
+ * K295 (v1.56.0): a skip install reported and the owner never merged is a merge left undone. With strict, any such
+ * file stops the run, named; without it the skips are only reported, as before.
+ *
+ * Args:
+ *     res: { skipped: [{ file, reason }], merged: [file] } as install returns them
+ *     opts: { strict }
+ *
+ * Returns:
+ *     the files skipped and not merged
+ */
+export function assertZeroUnmergedSkips({ skipped = [], merged = [] } = {}, { strict = false } = {}) {
+  const done = new Set(merged || []);
+  const open = (skipped || []).map((s) => (s && typeof s === 'object' ? s.file : s)).filter((f) => f && !done.has(f));
+  if (strict && open.length) throw new Error(`install --strict: ${open.length} skipped file(s) not merged: ${open.join(', ')}. Merge each by hand, then run install again with --merged <file>.`);
+  return open;
 }
 
 // K135 (build 18): CI runs the base commit's kit.mjs over the PR's tree for scrub and build only, so the PR's own copy
@@ -246,6 +305,8 @@ function plan({ kit, home, target, projectDir, withTemplates = [] }) {
   if (target !== 'project' || !projectDir) throw new Error('target must be "user" or "project <folder>"');
   const memoryDir = path.join(home, 'projects', projectSlug(projectDir), 'memory');
   add(path.join(kit, 'project'), projectDir);
+  // The size baseline measures the kit repo's own files, so no project gets it.
+  entries.splice(0, entries.length, ...entries.filter((e) => e.key !== '.kit/size-baseline.json'));
   const app = withTemplates.includes('web') || showsUi(projectDir) || APP_TEMPLATES.some((t) => fs.existsSync(path.join(projectDir, t)));
   if (!app) entries.splice(0, entries.length, ...entries.filter((e) => !APP_TEMPLATES.includes(e.key)));
   add(path.join(kit, 'memory'), memoryDir, 'memory/');
@@ -283,11 +344,13 @@ function releaseBytes(kit, tree, entries) {
 
 function renderEntry(kitInfo, entry, projectDir, home, checked = null) {
   const text = checked && checked.has(entry.src) ? checked.get(entry.src) : fs.readFileSync(entry.src, 'utf8');
+  // A project's .agents/skills mirror may be tracked in git, so it never gets this machine's Claude folder path.
+  const mirrored = entry.key.startsWith('.agents/skills/');
   return render(text, {
     ownerName: kitInfo.config.ownerName,
     ownerProfile: kitInfo.ownerProfile,
     projectDir: projectDir ? toPosix(path.resolve(projectDir)) : undefined,
-    claudeHome: home ? toPosix(path.resolve(home)) : undefined,
+    claudeHome: home && !mirrored ? toPosix(path.resolve(home)) : undefined,
   });
 }
 
@@ -397,6 +460,71 @@ const OTHER_HOOKS = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre
 /** Where the outside record and git hook shims of a project live (the launcher names them the same way). */
 export function guardDir(home, projectDir) {
   return path.join(home, 'kit-guard', launch.recordName(projectDir));
+}
+
+/**
+ * Intake #10 (v1.56.0): the 32-byte proof key the red-run, planted-run and unit-lock rows are signed with, kept in the
+ * project's guard folder in the Claude folder, where a session in the project cannot read or swap it. A valid key (a
+ * plain 32-byte file) is kept on reinstall; a link is removed, never written through, and the new key is made only
+ * if no file is there by then. Owner read and write only.
+ *
+ * Returns:
+ *     'kept' or 'made'
+ */
+function provisionRedRunKey(home, projectDir) {
+  const guardRoot = path.join(home, 'kit-guard');
+  const dir = guardDir(home, projectDir);
+  const file = path.join(dir, 'red-run.key');
+  const outsideOf = (a, b) => { const r = path.relative(b, a); return r.startsWith('..') || path.isAbsolute(r); };
+  const refuse = (p) => {
+    throw new Error(`Install refused: the guard folder for red-run.key (${toPosix(p)}) is a link or leads out of the Claude folder, so no key was written.`);
+  };
+  fs.mkdirSync(home, { recursive: true });
+  const realHome = fs.realpathSync.native(home);
+  const guardSt = fs.lstatSync(guardRoot, { throwIfNoEntry: false });
+  if (guardSt && (!guardSt.isDirectory() || guardSt.isSymbolicLink())) refuse(guardRoot);
+  if (!guardSt) fs.mkdirSync(guardRoot, { recursive: true });
+  const guardAfter = fs.lstatSync(guardRoot);
+  const realGuard = fs.realpathSync.native(guardRoot);
+  if (!guardAfter.isDirectory() || guardAfter.isSymbolicLink() || outsideOf(realGuard, realHome) || realGuard === realHome) refuse(guardRoot);
+  const dirSt = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (dirSt && (!dirSt.isDirectory() || dirSt.isSymbolicLink())) refuse(dir);
+  if (!dirSt) fs.mkdirSync(dir, { recursive: true });
+  const dirAfter = fs.lstatSync(dir);
+  const realDir = fs.realpathSync.native(dir);
+  if (!dirAfter.isDirectory() || dirAfter.isSymbolicLink() || outsideOf(realDir, realGuard) || realDir === realGuard || outsideOf(realDir, realHome)) refuse(dir);
+  // A Claude folder kept inside the project would put the key where a session in the project reads it: none is made.
+  if (!outsideOf(realDir, fs.realpathSync.native(projectDir))) return 'inside';
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st && st.isFile() && !st.isSymbolicLink() && st.size === 32) {
+    if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+    return 'kept';
+  }
+  if (st && st.isDirectory() && !st.isSymbolicLink()) throw new Error(`Install refused: red-run.key at ${toPosix(file)} is a folder: remove it, then install project again.`);
+  if (st) fs.rmSync(file);
+  // wx: made only where no file is, so a link put there in between is never followed.
+  fs.writeFileSync(file, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
+  return 'made';
+}
+
+/**
+ * Intake #10: the kit's own scripts a session may run, each with its SHA-256, so a hook can tell the kit's test runner
+ * from a file of the same name a branch wrote. Plain files only, read where no part of the path is a link.
+ *
+ * Returns:
+ *     { '<kit-relative path>': '<64 lowercase hex>' }
+ */
+export function kitScriptHashes(kit) {
+  const root = path.resolve(kit);
+  const dir = path.join(root, 'scripts');
+  const out = {};
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return out;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (!e.isFile() || e.isSymbolicLink() || !/\.(mjs|cjs|js)$/.test(e.name)) continue;
+    out[`scripts/${e.name}`] = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, e.name))).digest('hex');
+  }
+  return out;
 }
 
 /**
@@ -646,14 +774,16 @@ function guardFaults(home, projectDir) {
   if (!launch.launcherWired(user, path.join(home, 'kit-tools', 'kit-launch.cjs'), homeNode(home))) faults.push('the guard launcher is not wired whole in the Claude config folder settings.json (run kit.mjs install user)');
   // R7.2: the start script every call runs through, held to the hash install user recorded for it.
   // A record with no entry for it is a fault, not a pass (the commit security review).
-  let want = null;
-  let recorded = false;
-  try { want = (JSON.parse(fs.readFileSync(path.join(home, STAMP_USER), 'utf8')).files || {})['kit-tools/kit-start.sh'] || null; recorded = true; } catch { /* no record: install user is reported elsewhere */ }
-  if (recorded && !want) faults.push('kit-tools/kit-start.sh has no install record (run kit.mjs install user)');
-  if (want) {
+  // K511 (v1.56.0): kit-start.cjs, which the launcher line now runs, is held the same way.
+  let startFiles = null;
+  try { startFiles = JSON.parse(fs.readFileSync(path.join(home, STAMP_USER), 'utf8')).files || {}; } catch { /* no record: install user is reported elsewhere */ }
+  for (const name of startFiles ? ['kit-start.sh', 'kit-start.cjs'] : []) {
+    const want = startFiles[`kit-tools/${name}`] || null;
+    if (!want) { faults.push(`kit-tools/${name} has no install record (run kit.mjs install user)`); continue; }
     let now = null;
-    try { now = crypto.createHash('sha256').update(fs.readFileSync(path.join(home, 'kit-tools', 'kit-start.sh'), 'utf8')).digest('hex'); } catch { /* gone */ }
-    if (now !== want) faults.push(`kit-tools/kit-start.sh changed outside install${now ? '' : ' (missing)'} (run kit.mjs install user)`);
+    // Raw bytes, as kit-start.cjs hashes them: decoded text reads different bad bytes as one character.
+    try { now = crypto.createHash('sha256').update(fs.readFileSync(path.join(home, 'kit-tools', name))).digest('hex'); } catch { /* gone */ }
+    if (now !== want) faults.push(`kit-tools/${name} changed outside install${now ? '' : ' (missing)'} (run kit.mjs install user)`);
   }
   return faults;
 }
@@ -663,45 +793,106 @@ function guardFaults(home, projectDir) {
  * gate must run in every folder, including one with no kit files to carry a hook (the owner, 2026-10-31).
  *
  * Returns:
- *     'added', 'present', or a reason it was left alone
+ *     { gate: 'added', 'present' or a reason it was left alone,
+ *       shellOffByKit: whether disableSkillShellExecution is on because the kit turned it on }
  */
-function wireGate(home, dryRun, lead) {
+// Weekly #2 (v1.56.0): the first Claude Code that runs a PreSkillShellCommand hook before a skill's shell command.
+const SKILL_SHELL_HOOK_MIN = '2.1.332';
+/** Whether a `claude --version` text names a Claude Code that runs the PreSkillShellCommand hook (unknown: no). */
+export function skillShellHookSupported(text) {
+  // Only a version that opens a line: a wrapper's own "node v22.x" line is not Claude Code's version.
+  const m = /^\s*(\d+\.\d+\.\d+)\b/m.exec(String(text ?? ''));
+  return Boolean(m) && !semverAbove(SKILL_SHELL_HOOK_MIN, m[1]);
+}
+
+/** Weekly #12: auto compact turned off, or a bash output cap outside 15000 to 40000, in the Claude folder settings. */
+function sessionLimitFaults(home) {
+  let s = null;
+  try { s = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8').replace(/^\uFEFF/, '')); } catch { return []; }
+  const out = [];
+  if (s && s.autoCompactEnabled === false) out.push('autoCompactEnabled is false, which lets a session run past its context: remove it');
+  const cap = s && s.bashOutputMaxChars;
+  if (cap !== undefined && (!Number.isInteger(cap) || cap < 15000 || cap > 40000)) out.push(`bashOutputMaxChars is ${JSON.stringify(cap)}: keep it from 15000 to 40000, or remove it`);
+  return out;
+}
+
+/** The env-clearing line that starts a launcher through kit-start.cjs beside it (U1, v1.56.0). */
+function startLine(launcher, nodePath, mode = '') {
+  const start = toPosix(path.join(path.dirname(launcher), 'kit-start.cjs'));
+  return `NODE_OPTIONS= ${launch.shq(launch.shellDir(nodePath))} ${launch.shq(start)} ${launch.shq(toPosix(launcher))}${mode ? ` ${mode}` : ''}`;
+}
+
+function wireGate(home, dryRun, lead, { setModel = false, claudeVersion = null, shellOffByKit = false } = {}) {
   const file = path.join(home, 'settings.json');
   let settings = {};
   if (fs.existsSync(file)) {
-    try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return 'settings.json is not valid JSON, so the gate was not added: fix it and install again'; }
+    try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return { gate: 'settings.json is not valid JSON, so the gate was not added: fix it and install again', shellOffByKit }; }
   }
   // V3 (1.25.1): the guard launcher runs on every tool from here, where a project file cannot reach it, and refuses a
   // settings change that would turn the hooks off mid-session.
-  // The launcher starts from a shell line that clears NODE_OPTIONS and puts this node's folder first (the 1.25.1 sweep:
-  // a settings env reaches every hook). An entry of an older form is replaced, never kept beside the new one.
+  // U1 (v1.56.0): the launcher starts through kit-start.cjs from a shell line that clears NODE_OPTIONS before node
+  // loads (a settings env reaches every hook); kit-start.cjs holds itself and the launcher to the install record and
+  // denies a call no guard answered. An entry of an older form is replaced, never kept beside the new one.
   const launcher = path.join(home, 'kit-tools', 'kit-launch.cjs');
+  const node = process.execPath;
+  const skillShell = skillShellHookSupported(claudeVersion);
+  const gate = { type: 'command', command: 'node', args: [toPosix(path.join(home, 'kit-hooks', 'kit-gate.cjs'))], timeout: 10 };
   const wants = [
-    ['UserPromptSubmit', 'kit-gate.cjs', { hooks: [{ type: 'command', command: 'node', args: [toPosix(path.join(home, 'kit-hooks', 'kit-gate.cjs'))], timeout: 10 }] }],
-    ['PreToolUse', 'kit-launch.cjs', { matcher: '.*', hooks: [{ type: 'command', command: launch.launchCommand(launcher, process.execPath), timeout: 10, onFailure: 'block' }] }],
-    ['ConfigChange', 'kit-launch.cjs', { hooks: [{ type: 'command', command: launch.launchCommand(launcher, process.execPath, 'config-change'), timeout: 10, onFailure: 'block' }] }],
+    ['UserPromptSubmit', 'kit-gate.cjs', { hooks: [gate] }],
+    // Weekly #20: a slash command's expanded prompt passes the same gate, and a gate that cannot run holds it.
+    ['UserPromptExpansion', 'kit-gate.cjs', { hooks: [{ ...gate, onFailure: 'block' }] }],
+    ['PreToolUse', 'kit-launch.cjs', { matcher: '.*', hooks: [{ type: 'command', command: startLine(launcher, node), timeout: 10, onFailure: 'block' }] }],
+    ['ConfigChange', 'kit-launch.cjs', { hooks: [{ type: 'command', command: startLine(launcher, node, 'config-change'), timeout: 10, onFailure: 'block' }] }],
+    // A start-up notice only: a session start that fails never blocks the session.
+    ['SessionStart', 'kit-launch.cjs', { hooks: [{ type: 'command', command: `NODE_OPTIONS= ${launch.shq(launch.shellDir(node))} ${launch.shq(toPosix(launcher))} session-start`, timeout: 30 }] }],
   ];
+  // Weekly #2: a skill's shell command runs through the guards where Claude Code has the hook; where it has not, skill
+  // shell commands are turned off, since nothing would check them.
+  if (skillShell) wants.push(['PreSkillShellCommand', 'kit-launch.cjs', { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: startLine(launcher, node, 'skill-shell'), timeout: 10, onFailure: 'block' }] }]);
   const before = JSON.stringify(settings);
   for (const [event, file, entry] of wants) {
     const named = (h) => [h.command, ...(h.args || [])].join(' ').includes(file);
     const list = ((settings.hooks ||= {})[event] ||= []);
-    if (file === 'kit-gate.cjs') {
+    if (file === 'kit-gate.cjs' && event === 'UserPromptSubmit') {
       if (!list.some((e) => (e.hooks || []).some(named))) list.push(entry);
       continue;
     }
     if (list.length === 1 && JSON.stringify(list[0]) === JSON.stringify(entry)) continue;
     settings.hooks[event] = [...list.filter((e) => !(e.hooks || []).some(named)), entry];
   }
-  // E36 (build 24): the lead runs on the model and effort its table step names. Only those two keys are set, so a kit
-  // with no lead step writes neither and every other key the owner set stays.
-  if (lead && lead.model) settings.model = lead.model;
-  if (lead && lead.effort) settings.effortLevel = lead.effort;
-  if (JSON.stringify(settings) === before) return 'present';
+  if (!skillShell) {
+    const named = (h) => [h.command, ...(h.args || [])].join(' ').includes('kit-launch.cjs');
+    const left = (settings.hooks.PreSkillShellCommand || []).filter((e) => !(e.hooks || []).some(named));
+    if (left.length) settings.hooks.PreSkillShellCommand = left; else delete settings.hooks.PreSkillShellCommand;
+    // Only the kit's own switch is remembered: one the owner had set is theirs, and stays after an upgrade.
+    if (settings.disableSkillShellExecution !== true) shellOffByKit = true;
+    settings.disableSkillShellExecution = true;
+  } else if (shellOffByKit) {
+    delete settings.disableSkillShellExecution;
+    shellOffByKit = false;
+  }
+  // Weekly #4, #7, #9, #20: no workflow fan-out a session starts by itself, no skills synced in from claude.ai, and the
+  // two skills that push and watch a PR on their own stay off. These are set every install; the cache times only seed.
+  settings.disableWorkflows = true;
+  settings.workflowKeywordTriggerEnabled = false;
+  settings.ultracode = false;
+  settings.syncClaudeAiSkills = false;
+  settings.skillOverrides = { ...(settings.skillOverrides && typeof settings.skillOverrides === 'object' ? settings.skillOverrides : {}), 'ship-local': 'off', steward: 'off' };
+  settings.permissions = settings.permissions && typeof settings.permissions === 'object' ? settings.permissions : {};
+  const deny = Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [];
+  if (!deny.includes('Workflow')) settings.permissions.deny = [...deny, 'Workflow'];
+  settings.promptCacheTtl ??= '1h';
+  settings.subagentPromptCacheTtl ??= '5m';
+  // E36 (build 24): the lead runs on the model and effort its table step names. L6b (v1.56.0): a model or effort the
+  // owner set stays, unless install runs with --set-model; every other key the owner set stays too.
+  if (lead && lead.model && (setModel || settings.model === undefined)) settings.model = lead.model;
+  if (lead && lead.effort && (setModel || settings.effortLevel === undefined)) settings.effortLevel = lead.effort;
+  if (JSON.stringify(settings) === before) return { gate: 'present', shellOffByKit };
   if (!dryRun) {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
   }
-  return 'added';
+  return { gate: 'added', shellOffByKit };
 }
 
 // K341 (build 24): a project's .kit/models.json may change a step's model, but not to a model below the step's floor and
@@ -901,7 +1092,7 @@ export function install(ctx) {
       '<!-- The methodology kit\'s overlay (install --overlay); kept out of git. -->',
       '> **Kit overlay.** The CLAUDE.md here is owned by the host repo, and it wins any conflict with the kit rules',
       '> below. These rules load only on this machine: never copy them into the host\'s files. Name each sweep tier at',
-      '> plan approval with the host project\'s budget in view (rule:sweep-tiers); a lighter tier than the rule gives is',
+      '> plan approval with the host project\'s budget in view (rule:pre-pr-deep-sweep); a lighter tier than the rule gives is',
       '> the owner\'s call.',
       '',
       kitClaude,
@@ -938,8 +1129,19 @@ export function install(ctx) {
   // The config lists retired files, or maps each to the file or files that replace or need it; a retired file waits
   // until those are in place, or the project would lose the rules both hold.
   const retiredList = (kitInfo.config.retired || {})[ctx.target] || [];
-  const replacedBy = Array.isArray(retiredList) ? {} : retiredList;
-  const retiredKeys = Array.isArray(retiredList) ? retiredList : Object.keys(retiredList);
+  const replacedBy = Array.isArray(retiredList) ? {} : { ...retiredList };
+  const retiredKeys = Array.isArray(retiredList) ? [...retiredList] : Object.keys(retiredList);
+  // A retired user skill leaves the project's .agents/skills mirror too (role-rules skills are never mirrored).
+  if (ctx.target === 'project') {
+    const userList = (kitInfo.config.retired || {}).user || [];
+    const mirrorOf = (k) => (/^skills\/(?![^/]+-rules\/)/.test(k) ? `.agents/${k}` : null);
+    for (const key of Array.isArray(userList) ? userList : Object.keys(userList)) {
+      const mirror = mirrorOf(key);
+      if (!mirror) continue;
+      retiredKeys.push(mirror);
+      if (!Array.isArray(userList)) replacedBy[mirror] = [].concat(userList[key] || []).map(mirrorOf).filter(Boolean);
+    }
+  }
   // Files only an unreleased build installed go the same way, so a reinstall from a release leaves only the release.
   const planned = new Set(entries.map((e) => e.key));
   const branchOnly = stamp.release !== false ? [] : Object.keys(stamp.files)
@@ -1007,6 +1209,10 @@ export function install(ctx) {
     if (limitsOffered.length) out.limitsOffered = limitsOffered;
     // The node the launcher entry names (V3): kept here so status and the launcher can check the entry is the one written.
     if (ctx.target === 'user') out.node = toPosix(process.execPath);
+    // Intake #10: the kit folder and the hashes of its scripts, read by the hooks that run a kit script by path.
+    if (ctx.target === 'user') { out.kitRoot = toPosix(path.resolve(ctx.kit)); out.kitScripts = kitScriptHashes(ctx.kit); }
+    // Kept through a run that cannot wire settings.json, so a later upgrade still knows the switch was the kit's.
+    if (ctx.target === 'user' && stamp.disableSkillShellByKit) out.disableSkillShellByKit = true;
     // Set by the CLI's release check; a stamp without it predates the check and reads as unknown, not unreleased.
     if (ctx.release) {
       // A kept branch-only file means the folder still holds more than the release.
@@ -1017,8 +1223,14 @@ export function install(ctx) {
     }
     fs.writeFileSync(stampPath, JSON.stringify(out, null, 2) + '\n');
     if (ctx.target === 'user') {
-      const gate = wireGate(ctx.home, ctx.dryRun, kitInfo.config.steps?.lead);
+      const { gate, shellOffByKit } = wireGate(ctx.home, ctx.dryRun, kitInfo.config.steps?.lead, { setModel: ctx.setModel === true, claudeVersion: (ctx.claudeVersion || installedClaudeVersion)(), shellOffByKit: stamp.disableSkillShellByKit === true });
       if (gate !== 'added' && gate !== 'present') skipped.push({ file: 'settings.json', reason: gate });
+      if (shellOffByKit !== Boolean(out.disableSkillShellByKit)) {
+        if (shellOffByKit) out.disableSkillShellByKit = true; else delete out.disableSkillShellByKit;
+        fs.writeFileSync(stampPath, JSON.stringify(out, null, 2) + '\n');
+      }
+      // Weekly #12: a session limit the owner's settings turn off is named, never changed here.
+      for (const why of sessionLimitFaults(ctx.home)) skipped.push({ file: 'settings.json', reason: why });
       // Every recorded project gets this release's shims now, not at its next install project (the 1.26.0 sweep, C9).
       let names = [];
       try { names = fs.readdirSync(path.join(ctx.home, 'kit-guard')); } catch { /* no project recorded */ }
@@ -1059,6 +1271,9 @@ export function install(ctx) {
       // The project's guards run only through the launcher in the Claude config folder (V3). Without it the shims could
       // not run, so the hooks stay on the project's own .githooks until install user has run.
       const launcher = fs.existsSync(path.join(ctx.home, 'kit-tools', 'kit-launch.cjs'));
+      if (ctx.home && provisionRedRunKey(ctx.home, ctx.projectDir) === 'inside') {
+        skipped.push({ file: 'red-run.key', reason: `the Claude folder ${toPosix(ctx.home)} sits inside this project, so no proof key was made: keep the Claude folder outside the project, then install project again` });
+      }
       const shims = guards ? writeGuardRecord(ctx, kitInfo, files, keys, prevRecord, isHost, skipped) : null;
       const hooksPath = keepKitLocal(ctx.projectDir, [...Object.keys(files).filter((k) => !k.startsWith('memory/')), '.claude/model-floors.json'], [...hostOwned], launcher ? shims : null);
       if (shims && hooksPath === shims) {
@@ -1226,9 +1441,9 @@ export function foldBack(ctx) {
   }
   const known = new Set(entries.map((e) => e.key));
   const scan = ctx.target === 'user'
-    ? ['agents', 'skills'].flatMap((d) => walk(path.join(ctx.home, d)).map((f) => toPosix(path.relative(ctx.home, f))))
+    ? ['agents', 'skills'].flatMap((d) => walkSafe(path.join(ctx.home, d), new Set(), ctx.home).map((f) => toPosix(path.relative(ctx.home, f))))
         .filter((k) => !thirdPartySkills(kitInfo.config).some((s) => k.startsWith(`skills/${s}/`)))
-    : walk(memoryDir).map((f) => 'memory/' + toPosix(path.relative(memoryDir, f)));
+    : walkSafe(memoryDir, new Set(), memoryDir).map((f) => 'memory/' + toPosix(path.relative(memoryDir, f)));
   for (const key of scan) {
     if (known.has(key)) continue;
     out.added.push(key);
@@ -1313,7 +1528,7 @@ export function scrub({ kit }) {
   const localPath = path.join(kit, 'scrub.local.json');
   const words = fs.existsSync(localPath) ? JSON.parse(fs.readFileSync(localPath, 'utf8')).words || [] : [];
   const hits = [];
-  for (const file of walk(kit, SCRUB_SKIP_DIRS)) {
+  for (const file of walkSafe(kit, SCRUB_SKIP_DIRS, kit)) {
     const rel = toPosix(path.relative(kit, file));
     if (SCRUB_SKIP.has(rel)) continue;
     const lines = (/\.png$/i.test(rel) ? pngText(fs.readFileSync(file)) : fs.readFileSync(file, 'utf8')).split('\n');
@@ -1648,7 +1863,7 @@ function addModelRows(kit, projectDir, rows) {
       fs.mkdirSync(dir, { recursive: true });
       if (fs.lstatSync(dir).isSymbolicLink()) return;
       const from = path.join('.kit', `model-row-${crypto.randomBytes(6).toString('hex')}.json`);
-      fs.writeFileSync(path.join(projectDir, from), JSON.stringify({ id, title: `${r.role} runs on ${r.model}, which ${reason}`, short, tag: 'owner' }), { flag: 'wx' });
+      fs.writeFileSync(path.join(projectDir, from), JSON.stringify({ id, title: `${r.role} runs on ${r.model}, which ${reason}`, short, tag: 'owner', origin: 'self' }), { flag: 'wx' });
       try {
         spawnSync(process.execPath, [state, 'item', 'add', '--from', from], { cwd: projectDir, encoding: 'utf8', timeout: 60000, windowsHide: true });
       } finally {
@@ -1715,12 +1930,75 @@ export const skillCommand = (env = process.env) => (env.CLAUDE_PLUGIN_ROOT ? '/k
 export function startHookText({ kit, home, projectDir, ahead = () => ({ count: 0 }) }) {
   return sessionStartReport({ kit, home, projectDir, source: 'startup', session: '', ahead, readOnly: true }) || '';
 }
+// I2 (v1.56.0): a compact, resume or clear starts a session again in the same minute the last one started; the
+// Claude Code version and the newer-release count are read from the last full start, while it is fresh, instead of
+// running claude --version and git ls-remote again.
+const START_CACHE = 'session-start-cache.json';
+const START_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const RESTART_SOURCES = new Set(['compact', 'resume', 'clear']);
+function readStartCache(home) {
+  const file = path.join(home, 'kit-guard', START_CACHE);
+  try {
+    if (!fs.lstatSync(file).isFile()) return null;
+    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return c && typeof c.at === 'number' && Date.now() - c.at < START_CACHE_TTL_MS ? c : null;
+  } catch { return null; }
+}
+function writeStartCache(home, data) {
+  const dir = path.join(home, 'kit-guard');
+  try {
+    if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) return;
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, START_CACHE);
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (st && !st.isFile()) return;
+    fs.writeFileSync(file, `${JSON.stringify({ ...data, at: Date.now() })}\n`);
+  } catch { /* the cache is only a time saver */ }
+}
+
+// Weekly #17 (v1.56.0): an API key in the session's environment beside a Claude login bills the key, not the
+// subscription. Only whether each is there is read; no value is.
+const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+function keyCoexistenceLine(home, env) {
+  const keys = KEY_VARS.filter((k) => typeof env[k] === 'string' && env[k].trim() !== '');
+  if (!keys.length) return '';
+  let login = false;
+  try {
+    const file = path.join(home, '.credentials.json');
+    if (fs.lstatSync(file).isFile()) login = Object.hasOwn(JSON.parse(fs.readFileSync(file, 'utf8')) || {}, 'claudeAiOauth');
+  } catch { /* no login file here */ }
+  if (!login) return '';
+  return `Claude Code: ${keys.join(' and ')} is set in this session's environment and a Claude login (OAuth credentials) is also present: the key wins, so this session bills the API, not the subscription. Unset ${keys.join(' and ')} to use the login.`;
+}
+
 export function sessionStartReport({ kit, home, projectDir, source, session, env = process.env, claudeVersion = installedClaudeVersion, ahead: remote = remoteKitAhead, readOnly = false }) {
   const lines = [];
   const skill = skillCommand(env);
+  const restart = RESTART_SOURCES.has(source);
+  const cache = restart ? readStartCache(home) : null;
   lines.push(kitToolsLine(env.CLAUDE_PLUGIN_ROOT || home));
-  const old = claudeCodeTooOld(claudeVersion());
+  const version = restart ? (cache ? cache.claude : null) : claudeVersion();
+  const old = claudeCodeTooOld(version);
   if (old) lines.push(old.line);
+  const coexist = keyCoexistenceLine(home, env);
+  if (coexist) lines.push(coexist);
+  // Weekly #11 (v1.56.0): an AGENTS.md no CLAUDE.md imports holds rules a Claude session never loads. Read only.
+  if (!restart) {
+    let shadow = [];
+    try { shadow = launch.detectAgentsMdShadow(projectDir); } catch { /* the walk is only a hint */ }
+    // Claude Code also loads CLAUDE.local.md and .claude/CLAUDE.md (the kit's overlay imports AGENTS.md from the first).
+    shadow = shadow.filter((rel) => {
+      const dir = path.join(projectDir, path.dirname(rel));
+      return !['CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')].some((f) => {
+        const file = path.join(dir, f);
+        try {
+          if (!fs.lstatSync(file).isFile()) return false;
+          return scanMarkdown(fs.readFileSync(file, 'utf8')).imports.some((imp) => path.resolve(path.dirname(file), imp).toLowerCase() === path.resolve(projectDir, rel).toLowerCase());
+        } catch { return false; }
+      });
+    });
+    if (shadow.length) lines.push(`AGENTS.md file(s) no CLAUDE.md imports, so a Claude session never loads their rules: ${shadow.slice(0, 10).join(', ')}${shadow.length > 10 ? `, and ${shadow.length - 10} more` : ''}. Add @AGENTS.md to the CLAUDE.md beside each if its rules should load.`);
+  }
   const channel = stableChannelLine(home);
   if (channel) lines.push(channel);
   const roles = roleModelLine(kit, env.CLAUDE_PLUGIN_ROOT || home);
@@ -1752,7 +2030,8 @@ export function sessionStartReport({ kit, home, projectDir, source, session, env
     }
     if (closed && source === 'resume' && !since.includes(sid)) lines.push(`The last closeout closed its task (${closed[1]}). A resumed session re-reads all of its old context: for the next task the owner types /clear (a CLI or Code session; a project thread closes when its work is done), then run node .claude/resume-packet.mjs check.`);
   }
-  const ahead = readOnly ? { count: 0 } : remote(kit);
+  const ahead = readOnly ? { count: 0 } : restart ? ((cache && cache.ahead) || { count: 0 }) : remote(kit);
+  if (!readOnly && !restart) writeStartCache(home, { claude: version, ahead });
   // The build 23b sweep: a plugin's kit copy has no git, so the plugin itself is updated.
   if (ahead.count > 0) lines.push(env.CLAUDE_PLUGIN_ROOT
     ? `GitHub has ${ahead.count} newer kit release(s), newest ${ahead.newest}. Update the kit plugin to ${ahead.newest}, then run ${skill} update.`
@@ -2181,6 +2460,36 @@ const CUE_TEXT_MAX = 2000;
  * Returns:
  *     one line per matching rule, or ''
  */
+/**
+ * R2F-9 (v1.56.0): what is wrong with a cue list, so build stops before a cue that cannot fire or quotes nothing
+ * ships. Each trigger (when) is a regex that compiles and is used by one cue only; each cue names its rule and holds
+ * at least one non-empty quote.
+ *
+ * Args:
+ *     cues: the cues array of rules/cues.json
+ *
+ * Returns:
+ *     one line per fault, or [] for a good list
+ */
+export function validateCues(cues) {
+  if (!Array.isArray(cues)) return ['cues: not a list'];
+  const errors = [];
+  const seen = new Map();
+  cues.forEach((c, i) => {
+    const name = `cue ${i + 1}${c && c.rule ? ` (rule:${c.rule})` : ''}`;
+    if (!c || typeof c !== 'object') { errors.push(`${name}: not an object`); return; }
+    if (typeof c.rule !== 'string' || !c.rule.trim()) errors.push(`${name}: no rule id`);
+    if (typeof c.when !== 'string' || !c.when.trim()) errors.push(`${name}: no when trigger`);
+    else {
+      try { new RegExp(c.when, 'i'); } catch (e) { errors.push(`${name}: when does not compile (${e.message})`); }
+      if (seen.has(c.when)) errors.push(`${name}: the same when trigger as cue ${seen.get(c.when) + 1}`);
+      else seen.set(c.when, i);
+    }
+    if (!Array.isArray(c.quotes) || !c.quotes.length || c.quotes.some((q) => typeof q !== 'string' || !q.trim())) errors.push(`${name}: quotes must be a list of at least one non-empty quote`);
+  });
+  return errors;
+}
+
 export function ruleCues({ kit, prompt = '', env = process.env }) {
   // The paired run's cues-off recall arm (the owner, 2026-11-21) sets KIT_RULE_CUES=off; cues are help, never a guard.
   if (env.KIT_RULE_CUES === 'off') return '';
@@ -2273,7 +2582,8 @@ export function ledger(text, map) {
  * Split a rule module into its frontmatter and its body. Frontmatter: id, load, when, a `paths` list, and a
  * `tags` block of `  <rule id>: word, word` lines - the other words people use for that rule, for search.
  */
-export function parseModule(text) {
+export function parseModule(source) {
+  const text = lf(source);
   const m = text.match(/^---\n([\s\S]*?)\n---\n/);
   if (!m) throw new Error('rule module has no frontmatter');
   const meta = { paths: [], tags: {} };
@@ -2347,7 +2657,8 @@ export function fixedHomePaths({ kit }) {
 // E36 (proof sweep: five model lines set by hand, no check on them): one table, kit.config.json "roles", names each
 // role's model and effort, and build writes the role files' two lines from it; install copies them as built. Read from
 // the tree build checks, so CI's base copy holds a PR's role files to the PR's own table.
-export function roleLines(text, { model, effort } = {}) {
+export function roleLines(source, { model, effort } = {}) {
+  const text = lf(source);
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!m) return text;
   let front = m[1];
@@ -2379,7 +2690,13 @@ export function build({ kit }) {
   // Install never overwrites a file the project changed, so the note says what holds in each place.
   const stamp = (srcs) => `<!-- Written by kit.mjs build from ${srcs} (layout: code.claude.com/docs/en/memory). Kit: edit the source. Project: fill adapter slots here; install keeps your changes. -->\n`;
   const out = new Map();
-  const head = fs.readFileSync(path.join(dir, '_parts', 'agents-head.md'), 'utf8');
+  // R2F-9: a cue that cannot fire or quotes nothing stops the build before anything is written.
+  const cueFile = path.join(dir, 'cues.json');
+  if (fs.existsSync(cueFile)) {
+    const faults = validateCues(JSON.parse(fs.readFileSync(cueFile, 'utf8')).cues || []);
+    if (faults.length) throw new Error(`build: rules/cues.json has ${faults.length} fault(s): ${faults.join('; ')}`);
+  }
+  const head = lf(fs.readFileSync(path.join(dir, '_parts', 'agents-head.md'), 'utf8'));
   const moduleIndex = ['## Rule Modules', '',
     'Each module below holds the rules for one kind of work. Read it at the moment the last column names; a file',
     'module also loads by itself in Claude Code when a matching file is opened. A pointer `rule:<id>` names a rule',
@@ -2404,7 +2721,9 @@ export function build({ kit }) {
   out.set('user/kit-tools/owner-yes.cjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'owner-yes.cjs'), 'utf8'));
   // plan-check and count-gate read the plan graph and its spawn helper; an installed kit holds user/ only, so each gets an exact copy here.
   out.set('user/kit-tools/plan-graph.mjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'plan-graph.mjs'), 'utf8'));
-  out.set('user/kit-tools/safe-spawn.cjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'safe-spawn.cjs'), 'utf8'));
+  // Every copy of the spawn helper is the project's, exactly (four copies: the project's and these three in user/).
+  const spawnHelper = fs.readFileSync(path.join(kit, 'project', '.claude', 'safe-spawn.cjs'), 'utf8');
+  for (const rel of ['user/kit-tools/safe-spawn.cjs', 'user/kit-tools/audits/safe-spawn.cjs', 'user/kit-hooks/safe-spawn.cjs']) out.set(rel, spawnHelper);
   // ci-wait.mjs and ci-fix.mjs read the CI digest the same way: one module, an exact copy in user/ (K399 U21).
   out.set('user/kit-tools/ci-digest.mjs', fs.readFileSync(path.join(kit, 'project', '.claude', 'ci-digest.mjs'), 'utf8'));
   for (const [rel, text] of roleFiles(kit)) out.set(rel, text);
@@ -2427,19 +2746,35 @@ export function build({ kit }) {
   };
   // The roles and their rules come from kit.config.json roles (rule:agent-role-table); a role with no rules gets no skill.
   const roles = JSON.parse(fs.readFileSync(path.join(kit, 'kit.config.json'), 'utf8')).roles || {};
+  // R2F-9 (v1.56.0): the builder lessons join the builder, tester and reviewer skills once the file exists; a kit
+  // without it yet builds as before, so build runs clean ahead of the rules that add it.
+  const lessons = fs.existsSync(path.join(dir, '_parts', 'builder-lessons.md')) ? lf(fs.readFileSync(path.join(dir, '_parts', 'builder-lessons.md'), 'utf8')).trimEnd() : '';
+  const LESSON_ROLES = new Set(['builder', 'tester', 'reviewer']);
   for (const [role, r] of Object.entries(roles)) {
     const list = Array.isArray(r.rules) ? r.rules : [];
     if (!list.length) continue;
+    const withLessons = lessons && LESSON_ROLES.has(role)
+      ? ['## Builder Lessons', '', 'Where a lesson below and a rule above differ, the rule above wins; the project\'s brief block wins over both.', '', lessons, ''] : [];
     out.set(`user/skills/${role}-rules/SKILL.md`, ['---', `name: ${role}-rules`,
       `description: The general rules a ${role} agent works under, preloaded at its start by its role file. Not for direct use.`,
       'user-invocable: false', '---', '',
       stamp(`rules/ (rule:agent-role-table; ${list.join(', ')})`).trimEnd(), '',
       `# ${role[0].toUpperCase()}${role.slice(1)} Rules`, '',
       `These are the kit's general rules for the ${role} role. The project's own filled "Rules every brief carries" block`,
-      '(rule:agent-team-adapter, named in your brief) adds the project\'s values and wins where it differs.', '',
-      ...list.map((id) => sectionText(id) + '\n'), ''].join('\n'));
+      '(rule:swarm-contract, named in your brief) adds the project\'s values and wins where it differs.', '',
+      ...list.map((id) => sectionText(id) + '\n'), ...withLessons, ''].join('\n'));
   }
+  // The skills other AI tools read from the project's .agents/skills: an exact copy of each user skill, never the
+  // role-rules skills (those are Claude agents' preloads). The build CLI prunes a mirrored file no skill holds now.
+  for (const f of agentsSkillFiles(kit)) out.set(`project/.agents/skills/${f}`, lf(fs.readFileSync(path.join(kit, 'user', 'skills', ...f.split('/')), 'utf8')));
   return out;
+}
+
+/** The user skill files the .agents/skills mirror holds, relative to user/skills, sorted; no role-rules skill, no link. */
+function agentsSkillFiles(kit) {
+  const root = path.join(kit, 'user', 'skills');
+  return walkSafe(root, new Set(['node_modules']), root).map((f) => toPosix(path.relative(root, f)))
+    .filter((f) => !/^[^/]+-rules\//.test(f)).sort();
 }
 
 // K174: the plugin build. The plugin root is the Claude-folder stand-in, laid out as install user lays one out, so the
@@ -2450,7 +2785,8 @@ const PLUGIN_REPO = 'https://github.com/GoudyMT/kit-plugin.git';
 // The files a hook runs or loads, by extension: hashed into guard-manifest.json, which the launcher checks every call.
 const MANIFEST_FILE = /\.(cjs|mjs|js|json|sh|ps1)$/;
 /** The hooks: block of a role file, moved out (Claude Code ignores a plugin agent's own hooks), and the text without it. */
-export function roleHooksOf(text) {
+export function roleHooksOf(source) {
+  const text = lf(source);
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   const own = { PreToolUse: [], Stop: [] };
   if (!m) return { text, hooks: own };
@@ -2470,13 +2806,17 @@ export function roleHooksOf(text) {
 const pluginHook = (mode, extra = {}) => ({ type: 'command', command: `NODE_OPTIONS= node "\${CLAUDE_PLUGIN_ROOT}/launch.cjs" ${mode}`, timeout: 10, ...extra });
 /** The plugin's hooks.json: K205's start wrapper for every tool call, and onFailure "block" where a failure would let a change through (K216). */
 export function pluginHooks() {
-  const start = `NODE_OPTIONS= sh "\${CLAUDE_PLUGIN_ROOT}/kit-tools/kit-start.sh" "$(command -v node)" "\${CLAUDE_PLUGIN_ROOT}/launch.cjs" || printf '%s' ${launch.shq(launch.START_FALLBACK)}`;
+  // U1 (v1.56.0): the events that can stop a call or a settings change start the launcher through kit-start.cjs, which
+  // holds both to the plugin's install record and denies a call no guard answered; the rest run the launcher directly.
+  const start = (mode) => ({ type: 'command', command: `NODE_OPTIONS= node "\${CLAUDE_PLUGIN_ROOT}/kit-tools/kit-start.cjs" "\${CLAUDE_PLUGIN_ROOT}/launch.cjs" ${mode}`, timeout: 10, onFailure: 'block' });
   return { description: 'Methodology kit guards: one launcher for every event (built by kit.mjs build plugin).', hooks: {
     SessionStart: [{ hooks: [pluginHook('session-start', { timeout: 30 })] }],
     UserPromptSubmit: [{ hooks: [pluginHook('prompt')] }],
-    PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: start, timeout: 10, onFailure: 'block' }] }],
+    UserPromptExpansion: [{ hooks: [pluginHook('prompt', { onFailure: 'block' })] }],
+    PreToolUse: [{ matcher: '.*', hooks: [start('pre-tool')] }],
+    PreSkillShellCommand: [{ matcher: 'Bash|PowerShell', hooks: [start('skill-shell')] }],
     SubagentStop: [{ hooks: [pluginHook('subagent-stop')] }],
-    ConfigChange: [{ hooks: [pluginHook('config-change', { onFailure: 'block' })] }],
+    ConfigChange: [{ hooks: [start('config-change')] }],
   } };
 }
 /** K179: the marketplace file that pins the plugin to its tag and the plugin repo's commit (a git-subdir source). */
@@ -2489,7 +2829,8 @@ export function marketplaceJson({ version, tag, sha: commit }) {
 function kitFiles(kit) {
   const r = spawnSync('git', ['-C', kit, ...NO_PROGRAMS, '-c', 'core.quotepath=false', 'ls-files', '-z'], { encoding: 'utf8', cwd: SAFE_CWD, timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
   const list = r.status === 0 ? r.stdout.split('\0').filter(Boolean) : walk(kit, new Set(['.git', 'node_modules', 'reports'])).map((f) => toPosix(path.relative(kit, f)));
-  return list.filter((f) => !/^(tests|\.git)\//.test(f) && fs.existsSync(path.join(kit, f)) && fs.statSync(path.join(kit, f)).isFile()).sort();
+  // Type files and editor configs check the source here; the plugin's copy never runs them.
+  return list.filter((f) => !/^(tests|\.git|types)\//.test(f) && !/(^|\/)[^/]*(tsconfig|jsconfig)[^/]*$/.test(f) && fs.existsSync(path.join(kit, f)) && fs.statSync(path.join(kit, f)).isFile()).sort();
 }
 /**
  * Write the plugin for the kit folder into out (emptied first; only an empty folder or an earlier plugin build).
@@ -2544,7 +2885,8 @@ export function buildPlugin({ kit, out, release = null }) {
   files.set('kit-build.json', json({ name: 'kit', version, tag: release ? release.tag : null, commit: release ? release.commit : null }));
   // The stamp the kit's guard reads the user-layer hooks against; no kitDir, so the start-up hook finds kit/ (K175).
   const stampFiles = {};
-  for (const [rel, b] of [...files].filter(([rel]) => /^kit-(hooks|tools)\//.test(rel)).sort(([a], [b]) => (a < b ? -1 : 1))) stampFiles[rel] = sha(b);
+  // K511: launch.cjs, the launcher kit-start.cjs runs, is held to the record too.
+  for (const [rel, b] of [...files].filter(([rel]) => /^kit-(hooks|tools)\//.test(rel) || rel === 'launch.cjs').sort(([a], [b]) => (a < b ? -1 : 1))) stampFiles[rel] = sha(b);
   files.set('kit-install.json', json({ version, release: Boolean(release), via: 'plugin', files: stampFiles }));
   const manifest = {};
   // The build 23b sweep: the role files and every skill's SKILL.md (their tools, model and hooks lines) are hashed too.
@@ -2598,6 +2940,90 @@ export function findRules({ kit, query, limit = 5 }) {
   }).filter((r) => r.score > 0).sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+// Weekly #2: the folders whose .md files Claude Code loads as skills or commands, where a ! directive runs a shell command.
+const SKILL_SHELL_DIRS = ['.claude/skills', '.claude/commands', '.agents/skills', '.agents/commands'];
+
+/**
+ * Weekly #2, #11 (v1.56.0): the @path import scan and the skill-shell scan of a Markdown file. Imports come from one
+ * line-by-line CommonMark pass: front matter, fenced blocks (backtick or tilde, up to 3 spaces in, closed by a run at
+ * least as long), indented code (4 spaces or a tab, not inside a paragraph), HTML comments and code spans (closed by a
+ * run of the same length) import nothing. A skill-shell directive (a fence whose info string starts with !, or a !
+ * right before backtick text, which may span lines) is looked for in the whole, unchanged text: it is not known which
+ * of those regions Claude Code skips, so none of them hides one, and prose that only looks like one is named too.
+ *
+ * Args:
+ *     text: the Markdown text
+ *
+ * Returns:
+ *     { imports: [path, with any #anchor dropped], bang: whether a skill-shell directive is in it }
+ */
+export function scanMarkdown(text) {
+  const whole = lf(text ?? '');
+  const lines = whole.split('\n');
+  const imports = [];
+  const bang = /^[ \t]*(?:`{3,}|~{3,})[ \t]*!/m.test(whole) || /!`[^`]+`/.test(whole);
+  let i = 0;
+  if (lines[0] === '---') { const end = lines.indexOf('---', 1); if (end > 0) i = end + 1; }
+  let fence = null;
+  let comment = false;
+  let para = false;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
+      continue;
+    }
+    if (!comment) {
+      if (/^[ \t]*$/.test(line)) { para = false; continue; }
+      if (!para && /^(?: {4}|\t)/.test(line)) continue;
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      // A backtick fence's info string holds no backtick; with one, the line is inline code, not a fence.
+      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+        fence = { ch: open[1][0], len: open[1].length };
+        para = false;
+        continue;
+      }
+    }
+    let j = 0;
+    while (j < line.length) {
+      if (comment) {
+        const end = line.indexOf('-->', j);
+        if (end < 0) { j = line.length; break; }
+        comment = false;
+        j = end + 3;
+        continue;
+      }
+      if (line.startsWith('<!--', j)) { comment = true; j += 4; continue; }
+      const c = line[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === '`') {
+        let n = 1;
+        while (line[j + n] === '`') n += 1;
+        let k = j + n;
+        let close = -1;
+        while (k < line.length) {
+          if (line[k] !== '`') { k += 1; continue; }
+          let m = 1;
+          while (line[k + m] === '`') m += 1;
+          if (m === n) { close = k; break; }
+          k += m;
+        }
+        if (close < 0) { j += n; continue; }
+        j = close + n;
+        continue;
+      }
+      if (c === '@' && (j === 0 || /\s/.test(line[j - 1]))) {
+        const m = /^@((?:\\ |[^\s#])+)(?:#\S*)?/.exec(line.slice(j));
+        if (m) { imports.push(m[1].replace(/\\ /g, ' ')); j += m[0].length; continue; }
+      }
+      j += 1;
+    }
+    para = true;
+  }
+  return { imports, bang };
+}
+
 /**
  * Measure what Claude Code loads for a project at session start: CLAUDE.md, its @imports, and rules with no
  * paths field. Follows the memory docs: imports nest up to four hops, a path ends at the first unescaped space,
@@ -2619,27 +3045,28 @@ export function measure({ projectDir }) {
     const text = fs.readFileSync(file, 'utf8');
     files.push({ file: rel(file), bytes: Buffer.byteLength(text) });
     if (depth >= 4) return;
-    let fenced = false;
-    for (const line of text.split('\n')) {
-      if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
-      if (fenced) continue;
-      for (const m of line.replace(/`[^`]*`/g, '').matchAll(/(?:^|\s)@((?:\\ |\S)+)/g)) {
-        const name = m[1].replace(/\\ /g, ' ');
-        const target = name.startsWith('~/') ? path.join(os.homedir(), name.slice(2)) : path.resolve(path.dirname(file), name);
-        if (fs.existsSync(target) && fs.statSync(target).isFile()) load(target, depth + 1);
-        else unresolved.push({ from: rel(file), import: name });
-      }
+    for (const name of scanMarkdown(text).imports) {
+      const target = name.startsWith('~/') ? path.join(os.homedir(), name.slice(2)) : path.resolve(path.dirname(file), name);
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) load(target, depth + 1);
+      else unresolved.push({ from: rel(file), import: name });
     }
   };
   for (const start of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']) {
     const p = path.join(root, start);
     if (fs.existsSync(p)) load(p, 0);
   }
-  for (const p of walk(path.join(root, '.claude', 'rules')).filter((f) => f.endsWith('.md'))) {
-    const front = fs.readFileSync(p, 'utf8').match(/^---\n([\s\S]*?)\n---/);
+  for (const p of walkSafe(path.join(root, '.claude', 'rules'), new Set(), root).filter((f) => f.endsWith('.md'))) {
+    const front = lf(fs.readFileSync(p, 'utf8')).match(/^---\n([\s\S]*?)\n---/);
     if (!(front && /^paths:/m.test(front[1]))) load(p, 0);
   }
-  return { files, total: files.reduce((s, f) => s + f.bytes, 0), unresolved };
+  // Weekly #2: the skill and command files that would run a shell command when loaded, by the same scan.
+  const skillShell = [];
+  for (const base of SKILL_SHELL_DIRS) {
+    for (const f of walkSafe(path.join(root, ...base.split('/')), new Set(), root)) {
+      if (/\.md$/i.test(f) && scanMarkdown(fs.readFileSync(f, 'utf8')).bang) skillShell.push(rel(f));
+    }
+  }
+  return { files, total: files.reduce((s, f) => s + f.bytes, 0), unresolved, skillShell: skillShell.sort() };
 }
 
 /**
@@ -2823,7 +3250,8 @@ function toBin(p, root) {
 function unfilledSlotLines(ctx) {
   const lines = [];
   for (const e of plan(ctx).entries) {
-    if (e.key.startsWith('memory/')) continue;
+    // The .agents/skills mirror is the kit's own skill text, slot examples and slot lists included: nothing to fill.
+    if (e.key.startsWith('memory/') || e.key.startsWith('.agents/skills/')) continue;
     let text;
     try { text = fs.readFileSync(e.dest, 'utf8'); } catch { continue; }
     for (const slot of slotsIn(text)) lines.push(`    unfilled slot in ${e.key}: ${slot}`);
@@ -2839,6 +3267,8 @@ function main(argv) {
   const dryRun = argv.includes('--dry-run');
   const force = argv.includes('--force');
   const overlay = argv.includes('--overlay');
+  const strict = argv.includes('--strict');
+  const setModel = argv.includes('--set-model');
   const mergedAt = argv.indexOf('--merged');
   const merged = mergedAt >= 0 ? String(argv[mergedAt + 1] || '').split(',').map((s) => s.trim()).filter(Boolean) : [];
   const acceptAt = argv.indexOf('--accept-host');
@@ -2872,7 +3302,7 @@ function main(argv) {
       return;
     }
     const release = { release: !rel.problems.length, describe: rel.describe, dirty: rel.dirty, tree: rel.tree };
-    const r = install({ kit, home, target, projectDir, dryRun, force, overlay, merged, release, acceptHost, withTemplates });
+    const r = install({ kit, home, target, projectDir, dryRun, force, overlay, merged, release, acceptHost, withTemplates, setModel });
     console.log(`${dryRun ? '[dry run] ' : ''}Kit ${r.version} -> ${target}${projectDir ? ' ' + projectDir : ` (Claude config folder: ${toPosix(home)})`}`);
     if (!release.release) console.log(`    Unreleased build ${rel.describe || 'with no git history'} (--unreleased): for a throwaway test install only. Status shows it as unreleased.`);
     for (const f of r.hostOwned) console.log(`    host-owned: ${f} (the kit's CLAUDE.md is in CLAUDE.local.md)`);
@@ -2887,6 +3317,8 @@ function main(argv) {
     if (target === 'project' && !withTemplates.includes('web') && !showsUi(projectDir) && !APP_TEMPLATES.some((t) => fs.existsSync(path.join(projectDir, t)))) console.log('    app templates left out: no UI found; add --with-templates web to install them');
     if (r.backupDir && !dryRun) console.log(`    old copies kept in ${r.backupDir}`);
     for (const s of r.skipped) console.log(`    skipped ${s.file}: ${s.reason}`);
+    // K295: with --strict, a skip the owner has not merged ends the run as a failure, named.
+    try { assertZeroUnmergedSkips(r, { strict }); } catch (e) { console.error(`    ${e.message}`); process.exitCode = 1; }
     if (target === 'project') for (const l of unfilledSlotLines({ kit, home, target, projectDir, withTemplates })) console.log(l);
     if (target === 'project' && !dryRun) for (const l of doubleRunLines(projectDir)) console.log(`    ${l}`);
     // T14: install is finished only when every part is present and wired. The kit's own copy runs, never the project's.
@@ -2923,11 +3355,12 @@ function main(argv) {
     const r = restore({ kit, home, name: target });
     console.log(`restored: ${r.restored.join(', ') || 'none'}; kept (already there): ${r.kept.join(', ') || 'none'}`);
   } else if (cmd === 'measure' && argv.includes('--real')) {
-    const dir = argv.slice(1).find((a) => a !== '--real') || process.cwd();
+    const dir = argv.slice(1).find((a) => a !== '--real' && a !== '--json') || process.cwd();
     // K232: the start-up hook's text is part of what loads; built here as the hook builds it for a fresh session.
     let hookText = '';
     try { hookText = startHookText({ kit, home, projectDir: dir }); } catch { /* counted as none */ }
     const r = measureReal({ projectDir: dir, home, hookText });
+    if (argv.includes('--json')) { console.log(JSON.stringify({ ...r, cap: (loadKit(kit).config.caps || {}).realLoad || null })); return; }
     for (const [k, v] of Object.entries(r.parts)) console.log(`${String(v).padStart(8)}  ${k}`);
     console.log(`${String(r.total).padStart(8)}  loaded before the first message (cap ${(loadKit(kit).config.caps || {}).realLoad || 'none'}); desktop-app catalog plugins not counted`);
   } else if (cmd === 'measure') {
@@ -2978,6 +3411,14 @@ function main(argv) {
       fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true });
       fs.writeFileSync(path.join(tree, rel), text);
     }
+    // The .agents/skills mirror holds only what build wrote: a file left from a skill since removed goes.
+    const mirror = path.join(tree, 'project', '.agents', 'skills');
+    for (const f of walkSafe(mirror, new Set(), mirror)) {
+      if (out.has(`project/.agents/skills/${toPosix(path.relative(mirror, f))}`)) continue;
+      fs.rmSync(f);
+      // Its folders go too, up to the mirror, once nothing is left in them.
+      for (let d = path.dirname(f); d !== mirror && fs.existsSync(d) && !fs.readdirSync(d).length; d = path.dirname(d)) fs.rmdirSync(d);
+    }
     console.log(`build: wrote ${out.size} file(s) from rules/; commit-msg hook: ${sourceHooks(kit)}`);
   } else if (cmd === 'forget') {
     const r = forget({ home, dir: target });
@@ -3005,11 +3446,11 @@ function main(argv) {
     console.log(hits.length ? `${hits.length} hit(s)` : 'Scrub clean');
     process.exitCode = hits.length ? 1 : 0;
   } else {
-    console.log('Usage: node scripts/kit.mjs install user | install project <folder> [--dry-run] [--force] [--overlay] [--merged <file>,<file>] [--with-templates web] [--unreleased]');
+    console.log('Usage: node scripts/kit.mjs install user | install project <folder> [--dry-run] [--force] [--overlay] [--merged <file>,<file>] [--with-templates web] [--unreleased] [--strict] [--set-model]');
     console.log('       node scripts/kit.mjs fold-back user | fold-back project <folder>');
     console.log('       node scripts/kit.mjs bump major|minor|patch "<note>"');
     console.log('       node scripts/kit.mjs snapshot | restore <name>');
-    console.log('       node scripts/kit.mjs build | measure [project folder] [--real] | find <words or rule ID>');
+    console.log('       node scripts/kit.mjs build | measure [project folder] [--real [--json]] | find <words or rule ID>');
     console.log('       node scripts/kit.mjs status [project folder]');
     console.log('       node scripts/kit.mjs scrub');
     console.log('       node scripts/kit.mjs scratch new <thread> <label> | keep <folder> "<why>" | clean <thread>');

@@ -7,8 +7,8 @@ description: Take an idea to an approved, executable plan and then build it. Rea
 
 From an idea to an approved plan, then through the build. The kit owns the bar; this skill adds the order of
 work, the done-condition of each step and the formats. Read these rules in full first, and never restate them:
-rule:goal-before-mechanism, rule:collaborative-design-locks (the A/B/C shape), rule:delegated-decisions,
-rule:success-charter, rule:session-workflow (plan the whole cycle before branching) and
+rule:dual-horizon, rule:collaborative-design-locks (the A/B/C shape), rule:delegated-decisions,
+rule:dual-horizon, rule:session-workflow (plan the whole cycle before branching) and
 rule:tracking-file-functions (the plan's `## Progress` block).
 
 Why: what the owner wants is usually thinner in our heads than it feels; a cheap question and a short written
@@ -24,7 +24,7 @@ Size the work first and say the size in one plain line. The owner may override i
 
 | Size | The full description lives | Then |
 |---|---|---|
-| Quick, clear task (everything that matters is in the request) | the request | do it under rule:edit-discipline; this skill ends |
+| Quick, clear task (everything that matters is in the request) | the request | do it under rule:collaborative-design-locks; this skill ends |
 | Small change (one component, one flow, a few files) | a short design in chat | a short task list in chat, then build |
 | Project (new surface, new data flow, several components, any Tier 0 touch) | a design doc file | a plan file, then build |
 
@@ -63,7 +63,7 @@ Why: every unasked question becomes a guess made without the owner, and intent k
 
 ## Step 3 - Explore the goal
 
-Run rule:goal-before-mechanism: the goal in one line, the current state against it, every channel that could
+Run rule:dual-horizon: the goal in one line, the current state against it, every channel that could
 reach it, and the cheap deciding measurement first. Probe the assumptions the idea rests on and name the
 riskiest one plus the cheapest way to test it before anything is built. Detail, question craft and the
 idea-generating techniques: the brainstorm skill's `references/question-craft.md`.
@@ -94,7 +94,7 @@ Why: two or three worked options can be judged; ten cannot, and one is a decisio
 
 ## Step 5 - Write the design and get it approved
 
-For differentiator or high-uncertainty work, write the Success Charter first (rule:success-charter). Then write
+For differentiator or high-uncertainty work, write the Success Charter first (rule:dual-horizon). Then write
 the design: in chat for a small change, as a doc file for a project. Keep it short; shorter for small changes.
 Sections, the system-design checklist and the builder check:
 [references/design-doc.md](references/design-doc.md).
@@ -137,8 +137,8 @@ Why: "sounds good" covers only what the owner saw; an unwritten design is not ap
 Write the plan file where adapter A22 says, from the approved design, so a builder with no chat history can
 execute it. Format, task shape and the self-review:
 [references/plan-format.md](references/plan-format.md). It carries the `## Progress` block, a check named on
-every step (`<step> -> verify: <the check>`), the Execution approach (rule:patterns-and-dispatch), the sweep
-tier (rule:sweep-tiers), the Review Focus list and an empty `## Parking Lot`.
+every step (`<step> -> verify: <the check>`), the Execution approach (rule:swarm-contract), the sweep
+tier (rule:pre-pr-deep-sweep), the Review Focus list and an empty `## Parking Lot`.
 
 Run the five-point self-review, fix inline, then link the plan to the owner with the execution approach you
 recommend and why.

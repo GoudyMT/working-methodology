@@ -234,3 +234,62 @@ test('the compact-window check passes the owner\'s own per-model window, and fai
 	fs.writeFileSync(f, '\uFEFF' + JSON.stringify({ ...s, autoCompactWindow: 900000 }));
 	assert.match(part(check(bom).out, 'compact-window').wired.detail, /settings.json sets 900000/);
 });
+
+// K530 (v1.56.0): the compact window may be set in the environment, inside the range Claude Code honors; every other limit
+// key, and every limit key in a settings env block, still turns the check red.
+// why: catches a session that sets a compact window outside the range, or a limit key in a settings env block, while the check says current
+// planted: {"file":"project/.claude/use-check.mjs","was":"const WINDOW_MAX = 400000;","to":"const WINDOW_MAX = 500000;"}
+// planted: {"file":"project/.claude/use-check.mjs","was":"const WINDOW_MIN = 100000;","to":"const WINDOW_MIN = 1;"}
+test('K530 use-check allows CLAUDE_CODE_AUTO_COMPACT_WINDOW only in 100000..400000 env and rejects settings blocks -> U1-S6', () => {
+	const dir = project();
+	const limited = ['BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT'];
+	const verdict = (env = {}) => {
+		const base = { ...process.env, KIT_CLAUDE_HOME: homes.get(dir) };
+		for (const k of limited) delete base[k];
+		const r = spawnSync(process.execPath, [path.join(dir, '.claude', 'use-check.mjs'), '--json'], { cwd: dir, encoding: 'utf8', env: { ...base, ...env } });
+		return part(JSON.parse(r.stdout), 'session-limits').wired;
+	};
+	for (const ok of ['100000', '250000', '400000']) {
+		const v = verdict({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: ok });
+		assert.equal(v.ok, true, `${ok} in the environment is inside the range: ${v.detail}`);
+	}
+	for (const bad of ['1', '99999', '400001', 'off', '2e5', '200000.5', '-200000', ' 200000']) {
+		const v = verdict({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: bad });
+		assert.equal(v.ok, false, `${JSON.stringify(bad)} in the environment is refused`);
+		assert.match(v.detail, /CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
+	}
+	for (const key of limited.filter((k) => k !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW')) {
+		const v = verdict({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', [key]: '1' });
+		assert.equal(v.ok, false, `${key} in the environment is refused beside a good window`);
+		assert.match(v.detail, new RegExp(key));
+	}
+	// A settings env block never counts, even with a good value: the settings files are read by every session.
+	const files = [path.join(dir, '.claude', 'settings.json'), path.join(dir, '.claude', 'settings.local.json'), path.join(homes.get(dir), 'settings.json')];
+	for (const file of files) {
+		const had = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+		const obj = had ? JSON.parse(had) : {};
+		fs.writeFileSync(file, JSON.stringify({ ...obj, env: { ...(obj.env || {}), CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' } }));
+		try {
+			const v = verdict();
+			assert.equal(v.ok, false, `${path.basename(file)} env block is refused`);
+			assert.match(v.detail, /CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
+		} finally {
+			if (had === null) fs.rmSync(file); else fs.writeFileSync(file, had);
+		}
+	}
+});
+
+// why: catches a check whose answer changes between two runs on one tree
+test('repeat: use-check session-limits run twice returns identical verdicts -> U1-S1', () => {
+	const dir = project();
+	const verdict = () => {
+		const base = { ...process.env, KIT_CLAUDE_HOME: homes.get(dir), CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
+		for (const k of ['BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_DISABLE_1M_CONTEXT']) delete base[k];
+		const r = spawnSync(process.execPath, [path.join(dir, '.claude', 'use-check.mjs'), '--json'], { cwd: dir, encoding: 'utf8', env: base });
+		return part(JSON.parse(r.stdout), 'session-limits').wired;
+	};
+	const first = verdict();
+	const second = verdict();
+	assert.deepEqual(second, first, 'the same tree gives the same verdict twice');
+	assert.equal(first.ok, true, `a window of 200000 in the environment passes: ${first.detail}`);
+});

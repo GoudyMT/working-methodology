@@ -14,6 +14,6 @@ The gate rules live in the standards; this file points to them.
 - Config ships with the change needing it -> rule:failure-response
 - One-second failures are script errors -> rule:failure-response
 - Verify state you were told -> rule:anti-hallucination
-- How often the gates run -> rule:test-and-review-cadence
+- How often the gates run -> rule:ci-gate
 
 Related: [[testing-discipline]], [[git-and-pr-workflow]], [[shell-and-tooling]].

@@ -24,7 +24,7 @@ const record = () => ({
 	tests: { before: 10, after: 8 },
 });
 
-// why: guards rule:pr-body (outward text is ASCII, its title is type: subject within 72 characters, and every item
+// why: guards rule:post-merge-check (outward text is ASCII, its title is type: subject within 72 characters, and every item
 // shows its evidence): a record that breaks one cannot write the changelog or the body.
 test('a build record that is not whole names each gap, and an ASCII-clean whole one has none', () => {
 	assert.deepEqual(problems(record()), []);
@@ -87,7 +87,7 @@ test('the record writes the changelog in kind order and the PR body with its sum
 	assert.match(body, /Tests: 10 before, 8 after/);
 });
 
-// why: guards rule:release-notes: CI holds a PR that moves VERSION to its record. pin: 1 (GitHub reads these lines)
+// why: guards rule:post-merge-check: CI holds a PR that moves VERSION to its record. pin: 1 (GitHub reads these lines)
 test('CI checks the build record on every PR that moves VERSION', () => {
 	const ci = fs.readFileSync(path.resolve('.github/workflows/ci.yml'), 'utf8');
 	const step = ci.split('- name: Build record\n')[1].split('- name:')[0];
@@ -108,7 +108,7 @@ test('CI checks the build record on every PR that moves VERSION', () => {
 	assert.match(check, /test-check\.mjs" "\$BASE_SHA" --strict /);
 });
 
-// why: guards rule:release-notes (the changelog a release ships is the one its record writes, for the version it names).
+// why: guards rule:post-merge-check (the changelog a release ships is the one its record writes, for the version it names).
 test('the repo check fails when VERSION, the record and the top changelog entry disagree', () => {
 	const dir = kitTemp.makeTemp('record-');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
@@ -122,7 +122,7 @@ test('the repo check fails when VERSION, the record and the top changelog entry 
 	assert.match(checkRepo(dir).problems.join('\n'), /cannot read docs[\\/]builds[\\/]1\.3\.0\.json/);
 });
 
-// why: guards rule:pr-body. K15, the 1.27.0 build: the body the record wrote failed the PR body audit (line length,
+// why: guards rule:post-merge-check. K15, the 1.27.0 build: the body the record wrote failed the PR body audit (line length,
 // AI words, too many verification bullets, a dimension missing), so it was fitted by hand. Now a record either names
 // what the audit would fail, or writes a body that passes it.
 test('a whole record writes a PR body that passes the audit, and one that would fail names why', () => {
@@ -380,7 +380,7 @@ test('the repo check reads each fix commit and names a guard file fixed with no 
 
 // The build 14 sweep: the body's fix lines were written from the record, but a hand edit after that was read by no
 // check. CI's body job now holds them to the record when VERSION moves.
-// why: guards rule:pr-body
+// why: guards rule:post-merge-check
 test('the body check holds the fix lines of a published body to the record', () => {
 	const dir = kitTemp.makeTemp('record-body-');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
@@ -416,7 +416,7 @@ const VISUALS = {
 		'', '**Why each number moved**', '', '- **Rules file:** module text moved to the skills that use it.', '- **Rules file: tokens read at each session start:** follows from the size.',
 		'- **Rules file: cost per 1,000 sessions:** follows from the tokens it loads.'].join('\n'),
 };
-// why: guards rule:pr-body and rule:release-notes
+// why: guards rule:post-merge-check
 test('a record with Visuals writes them into the PR body and after the notes known limits, checked, and CI holds the copy', () => {
 	const rec = { ...record(), limits: 'One known limit.', visuals: VISUALS };
 	assert.deepEqual(problems(rec), []);

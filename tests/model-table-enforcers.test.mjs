@@ -351,8 +351,13 @@ test('install user keeps the settings keys already in settings.json beside the l
 	install({ kit, home, target: 'user' });
 	const s = settingsOf(home);
 	assert.equal(s.theme, 'dark');
-	assert.deepEqual(s.permissions, { allow: ['Read'] });
-	assert.equal(s.model, 'claude-lead-7', 'the lead model replaces the old one');
+	// 2.0.0: install adds its one Workflow deny beside the owner's own permissions.
+	assert.deepEqual(s.permissions, { allow: ['Read'], deny: ['Workflow'] });
+	assert.equal(s.model, 'claude-old-1', 'a model the owner set stays');
+	assert.equal(s.effortLevel, 'xhigh', 'an effort the owner never set takes the lead step');
+	// L6b: only an install that asks for it moves the owner's model onto the lead step's.
+	install({ kit, home, target: 'user', setModel: true });
+	assert.equal(settingsOf(home).model, 'claude-lead-7');
 	assert.ok(s.hooks && s.hooks.PreToolUse, 'the launcher hooks are still wired');
 	assert.ok(s.hooks.PreToolUse.some((e) => JSON.stringify(e).includes('echo foreign')), 'the foreign PreToolUse entry was dropped');
 	// Folded control (was its own test): catches a second install user moving the lead or doubling the hooks in settings.json.

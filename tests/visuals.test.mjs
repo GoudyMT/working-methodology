@@ -50,7 +50,7 @@ const run = (r, cfg, body, ...args) => {
 const fillWhy = (s) => s.replace(/<why>/g, 'the module text moved to its skill, where it loads on demand.');
 const leadOf = (s, heading = '### Visuals') => s.split(`${heading}\n\n`)[1].split('\n\n')[0].replace(/\n/g, ' ');
 
-// why: guards rule:pr-body (the owner's outcome rule: a size never appears alone; every number names what it changes
+// why: guards rule:post-merge-check (the owner's outcome rule: a size never appears alone; every number names what it changes
 // for a person, a token count is measured, never bytes divided by four, and nothing private goes into public text)
 test('the config check refuses a metric with no outcome, unmeasured tokens, a wrong unit and private text', () => {
 	assert.deepEqual(configFaults(config()), []);
@@ -80,7 +80,7 @@ test('the config check refuses a metric with no outcome, unmeasured tokens, a wr
 	assert.equal(bad.body, '# Body\n', 'nothing written');
 });
 
-// why: guards rule:pr-body (a section shows only what moved, and nothing moved means no section at all)
+// why: guards rule:post-merge-check (a section shows only what moved, and nothing moved means no section at all)
 test('the section keeps what moved, derives tokens, dollars and window share, and leads with the outcome', () => {
 	const r = repo();
 	const res = run(r, config(r), '## Rules: a body\n\nText.\n');
@@ -106,7 +106,7 @@ test('the section keeps what moved, derives tokens, dollars and window share, an
 	assert.equal(none.body, '## Rules: a body\n\nText.\n');
 });
 
-// why: guards rule:pr-body (the 1.42.0 Visuals sweep: this branch lowered the compact window from 650K to 400K, and
+// why: guards rule:post-merge-check (the 1.42.0 Visuals sweep: this branch lowered the compact window from 650K to 400K, and
 // the section said it freed room; a regression in a later metric never reached the lead)
 test('the window share uses each run\'s own window, and the lead names a metric that moved the other way', () => {
 	const whole = { name: 'Whole start-up load', unit: 'tokens', before: 47900, after: 46800, source: 'context report', measuredAt: AT, impact: ['cost', 'room'], lead: true };
@@ -134,7 +134,7 @@ test('the window share uses each run\'s own window, and the lead names a metric 
 	assert.deepEqual(checkSection(fillWhy(section(ci)), '###'), []);
 });
 
-// why: guards rule:pr-body (the 1.42.0 Visuals sweep: typed numbers repeated a saving in a later PR, a crossed limit
+// why: guards rule:post-merge-check (the 1.42.0 Visuals sweep: typed numbers repeated a saving in a later PR, a crossed limit
 // or a new file was dropped under the threshold, and a refused run still wrote its chart)
 test('typed numbers count only for their commits, a crossed limit is kept, and a refused run writes nothing', () => {
 	const r = repo();
@@ -157,7 +157,7 @@ test('typed numbers count only for their commits, a crossed limit is kept, and a
 	assert.match(run(r, seven, '# Body\n').stdout, /8 rows, over 6/);
 });
 
-// why: guards rule:release-notes (the PR's section goes into the notes after the known limits, once, however many
+// why: guards rule:post-merge-check (the PR's section goes into the notes after the known limits, once, however many
 // times the script runs)
 test('a second run replaces its own section, --before places it, and --fold writes it as a fold', () => {
 	const r = repo();
@@ -177,7 +177,7 @@ test('a second run replaces its own section, --before places it, and --fold writ
 	assert.doesNotMatch(fold, /### Visuals/);
 });
 
-// why: guards rule:pr-body (the chart image is this repo's file at a full commit, linked only while that commit
+// why: guards rule:post-merge-check (the chart image is this repo's file at a full commit, linked only while that commit
 // holds the very chart drawn now)
 test('the chart image is linked from origin at the commit that holds it, and only while it is unchanged', () => {
 	const r = repo();
@@ -205,7 +205,7 @@ const good = () => {
 };
 const IMG = (repoName, rest = 'docs/visuals/b/chart.png', alt = '27,609 B 23,834 B 9,800 8,500 $39.20 $34.00 2.45% 2.13%') => `![Chart: ${alt}](https://github.com/${repoName}/raw/${'a'.repeat(40)}/${rest})`;
 
-// why: guards rule:pr-body (the audit recomputes every number, so a section edited by hand cannot drift from the table)
+// why: guards rule:post-merge-check (the audit recomputes every number, so a section edited by hand cannot drift from the table)
 test('the section check fails a hand-edited change, a missing why, an open why and a bad source', () => {
 	const g = good();
 	assert.deepEqual(checkSection(g, '###'), []);
@@ -227,7 +227,7 @@ test('the section check fails a hand-edited change, a missing why, an open why a
 	assert.equal(textChart({ metric: 'X', before: 40, after: 20, limit: 30, unit: 'B' }), ['X, bytes (| = limit 30)', 'before  ' + '#'.repeat(30) + '|' + '#'.repeat(9) + '  40', 'after   ' + '#'.repeat(20) + ' '.repeat(10) + '|' + ' '.repeat(9) + '  20'].join('\n'));
 });
 
-// why: guards rule:pr-body (the 1.42.0 Visuals sweep: a section could open with false savings, double its numbers in a
+// why: guards rule:post-merge-check (the 1.42.0 Visuals sweep: a section could open with false savings, double its numbers in a
 // second table or a decoy fold, carry a tracking pixel, or run a wall of words off the body's ceilings)
 test('the section check fails false outcome numbers, wrong derived rows, a decoy section, outside images and long prose', () => {
 	const g = good();
@@ -272,7 +272,7 @@ const audit = (script, text, ...args) => {
 const TITLE = 'feat: ' + standard().split('\n')[0].replace(/^## [^:]+: /, '');
 const visualsOf = (level) => { const r = repo(); return fillWhy(run(r, config(r), '# x\n', '--level', level).body.replace(/^# x\n\n/, '')); };
 
-// why: guards rule:pr-body (the Visuals section is the one optional fifth section, after Review; its numbers are
+// why: guards rule:post-merge-check (the Visuals section is the one optional fifth section, after Review; its numbers are
 // checked; it does not count against the word ceilings; and a file named in it is a name, not a word)
 test('the Standard PR audit takes a checked Visuals section after Review, and refuses one out of place or edited by hand', () => {
 	const body = standard();
@@ -348,7 +348,7 @@ test('a Standard body that claims a measured number moved must carry Visuals; a 
 	}
 });
 
-// why: guards rule:release-notes (the notes carry the PR's section after the known limits, checked the same way, at
+// why: guards rule:post-merge-check (the notes carry the PR's section after the known limits, checked the same way, at
 // whatever level or in whatever form it was written)
 test('the release audit checks a Visuals section in the notes, in any form', () => {
 	const notes = (vis) => `# v1.2.0\n\nOne line.\n\n## Changed\n\n- The rules load faster.\n\n## Upgrading\n\nRun it.\n\nKnown limits: none.\n\n${vis}`;

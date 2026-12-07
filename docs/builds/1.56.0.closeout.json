@@ -1,0 +1,41 @@
+{
+  "version": "1.56.0",
+  "head": "0e34ce00a7f423501881ea2f56738efbf1371d38",
+  "findings": [
+    { "id": "F1.1", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs rebase value-taking option consuming -- before --exec and unwrapping inside bypassIn (R2-F1)" },
+    { "id": "F1.2", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs --mount scanner bare tokens, CSV-quoted sources, host parent dirs, and home env-var mount sources (R2-F2, R2-F3, R2-F5, R8-F1)" },
+    { "id": "F1.3", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs double-quoted Windows backslash, UNC, drive-relative mounts, and standalone bisect or host bind checks (R2-F4, R8-F2..F4)" },
+    { "id": "F1.4", "severity": "high", "security": true, "owner": false, "text": "guard-outward.cjs --cgroupns=host, --device-cgroup-rule, and strict --security-opt allowlist including systempaths=unconfined (R2-F6, R8-F5)" },
+    { "id": "F1.5", "severity": "medium", "security": true, "owner": false, "text": "call-cap.cjs flat Gemini rows, toolUsePromptTokenCount, explore and researcher limits, and Gemini fallback in meter() (R2-F7, R2-F8)" },
+    { "id": "F1.6", "severity": "medium", "security": true, "owner": false, "text": "call-cap.cjs multi-row Gemini billing accumulation across rows under $1.00 summing above $1.00 (R8-F6..F8)" },
+    { "id": "F2.1", "severity": "high", "security": true, "owner": false, "text": "kit.mjs skipped {{CLAUDE_HOME}} expansion in .agents/skills/ and pruned retired .agents/skills/ mirrors on project install (R4-F1, R5-F1)" },
+    { "id": "F2.2", "severity": "high", "security": true, "owner": false, "text": "kit.mjs did not invoke validateCues() fail-closed inside build() to report every invalid cue fault (R4-F3, R5-F2, R9-F5)" },
+    { "id": "F2.3", "severity": "high", "security": true, "owner": false, "text": "kit.mjs scrub() failed on worktree .git pointer files instead of skipping them via walkSafe() (R4-F4, R5-F5)" },
+    { "id": "F2.4", "severity": "high", "security": true, "owner": false, "text": "kit.mjs did not clear kit-managed disableSkillShellExecution on upgrade to >= 2.1.332 while keeping owner-set values (R5-F3, R1-F6)" },
+    { "id": "F2.5", "severity": "high", "security": false, "owner": false, "text": "kit.mjs did not normalize CRLF in parseModule, roleLines, roleHooksOf, measure(), and build() (R5-F4, R4-F5)" },
+    { "id": "F2.6", "severity": "medium", "security": true, "owner": false, "text": "kit.mjs unknown CLI version handling and 2.1.332 PreSkillShellCommand hook boundary (R9-F1, R1-F4)" },
+    { "id": "F2.7", "severity": "medium", "security": true, "owner": false, "text": "kit.mjs linked guard folder and project-local folder red-run.key refusal (R9-F3, R1-F7)" },
+    { "id": "F2.8", "severity": "medium", "security": false, "owner": false, "text": "kit.mjs install project --strict clash exit handling and boundary test coverage (R9-F2, R9-F4, R9-F6)" },
+    { "id": "F2.9", "severity": "medium", "security": false, "owner": false, "text": "kit.mjs downstream exclusion of .kit/size-baseline.json and unfilledSlotLines() skipping .agents/skills/ mirrors (R4-F8, R14-F2)" },
+    { "id": "F2.10", "severity": "medium", "security": true, "owner": false, "text": "canary-phrase.mjs twins, canary.cjs, approve.mjs, audit.mjs, and kit-helpers.mjs needed swarm-contract index lookup with adapter precedence (R5-F7, R12-F1, R12-F2)" },
+    { "id": "F2.11", "severity": "medium", "security": false, "owner": false, "text": "slots.mjs brief writer needed swarm-contract index row lookup coverage (R12-F1, R12-F2)" },
+    { "id": "F2.12", "severity": "medium", "security": true, "owner": false, "text": "kit.mjs scanMarkdown() missed skill-shell directives following code spans or leading backticks (R1-F3)" },
+    { "id": "F3.1", "severity": "high", "security": true, "owner": false, "text": "pre-grade-check.mjs lacked fail-closed validation of 2.0.0-retired.json schema, empty lists, bad IDs, overlaps, and missing destinations (R3-F1)" },
+    { "id": "F3.2", "severity": "medium", "security": true, "owner": false, "text": "pre-grade-check.mjs lacked rule-anchor bijection checks at head and base against 2.0.0-retired.json (R3-F2)" },
+    { "id": "F3.3", "severity": "medium", "security": true, "owner": false, "text": "pre-grade-check.mjs did not fail closed on graded files removed from the git index or failed git diff commands (R3-F3, R3-F4)" },
+    { "id": "F3.4", "severity": "medium", "security": true, "owner": false, "text": "pre-grade-check.mjs did not decode UTF-16 BOM or NUL-holding files, fault oversized files, or match tags case-insensitively (R3-F6)" },
+    { "id": "F3.5", "severity": "medium", "security": true, "owner": false, "text": "pre-grade-check.mjs did not fail closed when user/skills is missing, a skill folder lacks SKILL.md, or caps.skill is raised (R3-F8)" },
+    { "id": "F3.6", "severity": "medium", "security": true, "owner": false, "text": "pre-grade-check.mjs needed Step 7 LF byte-cap enforcement on every file in project/.kit/size-baseline.json (R4-F7, R5-F6)" },
+    { "id": "F3.7", "severity": "medium", "security": false, "owner": false, "text": "use-check.test.mjs, kit-temp.test.mjs, and plan-check.test.mjs needed tightened pins and repeatable session-limits coverage (R11-F1..F7, R10-F3)" },
+    { "id": "F4.1", "severity": "high", "security": false, "owner": false, "text": "rules/_parts/agents-head.md and project/AGENTS.md trimmed under 22000 B cap with headroom preserved after EVT-0059 restore 056791f3 (R4-F2)" },
+    { "id": "F4.2", "severity": "high", "security": false, "owner": false, "text": "closeout/SKILL.md, rules/tracking-and-handoff.md, ui-craft, and ui-review relinked moved handoff-template.md, craft-floor.md, and diagrams.md references (R6-F1, R7-F1, R7-F2)" },
+    { "id": "F4.3", "severity": "high", "security": false, "owner": false, "text": "rules/agent-teams.md unit-lock.mjs path, rules/loop-mode.md CHECK-G1, and skill/rule cross-links cleaned across moved docs (R6-F2, R4-F6, R5-F8, CHECK-G1, R6-F3..F7, R7-F3..F7, R13-F1..F6)" },
+    { "id": "F4.4", "severity": "high", "security": false, "owner": false, "text": "docs/rule-map.json regenerated via rule-map.mjs write to 47 fresh rules and derived outputs rebuilt (R14-F1, R14-F3)" }
+  ],
+  "tickets": [
+    "F1.1", "F1.2", "F1.3", "F1.4", "F1.5", "F1.6",
+    "F2.1", "F2.2", "F2.3", "F2.4", "F2.5", "F2.6", "F2.7", "F2.10", "F2.12",
+    "F3.1", "F3.2", "F3.3", "F3.4", "F3.5", "F3.6",
+    "F4.1", "F4.2", "F4.3", "F4.4"
+  ]
+}

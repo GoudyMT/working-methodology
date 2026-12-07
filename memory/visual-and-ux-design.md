@@ -11,6 +11,6 @@ The visual and UX rules live in the standards; this file points to them.
 - Locatable proof; locked designs need none -> rule:visual-design-collaboration
 - Phone reviews get real-app screenshots -> rule:visual-design-collaboration
 - Interaction idiom and contrast -> rule:visual-design-collaboration
-- Hurdles, exact-entry fields, the human factor -> rule:design-for-human-error
+- Hurdles, exact-entry fields, the human factor -> the human-factor skill
 
 Related: [[goals-and-design-thinking]], [[testing-discipline]].

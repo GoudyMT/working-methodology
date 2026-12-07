@@ -7,10 +7,10 @@ metadata:
 
 The design-thinking rules live in the standards; this file points to them.
 
-- Goal over mechanism; the right layer -> rule:goal-before-mechanism
-- Capability check, tier order, deciding measurement -> rule:goal-before-mechanism
-- Success Charter for uncertain work -> rule:success-charter
-- Empirical build-gates; de-risked part first -> rule:probe-scope
+- Goal over mechanism; the right layer -> rule:dual-horizon
+- Capability check, tier order, deciding measurement -> rule:dual-horizon
+- Success Charter for uncertain work -> rule:dual-horizon
+- Empirical build-gates; de-risked part first -> rule:instruments-and-evals
 - Seam-first builds for later modes -> rule:dual-horizon
 - Root fix over the lazy shortcut -> rule:re-plan-on-failure
 - No usage-scaling cost without revenue -> rule:security-standards

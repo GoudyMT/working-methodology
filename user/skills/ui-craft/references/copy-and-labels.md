@@ -3,7 +3,7 @@
 Load at step 3 or 5 whenever a screen carries words: buttons, links, menus, headings, errors, empty states,
 confirmations, tooltips, onboarding. Copy that promises a protection follows the human-factor skill (no claim
 the design does not keep); repeated boilerplate is refused by rule:visual-design-collaboration. Any number,
-date or official link in shown text passes rule:fact-check.
+date or official link in shown text passes rule:anti-hallucination.
 
 Why: in an interface the words are the signposts; vague or inconsistent words make people guess.
 
