@@ -3256,6 +3256,28 @@ test('K538 guard-outward holds relative parent bind mounts and pwd parent traver
 		['docker run --mount type=bind,source=$PWD/..,target=/h alpine', 'Bash'],
 		['docker run --mount type=bind,source=$(pwd)/..,target=/h alpine', 'Bash'],
 		['podman run --mount type=bind,src=./../..,dst=/h alpine', 'Bash'],
+		['cd ../.. && docker run -v .:/h alpine', 'Bash'],
+		['cd .. ; docker run -v $PWD:/h alpine', 'Bash'],
+		['pushd .. && docker run -v .:/h alpine', 'Bash'],
+		['(cd ..; docker run -v .:/h alpine)', 'Bash'],
+		['env -C / docker run -v .:/h alpine', 'Bash'],
+		['env --chdir=/ docker run -v .:/h alpine', 'Bash'],
+		['Set-Location ..; docker run -v ${PWD}:/h alpine', 'PowerShell'],
+		['Push-Location ..; docker run -v .:/h alpine', 'PowerShell'],
+		['docker run -v ${PWD%/*}:/h alpine', 'Bash'],
+		['docker run -v $OLDPWD:/h alpine', 'Bash'],
+		['docker run -v $(dirname $PWD):/h alpine', 'Bash'],
+		['docker run -v $(cd ..;pwd):/h alpine', 'Bash'],
+		['docker run -v ..$(:):/h alpine', 'Bash'],
+		["docker run -v $'\\x2e\\x2e':/h alpine", 'Bash'],
+		['docker run -v ".$(\'\').":/h alpine', 'Bash'],
+		['docker run -v $APPDATA:/h alpine', 'Bash'],
+		['docker run -v $TMPDIR:/h alpine', 'Bash'],
+		['docker run -v $env:APPDATA:/h alpine', 'PowerShell'],
+		['docker run -v (Split-Path $pwd):/h alpine', 'PowerShell'],
+		['docker run -v (pwd)\\..:/h alpine', 'PowerShell'],
+		['docker run -v (Get-Location)\\..:/h alpine', 'PowerShell'],
+		['docker run -v $(echo $(pwd))/..:/h alpine', 'Bash'],
 	];
 	const faults = [];
 	for (const [cmd, tool] of held) {
@@ -3277,6 +3299,9 @@ test('K538 guard-outward holds relative parent bind mounts and pwd parent traver
 		['docker run --mount type=volume,src=myvol,dst=/data alpine', 'Bash'],
 		['docker run --mount type=bind,source=./src,target=/app alpine', 'Bash'],
 		['docker run --mount type=bind,source=$(pwd),target=/app alpine', 'Bash'],
+		['docker run --mount type=bind,source=${PWD},target=/app alpine', 'Bash'],
+		['docker run -v .:/app alpine sh -c "cd /tmp && ls"', 'Bash'],
+		['cd .. && docker run -v myvol:/app alpine', 'Bash'],
 	]) {
 		const got = ask(cmd, tool);
 		if (got.decision !== 'pass') faults.push(`benign mount held (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
