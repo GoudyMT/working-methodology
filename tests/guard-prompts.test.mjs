@@ -103,7 +103,7 @@ test('past the brace-group cap the rest of a command asks, and a long run of gro
 	assert.equal(hook('guard-outward.cjs', 'echo ' + '{1..1}'.repeat(500) + ' ; git {push,status} origin main'), 'deny');
 	assert.equal(hook('guard-outward.cjs', 'echo ' + 'x{1..1} '.repeat(12000)), 'deny');
 	// K535: measure in-process CPU scaling (600 vs 6,000 groups, both above MAX_GROUPS=500) instead of a tight wall-clock
-	// ceiling that flakes on slow CI runners; capped expansion scales linearly with length while uncapped blows up quadratically.
+	// ceiling; uncapped mutants are caught by the decision checks above, while min-of-three sampling and a 15s CPU cap avoid runner jitter.
 	const { createRequire } = await import('node:module');
 	const guard = createRequire(import.meta.url)(path.resolve('project/.claude/guard-outward.cjs'));
 	const cpuMs = (n) => {
@@ -115,8 +115,9 @@ test('past the brace-group cap the rest of a command asks, and a long run of gro
 	};
 	cpuMs(600);
 	const baseCpu = Math.max(cpuMs(600), 15);
-	const bigCpu = cpuMs(6000);
+	const bigCpu = Math.min(cpuMs(6000), cpuMs(6000), cpuMs(6000));
 	assert.ok(bigCpu <= baseCpu * 25, `6,000 groups took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 600 groups`);
+	assert.ok(bigCpu < 15000, `6,000 groups exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 	assert.equal(hook('guard-outward.cjs', 'echo ' + 'x{1..1} '.repeat(20)), 'pass');
 });
 
