@@ -16,7 +16,8 @@ as done. This skill adds the steps, the examples and the audit; it never restate
 
 ## Steps
 
-1. **Set the tier at plan approval:** feature, fix, triage, launch gate or first push, from rule:pre-pr-deep-sweep; when unsure, the
+1. **Set the tier at plan approval:** feature, fix, triage, launch gate or first push, from rule:pre-pr-deep-sweep and
+   the tier table in [references/tiers.md](references/tiers.md) (it also says what counts as gate code); when unsure, the
    higher one. List the modifiers the change hits (security-sensitive, a new dependency or data flow, public or
    legal text, data the user keeps); each adds its role.
    Before the contract, `node .claude/tracking-check.mjs parking <plan>` passes (rule:parking-lot).

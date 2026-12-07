@@ -74,7 +74,7 @@ Present the plan as A/B/C choices and stop. On the owner's yes:
    `install project <folder> --accept-host <file>` in a terminal; a session cannot accept it.
 2. Merge each listed file by hand (never a host-owned file in a shared repo; see step 1): keep the project's specifics, add the kit's rules, and fill the adapters
    (see NEW-PROJECT.md step 4). The pre-compact closeout must carry the rule sort for the kit
-   (rule:compact-ritual, step 5b), even when the project keeps its own standards.
+   (rule:compact-ritual and the closeout skill), even when the project keeps its own standards.
 3. Seed the tracking files from the state map. Set up the vault backup and the skill cases (NEW-PROJECT.md steps
    3b and 3c). If the project keeps its own `.claude/settings.json`, add the kit hook's SessionStart, UserPromptSubmit and
    PreCompact entries to it by hand (copy them from the kit's `project/.claude/settings.json`, putting the project's

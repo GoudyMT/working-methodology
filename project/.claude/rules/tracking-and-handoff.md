@@ -37,13 +37,13 @@ paths:
 
 **Whole-file rows are checked every time** - per-line caps do not stop a file tripling. An OVER row is fixed by MOVING the oldest content to `_Archive/` (each moved line verified there), never deleting; compression moves, never deletes, since a gitignored vault has no git history. A status line carries counts and state, not a blow-by-blow. Why: a capped file stays readable at orientation; an uncapped one is skimmed, then ignored.
 
-**Status files rot silently:** drift concentrates in CATEGORY sections (security, testing, CI, launch readiness), which no session owns. Never mix TASKS (checked by the session doing them) and acceptance CRITERIA (confirmed by an AUDIT at a gate) in one list; stamp `Last verified against the codebase: YYYY-MM-DD` (an unaudited box is a CLAIM); re-verify the boxes at each Pre-PR Deep Sweep and the launch gate.
+**Status files rot silently:** drift concentrates in CATEGORY sections (security, testing, CI, launch readiness), which no session owns. Never mix TASKS (checked by the session doing them) and acceptance CRITERIA (confirmed by an AUDIT at a gate) in one list; stamp `Last verified against the codebase: YYYY-MM-DD` (an unaudited box is a CLAIM). No descriptions in a status file. Re-verify the boxes at each Pre-PR Deep Sweep and the launch gate.
 
 **Batching:** update tracking files ONLY at a real milestone, session end (the owner declares it, or the closeout starts on its own: rule:compact-ritual), the owner's request, or a completed plan phase - never after each edit. **Always immediate:** source-of-truth files (they are the work), broken references that hurt recovery, new rules here, owner-requested edits. **Session-end batch, in order:** Session Log (the depth) -> Working Memory (one index line) -> the list (`state.mjs item set`, which writes the boxes) -> `state.mjs` set / add / done, then render and check; about 5-10 changed lines beyond the log entry. Source-of-truth edits earn their words: the load-bearing change, one link to the canonical pattern. Why: per-step bookkeeping burns context on state that changes minutes later.
 
 **The plan file is the progress record** (chat is not the handoff): a `## Progress` block at its top (current task, done with evidence, next, branch, open questions); tick only against shown evidence, record the measurement not just the verdict, note what would make a done task not done. **Each step names its check before it starts** (`<step> -> verify: <the test, command or measurement>`). Why: a step with no named check is done when someone says so.
 
-Session-log compression, the handoff message shape and the decision documents live in the `closeout` skill, whose examples and audit run at each closeout.
+Session-log compression and the handoff message shape live in the `closeout` skill, whose examples and audit run at each closeout; the decision documents live in the `adr` skill.
 
 ## Pre-Compact and Post-Compact Hygiene Ritual {#compact-ritual}
 
@@ -51,7 +51,7 @@ Session-log compression, the handoff message shape and the decision documents li
 
 **The scan (each emits pass / fail - a check not shown did not happen):** an **ASCII scan** of this session's edits and a **comment-label scan** of every touched source file (labels reworded to the MECHANISM); the anti-duplication scan (hashes in the Session Log only, locks in ADRs, next actions in `_State.json`, statuses in the Roadmap); the **size-cap table** `| item | words | cap | status |` from `node .claude/tracking-check.mjs caps`, counted by hand and never estimated, done only when all-`ok`; the loop-learnings check (lessons captured; the handoff names open lessons and any regression); **temp files** this session made that have served, deleted only inside its session folder (`<temp>/claude/<project key>/<session id>/`), never by wildcard, and anything else (a shared or uploaded copy, a file in the system temp) listed for the owner, not deleted; the **rule sort for the kit** (each rule, standard or workflow change this session tagged `project-only` or `portable`; portable ones go to `/methodology-kit fold-back` with the owner); the **self-audit count** (a closeout that ends a feature-focus build counts it; at the 10th, the handoff's first action is the self-audit: re-run the token audit's method in a throwaway copy and compare each baseline row, and a row that got worse is a fix item next build). Why: a served draft left in place gets reused, and costs creep one build at a time.
 
-**How: the closeout skill** (steps, two example handoffs, the handoff audit).
+**How: the closeout skill** (steps, two example handoffs, the handoff audit; the numbered scan, the handoff shape and the log compression pattern are in its `references/handoff-template.md`).
 
 ## Post-Compact Orientation Protocol (MANDATORY first action) {#post-compact-orientation}
 

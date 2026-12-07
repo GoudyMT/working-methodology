@@ -11,7 +11,7 @@ release format wins over anything here.
 ## Steps
 
 1. **Run the Post-Merge Check first** (rule:post-merge-check); a release follows a live system that answers.
-2. **Read the sources** (rule:outward-acts, "Every outward piece starts from its format"): the latest release of the
+2. **Read the sources** (rule:post-merge-check, "Every outward piece starts from its format"): the latest release of the
    same kind (`gh release list --limit 6`, then `gh release view <tag>`), the merged PR bodies it covers, and
    the examples below.
 3. **Size the version** by semver against the version plan, and say why.
@@ -33,6 +33,7 @@ release format wins over anything here.
 
 **After every merge that changes what users get, a release follows** the Post-Merge Check.
 **How: the release-notes skill** (steps, two examples, the audit).
+- **Single-source card (Choice C, rule:post-merge-check):** reuse the merged PR card's strings (its BLUF, before / after rows and `Proof:` line) and add no new claim. A release whose change a user can SEE leads with the **Lead Visual value card**: one on-screen visual bound to a record item, a headline of <= 110 characters and its `Proof:` line.
 - **Match the latest release of the same kind** (feature vs quality) - read it first. <!-- PROJECT ADAPTER A17 -->
 - **Visuals:** a release whose PR carried a Visuals section carries it too, as `## Visuals` after the known limits; the audit checks it.
 - **Lead with this release's value**, not the last post's pattern; describe the change from the last release, not unshipped mid-branch states; check every date.

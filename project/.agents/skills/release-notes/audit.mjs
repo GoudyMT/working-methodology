@@ -92,7 +92,9 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
         }
       } catch { /* no sweep record: read the main checkout */ }
       const index = path.join(root, 'standards', 'INDEX.md');
-      const row = fs.existsSync(index) && fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+      // An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+      const rows = fs.existsSync(index) ? fs.readFileSync(index, 'utf8') : '';
+      const row = rows.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || rows.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m);
       const p = path.join(root, row ? row[1] : 'standards/agent-teams.md');
       const m = fs.existsSync(p) && fs.readFileSync(p, 'utf8').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
       if (m) add(m[1]);

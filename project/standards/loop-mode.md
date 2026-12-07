@@ -42,7 +42,7 @@ Flags/learnings: <for _Loop Learnings.md, or "none">
 Next:    <exact next action awaiting your go>
 ```
 
-**Learnings + graduated trust.** Capture only behaviour-changing lessons (an owner correction, a plan under-spec, an anomaly + root cause, a near-miss, a visual wrong while green) via `Flags/learnings`; review at every re-arm and phase end; a recurring or systemic one graduates to the Builder Lessons (rules/_parts/builder-lessons.md) and is archived. **Repeat = REGRESSION:** hard stop, `REGRESSION: L-NN recurred`, scoreboard bump. Why: corrections falling and regressions at zero is the accuracy signal. While OFF, each manual commit notes that "begin loop workflow" is available for the next loop-worthy chunk.
+**Learnings + graduated trust.** Capture only behaviour-changing lessons (an owner correction, a plan under-spec, an anomaly + root cause, a near-miss, a visual wrong while green) via `Flags/learnings`; review at every re-arm and phase end; a recurring or systemic one graduates to the preloaded Builder Lessons in the builder, tester and reviewer role skills, folds back to the kit via `/methodology-kit fold-back`, and is archived. **Repeat = REGRESSION:** hard stop, `REGRESSION: L-NN recurred`, scoreboard bump. Why: corrections falling and regressions at zero is the accuracy signal. While OFF, each manual commit notes that "begin loop workflow" is available for the next loop-worthy chunk.
 
 ## The Loop Driver {#loop-driver}
 
