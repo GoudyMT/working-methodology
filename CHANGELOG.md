@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.56.1 - 2026-12-07
+
+Calibrates the brace-group timing check, blocks relative parent container bind mounts, and hardens mirrored skill helper resolution.
+
+### Fixed
+- K535 replaces the brittle wall-clock ceiling on 12,000 brace groups with an in-process CPU scaling check preserving both planted mutation specs.
+
+### Security
+- K538 blocks relative parent container bind mounts (`..`, `../..`, `./../../..`, `$PWD/..`, `${PWD}/..`, `$(pwd)/..`) in `project/.claude/guard-outward.cjs` while keeping project mounts and named volumes free.
+- K539 hardens mirrored `.agents/skills/` scripts (`approve.mjs` and `audit.mjs`) to resolve helpers from the installed kit home and refuse repo-local `.agents` decoys and symlinks.
+
 ## 1.56.0 - 2026-12-06
 
 Consolidates 89 graded rules into 47 modules with a retired-rule map, hardens the multi-target kit engine, guards, Gemini metering, and pre-grade check, and preserves recall parity.
