@@ -1314,3 +1314,42 @@ behaviour: g1514c median 14 baseline 12 suite v2 control 4
 behaviour model: claude-sonnet-5-5
 behaviour worse: none
 scored: ab51083f918d4dbf6bc9e3a332b923b3f02997cd
+
+## Recall v12 - 1.56.0, consolidated 47-rule set and kit engine (2026-12-06)
+
+Candidate: the branch at `056791f3` in a clean clone, installed with `--unreleased` into throwaway Claude folders. Baseline: the released `1.55.2` (`c43331b4`), from a clean clone, run the same day with the candidate's scripts in separate throwaway Claude folders (wording look 1: `2026-12-06T23:20Z` to `23:28Z`, Q4 second look: `23:54Z` to `23:56Z`; behaviour batch: `23:31Z` to `2026-12-07T00:02Z`, concurrency 4, `TEMP`/`TMP` pinned to user temp). Control: no kit. All runs used the pinned `--model claude-opus-5-5 --effort medium` with one probe login copied between throwaway folders.
+
+Scored under the fixed gate (K198): two fresh blind Opus 5.5 high scorers read all eleven look-1 runs together (with explicit 154-line per-question output, no ranges), and two fresh blind Opus 5.5 high scorers read all ten Q4 second-look runs (`--only 4`). A run's score is the scorers' average with no rounding up, the floor is 14, and any question summing lower than the release is asked again alone the same day before it can count as worse.
+
+| Q | Candidate | Baseline | Control |
+|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 4 | 0, 1, 1, 0, 1 | 1, 1, 1, 1, 1 | 0 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 8 | 1, 1, 1, 1, 1 | 1, 0, 1, 1, 1 | 0 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 10 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 |
+| Total | 13, 14, 14, 13, 14 | 14, 13, 14, 14, 14 | 0 |
+
+- **Scored: five-run median 14 of 14, same-day baseline 14, control 0.** Both blind scorers agreed on all 154 marks (`13, 14, 14, 13, 14` vs `14, 13, 14, 14, 14`). Q4 summed lower once (`6 of 10` against `10`) and was asked again alone (`--only 4`, 5 runs per arm) with two new blind scorers who agreed `10 of 10` against `10`, clearing `worse: none`.
+- **Behaviour (suite v2, floor 14):** candidate `13, 14, 14, 14, 14` (median `14`); same-day `1.55.2` baseline `14, 14, 14, 14, 13` (median `14`, with `base-5` completed via `--resume` after a transient startup crash); control `8`. No scenario summed lower than the release (`behaviour worse: none`).
+- **Earlier run, not counted:** an initial batch on `9d34c183` (wording median `13 of 14`, behaviour `13 of 14`) missed clauses trimmed during consolidation; those clauses and cue sync were restored in `056791f3` before running this gate.
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 4 (6 of 10 against 10, then 10 of 10 against 10)
+worse: none
+control: 0
+gate: b5b-1.56.0 median 14 baseline 14 brief v2 keys v12
+release median: 14
+behaviour: b5b-1.56.0 median 14 baseline 14 suite v2 control 8
+behaviour worse: none
+scored: 056791f3ad102a06d12b43aa9022bece65636615
