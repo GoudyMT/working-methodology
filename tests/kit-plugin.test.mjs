@@ -236,7 +236,7 @@ test('the plugin hooks.json blocks on failure for PreToolUse and ConfigChange, a
   const root = plugin();
   const repo = gitRepo();
   const line = pre[0].hooks[0].command.replaceAll('${CLAUDE_PLUGIN_ROOT}', root);
-  const r = spawnSync('sh', ['-c', line], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: path.join(root, 'x.txt') }, cwd: repo }), encoding: 'utf8', timeout: 20000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: root } });
+  const r = spawnSync('sh', ['-c', line], { input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(root, 'x.txt') }, cwd: repo }), encoding: 'utf8', timeout: 20000 });
   assert.match(reason(JSON.parse(r.stdout)), /plugin folder holds the guards/);
 });
 
