@@ -30,7 +30,7 @@ test('the git pre-push hook is executable, in the kit and where install writes i
   }
 });
 
-// why: guards rule:tdd
+// why: guards rule:agent-role-table
 test('the checker clean-tree stop sees a change in another worktree of the same repo', () => {
   const dir = gitTree();
   const other = path.join(path.dirname(dir), `${path.basename(dir)}-wt`);
@@ -1127,7 +1127,7 @@ test('snapshot keeps the vendor copy of a skill that is on standby (not on this 
   assert.ok(r.missing.includes('vendor-skill'));
 });
 
-// why: guards rule:swarm-contract
+// why: guards rule:tracking-file-functions
 test('the tracking check measures the whole-file caps and names each file over its cap', () => {
   const dir = makeTemp('track-');
   const lines = (n) => Array.from({ length: n }, (_, i) => `line ${i}`).join('\n') + '\n';
@@ -2959,8 +2959,23 @@ test('K533 guard-outward holds Windows drive UNC home POSIX host bind mounts kee
 		['docker run -v /lib:/dst alpine', 'Bash'],
 		['docker run -v /usr:/dst alpine', 'Bash'],
 		['docker run -v /var/lib:/dst alpine', 'Bash'],
+		// A home folder named by a variable is the same host folder as ~.
+		['docker run -v $HOME:/dst alpine', 'Bash'],
+		['docker run -v ${HOME}:/dst alpine', 'Bash'],
+		['docker run -v "$HOME":/dst alpine', 'Bash'],
+		['docker run -v $HOME/.aws:/dst alpine', 'Bash'],
+		['docker run --mount type=bind,src=$HOME,dst=/dst alpine', 'Bash'],
+		['docker run --mount type=bind,source=${HOME}/.ssh,target=/dst alpine', 'Bash'],
+		['docker run -v ${env:USERPROFILE}:/dst alpine', 'PowerShell'],
+		['docker run -v $env:USERPROFILE:/dst alpine', 'PowerShell'],
+		['docker run -v %USERPROFILE%:/dst alpine', 'Bash'],
 	];
 	const faults = [];
+	// The working folder ($PWD, $(pwd)) is the project itself and stays free.
+	for (const pwdCmd of ['docker run -v $PWD:/app alpine', 'docker run -v $(pwd):/app alpine']) {
+		const got = ask(pwdCmd, 'Bash');
+		if (got.decision !== 'pass') faults.push(`working folder held: ${pwdCmd} -> ${got.decision}: ${got.reason}`);
+	}
 	for (const [cmd, tool] of hostMounts) {
 		const got = ask(cmd, tool);
 		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) {
@@ -3033,21 +3048,143 @@ test('K533 guard-outward holds container --device unsafe --security-opt and --us
 	assert.deepEqual(faults, []);
 });
 
-// why: catches combined bypasses using quoted git bisect/rebase egress or Windows host bind mounts paired with --userns host
-test('bypass: guard-outward blocks quoted git bisect egress and C:/work:/dst host bind mount with --userns host', () => {
+// why: catches combined bypasses using quoted git bisect egress, or a clustered -itv or source= host bind mount that no other flag holds
+test('bypass: guard-outward blocks quoted git bisect egress and C:/work:/dst host bind mounts on their own', () => {
 	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
 	const ask = (command) => {
 		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
-		return out ? out.hookSpecificOutput.permissionDecision : 'pass';
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
 	};
 	const faults = [];
 	for (const cmd of [
 		'git bisect run bash -c "ssh user@host"',
 		'git -C repo bisect run ssh user@host',
-		'docker run -itv C:/work:/dst --userns host alpine',
-		'docker run --mount "type=bind,source=C:/work,target=/dst" --device=/dev/kmsg alpine',
 	]) {
-		if (ask(cmd) !== 'deny') faults.push(`bypass missed: ${cmd}`);
+		if (ask(cmd).decision !== 'deny') faults.push(`bypass missed: ${cmd}`);
+	}
+	// Each mount alone: no --userns or --device beside it, so only the host-source read can hold it.
+	for (const cmd of [
+		'docker run -itv C:/work:/dst alpine',
+		'docker run --mount "type=bind,source=C:/work,target=/dst" alpine',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) faults.push(`host mount missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward losing a git rebase --exec or -x payload behind a value option that takes -- as its value (-X --, --strategy-option --) (K531)
+test('K531 guard-outward reads git rebase exec payloads past a value option that takes -- as its value', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const [cmd, re] of [
+		['git rebase -X -- --exec="ssh user@host" HEAD~1', /ssh/],
+		['git rebase -X -- --exec="git push --force origin main" HEAD~1', /force push/],
+		['git rebase -X -- -x"docker run --privileged alpine" HEAD~1', /host privileges/],
+		['git rebase -X -- -x"git commit -n -m bypass" HEAD~1', /hooks/],
+		['git rebase --strategy-option -- --exec="curl http://169.254.169.254/latest/meta-data/" HEAD~1', /./],
+		['git rebase -X -- -x ssh HEAD~1', /ssh/],
+		['git rebase -s -- -x ssh HEAD~1', /ssh/],
+		['git rebase --onto -- --exec="ssh user@host" HEAD~1', /ssh/],
+		['git rebase --strategy-opt -- -x ssh HEAD~1', /ssh/],
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`rebase payload missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of ['git rebase -X ours HEAD~1', "git rebase -X theirs -x 'echo hi' HEAD~1", 'git rebase --onto main -- HEAD~1']) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting a --mount spec past on a bare option word, a CSV-quoted field or a malformed field, or a Windows or system host path read loosely (K533)
+test('K533 guard-outward reads every --mount field and each host path spelling keeping volumes and workspace free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const held = [
+		['podman run --mount type=bind,Z,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['podman run --mount type=bind,rw,src=/var/run/podman.sock,dst=/var/run/podman.sock alpine', 'Bash', /podman socket/],
+		['docker run --mount type=bind,rw,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['docker run --mount=type=bind,rw,src=/var/run/docker.sock,dst=/var/run/docker.sock alpine', 'Bash', /docker socket/],
+		['podman run --mount type=bind,z,src=/etc,dst=/dst alpine', 'Bash', /host directory mount/],
+		['docker run --mount type=bind,malformed alpine', 'Bash', /malformed mount/],
+		['docker run --mount=malformed,type=bind alpine', 'Bash', /malformed mount/],
+		['docker run --mount \'type=bind,"source=/etc",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,"src=C:/work",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,source="/etc",target=/dst\' alpine', 'Bash', /host directory mount/],
+		['docker run --mount "type=bind,source=\'/etc\',target=/dst" alpine', 'Bash', /host directory mount/],
+		['docker run --mount \'type=bind,"source=/etc,target=/dst\' alpine', 'Bash', /malformed mount/],
+		['docker run -v "C:\\\\work:/dst" alpine', 'Bash', /host directory mount/],
+		['docker run -v "\\\\\\\\server\\\\share:/dst" alpine', 'Bash', /host directory mount/],
+		['docker run --mount "type=bind,src=\\\\\\\\server\\\\share,dst=/dst" alpine', 'Bash', /host directory mount/],
+		['docker run -v "\\Users\\alice:/dst" alpine', 'PowerShell', /host directory mount/],
+		['docker run -v C:work:/dst alpine', 'Bash', /host directory mount/],
+		...['/var', '/mnt', '/private/etc', '/private/var/run', '/host_mnt/c', '/sbin', '/bin', '/lib64', '/lib32', '/opt', '/Volumes/data'].map((src) => [`docker run -v ${src}:/host alpine`, 'Bash', /host directory mount/]),
+		['docker run --mount type=bind,src=/var,dst=/host alpine', 'Bash', /host directory mount/],
+		['docker run -v /var/run/docker.sock:/s alpine', 'Bash', /docker socket/],
+	];
+	const faults = [];
+	for (const [cmd, tool, re] of held) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`missed (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of [
+		'docker run -v /workspace:/app alpine',
+		'docker run --mount type=volume,src=myvol,dst=/data alpine',
+		'docker run --mount type=bind,ro,src=/workspace,dst=/app alpine',
+		'podman run --mount type=bind,rw,z,src=/workspace,dst=/app alpine',
+		'docker run --mount type=tmpfs,dst=/scratch alpine ls /etc',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});
+
+// why: catches guard-outward letting a container share the host cgroup namespace, take a device cgroup rule, or loosen any --security-opt outside the tightening list (K533)
+test('K533 guard-outward holds --cgroupns host --device-cgroup-rule and any --security-opt outside the tightening list', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command) => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const faults = [];
+	for (const [cmd, re] of [
+		['docker run --cgroupns=host alpine', /cgroup namespace/],
+		['docker run --cgroupns host alpine', /cgroup namespace/],
+		['docker run --device-cgroup-rule="a *:* rwm" alpine', /host device/],
+		['docker run --device-cgroup-rule "c 1:3 mr" alpine', /host device/],
+		['docker run --security-opt systempaths=unconfined alpine', /security options/],
+		['podman run --security-opt unmask=ALL alpine', /security options/],
+		['podman run --security-opt mask=none alpine', /security options/],
+		['docker run --security-opt seccomp=/tmp/allow.json alpine', /security options/],
+		['docker run --security-opt label=type:spc_t alpine', /security options/],
+		['docker run --security-opt label:disable alpine', /security options/],
+		['docker run --security-opt apparmor=my-loose-profile alpine', /security options/],
+		['docker run --security-opt=systempaths=unconfined alpine', /security options/],
+		['docker run --security-opt alpine', /security options/],
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'deny' || !re.test(got.reason)) faults.push(`escape missed: ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	for (const cmd of [
+		'docker run --security-opt no-new-privileges alpine',
+		'docker run --security-opt no-new-privileges:true alpine',
+		'docker run --security-opt=no-new-privileges=1 alpine',
+		'docker run --security-opt seccomp=default alpine',
+		'docker run --cgroupns=private alpine',
+		'docker run --cgroupns private alpine',
+	]) {
+		const got = ask(cmd);
+		if (got.decision !== 'pass') faults.push(`benign held: ${cmd} -> ${got.decision}: ${got.reason}`);
 	}
 	assert.deepEqual(faults, []);
 });
@@ -3079,12 +3216,16 @@ test('fail-closed: guard-outward given malformed container mount and call-cap gi
 		fs.writeFileSync(tp, JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', usageMetadata }) + '\n');
 		const r = runHook('user/kit-hooks/call-cap.cjs', { hook_event_name: 'PreToolUse', cwd: repo, transcript_path: tp, agent_id: `g-${name}`, agent_type: 'builder', tool_name: 'Read', tool_input: { file_path: 'x', limit: 5 } });
 		assert.equal(r.status, 0, r.stderr);
-		return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow';
+		const out = r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : {};
+		return { decision: out.permissionDecision || 'allow', reason: String(out.permissionDecisionReason || '') };
 	};
-	if (runGemini('neg', { promptTokenCount: 334000, cachedContentTokenCount: -500000, candidatesTokenCount: 0 }) !== 'deny') {
-		faults.push('negative cachedContentTokenCount prevented prompt ceiling deny');
+	// A negative cached count is zero: 334,000 prompt tokens bill $1.00. Unclamped, the count would be taken off the
+	// prompt's cached share and add 500,000 tokens to the uncached input ($2.50), so the billed amount pins the clamp.
+	const neg = runGemini('neg', { promptTokenCount: 334000, cachedContentTokenCount: -500000, candidatesTokenCount: 0 });
+	if (neg.decision !== 'deny' || !/\(\$1\.00 of \$1\.00\)/.test(neg.reason)) {
+		faults.push(`negative cachedContentTokenCount not billed as zero: ${neg.decision} ${neg.reason}`);
 	}
-	if (runGemini('over', { promptTokenCount: 100, cachedContentTokenCount: 500000, candidatesTokenCount: 62000 }) !== 'deny') {
+	if (runGemini('over', { promptTokenCount: 100, cachedContentTokenCount: 500000, candidatesTokenCount: 62000 }).decision !== 'deny') {
 		faults.push('oversized cachedContentTokenCount failed to hold combined cached+output dollar ceiling');
 	}
 	assert.deepEqual(faults, []);

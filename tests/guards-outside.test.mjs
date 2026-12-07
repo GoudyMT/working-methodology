@@ -943,7 +943,7 @@ test('V3 user settings: a launcher entry kept by name but made harmless is refus
 		// K216: without block, a settings check that fails to start lets the change through.
 		'ConfigChange onFailure dropped': (u) => { delete launch(u.hooks.ConfigChange).hooks[0].onFailure; },
 		'another node': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/'[^']*'( '[^']*kit-start\.cjs')/, "'/tmp/node'$1"); },
-		// R7.2: the line without the start script, or without its fallback, is not the line install wrote.
+		// R7.2: the line without the start script, or without the NODE_OPTIONS clearing, is not the line install wrote.
 		'the start script skipped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/'[^']*kit-start\.cjs' /, ''); },
 		'the env clearing dropped': (u) => { const h = launch(u.hooks.PreToolUse).hooks[0]; h.command = h.command.replace(/^NODE_OPTIONS= /, ''); },
 	};
