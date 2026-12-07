@@ -47,9 +47,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-// K315: the template slots a rules block must not still hold (one list, shared with install).
-import { slotsIn, adapterValueSlots } from './slots.mjs';
-
 const SELF = fileURLToPath(import.meta.url);
 const toPosix = (p) => p.split(path.sep).join('/');
 const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
@@ -88,14 +85,18 @@ function kitPath(...parts) {
 // The record check a hand-back's RECORD: block must pass (the kit's tools folder sits beside the skills folder).
 let checkRecord = null, findingAbove = null, namedBy = null;
 try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileURL(kitPath('kit-tools', 'handoff.mjs')).href)); } catch { /* no checker: a RECORD report is not tallied */ }
-// E36 and E40: the model catalog's rank and family, the one table the whole kit reads.
+// K315: the template slots a rules block must not still hold (one list, shared with install).
+import { slotsIn, adapterValueSlots } from './slots.mjs';
+// E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
 const { rank: catalogRank, modelFamilyOf, resolvePool } = await import(pathToFileURL(kitPath('kit-tools', 'model-table.mjs')).href);
 export { modelFamilyOf, resolvePool };
-// K182: the one price table, beside the call-cap hook that meters with it.
+// K182: the one price table, beside the call-cap hook that meters with it (kit-hooks sits two folders up, in the kit
+// source and in the Claude folder alike).
 const { price, dollars, reportDollars } = req(kitPath('kit-hooks', 'prices.cjs'));
+
 // The owner's pop-up answers, read the way the guards read them (an exact copy the kit's build keeps in kit-tools).
 const { sessionYes, unquotedYes, sessionGap, sessionAnswers, sessionLatest, home: ownerHome } = req(kitPath('kit-tools', 'owner-yes.cjs'));
-// git starts from node's own folder, never the repo, through the helper the PR audits use.
+// git starts from node's own folder, never the repo, through the helper the PR audits use (build 23).
 const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
 // A tier's cap counts only the roles beyond its floor (2026-11-03): a cap below the floor made a
