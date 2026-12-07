@@ -32,7 +32,9 @@ function findPhrase(cwd) {
 	let file = 'standards/agent-teams.md';
 	const index = path.join(root, 'standards', 'INDEX.md');
 	if (fs.existsSync(index)) {
-		const row = fs.readFileSync(index, 'utf8').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+		// An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+		const text = fs.readFileSync(index, 'utf8');
+		const row = text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || text.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m);
 		if (row) file = row[1];
 	}
 	const p = path.join(root, file);

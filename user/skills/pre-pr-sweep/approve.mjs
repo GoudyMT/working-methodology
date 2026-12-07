@@ -1082,7 +1082,8 @@ function rulesBlock(facts, hash) {
 	};
 	let file = null;
 	const index = readRule('standards/INDEX.md');
-	const row = index && index.text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+	// An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+	const row = index && (index.text.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || index.text.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m));
 	if (row) file = row[1];
 	const inside = (f) => { const r = path.relative(top, path.resolve(top, f)); return r && !r.startsWith('..') && !path.isAbsolute(r); };
 	for (const f of [file, 'standards/agent-teams.md', 'rules/agent-teams.md'].filter((f) => f && inside(f))) {

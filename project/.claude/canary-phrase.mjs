@@ -70,7 +70,9 @@ export function canaryPhrases(cwd = process.cwd(), base = process.env.PR_BASE) {
 		? (rel) => { const r = safeSpawn.tool('git', ['-C', cwd, ...GIT_SAFE, 'show', `${base}:${rel}`], { encoding: 'utf8', env: GIT_ENV }); return r.status === 0 ? r.stdout : null; }
 		: (rel) => (existsSync(path.join(root, rel)) ? readFileSync(path.join(root, rel), 'utf8') : null);
 	let file = 'standards/agent-teams.md';
-	const row = (read('standards/INDEX.md') || '').match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m);
+	// An older index holds both rows, and a custom adapter file is named on its own row, so that row wins.
+	const index = read('standards/INDEX.md') || '';
+	const row = index.match(/^\|\s*agent-team-adapter\s*\|[^|\n]*\|\s*`([^`]+)`/m) || index.match(/^\|\s*swarm-contract\s*\|[^|\n]*\|\s*`([^`]+)`/m);
 	if (row) file = row[1];
 	const m = (read(file) || '').match(/^\s*Confirmation phrase: .* with: (.+?)\s*$/m);
 	if (m) add(m[1]);
