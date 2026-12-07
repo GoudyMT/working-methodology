@@ -3298,11 +3298,12 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	fs.mkdirSync(path.dirname(mirrorApprove), { recursive: true });
 	fs.mkdirSync(path.dirname(mirrorAudit), { recursive: true });
 	fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), mirrorApprove);
-	fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/slots.mjs'), mirrorSlots);
 	fs.copyFileSync(path.resolve('user/skills/release-notes/audit.mjs'), mirrorAudit);
 	const sentinel = path.join(repo, 'decoy-hit.txt');
 	const trip = `require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'hit'); throw new Error('decoy');\n`;
 	const tripEsm = `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(sentinel)}, 'hit'); throw new Error('decoy');\n`;
+	fs.writeFileSync(mirrorSlots, tripEsm);
+	fs.writeFileSync(path.join(agentsDir, 'kit-install.json'), '{"version":"1.56.1"}\n');
 	for (const [rel, body] of [
 		['kit-tools/handoff.mjs', tripEsm],
 		['kit-tools/model-table.mjs', tripEsm],
@@ -3320,11 +3321,12 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	fs.writeFileSync(notesClean, '## What is new\n\n- Hardens mirrored helper lookup.\n');
 	const notesMove = path.join(repo, 'notes-move.md');
 	fs.writeFileSync(notesMove, '## What is new\n\n- Latency moved 10 ms -> 5 ms.\n');
-	const run = (script, args, configDir) => spawnSync(process.execPath, [script, ...args], {
-		cwd: repo,
+	const run = (script, args, configDir, cwd = repo, extraEnv = {}) => spawnSync(process.execPath, [script, ...args], {
+		cwd,
 		encoding: 'utf8',
-		env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+		env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, ...extraEnv },
 	});
+	const linkDir = (target, link) => fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
 	const faults = [];
 	const okApprove = run(mirrorApprove, ['--summary'], fakeHome);
 	if (okApprove.status !== 0) faults.push(`approve valid home failed: rc=${okApprove.status} ${okApprove.stderr}`);
@@ -3332,20 +3334,159 @@ test('K539 mirrored approve.mjs and audit.mjs refuse .agents decoys and resolve 
 	if (okAudit.status !== 0 || !/Release notes audit: clean/.test(okAudit.stdout)) faults.push(`audit valid home failed: rc=${okAudit.status} ${okAudit.stdout} ${okAudit.stderr}`);
 	const moveAudit = run(mirrorAudit, [notesMove, '1.56.1'], fakeHome);
 	if (moveAudit.status !== 1 || !/Visuals/.test(moveAudit.stdout)) faults.push(`audit visuals check failed: rc=${moveAudit.status} ${moveAudit.stdout} ${moveAudit.stderr}`);
-	for (const [label, badHome] of [['agents-spoof', agentsDir], ['missing-home', path.join(repo, 'no-such-kit')]]) {
+
+	const agentsSpoofApprove = run(mirrorApprove, ['--summary'], agentsDir);
+	if (agentsSpoofApprove.status === 0 || !/K539: (refusing kit home inside \.agents|invalid or linked kit home)/.test(agentsSpoofApprove.stderr)) {
+		faults.push(`approve agents-spoof mismatch: rc=${agentsSpoofApprove.status} stderr=${agentsSpoofApprove.stderr}`);
+	}
+	const agentsSpoofAudit = run(mirrorAudit, [notesClean, '1.56.1'], agentsDir);
+	if (agentsSpoofAudit.status === 0 || !/K539: (refusing kit home inside \.agents|invalid or linked kit home)/.test(agentsSpoofAudit.stderr)) {
+		faults.push(`audit agents-spoof mismatch: rc=${agentsSpoofAudit.status} stderr=${agentsSpoofAudit.stderr}`);
+	}
+	const missingHome = path.join(repo, 'no-such-kit');
+	for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
+		const r = run(script, args, missingHome);
+		if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} missing-home did not fail closed with K539: rc=${r.status} stderr=${r.stderr}`);
+	}
+
+	const noManifestHome = makeTemp('k539-nomanifest-');
+	fs.cpSync(fakeHome, noManifestHome, { recursive: true });
+	fs.rmSync(path.join(noManifestHome, 'kit-install.json'));
+	const badManifestHome = makeTemp('k539-badmanifest-');
+	fs.cpSync(fakeHome, badManifestHome, { recursive: true });
+	fs.writeFileSync(path.join(badManifestHome, 'kit-install.json'), '{"version":123}\n');
+	const repoDecoyHome = path.join(repo, '.decoy-kit');
+	fs.cpSync(fakeHome, repoDecoyHome, { recursive: true });
+	for (const [label, badHome, pat] of [
+		['missing-manifest', noManifestHome, /K539/],
+		['bad-manifest', badManifestHome, /K539/],
+		['repo-decoy', repoDecoyHome, /K539: refusing kit home inside repository/],
+	]) {
+		for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
+			const r = run(script, args, badHome);
+			if (r.status === 0 || !pat.test(r.stderr)) faults.push(`${name} ${label} failed check: rc=${r.status} stderr=${r.stderr}`);
+		}
+	}
+
+	const linkedHome = makeTemp('k539-linked-home-');
+	fs.writeFileSync(path.join(linkedHome, 'kit-install.json'), '{"version":"1.56.1"}\n');
+	fs.mkdirSync(path.join(linkedHome, 'kit-hooks'), { recursive: true });
+	linkDir(path.join(fakeHome, 'kit-tools'), path.join(linkedHome, 'kit-tools'));
+	for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
+		const r = run(script, args, linkedHome);
+		if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} linked kit-tools did not fail closed with K539: rc=${r.status} stderr=${r.stderr}`);
+	}
+
+	const interOutHome = makeTemp('k539-inter-out-');
+	fs.cpSync(fakeHome, interOutHome, { recursive: true });
+	const outsideAudits = makeTemp('k539-outside-audits-');
+	fs.cpSync(path.join(fakeHome, 'kit-tools', 'audits'), outsideAudits, { recursive: true });
+	fs.rmSync(path.join(interOutHome, 'kit-tools', 'audits'), { recursive: true, force: true });
+	linkDir(outsideAudits, path.join(interOutHome, 'kit-tools', 'audits'));
+	const interInHome = makeTemp('k539-inter-in-');
+	fs.cpSync(fakeHome, interInHome, { recursive: true });
+	const inRootDecoy = path.join(interInHome, 'projects', 'decoy');
+	fs.mkdirSync(path.dirname(inRootDecoy), { recursive: true });
+	fs.cpSync(path.join(fakeHome, 'kit-tools', 'audits'), inRootDecoy, { recursive: true });
+	fs.rmSync(path.join(interInHome, 'kit-tools', 'audits'), { recursive: true, force: true });
+	linkDir(inRootDecoy, path.join(interInHome, 'kit-tools', 'audits'));
+	for (const [label, badHome] of [['inter-outside', interOutHome], ['inter-inroot', interInHome]]) {
 		for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
 			const r = run(script, args, badHome);
 			if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} ${label} did not fail closed with K539: rc=${r.status} stderr=${r.stderr}`);
 		}
 	}
-	const linkedHome = makeTemp('k539-linked-home-');
-	fs.writeFileSync(path.join(linkedHome, 'kit-install.json'), '{"version":"1.56.1"}\n');
-	fs.mkdirSync(path.join(linkedHome, 'kit-hooks'), { recursive: true });
-	fs.symlinkSync(path.join(fakeHome, 'kit-tools'), path.join(linkedHome, 'kit-tools'), process.platform === 'win32' ? 'junction' : 'dir');
+
+	const ancReal = makeTemp('k539-anc-real-');
+	const ancSub = path.join(ancReal, 'sub');
+	install({ kit: path.resolve('.'), home: ancSub, target: 'user' });
+	const ancHolder = makeTemp('k539-anc-junc-');
+	const ancLink = path.join(ancHolder, 'junc');
+	linkDir(ancReal, ancLink);
 	for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
-		const r = run(script, args, linkedHome);
-		if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} linked kit-tools did not fail closed with K539: rc=${r.status} stderr=${r.stderr}`);
+		const r = run(script, args, path.join(ancLink, 'sub'));
+		if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} ancestor junction did not fail closed with K539: rc=${r.status} stderr=${r.stderr}`);
 	}
+
+	const noHandoffHome = makeTemp('k539-nohandoff-');
+	fs.cpSync(fakeHome, noHandoffHome, { recursive: true });
+	fs.rmSync(path.join(noHandoffHome, 'kit-tools', 'handoff.mjs'));
+	const rNoHandoff = run(mirrorApprove, ['--summary'], noHandoffHome);
+	if (rNoHandoff.status === 0 || !/K539/.test(rNoHandoff.stderr)) faults.push(`approve missing handoff did not fail closed: rc=${rNoHandoff.status} stderr=${rNoHandoff.stderr}`);
+
+	const noCanaryHome = makeTemp('k539-nocanary-');
+	fs.cpSync(fakeHome, noCanaryHome, { recursive: true });
+	fs.rmSync(path.join(noCanaryHome, 'kit-tools', 'audits', 'canary-phrase.mjs'));
+	const rNoCanary = run(mirrorAudit, [notesClean, '1.56.1'], noCanaryHome);
+	if (rNoCanary.status === 0 || !/K539/.test(rNoCanary.stderr)) faults.push(`audit missing canary-phrase did not fail closed: rc=${rNoCanary.status} stderr=${rNoCanary.stderr}`);
+
+	const linkedHelperHome = makeTemp('k539-linkhelper-');
+	fs.cpSync(fakeHome, linkedHelperHome, { recursive: true });
+	const handoffFile = path.join(linkedHelperHome, 'kit-tools', 'handoff.mjs');
+	const canaryFile = path.join(linkedHelperHome, 'kit-tools', 'audits', 'canary-phrase.mjs');
+	let fileLinkOk = false;
+	try {
+		fs.rmSync(handoffFile);
+		fs.symlinkSync(path.join(fakeHome, 'kit-tools', 'handoff.mjs'), handoffFile, 'file');
+		fs.rmSync(canaryFile);
+		fs.symlinkSync(path.join(fakeHome, 'kit-tools', 'audits', 'canary-phrase.mjs'), canaryFile, 'file');
+		fileLinkOk = true;
+	} catch (e) {
+		if (e.code !== 'EPERM') throw e;
+	}
+	if (fileLinkOk) {
+		for (const [name, script, args] of [['approve', mirrorApprove, ['--summary']], ['audit', mirrorAudit, [notesClean, '1.56.1']]]) {
+			const r = run(script, args, linkedHelperHome);
+			if (r.status === 0 || !/K539/.test(r.stderr)) faults.push(`${name} symlinked optional helper did not fail closed: rc=${r.status} stderr=${r.stderr}`);
+		}
+	}
+
+	for (const hiddenDir of ['.claude', '.codex']) {
+		const altRoot = path.join(repo, hiddenDir);
+		const altApprove = path.join(altRoot, 'skills', 'pre-pr-sweep', 'approve.mjs');
+		const altSlots = path.join(altRoot, 'skills', 'pre-pr-sweep', 'slots.mjs');
+		fs.mkdirSync(path.dirname(altApprove), { recursive: true });
+		fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), altApprove);
+		fs.writeFileSync(altSlots, tripEsm);
+		fs.writeFileSync(path.join(altRoot, 'kit-install.json'), '{"version":"1.56.1"}\n');
+		for (const [rel, body] of [['kit-tools/handoff.mjs', tripEsm], ['kit-tools/model-table.mjs', tripEsm], ['kit-tools/owner-yes.cjs', trip], ['kit-tools/audits/safe-spawn.cjs', trip], ['kit-hooks/prices.cjs', trip]]) {
+			const p = path.join(altRoot, rel);
+			fs.mkdirSync(path.dirname(p), { recursive: true });
+			fs.writeFileSync(p, body);
+		}
+		const okAlt = run(altApprove, ['--summary'], fakeHome);
+		if (okAlt.status !== 0) faults.push(`${hiddenDir} mirror with valid fakeHome failed: rc=${okAlt.status} ${okAlt.stderr}`);
+		const badAlt = run(altApprove, ['--summary'], altRoot);
+		if (badAlt.status === 0 || !/K539/.test(badAlt.stderr)) faults.push(`${hiddenDir} mirror accepted repo decoy: rc=${badAlt.status} ${badAlt.stderr}`);
+	}
+
+	const hookRepo = gitTree();
+	const hookMirrorApprove = path.join(hookRepo, '.agents', 'skills', 'pre-pr-sweep', 'approve.mjs');
+	fs.mkdirSync(path.dirname(hookMirrorApprove), { recursive: true });
+	fs.copyFileSync(path.resolve('user/skills/pre-pr-sweep/approve.mjs'), hookMirrorApprove);
+	const contractPath = path.join(hookRepo, 'contract.json');
+	fs.writeFileSync(contractPath, JSON.stringify({
+		tier: 'launch gate',
+		roles: [{ role: 'sec', kind: 'security', calls: 15, question: 'Audit changes for security regressions?', context: ['README.md'], finding: 'File, line, severity, and fix.' }],
+	}));
+	fs.mkdirSync(path.join(hookRepo, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(hookRepo, '.claude', 'settings.json'), JSON.stringify({
+		hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node .claude/kit-hooks/call-cap.cjs && node .claude/kit-hooks/sweep-guard.cjs' }] }] },
+	}));
+	const userHome = makeTemp('k539-userhome-');
+	fs.mkdirSync(path.join(userHome, '.claude'), { recursive: true });
+	fs.writeFileSync(path.join(userHome, '.claude', 'settings.json'), '{"disableAllHooks":true}\n');
+	const disabledRes = run(hookMirrorApprove, ['contract.json'], fakeHome, hookRepo, { HOME: userHome, USERPROFILE: userHome });
+	if (disabledRes.status !== 3 || !/disableAllHooks|not wired/.test(disabledRes.stdout)) {
+		faults.push(`hookState disableAllHooks masking missed: rc=${disabledRes.status} out=${disabledRes.stdout} err=${disabledRes.stderr}`);
+	}
+	fs.writeFileSync(path.join(hookRepo, '.claude', 'settings.json'), '{}\n');
+	fs.writeFileSync(path.join(userHome, '.claude', 'settings.json'), '{}\n');
+	const fakeLauncherRes = run(hookMirrorApprove, ['contract.json'], fakeHome, hookRepo, { HOME: userHome, USERPROFILE: userHome });
+	if (fakeLauncherRes.status !== 3 || !/not wired/.test(fakeLauncherRes.stdout)) {
+		faults.push(`hookState fake CLAUDE_CONFIG_DIR launcher accepted: rc=${fakeLauncherRes.status} out=${fakeLauncherRes.stdout} err=${fakeLauncherRes.stderr}`);
+	}
+
 	if (fs.existsSync(sentinel)) faults.push('decoy .agents/kit-* helper was loaded');
 	assert.deepEqual(faults, []);
 });
