@@ -99,11 +99,24 @@ test('a bare-name cd beside CDPATH is an unknown move, so a delete after it wait
 // why: guards rule:outward-acts
 // planted: {"file":"project/.claude/guard-read.cjs","was":"pass < MAX_GROUPS && (brace","to":"pass < MAX_GROUPS || (brace"}
 // planted: {"file":"project/.claude/guard-read.cjs","was":"if (brace.test(s) || sequence.test(s) || s.includes","to":"if (brace.test(s) && sequence.test(s) || s.includes"}
-test('past the brace-group cap the rest of a command asks, and a long run of groups answers in time', () => {
+test('past the brace-group cap the rest of a command asks, and a long run of groups answers in time', async () => {
 	assert.equal(hook('guard-outward.cjs', 'echo ' + '{1..1}'.repeat(500) + ' ; git {push,status} origin main'), 'deny');
-	const t0 = Date.now();
 	assert.equal(hook('guard-outward.cjs', 'echo ' + 'x{1..1} '.repeat(12000)), 'deny');
-	assert.ok(Date.now() - t0 < 5000, `12,000 groups took ${Date.now() - t0} ms`);
+	// K535: measure in-process CPU scaling (600 vs 6,000 groups, both above MAX_GROUPS=500) instead of a tight wall-clock
+	// ceiling that flakes on slow CI runners; capped expansion scales linearly with length while uncapped blows up quadratically.
+	const { createRequire } = await import('node:module');
+	const guard = createRequire(import.meta.url)(path.resolve('project/.claude/guard-outward.cjs'));
+	const cpuMs = (n) => {
+		const c0 = process.cpuUsage();
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo ' + 'x{1..1} '.repeat(n) }, cwd: process.cwd() });
+		const u = process.cpuUsage(c0);
+		assert.equal(out?.hookSpecificOutput?.permissionDecision, 'deny');
+		return (u.user + u.system) / 1000;
+	};
+	cpuMs(600);
+	const baseCpu = Math.max(cpuMs(600), 15);
+	const bigCpu = cpuMs(6000);
+	assert.ok(bigCpu <= baseCpu * 25, `6,000 groups took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 600 groups`);
 	assert.equal(hook('guard-outward.cjs', 'echo ' + 'x{1..1} '.repeat(20)), 'pass');
 });
 
