@@ -3230,3 +3230,56 @@ test('fail-closed: guard-outward given malformed container mount and call-cap gi
 	}
 	assert.deepEqual(faults, []);
 });
+
+// why: catches guard-outward allowing relative parent bind mounts (.., ../.., ./../../.., $PWD/../.., $(pwd)/.., ${PWD}/.., --mount source=../..) while keeping ., ./src, src/data, myvol, $PWD, $(pwd), and /workspace free (K538)
+// planted: {"file":"project/.claude/guard-outward.cjs","was":"if (/(?:^|\\/)\\.\\.(?:\\/|$)/.test(rel)) return true;","to":"if (/(?:^|\\/)\\.\\.(?:\\/|$)/.test(rel)) return false;"}
+test('K538 guard-outward holds relative parent bind mounts and pwd parent traversals keeping project mounts and volumes free', () => {
+	const guard = require(path.resolve('project/.claude/guard-outward.cjs'));
+	const ask = (command, tool = 'Bash') => {
+		const out = guard.check({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command }, cwd: path.resolve('.') });
+		return { decision: out ? out.hookSpecificOutput.permissionDecision : 'pass', reason: String(out?.hookSpecificOutput?.permissionDecisionReason || '') };
+	};
+	const held = [
+		['docker run -v ..:/h alpine', 'Bash'],
+		['docker run -v ../..:/h alpine', 'Bash'],
+		['docker run -v ./../../..:/h alpine', 'Bash'],
+		['docker run -v src/../../secret:/h alpine', 'Bash'],
+		['docker run -v src/..:/h alpine', 'Bash'],
+		['docker run -v ..\\..:/h alpine', 'PowerShell'],
+		['docker run -v "$PWD/../..":/h alpine', 'Bash'],
+		['docker run -v $PWD/..:/h alpine', 'Bash'],
+		['docker run -v ${PWD}/..:/h alpine', 'Bash'],
+		['docker run -v $(pwd)/..:/h alpine', 'Bash'],
+		['docker run -v "$(pwd)/..":/h alpine', 'Bash'],
+		['docker run --volume=../..:/h alpine', 'Bash'],
+		['docker run --mount type=bind,source=../..,target=/h alpine', 'Bash'],
+		['docker run --mount type=bind,source=$PWD/..,target=/h alpine', 'Bash'],
+		['docker run --mount type=bind,source=$(pwd)/..,target=/h alpine', 'Bash'],
+		['podman run --mount type=bind,src=./../..,dst=/h alpine', 'Bash'],
+	];
+	const faults = [];
+	for (const [cmd, tool] of held) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'deny' || !/host directory mount/.test(got.reason)) {
+			faults.push(`relative parent mount missed (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+		}
+	}
+	for (const [cmd, tool] of [
+		['docker run -v .:/app alpine', 'Bash'],
+		['docker run -v ./src:/app alpine', 'Bash'],
+		['docker run -v src/data:/app alpine', 'Bash'],
+		['docker run -v myvol:/app alpine', 'Bash'],
+		['docker run -v my..vol:/app alpine', 'Bash'],
+		['docker run -v /workspace:/app alpine', 'Bash'],
+		['docker run -v $PWD:/app alpine', 'Bash'],
+		['docker run -v $PWD/src:/app alpine', 'Bash'],
+		['docker run -v $(pwd):/app alpine', 'Bash'],
+		['docker run --mount type=volume,src=myvol,dst=/data alpine', 'Bash'],
+		['docker run --mount type=bind,source=./src,target=/app alpine', 'Bash'],
+		['docker run --mount type=bind,source=$(pwd),target=/app alpine', 'Bash'],
+	]) {
+		const got = ask(cmd, tool);
+		if (got.decision !== 'pass') faults.push(`benign mount held (${tool}) ${cmd} -> ${got.decision}: ${got.reason}`);
+	}
+	assert.deepEqual(faults, []);
+});

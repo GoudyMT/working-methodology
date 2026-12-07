@@ -138,8 +138,15 @@ function hostMountSource(src) {
 	if (/^[a-z]:(?![\\/])/.test(raw)) return true;
 	if (raw.startsWith('//') || raw.startsWith(BACKSLASH)) return true;
 	if (raw.startsWith('~') || HOME_VARIABLE.test(raw)) return true;
-	if (!raw.startsWith('/')) return false;
-	const norm = path.posix.normalize(raw.replace(/\\/g, '/')).replace(/\/+$/, '') || '/';
+	const slash = raw.replace(/\\/g, '/');
+	// K538: relative parent mounts (.., ../.., ./../../.., $PWD/.., ${PWD}/.., $(pwd)/..) escape the working folder.
+	if (!slash.startsWith('/')) {
+		const rel = slash.replace(/^(?:\$\{?(?:env:)?pwd\}?|\$\(\s*pwd\s*\)|`pwd`|%cd%)(?=\/|$)/, '.');
+		if (/(?:^|\/)\.\.(?:\/|$)/.test(rel)) return true;
+		const normRel = path.posix.normalize(rel);
+		return normRel === '..' || normRel.startsWith('../');
+	}
+	const norm = path.posix.normalize(slash).replace(/\/+$/, '') || '/';
 	// A parent of a system folder holds it (/var holds /var/run/docker.sock, /mnt every WSL drive), and the macOS and
 	// Docker Desktop spellings (/private/etc, /host_mnt/c, /Volumes) name the same host folders.
 	return norm === '/'
@@ -214,7 +221,7 @@ function mountHold(fields) {
 }
 // Each --mount and -v value read from the command's text: the reader splits a spec at its commas and ends a word at a
 // brace (${HOME}), so neither can be read whole from its words.
-const RAW_WORD = String.raw`((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s;|&<>()"'])*)`;
+const RAW_WORD = String.raw`((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\$\([^()]*\)|[^\s;|&<>()"'])*)`;
 function rawMountHold(text, ps) {
 	for (const m of String(text).matchAll(new RegExp(String.raw`(?:^|\s)--mount(?:=|[ \t]+)` + RAW_WORD, 'g'))) {
 		const hit = mountHold(mountFields(shellUnquote(m[1], ps)));
