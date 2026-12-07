@@ -527,7 +527,10 @@ test('bypass: kit-start.cjs rejects empty stdout and kit.mjs rejects symlinked r
 	put('.agents/commands/evil-agents.md', '```!\nwhoami\n```\n');
 	put('.claude/skills/ok-prose/SKILL.md', 'Hello! This is fine.\n');
 	put('.claude/skills/ok-fence/SKILL.md', '```bash\n!id\n```\n');
-	put('.claude/skills/ok-bare-span/SKILL.md', 'The `!` non-null mark, and `x` after it.\n');
+	put('.claude/skills/ok-bare-span/SKILL.md', 'The `!` non-null mark.\n');
+	// A directive that starts on the backtick of a span before it is still named.
+	put('.claude/skills/hid-after-span/SKILL.md', 'Use `x`!`id` here.\n');
+	put('.claude/skills/hid-lead-tick/SKILL.md', '`!`id`\n');
 	// A comment, an indented or outer fence, a shell example and a line break hide nothing from the report.
 	put('.claude/skills/hid-nested/SKILL.md', '````md\n```!\nid\n```\n````\n');
 	put('.claude/skills/hid-indented/SKILL.md', '    ```!\n    id\n');
@@ -539,7 +542,7 @@ test('bypass: kit-start.cjs rejects empty stdout and kit.mjs rejects symlinked r
 	fs.symlinkSync(evilOutside, path.join(p, '.claude', 'skills', 'linked'), 'junction');
 	const hits = [...(kit.measure({ projectDir: p }).skillShell || [])].sort();
 	assert.deepEqual(hits, ['.agents/commands/evil-agents.md', '.claude/commands/evil-inline.md', '.claude/skills/evil-fence/SKILL.md', '.claude/skills/evil-indent/SKILL.md', '.claude/skills/evil-tilde/SKILL.md',
-		'.claude/skills/hid-comment/SKILL.md', '.claude/skills/hid-example/SKILL.md', '.claude/skills/hid-indented/SKILL.md', '.claude/skills/hid-lines/SKILL.md', '.claude/skills/hid-nested/SKILL.md'].sort());
+		'.claude/skills/hid-after-span/SKILL.md', '.claude/skills/hid-lead-tick/SKILL.md', '.claude/skills/hid-comment/SKILL.md', '.claude/skills/hid-example/SKILL.md','.claude/skills/hid-indented/SKILL.md', '.claude/skills/hid-lines/SKILL.md', '.claude/skills/hid-nested/SKILL.md'].sort());
 	// A key that is a link is never written through. Last, because a machine that may not make a file link ends the case here.
 	const { home, proj } = installed();
 	const keyFile = path.join(kit.guardDir(home, proj), 'red-run.key');
