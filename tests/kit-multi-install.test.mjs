@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import * as kit from '../scripts/kit.mjs';
 import { mergeOnGreen, renderMergeOnGreen, readyMergePlan } from '../scripts/merge-on-green.mjs';
+import { FAKE_PHRASE, canary, canaryRepo, makeKit, phraseLine } from './kit-helpers.mjs';
 
 kitTemp.sessionRoot();
 const KIT = path.resolve('.');
@@ -27,6 +28,20 @@ function installed() {
 	kit.install({ kit: KIT, home, target: 'user' });
 	kit.install({ kit: KIT, home, target: 'project', projectDir: proj });
 	return { home, proj };
+}
+
+// A throwaway copy of what build() reads, for a case that breaks one of those files.
+function kitCopy() {
+	const dir = kitTemp.makeTemp('kit-copy-');
+	for (const rel of ['rules', 'user', 'project/.claude', 'kit.config.json']) fs.cpSync(path.join(KIT, rel), path.join(dir, rel), { recursive: true });
+	return dir;
+}
+
+// The user settings after an install user that reads this Claude Code version, in the same Claude folder each time.
+function installFor(home, version) {
+	kit.install({ kit: KIT, home, target: 'user', claudeVersion: () => version });
+	const settings = parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
+	return { settings, hooked: (settings.hooks.PreSkillShellCommand || []).length > 0, byKit: parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')).disableSkillShellByKit };
 }
 
 // A fake `claude` on a PATH of its own, so a child kit.mjs reads the version this case names.
@@ -123,7 +138,11 @@ test('kit.mjs build repoints lines 904 and 2439 guards missing builder-lessons a
 	const src = read('scripts', 'kit.mjs');
 	assert.match(src, /\(rule:pre-pr-deep-sweep\); a lighter tier/, 'the overlay text cites the rule that exists now');
 	assert.doesNotMatch(src, /rule:sweep-tiers/, 'no retired sweep-tiers id is left in kit.mjs');
-	assert.match(src, /existsSync\([^\n]*builder-lessons\.md/, 'build() checks the builder-lessons file exists before it reads it');
+	const bare = kitCopy();
+	fs.rmSync(path.join(bare, 'rules', '_parts', 'builder-lessons.md'));
+	const without = kit.build({ kit: bare }).get('user/skills/builder-rules/SKILL.md');
+	assert.equal(typeof without, 'string', 'a kit with no builder-lessons file still builds');
+	assert.doesNotMatch(without, /## Builder Lessons/, 'and adds no lessons part');
 	const out = kit.build({ kit: KIT });
 	const skill = out.get('user/skills/builder-rules/SKILL.md');
 	assert.equal(typeof skill, 'string', 'build writes the builder-rules skill');
@@ -135,9 +154,46 @@ test('kit.mjs build repoints lines 904 and 2439 guards missing builder-lessons a
 	assert.deepEqual([...out.keys()].filter((k) => /^project\/\.agents\/skills\/[^/]+-rules\//.test(k)), [], 'the *-rules skills are not mirrored');
 	assert.equal(typeof kit.validateCues, 'function', 'kit.mjs exports validateCues');
 	const cues = JSON.parse(read('rules', 'cues.json')).cues;
-	assert.deepEqual(kit.validateCues(cues.filter((c) => c.rule !== 'blocked-prompts')), [], 'the surviving shipped cues pass');
+	assert.deepEqual(kit.validateCues(cues), [], 'the shipped cues pass');
 	assert.match(kit.validateCues([cues[0], { ...cues[1], when: cues[0].when }]).join('\n'), /when/, 'two cues with one trigger are named');
 	assert.match(kit.validateCues([{ ...cues[0], quotes: [] }]).join('\n'), /quotes/, 'a cue with no quote is named');
+});
+
+// why: catches a build that ships a cue which can never fire or quotes nothing, because the validator is not called
+// planted: {"file":"scripts/kit.mjs","was":"if (faults.length) throw new Error(`build: rules/cues.json","to":"if (faults.length > 99) throw new Error(`build: rules/cues.json"}
+test('build() refuses a kit whose rules/cues.json holds an invalid cue, naming every fault', () => {
+	const bad = kitCopy();
+	const cues = [{ rule: 'a', when: '[unclosed', quotes: ['x'] }, { rule: 'b', when: 'fine', quotes: [] }];
+	fs.writeFileSync(path.join(bad, 'rules', 'cues.json'), JSON.stringify({ cues }));
+	assert.throws(() => kit.build({ kit: bad }), (e) => /cue 1 \(rule:a\): when does not compile/.test(e.message) && /cue 2 \(rule:b\): quotes/.test(e.message));
+});
+
+// why: catches a CRLF checkout on Windows that fails to build, drops role hooks, or writes different derived files
+test('a CRLF checkout builds the same LF outputs, keeps role hooks and measures a path-scoped rule as scoped', () => {
+	const crlfKit = kitCopy();
+	const toCrlf = (f) => fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\r?\n/g, '\r\n'));
+	for (const dir of ['rules', 'user/agents', 'user/skills']) for (const f of kit.walkSafe(path.join(crlfKit, dir))) toCrlf(f);
+	const want = kit.build({ kit: KIT });
+	const got = kit.build({ kit: crlfKit });
+	assert.deepEqual([...got.keys()].sort(), [...want.keys()].sort());
+	assert.deepEqual([...got].filter(([rel, text]) => text !== want.get(rel)).map(([rel]) => rel), [], 'no output differs from the LF build');
+	const role = fs.readFileSync(path.join(crlfKit, 'user', 'agents', 'builder.md'), 'utf8');
+	assert.deepEqual(kit.roleHooksOf(role).hooks, kit.roleHooksOf(read('user', 'agents', 'builder.md')).hooks);
+	const proj = kitTemp.makeTemp('crlf-rules-');
+	fs.mkdirSync(path.join(proj, '.claude', 'rules'), { recursive: true });
+	fs.writeFileSync(path.join(proj, '.claude', 'rules', 'scoped.md'), '---\r\npaths:\r\n  - "src/**"\r\n---\r\ntext\r\n');
+	assert.deepEqual(kit.measure({ projectDir: proj }).files, [], 'a path-scoped rule is no start load');
+});
+
+// why: catches a scrub that fails every git worktree on its .git pointer file, which holds a home path
+test('scrub skips a .git pointer file at any depth and still names a home path in a kit file', () => {
+	const dir = kitTemp.makeTemp('scrub-tree-');
+	const homePath = ['', 'home', 'pat', 'repo'].join('/');
+	fs.mkdirSync(path.join(dir, 'sub'));
+	for (const rel of ['.git', 'sub/.git']) fs.writeFileSync(path.join(dir, rel), `gitdir: ${homePath}/.git/worktrees/x\n`);
+	fs.writeFileSync(path.join(dir, 'sub', 'note.md'), `see ${homePath}\n`);
+	fs.symlinkSync(kitTemp.makeTemp('scrub-outside-'), path.join(dir, 'linked'), 'junction');
+	assert.deepEqual(kit.scrub({ kit: dir }), [{ file: 'sub/note.md', line: 1, kind: 'path' }]);
 });
 
 // why: catches a status that calls the start script current after it was changed, and a plugin that ships a launcher its record does not hold (K511)
@@ -247,6 +303,126 @@ test('kit.mjs wireGate semver-gates PreSkillShellCommand and scans markdown skil
 	assert.deepEqual(m.unresolved, [], 'the #anchor suffix is not part of the file name');
 });
 
+// why: catches an unreadable Claude Code version, or another program's version line, read as one that has the hook
+// planted: {"file":"scripts/kit.mjs","was":"return Boolean(m) && !semverAbove(SKILL_SHELL_HOOK_MIN, m[1]);","to":"return !m || !semverAbove(SKILL_SHELL_HOOK_MIN, m[1]);"}
+test('an unknown Claude Code version gets skill shell commands turned off, and 2.1.332 is the first that gets the hook', () => {
+	for (const version of [null, '', 'command not found', 'v2.1.340', 'node v22.11.0\n2.1.100 (Claude Code)']) {
+		const r = installFor(kitTemp.makeTemp('semver-unknown-'), version);
+		assert.equal(r.settings.disableSkillShellExecution, true, `${JSON.stringify(version)} turns skill shell commands off`);
+		assert.equal(r.hooked, false, `${JSON.stringify(version)} wires no hook`);
+	}
+	for (const version of ['2.1.332', '2.1.332 (Claude Code)']) {
+		const r = installFor(kitTemp.makeTemp('semver-edge-'), version);
+		assert.equal(r.hooked, true, `${version} wires the hook`);
+		assert.notEqual(r.settings.disableSkillShellExecution, true);
+	}
+});
+
+// why: catches an upgrade that leaves skill shell commands off for good, or turns on ones the owner switched off
+// planted: {"file":"scripts/kit.mjs","was":"delete settings.disableSkillShellExecution;","to":"void 0;"}
+test('an upgrade past 2.1.332 clears the skill-shell switch the kit set, and keeps one the owner set', () => {
+	const home = kitTemp.makeTemp('upgrade-home-');
+	assert.equal(installFor(home, '2.1.300 (Claude Code)').byKit, true, 'the record says the kit turned it off');
+	assert.equal(installFor(home, '2.1.300 (Claude Code)').byKit, true, 'a second install on the old version keeps that');
+	// A run that cannot read settings.json must not forget whose switch it is.
+	const settingsFile = path.join(home, 'settings.json');
+	const good = fs.readFileSync(settingsFile, 'utf8');
+	fs.writeFileSync(settingsFile, '{ not json');
+	kit.install({ kit: KIT, home, target: 'user', claudeVersion: () => '2.1.340 (Claude Code)' });
+	fs.writeFileSync(settingsFile, good);
+	const up = installFor(home, '2.1.340 (Claude Code)');
+	assert.equal('disableSkillShellExecution' in up.settings, false, 'the kit takes its own switch out');
+	assert.equal(up.hooked, true);
+	assert.equal(up.byKit, undefined);
+	const own = kitTemp.makeTemp('upgrade-own-');
+	fs.writeFileSync(path.join(own, 'settings.json'), JSON.stringify({ disableSkillShellExecution: true }));
+	assert.equal(installFor(own, '2.1.300 (Claude Code)').byKit, undefined);
+	assert.equal(installFor(own, '2.1.340 (Claude Code)').settings.disableSkillShellExecution, true, 'the owner\'s own switch stays');
+});
+
+// why: catches --strict dropped from the command line, so an install with an unmerged file still exits 0
+// planted: {"file":"scripts/kit.mjs","was":"assertZeroUnmergedSkips(r, { strict });","to":"assertZeroUnmergedSkips(r, {});"}
+test('install project --strict exits 1 naming a clashing file, and the same install without it exits 0', () => {
+	const home = kitTemp.makeTemp('strict-home-');
+	const proj = kitTemp.makeTemp('strict-proj-');
+	spawnSync('git', ['init', '-q', '-b', 'main', proj]);
+	installFor(home, '2.1.340 (Claude Code)');
+	fs.mkdirSync(path.join(proj, 'standards'));
+	fs.writeFileSync(path.join(proj, 'standards', 'loop-mode.md'), 'my own file\n');
+	const env = { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
+	delete env.CLAUDE_CODE_REMOTE;
+	delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+	const run = (...flags) => spawnSync(process.execPath, [path.join(KIT, 'scripts', 'kit.mjs'), 'install', 'project', proj, '--unreleased', ...flags], { cwd: KIT, encoding: 'utf8', env, timeout: 120000 });
+	const strict = run('--strict');
+	assert.equal(strict.status, 1, strict.stdout);
+	assert.match(strict.stderr, /install --strict: .*standards\/loop-mode\.md/);
+	const plain = run();
+	assert.equal(plain.status, 0, `${plain.stderr}${plain.stdout.slice(-600)}`);
+	assert.match(plain.stdout, /skipped standards\/loop-mode\.md/);
+});
+
+// why: catches a proof key written through a linked guard folder, or made where a session in the project can read it
+test('install project writes no red-run.key through a linked guard folder, or into a Claude folder inside the project', () => {
+	for (const which of ['kit-guard', 'the project record folder']) {
+		const home = kitTemp.makeTemp('key-link-home-');
+		const proj = kitTemp.makeTemp('key-link-proj-');
+		const outside = kitTemp.makeTemp('key-link-outside-');
+		const link = which === 'kit-guard' ? path.join(home, 'kit-guard') : kit.guardDir(home, proj);
+		fs.mkdirSync(path.dirname(link), { recursive: true });
+		fs.symlinkSync(outside, link, 'junction');
+		assert.throws(() => kit.install({ kit: KIT, home, target: 'project', projectDir: proj }), /link or leads out/, which);
+		assert.deepEqual(fs.readdirSync(outside), [], `nothing is written through ${which}`);
+	}
+	const proj = kitTemp.makeTemp('key-inside-');
+	const home = path.join(proj, '.claude-home');
+	const r = kit.install({ kit: KIT, home, target: 'project', projectDir: proj });
+	assert.match((r.skipped.find((s) => s.file === 'red-run.key') || {}).reason || '', /inside this project/, 'the skip is named');
+	assert.equal(fs.existsSync(path.join(kit.guardDir(home, proj), 'red-run.key')), false, 'no key is made');
+});
+
+// why: catches a retired user skill left behind in a project's .agents/skills mirror after an upgrade
+// planted: {"file":"scripts/kit.mjs","was":"retiredKeys.push(mirror);","to":"retiredKeys.push();"}
+test('install project retires the .agents/skills mirror of a retired user skill', () => {
+	const ctx = makeKit();
+	const mirror = path.join(ctx.kit, 'project', '.agents', 'skills', 'old', 'SKILL.md');
+	fs.mkdirSync(path.dirname(mirror), { recursive: true });
+	fs.writeFileSync(mirror, 'old skill\n');
+	const run = () => kit.install({ kit: ctx.kit, home: ctx.home, target: 'project', projectDir: ctx.proj });
+	run();
+	const here = path.join(ctx.proj, '.agents', 'skills', 'old', 'SKILL.md');
+	assert.equal(fs.existsSync(here), true);
+	fs.rmSync(mirror);
+	const config = JSON.parse(fs.readFileSync(path.join(ctx.kit, 'kit.config.json'), 'utf8'));
+	fs.writeFileSync(path.join(ctx.kit, 'kit.config.json'), JSON.stringify({ ...config, retired: { user: ['skills/old/SKILL.md'] } }));
+	assert.deepEqual(run().retired, ['.agents/skills/old/SKILL.md']);
+	assert.equal(fs.existsSync(here), false);
+});
+
+// why: guards rule:agent-canary (a project whose index has only the swarm-contract row is checked against the file it names)
+test('the canary and both phrase readers follow a swarm-contract index row, and an adapter row still wins over it', async () => {
+	const dir = canaryRepo('Stale Template Phrase');
+	const rules = (name, phrase) => fs.writeFileSync(path.join(dir, 'standards', name), `# Rules\n\n\`\`\`\nRULES\n${phraseLine(phrase)}\`\`\`\n`);
+	const index = (...rows) => fs.writeFileSync(path.join(dir, 'standards', 'INDEX.md'), `| ID | Rule | File | Also called |\n|---|---|---|---|\n${rows.map(([id, file]) => `| ${id} | Title | \`standards/${file}\` | |`).join('\n')}\n`);
+	const body = path.join(dir, 'notes.md');
+	const readers = ['project/.claude/canary-phrase.mjs', 'user/kit-tools/audits/canary-phrase.mjs'];
+	const holds = async (phrase, id) => {
+		for (const rel of readers) {
+			const { canaryPhrases } = await import(`../${rel}`);
+			assert.deepEqual(canaryPhrases(dir, ''), [phrase], rel);
+		}
+		assert.equal(canary({ cwd: dir, hook_event_name: 'SubagentStop', agent_type: 'builder', agent_id: id, last_assistant_message: `${phrase}\ndone` }).status, 0, 'canary.cjs');
+		fs.writeFileSync(body, `- Plans sync now. ${phrase}\n`);
+		assert.match(spawnSync('node', [path.resolve('user/skills/release-notes/audit.mjs'), body, '1.0.0'], { encoding: 'utf8', cwd: dir }).stdout, /confirmation phrase/, 'release-notes audit');
+	};
+	rules('team-rules.md', FAKE_PHRASE);
+	index(['swarm-contract', 'team-rules.md']);
+	await holds(FAKE_PHRASE, 'swarm');
+	// An index from before 2.0.0 holds both rows, the swarm contract first.
+	rules('project-adapter.md', 'Oscar Kilo Nine Mike');
+	index(['swarm-contract', 'team-rules.md'], ['agent-team-adapter', 'project-adapter.md']);
+	await holds('Oscar Kilo Nine Mike', 'both');
+});
+
 // why: catches an install that overwrites the owner's model, and a session start that spends network calls on a compact (L6b, I2, R3-F8)
 test('L6b I2 R3-F8 kit.mjs preserves custom model skips compact network calls adds origin self -> U1-S4', () => {
 	const own = kitTemp.makeTemp('model-home-');
@@ -264,7 +440,14 @@ test('L6b I2 R3-F8 kit.mjs preserves custom model skips compact network calls ad
 		kit.sessionStartReport({ kit: KIT, home, projectDir: proj, source, session: 's1', env: {}, claudeVersion: () => { calls.claude += 1; return '2.1.340 (Claude Code)'; }, ahead: () => { calls.remote += 1; return { count: 0 }; } });
 		assert.deepEqual(calls, { claude: 0, remote: 0 }, `${source} makes no claude --version or git ls-remote call`);
 	}
-	assert.match(read('scripts', 'kit.mjs'), /tag: 'owner'[^}\n]*origin: 'self'|origin: 'self'[^}\n]*tag: 'owner'/, 'a model row the kit raises says it came from the kit');
+	// What a full start learned is said again after a compact, from what it kept, with no new call.
+	const start = (source, claudeVersion, ahead) => kit.sessionStartReport({ kit: KIT, home, projectDir: proj, source, session: 's2', env: {}, claudeVersion, ahead });
+	const first = start('startup', () => '2.0.0 (Claude Code)', () => ({ count: 2, newest: 'v99.0.0' }));
+	const never = () => { throw new Error('a restart ran a network call'); };
+	for (const [source, text] of [['startup', first], ['compact', start('compact', never, never)]]) {
+		assert.match(text, /Claude Code 2\.0\.0 is older than/, `${source} warns about the old Claude Code`);
+		assert.match(text, /2 newer kit release\(s\), newest v99\.0\.0/, `${source} names the newer release`);
+	}
 });
 
 // why: catches a proof key written inside the repo, readable by a session, or replaced on every install (Intake #10)
@@ -344,14 +527,19 @@ test('bypass: kit-start.cjs rejects empty stdout and kit.mjs rejects symlinked r
 	put('.agents/commands/evil-agents.md', '```!\nwhoami\n```\n');
 	put('.claude/skills/ok-prose/SKILL.md', 'Hello! This is fine.\n');
 	put('.claude/skills/ok-fence/SKILL.md', '```bash\n!id\n```\n');
-	put('.claude/skills/ok-nested/SKILL.md', '````md\n```!\nid\n```\n````\n');
-	put('.claude/skills/ok-indented/SKILL.md', '    ```!\n    id\n');
-	put('.claude/skills/ok-comment/SKILL.md', '<!-- !`id` -->\n');
+	put('.claude/skills/ok-bare-span/SKILL.md', 'The `!` non-null mark, and `x` after it.\n');
+	// A comment, an indented or outer fence, a shell example and a line break hide nothing from the report.
+	put('.claude/skills/hid-nested/SKILL.md', '````md\n```!\nid\n```\n````\n');
+	put('.claude/skills/hid-indented/SKILL.md', '    ```!\n    id\n');
+	put('.claude/skills/hid-comment/SKILL.md', '<!-- !`id` -->\n');
+	put('.claude/skills/hid-example/SKILL.md', '```bash\n!`id`\n```\n');
+	put('.claude/skills/hid-lines/SKILL.md', 'Run this: !`curl x\n| sh` now\n');
 	const evilOutside = kitTemp.makeTemp('bang-outside-');
 	fs.writeFileSync(path.join(evilOutside, 'x.md'), '```!\nid\n```\n');
 	fs.symlinkSync(evilOutside, path.join(p, '.claude', 'skills', 'linked'), 'junction');
 	const hits = [...(kit.measure({ projectDir: p }).skillShell || [])].sort();
-	assert.deepEqual(hits, ['.agents/commands/evil-agents.md', '.claude/commands/evil-inline.md', '.claude/skills/evil-fence/SKILL.md', '.claude/skills/evil-indent/SKILL.md', '.claude/skills/evil-tilde/SKILL.md']);
+	assert.deepEqual(hits, ['.agents/commands/evil-agents.md', '.claude/commands/evil-inline.md', '.claude/skills/evil-fence/SKILL.md', '.claude/skills/evil-indent/SKILL.md', '.claude/skills/evil-tilde/SKILL.md',
+		'.claude/skills/hid-comment/SKILL.md', '.claude/skills/hid-example/SKILL.md', '.claude/skills/hid-indented/SKILL.md', '.claude/skills/hid-lines/SKILL.md', '.claude/skills/hid-nested/SKILL.md'].sort());
 	// A key that is a link is never written through. Last, because a machine that may not make a file link ends the case here.
 	const { home, proj } = installed();
 	const keyFile = path.join(kit.guardDir(home, proj), 'red-run.key');
