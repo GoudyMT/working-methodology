@@ -111,8 +111,7 @@ test('install project prints one line for a file holding two examples and one sl
 	assert.ok(!(r.stdout + r.stderr).includes('examples.md'), 'a format example was reported as an unfilled slot');
 });
 
-// why: catches an install that reports the kit's own mirrored skill text as unfilled slots, writes this machine's Claude
-// folder into a mirror a project may track, or copies the kit repo's size baseline into the project
+// why: guards rule:kit-standards (install project reports no slot in .agents/skills mirrors, keeps {{CLAUDE_HOME}}, and skips size-baseline.json)
 // planted: {"file":"scripts/kit.mjs","was":"|| e.key.startsWith('.agents/skills/')) continue;","to":") continue;"}
 test('install project reports no slot in the .agents/skills mirror, keeps its Claude folder slot and leaves the size baseline out', () => {
 	const ctx = slotKit({

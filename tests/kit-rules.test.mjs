@@ -11,10 +11,13 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
 import { install, foldBack, bump, scrub, snapshot, restore, status as kitStatus, mainProtection, sessionStartReport as kitSessionStart, preCompactReport, promptCheckReport, vaultBackup, projectSlug, newerReleases, lsRemoteCall, tagsOf, render, sourceHooks, measure, measureReal, headings, ledger, build, parseModule, findRules, guardDir, scratch as kitScratch } from '../scripts/kit.mjs';
-import { PINNED_U0A_ALLOWLIST } from '../scripts/pre-grade-check.mjs';
 import { FAKE_PHRASE, FORMAT_SKILLS, KIT_TEXT_FILES, ROWS, SHEET, adapterRepo, answerQ3, band, canary, canaryLog, canaryRepo, caseKit, compileTools, fences, front, g, gitTree, makeKit, makeTemp, noFront, plainLine, read, require, role, roleTable, ruleFiles, runAudit, runHook, sessionStartReport, sheetTools, status, words } from './kit-helpers.mjs';
 
-const retiredMap = () => JSON.parse(read(path.resolve('docs/migrations/2.0.0-retired.json')));
+const retiredMap = () => {
+  const p = path.resolve('docs/migrations/2.0.0-retired.json');
+  assert.ok(fs.existsSync(p), 'docs/migrations/2.0.0-retired.json exists');
+  return JSON.parse(read(p));
+};
 
 // measure models how Claude Code loads a project at session start (memory docs): CLAUDE.md, its @imports up to
 // four hops, and rules with no paths field. A path in an import ends at the first unescaped space.
@@ -137,7 +140,10 @@ const PINNED_U0A_ALLOW = {
 };
 
 // why: guards rule:kit-standards
-test('every rule pointer in the kit names a rule ID that exists', () => {
+test('every rule pointer in the kit names a rule ID that exists', async () => {
+  const preGrade = path.resolve('scripts/pre-grade-check.mjs');
+  assert.ok(fs.existsSync(preGrade), 'scripts/pre-grade-check.mjs exists');
+  const { PINNED_U0A_ALLOWLIST } = await import('../scripts/pre-grade-check.mjs');
   assert.deepEqual(PINNED_U0A_ALLOW, { ...PINNED_U0A_ALLOWLIST });
   const ids = new Set(ruleFiles().flatMap((f) => headings(read(f)).map((h) => h.id)));
   const retired = new Set(retiredMap().retired.map((e) => e.id));
@@ -272,7 +278,7 @@ test('a feature report counts the layer that caught each high', () => {
 // The owner's decision 6 (1.21.0): a handoff that led with fixes parked the next build behind them.
 // why: guards rule:kit-standards
 test('a handoff\'s first action is the next build, and a fix goes first only when high or critical', () => {
-  const rule = (f) => read(path.resolve(f));
+  const rule = (f) => { const p = path.resolve(f); assert.ok(fs.existsSync(p), `missing ${f}`); return read(p); };
   assert.match(rule('rules/tracking-and-handoff.md'), /9\. \*\*State working mode \+ first action\.\*\*[^\n]*always the next build[^\n]*only when it is high or critical/);
   for (const f of ['user/skills/closeout/references/handoff-template.md', 'user/skills/closeout/examples/handoff-a.md', 'user/skills/closeout/examples/handoff-b.md']) {
     assert.match(rule(f), /always the next build:[^\n]*a fix first only when high or critical\)/, f);
@@ -289,7 +295,7 @@ test('a handoff\'s first action is the next build, and a fix goes first only whe
 
 // why: guards rule:outward-acts
 test('a first action still stops for a lock, an outward act or an open decision, and every copy says so', () => {
-  const rule = (f) => read(path.resolve(f));
+  const rule = (f) => { const p = path.resolve(f); assert.ok(fs.existsSync(p), `missing ${f}`); return read(p); };
   assert.match(rule('rules/core.md'), /\*\*Still stop and ask:\*\*[^\n]*a plan lock or batch approval/);
   const tracking = rule('rules/tracking-and-handoff.md');
   assert.match(tracking, /9\. \*\*State working mode \+ first action\.\*\*[^\n]*a relayed note only points to it[^\n]*rule:delegated-decisions[^\n]*the rest starts\./);
@@ -309,7 +315,7 @@ test('a first action still stops for a lock, an outward act or an open decision,
 
 // why: guards rule:pre-pr-deep-sweep (findings are fixed in the build that finds them)
 test('findings are fixed in their build and only what the owner accepts carries, in the rule and in everything the sweep tools tell the lead', () => {
-  const rule = (f) => read(path.resolve(f));
+  const rule = (f) => { const p = path.resolve(f); assert.ok(fs.existsSync(p), `missing ${f}`); return read(p); };
   const findings = rule('rules/reviews-and-findings.md');
   // pin: 4 the owner's carry wording (2026-11-14), both lines
   assert.match(findings, /Findings are fixed in the build that finds them\. A low or medium that cannot be finished carries only on the owner's yes, first next build\. A high or critical never carries: it is fixed before the PR[^\n]*or the owner accepts it/);
@@ -470,7 +476,9 @@ test('the push guard names the PR body skill', () => {
 test('the handoff and ADR audits refuse empty fields that only look filled', () => {
   // The unfilled template, as the closeout skill's reference gives it; the rule file points to the skill.
   assert.match(read(path.resolve('rules/tracking-and-handoff.md')), /the handoff message shape[^\n]*\`closeout\` skill/);
-  const template = read(path.resolve('user/skills/closeout/references/handoff-template.md')).split('```')[1];
+  const tplFile = path.resolve('user/skills/closeout/references/handoff-template.md');
+  assert.ok(fs.existsSync(tplFile), 'closeout handoff-template.md exists');
+  const template = read(tplFile).split('```')[1];
   const out = runAudit('closeout', template);
   assert.equal(out.status, 1, 'the unfilled template is not a handoff');
   assert.match(out.stdout, /Git line/);

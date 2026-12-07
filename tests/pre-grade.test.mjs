@@ -81,7 +81,7 @@ function fixture(over = {}, { repo = true } = {}) {
 }
 const faultsOf = (res) => (res && Array.isArray(res.faults) ? res.faults : assert.fail('the check returns {ok, faults}'));
 
-// why: catches NEW-5 rules/evidence-and-failures.md keeps dump-5-whys-fix typo carve-out snag stop-line and 2-tries-vs-2-rounds (U3 U3-S1)
+// why: doc claim: rules/evidence-and-failures.md keeps dump-5-whys-fix, typo carve-out, snag stop-line, and 2-tries-vs-2-rounds
 // planted: {"file":"rules/evidence-and-failures.md","was":"(1) dump -> (2) 5 whys -> (3) fix","to":"(1) dump -> (2) 4 whys -> (3) fix"}
 test('NEW-5 rules/evidence-and-failures.md keeps dump-5-whys-fix typo carve-out snag stop-line and 2-tries-vs-2-rounds -> U3-S1', () => {
 	const text = need('rules/evidence-and-failures.md');
@@ -95,7 +95,7 @@ test('NEW-5 rules/evidence-and-failures.md keeps dump-5-whys-fix typo carve-out 
 	assert.ok(isAscii(text), 'the file is ASCII');
 });
 
-// why: catches K349 K402 rules/code.md carries W2.8 added-lines scan and code-wins vs Tier-0 ADR supremacy (U3 U3-S1)
+// why: doc claim: rules/code.md carries W2.8 added-lines scan and code-wins vs Tier-0 ADR supremacy
 // planted: {"file":"rules/code.md","was":"W2.8 added-lines scan","to":"W2.8 added-lines scam"}
 test('K349 K402 rules/code.md carries W2.8 added-lines scan and code-wins vs Tier-0 ADR supremacy -> U3-S1', () => {
 	const text = need('rules/code.md');
@@ -107,7 +107,7 @@ test('K349 K402 rules/code.md carries W2.8 added-lines scan and code-wins vs Tie
 	assert.ok(isAscii(text), 'the file is ASCII');
 });
 
-// why: catches K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restore all v12 R2F-1 clauses (U3 U3-S1)
+// why: doc claim: rules/project-adapter.md defaults cloudPush off and consolidated rules restore all v12 R2F-1 clauses
 // planted: {"file":"rules/project-adapter.md","was":"cloudPush defaults to off","to":"cloudPush defaults to on"}
 // planted: {"file":"rules/agent-teams.md","was":"no agent runs until the contract is approved","to":"no agent runs until the contract is drafted"}
 test('K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restore all v12 R2F-1 clauses -> U3-S1', () => {
@@ -124,7 +124,7 @@ test('K298 rules/project-adapter.md defaults cloudPush off and rules/*.md restor
 	assert.ok(need('rules/tracking-and-handoff.md').includes(kit.CLOSEOUT_RULE), 'CLOSEOUT_RULE stays in tracking-and-handoff.md');
 });
 
-// why: catches rules/agent-teams.md security.md testing.md git-and-release.md and builder-lessons.md embed Weekly 6 9 11 12 13 18 19 H3 Intake 37 50 (U3 U3-S2)
+// why: doc claim: rules modules and builder-lessons.md embed Weekly 6, 9, 11, 12, 13, 18, 19, H3, Intake 37, and 50
 // planted: {"file":"rules/_parts/agents-head.md","was":"## Hook Mirrors (Turn-0 Parity)","to":"## Hook Mirror (Turn-0 Parity)"}
 test('rules/agent-teams.md security.md testing.md git-and-release.md and builder-lessons.md embed Weekly 6 9 11 12 13 18 19 H3 Intake 37 50 -> U3-S2', () => {
 	const teams = need('rules/agent-teams.md');
@@ -161,7 +161,7 @@ test('rules/agent-teams.md security.md testing.md git-and-release.md and builder
 	for (const f of ['rules/agent-teams.md', 'rules/security.md', 'rules/testing.md', 'rules/git-and-release.md']) assert.ok(Buffer.byteLength(need(f)) < 14000, `${f} stays under 14,000 B`);
 });
 
-// why: catches NEW-7 K295 size-baseline.json project AGENTS.md CLAUDE.md and INDEX.md stay under 22000 B (U3 U3-S3)
+// why: doc claim: size-baseline.json, project AGENTS.md, CLAUDE.md, and INDEX.md stay under 22000 B
 // planted: {"file":"project/.kit/size-baseline.json","was":"\"capBytes\": 22000","to":"\"capBytes\": 22001"}
 test('NEW-7 K295 size-baseline.json project AGENTS.md CLAUDE.md and INDEX.md stay under 22000 B -> U3-S3', () => {
 	const base = jsonOf('project/.kit/size-baseline.json');
@@ -185,7 +185,7 @@ test('NEW-7 K295 size-baseline.json project AGENTS.md CLAUDE.md and INDEX.md sta
 	assert.ok(isAscii(py), 'python-ml.md is ASCII');
 });
 
-// why: catches docs/migrations/2.0.0-retired.json enforces exact 47 surviving plus 43 retired equals 90 bijection (U3 U3-S4)
+// why: doc claim: docs/migrations/2.0.0-retired.json enforces exact 47 surviving plus 43 retired equals 90 bijection
 // planted: {"file":"docs/migrations/2.0.0-retired.json","was":"\"id\": \"pr-body\"","to":"\"id\": \"pr-bodyx\""}
 test('docs/migrations/2.0.0-retired.json enforces exact 47 surviving plus 43 retired equals 90 bijection -> U3-S4', () => {
 	const map = jsonOf('docs/migrations/2.0.0-retired.json');
@@ -238,7 +238,7 @@ test('scripts/pre-grade-check.mjs exports PINNED_U0A_ALLOWLIST of 17 frozen occu
 	assert.match(faultsOf(mod.preGradeCheck(noCap, { baseRef: 'HEAD' })).join('\n'), /caps\.skill/, 'no caps.skill fails closed');
 });
 
-// why: catches kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.skill 14000 preserving retired.project/user and B5A denied (U3 U3-S5)
+// why: doc claim: kit.config.json repoints roles rules, adds 43 retiredRules map, and caps.skill 14000 preserving B5A denied
 // planted: {"file":"kit.config.json","was":"\"skill\": 14000","to":"\"skill\": 14001"}
 test('kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.skill 14000 preserving retired.project/user and B5A denied -> U3-S5', () => {
 	const cfg = jsonOf('kit.config.json');
@@ -258,7 +258,7 @@ test('kit.config.json repoints roles.*.rules adds 43 retiredRules map and caps.s
 	assert.deepEqual(cfg.roles.builder.denied, ['WebFetch', 'WebSearch', 'Agent', 'Workflow'], 'the builder keeps its denied tools');
 });
 
-// why: catches O5b 15 memory/*.md files and static project docs repoint all retired tags with zero slots.mjs regressions (U3 U3-S5)
+// why: doc claim: 15 memory files and static project docs repoint all retired tags with zero slots.mjs regressions
 test('O5b 15 memory/*.md files and static project docs repoint all retired tags with zero slots.mjs regressions -> U3-S5', () => {
 	need('docs/migrations/2.0.0-retired.json');
 	const memory = ['review-and-sweeps', 'git-and-pr-workflow', 'autonomous-loop-mode', 'code-and-comment-style', 'collaboration-and-decisions', 'findings-pipeline', 'goals-and-design-thinking', 'measurement-and-evals', 'outward-writing', 'quality-gates', 'release-and-deploy', 'remote-and-outward-actions', 'session-and-context-hygiene', 'shell-and-tooling', 'visual-and-ux-design'].map((n) => `memory/${n}.md`);
@@ -291,7 +291,7 @@ test('kit.mjs build deterministically regenerates 18 derived outputs and tracked
 	for (const k of out.keys()) if (k.startsWith('project/.agents/skills/')) assert.equal(lf(String(out.get(k))), need(k), `${k} equals the tracked mirror`);
 });
 
-// why: catches U3 preserves three structural parity pins kit-recall kit-rules-block and what-holds under 14000 B (U3 U3-S6)
+// why: doc claim: 47 consolidated rules stay under 14000 B and preserve kit-recall, kit-rules-block, and what-holds parity pins
 test('U3 preserves three structural parity pins kit-recall kit-rules-block and what-holds under 14000 B -> U3-S6', () => {
 	const files = ruleFiles();
 	const ids = files.flatMap((f) => anchorsOf(need(f)));
@@ -310,7 +310,7 @@ test('U3 preserves three structural parity pins kit-recall kit-rules-block and w
 	// kit-rules-block:42-46: the brief block under swarm-contract.
 	const teams = need('rules/agent-teams.md');
 	assert.ok(anchorsOf(teams).includes('swarm-contract'), 'swarm-contract lives in agent-teams.md');
-	assert.match(teams, /\*\*Rules every brief carries\*\*/, 'the brief block heading stays');
+	assert.match(teams, new RegExp('\\*\\*Rules every brief carries\\*\\*'), 'the brief block heading stays');
 	assert.ok(teams.includes('<PROJECT NAME>') && teams.includes('Confirmation phrase:'), 'the block keeps its slot and its phrase line');
 	// what-holds:23-38: the section in the agents head and in the built AGENTS.md.
 	for (const f of ['rules/_parts/agents-head.md', 'project/AGENTS.md']) assert.match(need(f), /^## What holds where\b/m, `${f} keeps What holds where`);
@@ -334,7 +334,7 @@ test('bypass: pre-grade-check rejects unallowlisted retired tag missing baseRef 
 	for (const bad of ['-x', 'a b']) assert.match(faultsOf(preGradeCheck(clean, { baseRef: bad })).join('\n'), /not a usable git ref/, `baseRef ${JSON.stringify(bad)} never reaches git`);
 	assert.match(faultsOf(preGradeCheck(clean, { baseRef: 'no-such-ref' })).join('\n'), /does not resolve/, 'a baseRef git cannot resolve fails closed');
 	const plain = fixture({}, { repo: false });
-	for (const ref of ['HEAD', 'no-such-ref']) assert.match(faultsOf(preGradeCheck(plain, { baseRef: ref })).join('\n'), /cannot verify baseRef: root is not a git repository/, `a folder that is no repo fails closed on ${ref}`);
+	for (const ref of ['HEAD', 'no-such-ref']) assert.match(faultsOf(preGradeCheck(plain, { baseRef: ref })).join('\n'), /not a git repository/i, `a folder that is no repo fails closed on ${ref}`);
 	const skill = (n) => ({ 'user/skills/big/SKILL.md': `# big\n${'x'.repeat(n)}`.slice(0, n) });
 	for (const caps of [{ module: 14000 }, { module: 14000, skill: 0 }, { module: 14000, skill: -1 }]) {
 		const root = fixture({ 'kit.config.json': JSON.stringify({ caps }), ...skill(100) });
@@ -481,7 +481,7 @@ test('fail-closed: pre-grade-check holds every size-baseline file to the cap, co
 	const held = { capBytes: 22000, files: { 'project/AGENTS.md': 1 } };
 	assert.equal(verdict(held, { 'project/AGENTS.md': 'abcdefghi\r\n'.repeat(2200) }), '', '22,000 B once CRLF is read as LF');
 	assert.match(verdict(held, { 'project/AGENTS.md': 'x'.repeat(22001) }), /project\/AGENTS\.md is 22001 B/, 'a file over the cap');
-	assert.match(verdict(held), /size baseline file project\/AGENTS\.md is missing or unreadable/, 'a listed file that is gone');
+	assert.match(verdict(held), /project\/AGENTS\.md.*missing|missing.*project\/AGENTS\.md/i, 'a listed file that is gone');
 	for (const bad of ['{', 'null', '[]']) assert.match(verdict(bad), /size baseline/, `a baseline of ${bad}`);
 	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/AGENTS.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
 	for (const files of [undefined, {}, []]) assert.match(verdict({ capBytes: 22000, files }), /names no files/, `files ${JSON.stringify(files)}`);

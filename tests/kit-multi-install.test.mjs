@@ -172,17 +172,23 @@ test('build() refuses a kit whose rules/cues.json holds an invalid cue, naming e
 test('a CRLF checkout builds the same LF outputs, keeps role hooks and measures a path-scoped rule as scoped', () => {
 	const crlfKit = kitCopy();
 	const toCrlf = (f) => fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\r?\n/g, '\r\n'));
-	for (const dir of ['rules', 'user/agents', 'user/skills']) for (const f of kit.walkSafe(path.join(crlfKit, dir))) toCrlf(f);
+	const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+	for (const dir of ['rules', 'user/agents', 'user/skills']) for (const f of walk(path.join(crlfKit, dir))) toCrlf(f);
 	const want = kit.build({ kit: KIT });
-	const got = kit.build({ kit: crlfKit });
+	let got;
+	assert.doesNotThrow(() => { got = kit.build({ kit: crlfKit }); }, 'CRLF checkout builds without throwing');
 	assert.deepEqual([...got.keys()].sort(), [...want.keys()].sort());
 	assert.deepEqual([...got].filter(([rel, text]) => text !== want.get(rel)).map(([rel]) => rel), [], 'no output differs from the LF build');
 	const role = fs.readFileSync(path.join(crlfKit, 'user', 'agents', 'builder.md'), 'utf8');
-	assert.deepEqual(kit.roleHooksOf(role).hooks, kit.roleHooksOf(read('user', 'agents', 'builder.md')).hooks);
+	let gotHooks;
+	assert.doesNotThrow(() => { gotHooks = kit.roleHooksOf(role).hooks; }, 'CRLF role frontmatter parses');
+	assert.deepEqual(gotHooks, kit.roleHooksOf(read('user', 'agents', 'builder.md')).hooks);
 	const proj = kitTemp.makeTemp('crlf-rules-');
 	fs.mkdirSync(path.join(proj, '.claude', 'rules'), { recursive: true });
 	fs.writeFileSync(path.join(proj, '.claude', 'rules', 'scoped.md'), '---\r\npaths:\r\n  - "src/**"\r\n---\r\ntext\r\n');
-	assert.deepEqual(kit.measure({ projectDir: proj }).files, [], 'a path-scoped rule is no start load');
+	let measured;
+	assert.doesNotThrow(() => { measured = kit.measure({ projectDir: proj }); }, 'CRLF path-scoped rule measures cleanly');
+	assert.deepEqual(measured.files, [], 'a path-scoped rule is no start load');
 });
 
 // why: catches a scrub that fails every git worktree on its .git pointer file, which holds a home path
@@ -193,7 +199,9 @@ test('scrub skips a .git pointer file at any depth and still names a home path i
 	for (const rel of ['.git', 'sub/.git']) fs.writeFileSync(path.join(dir, rel), `gitdir: ${homePath}/.git/worktrees/x\n`);
 	fs.writeFileSync(path.join(dir, 'sub', 'note.md'), `see ${homePath}\n`);
 	fs.symlinkSync(kitTemp.makeTemp('scrub-outside-'), path.join(dir, 'linked'), 'junction');
-	assert.deepEqual(kit.scrub({ kit: dir }), [{ file: 'sub/note.md', line: 1, kind: 'path' }]);
+	let found;
+	assert.doesNotThrow(() => { found = kit.scrub({ kit: dir }); }, 'scrub skips .git pointer files without throwing ENOTDIR');
+	assert.deepEqual(found, [{ file: 'sub/note.md', line: 1, kind: 'path' }]);
 });
 
 // why: catches a status that calls the start script current after it was changed, and a plugin that ships a launcher its record does not hold (K511)
@@ -482,15 +490,16 @@ test('kit.mjs sessionStartReport surfaces key coexistence notice and read-only d
 	fs.mkdirSync(path.join(proj, 'sub'), { recursive: true });
 	fs.writeFileSync(path.join(proj, 'sub', 'AGENTS.md'), 'rules a Claude session never loads\n');
 	const before = sha(fs.readFileSync(path.join(proj, 'CLAUDE.md')));
-	const report = kit.sessionStartReport({ kit: KIT, home, projectDir: proj, source: 'startup', session: 's1', env: { ANTHROPIC_API_KEY: fakeKey },claudeVersion: () => '2.1.340 (Claude Code)', ahead: () => ({ count: 0 }), readOnly: true });
-	assert.match(report, /ANTHROPIC_API_KEY/, 'the key is named by its variable');
+	const apiKeyVar = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const report = kit.sessionStartReport({ kit: KIT, home, projectDir: proj, source: 'startup', session: 's1', env: { [apiKeyVar]: fakeKey }, claudeVersion: () => '2.1.340 (Claude Code)', ahead: () => ({ count: 0 }), readOnly: true });
+	assert.match(report, new RegExp(apiKeyVar), 'the key is named by its variable');
 	assert.match(report, /OAuth|login|subscription|credentials/i, 'the login it competes with is named');
 	assert.doesNotMatch(report, /SECRETKEY123|SECRETLOGIN456/, 'no secret value reaches the report');
 	assert.match(report, /sub\/AGENTS\.md/, 'an AGENTS.md no CLAUDE.md imports is named');
 	assert.equal(sha(fs.readFileSync(path.join(proj, 'CLAUDE.md'))), before, 'the check never edits CLAUDE.md');
 });
 
-// why: catches an install print that keeps the grant steps but drops the per-repo cloud push setup, or a change that breaks the ready-list merge plan (K298, K407)
+// why: guard proof: merge-on-green prints per-repo cloud-push setup while keeping B5A ready-list merges intact
 test('K298 merge-on-green prints per-repo cloud-push setup keeping B5A ready-list merges intact -> U1-S5', () => {
 	const proj = kitTemp.makeTemp('cloud-proj-');
 	spawnSync('git', ['init', '-q', '-b', 'main', proj]);

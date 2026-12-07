@@ -653,12 +653,12 @@ test('an empty config denied list with no disallowedTools line gives no fault', 
 
 // why: guards rule:agent-role-table (a non-empty rules list with no skills line in the role file is a fault naming the role)
 test('a config rules list with no skills line is a fault naming the role and the key', () => {
-	assertFaultLike(builderAccess({ rules: ['test-value'] }, []), 'builder', /rules|skills/);
+	assertFaultLike(builderAccess({ rules: ['edit-discipline'] }, []), 'builder', /rules|skills/);
 });
 
 // why: guards rule:agent-role-table (a skills line naming the role's rules skill raises no fault)
 test('a config rules list with skills builder-rules gives no fault', () => {
-	assert.deepEqual(builderAccess({ rules: ['test-value'] }, ['skills: builder-rules']), []);
+	assert.deepEqual(builderAccess({ rules: ['edit-discipline'] }, ['skills: builder-rules']), []);
 });
 
 // why: guards rule:agent-role-table (an empty rules list with a skills line in the role file is a fault naming the role)
