@@ -2948,8 +2948,8 @@ const SKILL_SHELL_DIRS = ['.claude/skills', '.claude/commands', '.agents/skills'
  * line-by-line CommonMark pass: front matter, fenced blocks (backtick or tilde, up to 3 spaces in, closed by a run at
  * least as long), indented code (4 spaces or a tab, not inside a paragraph), HTML comments and code spans (closed by a
  * run of the same length) import nothing. A skill-shell directive (a fence whose info string starts with !, or a !
- * right before backtick text, which may span lines) is looked for in the whole text: it is not known which of those
- * regions Claude Code skips, so none of them hides one. Only a code span holding a bare ! is read as prose.
+ * right before backtick text, which may span lines) is looked for in the whole, unchanged text: it is not known which
+ * of those regions Claude Code skips, so none of them hides one, and prose that only looks like one is named too.
  *
  * Args:
  *     text: the Markdown text
@@ -2961,7 +2961,7 @@ export function scanMarkdown(text) {
   const whole = lf(text ?? '');
   const lines = whole.split('\n');
   const imports = [];
-  const bang = /^[ \t]*(?:`{3,}|~{3,})[ \t]*!/m.test(whole) || /!`[^`]+`/.test(whole.replace(/(?<!`)`!`(?!`)/g, ' '));
+  const bang = /^[ \t]*(?:`{3,}|~{3,})[ \t]*!/m.test(whole) || /!`[^`]+`/.test(whole);
   let i = 0;
   if (lines[0] === '---') { const end = lines.indexOf('---', 1); if (end > 0) i = end + 1; }
   let fence = null;
