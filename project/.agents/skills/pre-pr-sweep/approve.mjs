@@ -716,7 +716,7 @@ function hookState(base) {
 			const { launcherWired } = req(launcher);
 			const node = json(fs.readFileSync(kitPath('kit-install.json'), 'utf8')).node;
 			const userSettings = fs.readFileSync(kitPath('settings.json'), 'utf8');
-			if (!json(userSettings).disableAllHooks && launcherWired(json(userSettings), launcher, node) && ['call-cap.cjs', 'sweep-guard.cjs'].every((f) => kitPath('kit-hooks', f))) return 'wired';
+			if (!json(userSettings).disableAllHooks && launcherWired(json(userSettings), launcher, node) && ['call-cap.cjs', 'sweep-guard.cjs'].every((f) => fs.existsSync(kitPath('kit-hooks', f)))) return 'wired';
 		} catch { /* no launcher: the project's own settings decide */ }
 	}
 	// A branch that deletes the settings does not get out of the hook.
