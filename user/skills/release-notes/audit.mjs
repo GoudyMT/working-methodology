@@ -12,38 +12,94 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
 const toPosix = (p) => p.split(path.sep).join('/');
-const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-const AGENTS_SKILL_RE = /(?:^|\/)\.agents\/skills\//i;
-const AGENTS_DIR_RE = /(?:^|\/)\.agents(?:\/|$)/i;
-const IS_MIRROR = (() => {
-	let realSelf = SELF;
-	try { realSelf = fs.realpathSync(SELF); } catch { /* keep logical */ }
-	return AGENTS_SKILL_RE.test(toPosix(SELF)) || AGENTS_SKILL_RE.test(toPosix(realSelf));
+const fold = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+function hasLink(p) {
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink() && !(process.platform === 'darwin' && ['/var', '/tmp', '/etc'].includes(cur))) return true;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return true;
+    }
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+const realOf = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+function gitRootOf(startDir) {
+  let cur = realOf(startDir);
+  for (;;) {
+    try { if (fs.existsSync(path.join(cur, '.git'))) return cur; } catch { /* keep walking */ }
+    const up = path.dirname(cur);
+    if (up === cur) return null;
+    cur = up;
+  }
+}
+function insideDir(child, parent) {
+  if (!child || !parent) return false;
+  const c = fold(path.resolve(child));
+  const p = fold(path.resolve(parent));
+  const sep = p.endsWith(path.sep) ? p : p + path.sep;
+  return c === p || c.startsWith(sep);
+}
+const MIRROR_SKILL_RE = /^(.*)\/(\.agents|\.codex|\.claude)\/skills\//i;
+const AGENTS_DIR_RE = /(?:^|\/)\.(?:agents|codex)(?:\/|$)/i;
+const USER_CLAUDE_REAL = realOf(path.join(os.homedir(), '.claude'));
+const MIRROR_INFO = (() => {
+  for (const p of [SELF, realOf(SELF)]) {
+    const m = MIRROR_SKILL_RE.exec(toPosix(p));
+    if (!m) continue;
+    const parent = m[1] || '/';
+    if (m[2].toLowerCase() === '.claude') {
+      const dotClaude = path.join(parent, m[2]);
+      if (!fs.existsSync(path.join(parent, '.git')) || fold(realOf(dotClaude)) === fold(USER_CLAUDE_REAL)) continue;
+    }
+    return { mirror: true, repoRoot: gitRootOf(parent) || realOf(parent) };
+  }
+  return { mirror: false, repoRoot: null };
 })();
+const IS_MIRROR = MIRROR_INFO.mirror;
 function kitRoot() {
-	if (!IS_MIRROR) return path.resolve(path.dirname(SELF), '..', '..');
-	const rawHome = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
-	if (AGENTS_DIR_RE.test(toPosix(rawHome))) throw new Error('K539: refusing kit home inside .agents');
-	let stHome, realHome;
-	try { stHome = fs.lstatSync(rawHome); realHome = fs.realpathSync(rawHome); } catch { throw new Error(`K539: installed kit home missing at ${rawHome}`); }
-	if (stHome.isSymbolicLink() || !stHome.isDirectory() || AGENTS_DIR_RE.test(toPosix(realHome))) throw new Error('K539: invalid or linked kit home');
-	for (const [name, fn] of [['kit-install.json', 'isFile'], ['kit-tools', 'isDirectory'], ['kit-hooks', 'isDirectory']]) {
-		let st;
-		try { st = fs.lstatSync(path.join(realHome, name)); } catch { throw new Error(`K539: missing ${name} in ${realHome}`); }
-		if (st.isSymbolicLink() || !st[fn]()) throw new Error(`K539: invalid or linked ${name} in ${realHome}`);
-	}
-	return realHome;
+  if (!IS_MIRROR) return path.resolve(path.dirname(SELF), '..', '..');
+  const rawHome = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+  if (AGENTS_DIR_RE.test(toPosix(rawHome))) throw new Error('K539: refusing kit home inside .agents');
+  if (hasLink(rawHome)) throw new Error('K539: invalid or linked kit home');
+  let stHome, realHome;
+  try { stHome = fs.lstatSync(rawHome); realHome = fs.realpathSync.native(rawHome); } catch { throw new Error(`K539: installed kit home missing at ${rawHome}`); }
+  if (stHome.isSymbolicLink() || !stHome.isDirectory() || AGENTS_DIR_RE.test(toPosix(realHome))) throw new Error('K539: invalid or linked kit home');
+  if (insideDir(realHome, MIRROR_INFO.repoRoot) || insideDir(realHome, gitRootOf(process.cwd()))) throw new Error('K539: refusing kit home inside repository');
+  for (const [name, fn] of [['kit-install.json', 'isFile'], ['kit-tools', 'isDirectory'], ['kit-hooks', 'isDirectory']]) {
+    let st;
+    try { st = fs.lstatSync(path.join(realHome, name)); } catch { throw new Error(`K539: missing ${name} in ${realHome}`); }
+    if (st.isSymbolicLink() || !st[fn]()) throw new Error(`K539: invalid or linked ${name} in ${realHome}`);
+  }
+  let installMeta;
+  try { installMeta = JSON.parse(fs.readFileSync(path.join(realHome, 'kit-install.json'), 'utf8')); } catch { throw new Error(`K539: invalid kit-install.json in ${realHome}`); }
+  if (!installMeta || typeof installMeta !== 'object' || Array.isArray(installMeta) || typeof installMeta.version !== 'string' || !installMeta.version.trim()) {
+    throw new Error(`K539: invalid kit-install.json in ${realHome}`);
+  }
+  return realHome;
 }
 const KIT_ROOT = kitRoot();
 const req = createRequire(import.meta.url);
 function kitPath(...parts) {
-	const target = path.resolve(KIT_ROOT, ...parts);
-	if (!IS_MIRROR) return target;
-	let st, realTarget;
-	try { st = fs.lstatSync(target); realTarget = fs.realpathSync(target); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
-	const base = fold(KIT_ROOT.endsWith(path.sep) ? KIT_ROOT : KIT_ROOT + path.sep);
-	if (st.isSymbolicLink() || !st.isFile() || !fold(realTarget).startsWith(base) || AGENTS_DIR_RE.test(toPosix(realTarget))) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
-	return realTarget;
+  const target = path.resolve(KIT_ROOT, ...parts);
+  if (!IS_MIRROR) return target;
+  const base = fold(KIT_ROOT.endsWith(path.sep) ? KIT_ROOT : KIT_ROOT + path.sep);
+  if (!fold(target).startsWith(base)) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  const relParts = path.relative(KIT_ROOT, target).split(path.sep).filter(Boolean);
+  let cur = KIT_ROOT;
+  for (let i = 0; i < relParts.length - 1; i++) {
+    cur = path.join(cur, relParts[i]);
+    let stSeg;
+    try { stSeg = fs.lstatSync(cur); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+    if (stSeg.isSymbolicLink() || !stSeg.isDirectory()) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  }
+  let st, realTarget;
+  try { st = fs.lstatSync(target); realTarget = fs.realpathSync.native(target); } catch { throw new Error(`K539: missing helper ${parts.join('/')}`); }
+  if (st.isSymbolicLink() || !st.isFile() || fold(realTarget) !== fold(target) || !fold(realTarget).startsWith(base) || AGENTS_DIR_RE.test(toPosix(realTarget))) throw new Error(`K539: helper escapes kit root: ${parts.join('/')}`);
+  return realTarget;
 }
 const safeSpawn = req(kitPath('kit-tools', 'audits', 'safe-spawn.cjs'));
 
@@ -102,7 +158,7 @@ each(/\b\d[\d,]* (?:tests?|mutants?|findings?)\b|\b(?:fixed|closed|resolved) \d[
   try {
     const { canaryPhrases } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'canary-phrase.mjs')).href);
     phrases = canaryPhrases(process.cwd());
-  } catch { /* standalone copy without canary-phrase.mjs */ }
+  } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; /* standalone copy without canary-phrase.mjs */ }
   if (phrases === null) {
     phrases = [];
     const seen = new Set();
