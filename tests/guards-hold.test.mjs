@@ -619,7 +619,7 @@ test('a feature-branch push goes without a yes only inside the owner\'s bounds',
 // The pre-push hook, run as git runs it: the other half of the owner's bounds.
 // why: guards rule:outward-acts
 // planted: {"file":"project/.claude/owner-yes.cjs","was":"function yeses(lines, { all = false }","to":"function yeses(lines, { all = true }"}
-test('the pre-push hook lets an AI push a feature branch, scans each pushed commit and holds the rest', { windows: true }, () => {
+test('the pre-push hook lets an AI push a feature branch, scans each pushed commit and holds the rest', { windows: true, needs: 'non-root' }, () => {
 	for (const f of ['secret-shapes.mjs', 'secret-patterns.mjs', 'owner-yes.cjs', 'test-push-scan.mjs']) assert.ok(fs.existsSync(path.resolve('project/.claude', f)), `project/.claude/${f} is missing`);
 	assert.ok(fs.existsSync(path.resolve('project/.githooks/pre-push')), 'project/.githooks/pre-push is missing');
 	const dir = kitTemp.makeTemp('push-');

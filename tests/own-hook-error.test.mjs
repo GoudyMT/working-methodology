@@ -220,12 +220,12 @@ test('a crash at module load in edit-fence, clean-tree and canary blocks like an
 	assert.equal(runHook(fine, 'edit-fence.cjs', editCall(fine)).status, 0);
 });
 
-// why: guard proof: it catches a crash in the real kit-gate (high) or the real grounding (process) answering nothing on the real holds.json (sweep S8F3)
-test('a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json', async () => {
-	const { createRequire } = await import('node:module');
+// why: guard proof: it catches a crash in the real kit-gate or sweep-guard (both high) answering nothing on the real holds.json (sweep S8F3, K496)
+// renamed from: a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json
+test('a crash in the real kit-gate and the real sweep-guard run as their own processes denies with a row on the real holds.json', () => {
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;
 	assert.equal(holds.find((h) => h.id === 'kit-gate').tier, 'high');
-	assert.equal(holds.find((h) => h.id === 'grounding').tier, 'process');
+	assert.equal(holds.find((h) => h.id === 'sweep-guard').tier, 'high');
 	// kit-gate runs as its own process: a git that throws is a crash, and the real tier list makes it a block.
 	const s = setup({ spawnStub: true });
 	const r = runHook(s, 'kit-gate.cjs', gateCall(s));
@@ -235,15 +235,19 @@ test('a crash in the real kit-gate (high) and the real grounding id (process tie
 	assert.equal(rows.length, 1, JSON.stringify(rowsOf(s.repo)));
 	assert.equal(rows[0].id, 'kit-gate');
 	assert.equal(rows[0].tier, 'high');
-	// grounding is a module the guard loads, not a process: its crash answer is the kit copy's own hook-error.cjs, on the real list.
-	const g = setup();
-	const answer = createRequire(import.meta.url)(path.join(g.kit, 'kit-hooks', 'hook-error.cjs')).onError('grounding', new Error('grounding boom\nsecond line'), g.repo);
-	assert.equal(answer && answer.hookSpecificOutput.permissionDecision, 'deny', `a process-tier crash denies like high: ${JSON.stringify(answer)}`);
-	assert.match(answer.hookSpecificOutput.permissionDecisionReason, /hook error: lead review: grounding/);
+	// sweep-guard answers its own crash on stdout, not by exit code: a reviewer start reads git, and that git throws.
+	const g = setup({ spawnStub: true });
+	const reviewerStart = { hook_event_name: 'PreToolUse', tool_name: 'Agent', cwd: g.repo, tool_input: { subagent_type: 'reviewer', prompt: 'brief' } };
+	const swept = runHook(g, 'sweep-guard.cjs', reviewerStart);
+	assert.equal(swept.status, 0, swept.stderr);
+	const answer = JSON.parse(swept.stdout || '{}').hookSpecificOutput || {};
+	assert.equal(answer.permissionDecision, 'deny', `sweep-guard is high on the real list, so its crash denies: ${swept.stdout}`);
+	assert.match(answer.permissionDecisionReason || '', /hook error: lead review: sweep-guard/);
 	const gRows = errorRows(g.repo);
 	assert.equal(gRows.length, 1, JSON.stringify(rowsOf(g.repo)));
-	assert.equal(gRows[0].id, 'grounding');
-	assert.equal(gRows[0].tier, 'process');
+	assert.equal(gRows[0].id, 'sweep-guard');
+	assert.equal(gRows[0].tier, 'high');
+	assert.equal(gRows[0].error, 'git boom', 'the first line of the error');
 	// Folded control: a working git logs no hook error for the same prompt.
 	const fine = setup();
 	assert.equal(runHook(fine, 'kit-gate.cjs', gateCall(fine)).status, 0);

@@ -88,11 +88,13 @@ const modeOf = (dir) => require(path.join(dir, 'hold-mode.cjs')).mode;
 
 // why: guards rule:kit-standards (a build hold missing from holds.json is never checked)
 // renamed from: holds.json lists the agent-model and handoff-gate holds, both in log mode
-test('holds.json lists the agent-model hold in log mode and the handoff-gate hold in enforce mode', () => {
+// renamed from: holds.json lists the agent-model hold in log mode and the handoff-gate hold in enforce mode
+test('holds.json lists the agent-model, spend-breaker and handoff-gate holds in enforce mode', () => {
 	let holds;
 	assert.doesNotThrow(() => { holds = JSON.parse(fs.readFileSync(REAL_HOLDS, 'utf8')).holds; }, 'user/kit-hooks/holds.json reads as JSON with a holds list');
 	const byId = Object.fromEntries(holds.map((h) => [h.id, h]));
-	assert.deepEqual(byId['agent-model'] && { hook: byId['agent-model'].hook, mode: byId['agent-model'].mode }, { hook: 'agent-model.cjs', mode: 'log' });
+	assert.deepEqual(byId['agent-model'] && { hook: byId['agent-model'].hook, mode: byId['agent-model'].mode }, { hook: 'agent-model.cjs', mode: 'enforce' });
+	assert.deepEqual(byId['spend-breaker'] && { hook: byId['spend-breaker'].hook, mode: byId['spend-breaker'].mode, tier: byId['spend-breaker'].tier }, { hook: 'agent-model.cjs', mode: 'enforce', tier: 'high' });
 	// H5 (the owner's yes to enforce, 2026-11-23): the hand-back gate enforces, high tier
 	assert.deepEqual(byId['handoff-gate'] && { hook: byId['handoff-gate'].hook, mode: byId['handoff-gate'].mode, tier: byId['handoff-gate'].tier }, { hook: 'handoff-gate.cjs', mode: 'enforce', tier: 'high' });
 });
