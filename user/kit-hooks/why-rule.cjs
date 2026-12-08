@@ -543,14 +543,44 @@ function shellCommands(cmd, psMode = false) {
 			continue;
 		}
 		if (c === '"' || c === "'") { q = c; quoted = true; cur += c; continue; }
+		if (!psMode && c === '<' && cmd[i + 1] !== '(') {
+			if (/^\d+$/.test(cur) && !quoted) cur = '';
+			flush();
+			if (cmd[i + 1] === '<' && cmd[i + 2] === '<') {
+				words.push('<<<');
+				i += 2;
+			} else if (cmd[i + 1] === '&') {
+				const fm = /^(?:\d+-?|-)(?=$|[\s;|&<>()])/.exec(cmd.slice(i + 2));
+				if (fm) {
+					words.push(cmd.slice(i, i + 2 + fm[0].length));
+					i += 1 + fm[0].length;
+				} else {
+					words.push('<&');
+					i++;
+				}
+			} else if (cmd[i + 1] === '>') {
+				words.push(REDIRECT);
+				i++;
+			} else {
+				words.push('<');
+			}
+			continue;
+		}
 		if (c === '>' || (c === '&' && cmd[i + 1] === '>')) {
 			if (c === '&') i++;
-			if (/^(?:\d|\*)$/.test(cur) && !quoted) cur = '';
+			if (/^(?:\d+|\*)$/.test(cur) && !quoted) cur = '';
 			flush();
 			words.push(REDIRECT);
 			if (cmd[i + 1] === '>' || cmd[i + 1] === '|') i++;
-			// 2>&1 names a stream, not a file.
-			if (cmd[i + 1] === '&') { i++; while (/\d/.test(cmd[i + 1] || '')) i++; words.push('&'); }
+			// 2>&1, 2>&-, and 2>&3- name a stream, not a file; >&file or 2>& 1 leaves the target as the next word.
+			if (cmd[i + 1] === '&') {
+				i++;
+				const fm = /^(?:\d+-?|-)(?=$|[\s;|&<>()])/.exec(cmd.slice(i + 1));
+				if (fm) {
+					i += fm[0].length;
+					words.push('&');
+				}
+			}
 			continue;
 		}
 		if (c === ';' || c === '\n' || c === '&' || c === '|') { end(); continue; }
@@ -795,7 +825,9 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 	const subs = [...text.matchAll(/\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 	for (const inner of subs) nested(inner, true);
 	if (!subs.length && /\$\(|`|[<>]\(/.test(text)) out.dynamic.push(text);
-	for (const all of shellCommands(text)) {
+	const parsed = shellCommands(text);
+	if (parsed.blind) { out.dynamic.push(text); out.blind.push(text); }
+	for (const all of parsed) {
 		const words = [...all];
 		// Wrappers that run the next word as the program; their own flags, numbers and assignments go with them.
 		let fromStdin = false;
@@ -1416,6 +1448,27 @@ function stripCasePattern(word, psMode = false) {
 	}
 	return null;
 }
+
+// True when w contains an unquoted, unescaped '(' or ')'.
+function hasUnquotedParen(w) {
+	let q = '';
+	for (let i = 0; i < w.length; i++) {
+		const c = w[i];
+		if (q === "'") { if (c === "'") q = ''; continue; }
+		if (q === '"') { if (c === '\\' && i + 1 < w.length) { i++; continue; } if (c === '"') q = ''; continue; }
+		if (c === '\\' && i + 1 < w.length) { i++; continue; }
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === '(' || c === ')') return true;
+	}
+	return false;
+}
+
+// True when a GNU long option without '=' uniquely prefixes one of valued and none of bools.
+function isLongOptPrefix(w, valued, bools = []) {
+	if (!w.startsWith('--') || w.includes('=')) return false;
+	const body = w.slice(2).toLowerCase();
+	return body.length >= 1 && valued.some((n) => n.startsWith(body)) && !bools.some((b) => b.startsWith(body));
+}
 const SAFE_PKG_BOOL = /^(?:--version|--help|-v|-V|-h|--json|--all|-a|--long|-l|--silent|-s|--quiet|-q|--parseable|-p|--no-color|--offline)$/;
 const SAFE_PKG_VALUED = {
 	npm: /^(?:--prefix|-C|-w|--workspace|--depth)$/,
@@ -1739,32 +1792,52 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 				else words.shift();
 				continue;
 			}
-			if (!psMode && words.length >= 2 && words[1].startsWith(')') && !/[()]/.test(words[0])) {
+			if (!psMode && words.length >= 2 && words[1].startsWith(')') && !hasUnquotedParen(words[0].startsWith('(') ? words[0].slice(1) : words[0])) {
 				words.shift();
 				const rest = words[0].slice(1);
 				if (rest) words[0] = rest;
 				else words.shift();
 				continue;
 			}
+			if (!psMode && words.length >= 2 && words[0] === '(') {
+				if (words.length >= 3 && !hasUnquotedParen(words[1]) && words[2].startsWith(')')) {
+					words.splice(0, 2);
+					const rest = words[0].slice(1);
+					if (rest) words[0] = rest;
+					else words.shift();
+					continue;
+				}
+				const spacedAfter = stripCasePattern(words[1], false);
+				if (spacedAfter !== null) {
+					words.shift();
+					if (spacedAfter) words[0] = spacedAfter;
+					else words.shift();
+					continue;
+				}
+			}
 			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
 			if (!WRAPPERS.has(first) || PKG_EXEC.has(first)) break;
 			words.shift();
 			while (words.length) {
+				if (words[0] === REDIRECT) { words.shift(); if (words.length) words.shift(); continue; }
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
+				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
 				const peek = unescapeWord(words[0], psMode);
 				if (peek === '--') { words.shift(); break; }
 				const isTimeoutDur = first === 'timeout' && /^(?:\d+(?:\.\d+)?[smhd]?|infinity)$/i.test(peek);
 				if (!/^-/.test(peek) && !isTimeoutDur) break;
 				const w = unescapeWord(words.shift(), psMode);
-				if (first === 'env' && (/^-[a-zA-Z]*S/.test(w) || /^--split-string(?:=|$)/.test(w))) return all.join(' ');
+				const sm = /^--([a-z-]+)(?:=|$)/i.exec(w);
+				if (first === 'env' && (/^-[a-zA-Z0]*S/.test(w) || (sm && sm[1].length >= 1 && 'split-string'.startsWith(sm[1].toLowerCase())))) return all.join(' ');
 				const takesVal =
-					(first === 'env' && /^(?:-u|-C|-a|--unset|--chdir|--argv0|--block-signal|--default-signal|--ignore-signal)$/.test(w)) ||
-					(first === 'timeout' && /^(?:-s|-k|--signal|--kill-after)$/.test(w)) ||
-					(first === 'nice' && /^(?:-n|--adjustment)$/.test(w)) ||
-					((first === 'sudo' || first === 'doas') && /^(?:-u|-g|-C|-D|-h|-p|-r|-R|-t|-T|-U|--user|--other-user|--group|--close-from|--chdir|--host|--prompt|--role|--chroot|--type|--command-timeout)$/.test(w)) ||
-					(first === 'xargs' && /^(?:-a|-d|-E|-I|-L|-l|-n|-P|-s|--arg-file|--delimiter|--eof|--replace|--max-lines|--max-args|--max-procs|--max-chars|--process-slot-var)$/.test(w)) ||
-					(first === 'exec' && w === '-a') ||
-					(first === 'stdbuf' && /^(?:-i|-o|-e|--input|--output|--error)$/.test(w)) ||
-					(first === 'time' && /^(?:-f|-o|--format|--output)$/.test(w));
+					(first === 'env' && ((!w.startsWith('--') && /^-[a-zA-Z0]*[uCa]$/.test(w)) || isLongOptPrefix(w, ['unset', 'chdir', 'argv0', 'block-signal', 'default-signal', 'ignore-signal'], ['ignore-environment', 'null', 'debug', 'help', 'version']))) ||
+					(first === 'timeout' && ((!w.startsWith('--') && /^-[a-zA-Z]*[sk]$/.test(w)) || isLongOptPrefix(w, ['signal', 'kill-after'], ['preserve-status', 'foreground', 'verbose', 'help', 'version']))) ||
+					(first === 'nice' && (w === '-n' || isLongOptPrefix(w, ['adjustment'], ['help', 'version']))) ||
+					((first === 'sudo' || first === 'doas') && ((!w.startsWith('--') && /^-[a-zA-Z]*[ugCDhprRtTU]$/.test(w)) || isLongOptPrefix(w, ['user', 'other-user', 'group', 'close-from', 'chdir', 'host', 'prompt', 'role', 'chroot', 'type', 'command-timeout'], ['askpass', 'background', 'bell', 'edit', 'help', 'keep-timestamp', 'list', 'login', 'non-interactive', 'preserve-env', 'remove-timestamp', 'reset-timestamp', 'set-home', 'shell', 'stdin', 'validate', 'version']))) ||
+					(first === 'xargs' && ((!w.startsWith('--') && /^-[a-zA-Z0]*[adEILlnPs]$/.test(w)) || isLongOptPrefix(w, ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'], ['null', 'exit', 'interactive', 'no-run-if-empty', 'open-tty', 'verbose', 'show-limits', 'help', 'version']))) ||
+					(first === 'exec' && !w.startsWith('--') && /^-[a-zA-Z]*a$/.test(w)) ||
+					(first === 'stdbuf' && ((!w.startsWith('--') && /^-[a-zA-Z]*[ioe]$/.test(w)) || isLongOptPrefix(w, ['input', 'output', 'error'], ['help', 'version']))) ||
+					(first === 'time' && ((!w.startsWith('--') && /^-[a-zA-Z]*[fo]$/.test(w)) || isLongOptPrefix(w, ['format', 'output'], ['append', 'portability', 'quiet', 'verbose', 'help', 'version'])));
 				if (takesVal && words.length) words.shift();
 			}
 		}
@@ -1779,7 +1852,7 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 		const rawAll = all.join(' ');
 		const joinedAll = all.map((w) => unescapeWord(w, psMode)).join(' ');
 		if (/::\s*(?:\$|['"(\[])|(?:\$\w+|\]|\))\s*\.\s*(?:\$\w+|['"][^'"]*['"]|\([^)]*\))\s*\(/.test(rawAll) || /(?:::|\.)\s*SetEnvironmentVariable\b|\.\s*(?:GetMethods?|GetMembers?|InvokeMember)\s*\(/i.test(joinedAll)) return 'SetEnvironmentVariable';
-		if (/::\s*Create\s*\(|\.\s*(?:InvokeScript|NewScriptBlock|ExpandString)\s*\(|(?:Diagnostics\.)?Process\]\s*::\s*Start\s*\(/i.test(joinedAll)) return 'an inline PowerShell script evaluator';
+		if (/::\s*Create\s*\(|\.\s*(?:InvokeScript|NewScriptBlock|ExpandString)\s*\(|(?:Diagnostics\.)?Process\]\s*::\s*(?:Start|new)\s*\(/i.test(joinedAll)) return 'an inline PowerShell script evaluator';
 		const checkPsAssignRhs = () => {
 			let rhs = [];
 			const eq = words[0].indexOf('=');
@@ -1809,16 +1882,26 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 			continue;
 		}
 		if (hasProgramExpansion(words[0], psMode)) return program;
-		if (name === 'start-process' || name === 'saps' || name === 'start' || name === 'invoke-command' || name === 'icm' || name === 'add-type' || name === 'start-job' || name === 'sajb' || name === 'start-threadjob') return program;
+		if (words[0].startsWith('(')) {
+			const cmdText = [words[0], ...args].join(' ');
+			if (/^\(\s*(?:['"+$[\]`]|-|(?:get-command|gcm|get-item|gi|get-childitem|gci|resolve-path|rvpa|join-path|new-object)\b)/i.test(cmdText)) return program;
+			const closeIdx = findBalancedDelim(cmdText, 0, '(', ')', psMode);
+			if (closeIdx < 0 || cmdText.slice(closeIdx + 1).trim()) return program;
+		}
+		if (name === 'start-process' || name === 'saps' || name === 'start' || name === 'invoke-command' || name === 'icm' || name === 'add-type' || name === 'start-job' || name === 'sajb' || name === 'start-threadjob' || name === 'invoke-item' || name === 'ii' || name === 'invoke-cimmethod' || name === 'invoke-wmimethod' || name === 'iwmi' || name === 'cscript' || name === 'wscript' || name === 'mshta' || name === 'rundll32' || name === 'regsvr32') return program;
+		if (name === 'wmic' && (/\b(?:call|create)\b|\/format\s*:/i.test(joinedAll) || args.some((a) => DYNAMIC.test(unquote(a))))) return program;
+		if (name === 'new-object' && (args.some((a) => { const m = /^-([a-z]+)(?:$|:)/i.exec(unescapeWord(a, psMode)); return Boolean(m && 'comobject'.startsWith(m[1].toLowerCase())); }) || /Diagnostics\.Process|ScriptControl|(?:System\.)?Management\.Automation\.PowerShell|WScript\.Shell|Shell\.Application/i.test(joinedAll) || args.some((a) => DYNAMIC.test(unquote(a)) || /^@[A-Za-z_]/.test(unquote(a)) || /[+(]/.test(a)))) return program;
 		if (name === 'watch') {
 			if (args.length === 1 && /^(?:--version|--help|-v|-h)$/.test(unescapeWord(args[0], psMode))) continue;
 			let wi = 0;
 			while (wi < args.length) {
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(args[wi])) { wi++; continue; }
+				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(args[wi])) { wi += 2; continue; }
 				const w = unescapeWord(args[wi], psMode);
 				if (w === '--') { wi++; break; }
 				if (!/^-/.test(w)) break;
 				wi++;
-				if ((!w.startsWith('--') && /^-[a-zA-Z]*[nq]$/.test(w)) || /^--(?:interval|equexit)$/.test(w)) wi++;
+				if ((!w.startsWith('--') && /^-[a-zA-Z]*[nq]$/.test(w)) || isLongOptPrefix(w, ['interval', 'equexit'], ['errexit'])) wi++;
 			}
 			const rest = args.slice(wi).map((w) => unescapeWord(w, psMode)).join(' ');
 			if (!rest.trim()) return program;
@@ -1920,19 +2003,24 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 			if (name === 'eval') {
 				if (evalArgs.length && unescapeWord(evalArgs[0], psMode) === '--') evalArgs.shift();
 			} else {
-				while (evalArgs.length) {
+				if (evalArgs.some((a) => /[+(]/.test(a) || /^@[A-Za-z_]/.test(unescapeWord(a, psMode)))) return program;
+				if (evalArgs.length) {
 					const head = unescapeWord(evalArgs[0], psMode);
-					const cm = /^-(?:c|command):(.*)$/is.exec(head);
+					const cm = /^-([a-z]+)(?::([\s\S]*))?$/i.exec(head);
 					if (cm) {
-						if (cm[1]) evalArgs[0] = cm[1];
-						else evalArgs.shift();
-						break;
+						if (!'command'.startsWith(cm[1].toLowerCase())) return program;
+						if (cm[2] !== undefined) {
+							if (cm[2].trim()) evalArgs[0] = cm[2];
+							else evalArgs.shift();
+						} else {
+							evalArgs.shift();
+						}
+					} else if (/^-/.test(head)) {
+						return program;
 					}
-					if (/^-(?:c|command)$/i.test(head)) { evalArgs.shift(); break; }
-					break;
 				}
 				if (!evalArgs.length) return `${name} reading its script from the input`;
-				if (evalArgs.some((a) => /[+(]/.test(a))) return program;
+				if (evalArgs.some((a) => /^-/.test(unescapeWord(a, psMode)))) return program;
 			}
 			const held = unrecordedRun(evalArgs.map((w) => unescapeWord(w, psMode)).join(' '), dir, top, depth + 1);
 			if (held) return held;
@@ -2081,16 +2169,35 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 				break;
 			}
 			if (shell) {
-				if (name === 'cmd' ? /^\/[ck]$/i.test(w) : /^-(?:c|command)$/i.test(w) || (!/^(?:pwsh|powershell)$/.test(name) && /^-[a-z]*c[a-z]*$/.test(w))) {
-					const script = name === 'cmd' || /^(?:pwsh|powershell)$/.test(name) ? args.slice(i + 1).map(unquote).join(' ') : unquote(args[i + 1] || '');
+				const isPs = /^(?:pwsh|powershell)$/.test(name);
+				if (isPs) {
+					const pm = /^-([a-z]+)(?::([\s\S]*))?$/i.exec(w);
+					const p = pm ? pm[1].toLowerCase() : '';
+					if (p === 'c' || (p.length >= 2 && ('command'.startsWith(p) || 'commandwithargs'.startsWith(p)))) {
+						const rest = args.slice(i + 1).map(unquote);
+						const script = pm[2] !== undefined ? [pm[2], ...rest].join(' ') : rest.join(' ');
+						if (!script.trim() || script.trim() === '-') return `${name} reading its script from the input`;
+						const held = unrecordedRun(script, dir, top, depth + 1);
+						if (held) return held;
+						ran = true;
+						break;
+					}
+					if (p === 'e' || p === 'ec' || (p.length >= 2 && 'encodedcommand'.startsWith(p))) return 'an encoded command';
+					if (p === 'f' || (p.length >= 2 && 'file'.startsWith(p))) {
+						const target = pm[2] !== undefined ? pm[2] : unquote(args[++i] || '');
+						const held = file(target);
+						if (held) return held;
+						ran = true;
+						break;
+					}
+				} else if (name === 'cmd' ? /^\/[ck]$/i.test(w) : /^-(?:c|command)$/i.test(w) || /^-[a-z]*c[a-z]*$/.test(w)) {
+					const script = name === 'cmd' ? args.slice(i + 1).map(unquote).join(' ') : unquote(args[i + 1] || '');
 					const held = unrecordedRun(script, dir, top, depth + 1);
 					if (held) return held;
 					ran = true;
 					break;
 				}
-				if (/^(?:pwsh|powershell)$/.test(name) && /^-(?:e|ec|enc|encodedcommand)$/i.test(w)) return 'an encoded command';
 				if (w === '-n' && /^(?:bash|sh|zsh|dash|ksh)$/.test(name)) { ran = true; break; }
-				if (/^-(?:f|file)$/i.test(w) && /^(?:pwsh|powershell)$/.test(name)) { const held = file(unquote(args[++i] || '')); if (held) return held; ran = true; break; }
 				if (name === 'cmd' && /^\//.test(w)) continue;
 			} else {
 				if (w === '-') return `${name} reading its script from the input`;
