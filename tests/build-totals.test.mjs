@@ -134,3 +134,38 @@ test('U4 fail-closed: ledger rollup missing prior .gz archive or build-totals co
 	assert.ok(failed.status !== 0 && failed.status !== null, 'a corrupt events file exits 0');
 	assert.match(failed.stderr, /corrupt|JSON|line/i, 'the failure is not logged to stderr');
 });
+
+// why: catches cleanRun staying false on real untagged runtime events, and a prior build fence-expand poisoning later builds
+test('U4 R1-F3 build-totals and plan-drift scope fence-expand per evRef and count untagged runtime step events', async () => {
+	const mod = await load(TOTALS);
+	const driftMod = await load(path.join(SRC, 'user', 'kit-tools', 'plan-drift.mjs'));
+
+	const untagged = [
+		{ kind: 'spawn', at: TS, role: 'builder', unit: 'U4' },
+		{ kind: 'unit-close', at: TS, unit: 'U4' },
+	];
+	const un = mod.computeTotals({ events: untagged, build: 'B6', ver: '2.0.0', evRef: 'EVT-0001', ts: TS, priorStreak: 2 });
+	assert.equal(un.cleanRun, true);
+	assert.equal(un.streak, 3);
+	assert.equal(un.exp, 0);
+
+	const multi = [
+		{ kind: 'spawn', at: TS, role: 'builder', unit: 'U4', evRef: 'EVT-0001' },
+		{ kind: 'unit-close', at: TS, unit: 'U4', evRef: 'EVT-0001' },
+		{ kind: 'spawn', at: TS, role: 'builder', unit: 'U5', evRef: 'EVT-0002' },
+		{ kind: 'fence-expand', at: TS, unit: 'U5', role: 'builder', file: 'src/other.mjs', evRef: 'EVT-0002' },
+	];
+	const b1 = mod.computeTotals({ events: multi, build: 'B6', ver: '2.0.0', evRef: 'EVT-0001', ts: TS, priorStreak: 1 });
+	assert.deepEqual([b1.cleanRun, b1.streak, b1.exp], [true, 2, 0]);
+	const b2 = mod.computeTotals({ events: multi, build: 'B7', ver: '2.0.1', evRef: 'EVT-0002', ts: TS, priorStreak: 2 });
+	assert.deepEqual([b2.cleanRun, b2.streak, b2.exp], [false, 0, 1]);
+
+	const dir = kitTemp.makeTemp('drift-scope-');
+	fs.writeFileSync(path.join(dir, 'kit-events.jsonl'), jsonl([
+		{ kind: 'fence-expand', at: '2026-12-07T00:00:00Z', unit: 'U4', role: 'builder', file: 'src/old.mjs', evRef: 'EVT-0001' },
+		{ kind: 'fence-expand', at: '2026-12-08T00:00:00Z', unit: 'U5', role: 'builder', file: 'src/new.mjs', evRef: 'EVT-0002' },
+	]));
+	assert.deepEqual(driftMod.fenceExpandSummary(dir, { evRef: 'EVT-0002' }), { plannedCount: 0, expandedCount: 1, expandedFiles: ['src/new.mjs'], driftClean: false });
+	assert.deepEqual(driftMod.fenceExpandSummary(dir, { evRef: 'EVT-0003' }), { plannedCount: 0, expandedCount: 0, expandedFiles: [], driftClean: true });
+	assert.deepEqual(driftMod.fenceExpandSummary(dir, { since: '2026-12-08T00:00:00Z' }), { plannedCount: 0, expandedCount: 1, expandedFiles: ['src/new.mjs'], driftClean: false });
+});

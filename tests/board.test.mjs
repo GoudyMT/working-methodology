@@ -175,3 +175,46 @@ test('U4 bypass: board.mjs neutralizes formula CSV cells and plan-drift rejects 
 	assert.equal(ran.status, 2, ran.stdout + ran.stderr);
 	assert.ok(!fs.existsSync(planted), 'git wrote a file from a base ref');
 });
+
+// why: catches a consumer repo self-approving via kit.config.json or .kit/visual-lock-approved.json, and a non-numeric port binding a pipe path
+test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejects non-numeric port config', async () => {
+	const mod = await load(BOARD);
+	const homeDir = kitTemp.makeTemp('board-home-');
+	const consumer = kitTemp.makeTemp('board-consumer-');
+	git(consumer, 'init', '-q', '-b', 'main');
+	write(consumer, 'README.md', '# consumer\n');
+	write(consumer, 'kit.config.json', JSON.stringify({ board: { visualLockApproved: true, visualSpecRef: 'README.md', viewMode: 'auto' } }));
+	write(consumer, '.kit/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	assert.equal(mod.checkVisualLock(consumer, { homeDir }).ok, false, 'a consumer repo self-approved via repo config');
+	assert.equal(mod.buildSummary(consumer, { homeDir }).view, 'simple');
+	const refused = cli(consumer, ['ui'], { HOME: homeDir, USERPROFILE: homeDir });
+	assert.ok(refused.status !== null && refused.status !== 0, 'ui started without out-of-repo visual lock');
+	assert.match(refused.stdout + refused.stderr, /visual[ -]?lock/i);
+
+	write(homeDir, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true }));
+	assert.equal(mod.checkVisualLock(consumer, { homeDir }).ok, true);
+	write(consumer, 'kit.config.json', JSON.stringify({ board: { visualLockApproved: false } }));
+	assert.equal(mod.checkVisualLock(consumer, { homeDir }).ok, false, 'consumer opt-out was ignored');
+
+	const kitHome = kitTemp.makeTemp('board-kithome-');
+	const fakeKit = kitTemp.makeTemp('board-fakekit-');
+	git(fakeKit, 'init', '-q', '-b', 'main');
+	write(fakeKit, SPEC, '# locked\n');
+	write(fakeKit, 'kit.config.json', config());
+	write(kitHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: SRC, gitCommonDir: path.join(fakeKit, '.git') }));
+	assert.equal(mod.checkVisualLock(fakeKit, { homeDir: kitHome }).ok, true);
+	assert.equal(mod.buildSummary(fakeKit, { homeDir: kitHome }).view, 'developer');
+	write(kitHome, '.claude/kit-tools/kit-source.json', JSON.stringify({ sourceRoot: fakeKit, gitCommonDir: path.join(fakeKit, '.git') }));
+	assert.equal(mod.checkVisualLock(fakeKit, { homeDir: kitHome }).ok, false, 'wrong sourceRoot passed as kit repo');
+
+	for (const badPort of ['\\\\.\\pipe\\evil', 70000, 'abc']) {
+		write(consumer, 'kit.config.json', JSON.stringify({ board: { port: badPort } }));
+		const badCfg = cli(consumer, ['summary'], { HOME: homeDir, USERPROFILE: homeDir });
+		assert.equal(badCfg.status, 2, `bad port ${JSON.stringify(badPort)} exited ${badCfg.status}`);
+		assert.match(badCfg.stderr, /port/i);
+	}
+	write(consumer, 'kit.config.json', JSON.stringify({ board: {} }));
+	const badFlag = cli(consumer, ['summary', '--port', '70000'], { HOME: homeDir, USERPROFILE: homeDir });
+	assert.equal(badFlag.status, 2, `bad --port 70000 exited ${badFlag.status}`);
+	assert.match(badFlag.stderr, /port/i);
+});

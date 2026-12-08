@@ -190,3 +190,23 @@ test('U4 repeat: ledger rollupLedger and build-totals run twice produce identica
 	});
 	assert.equal(JSON.stringify(totals.computeTotals(input())), JSON.stringify(totals.computeTotals(input())));
 });
+
+// why: catches a rollup accepting an unverified orphan .gz archive or failing uncleanly on corrupt archive state
+test('U4 R1-F6 ledger.mjs rollupLedger refuses an orphan .gz archive without state hash and corrupt state JSON', async () => {
+	const mod = await load(LEDGER);
+	const { file, archiveDir } = seed('ledger-orphan-', 4);
+	const opts = { file, kind: 'findings', archiveDir, keepRecent: 1 };
+	assert.equal(refusal(() => mod.rollupLedger(opts)), '');
+	mod.appendLedgerRow(file, 'findings', finding(5));
+	const live = fs.readFileSync(file, 'utf8');
+	const gzBefore = gzBytes(archiveDir);
+	const statePath = `${file}.archive.json`;
+	fs.rmSync(statePath);
+	assert.match(refusal(() => mod.rollupLedger(opts)), /rollup refused[\s\S]*archive/i);
+	assert.equal(fs.readFileSync(file, 'utf8'), live);
+	assert.deepEqual(gzBytes(archiveDir), gzBefore);
+
+	fs.writeFileSync(statePath, '{bad json\n');
+	assert.match(refusal(() => mod.rollupLedger(opts)), /rollup refused[\s\S]*state/i);
+	assert.equal(fs.readFileSync(file, 'utf8'), live);
+});

@@ -887,3 +887,44 @@ test('U4 K392 Intake #17 closeout.mjs checks asks.jsonl rootCause and expands fi
 		if (saved !== undefined) process.env.PR_BASE = saved;
 	}
 });
+
+// why: catches an over-long valueCard Proof line, extra verification bullets, or non-Users drive/tmp host paths slipping past problems()
+test('U4 R1-F4 R1-F5 build-record enforces valueCard Proof <=110 chars Verification 1-4 bullets and D:/ /tmp/ host paths', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	const badType = { ...record(), valueCard: 'yes' };
+	assert.match(problems(badType).join('\n'), /valueCard/i);
+
+	const longProof = { ...record(), valueCard: true };
+	longProof.sweep = { ...longProof.sweep, tier: `Feature ${'x'.repeat(80)}` };
+	assert.match(problems(longProof).join('\n'), /valueCard Proof line is over 110/);
+
+	const tooManyBullets = { ...record(), valueCard: true, verification: ['one\n- two\n- three\n- four'] };
+	assert.match(problems(tooManyBullets).join('\n'), /valueCard verification/i);
+
+	const makeSocket = () => ({
+		...record(), schema_version: '2.0', requested_artifacts: ['test_proof'],
+		artifacts: { test_proof: { note: 'ok' } }, extensions: { ledger: { note: 'ok' } },
+	});
+	for (const hostVal of ['D:/work/proof.txt', 'E:\\repo\\out.log', '/tmp/leak.json', '/var/folders/x/y']) {
+		const rec = makeSocket();
+		rec.artifacts.test_proof = { note: hostVal };
+		assert.match(mod.receiptSocketProblems(rec).join('\n'), /host path/i, `accepted host path ${hostVal}`);
+	}
+	for (const safeVal of ['https://github.com/o/r', 'docs/builds/2.0.0.json', 'tests/a.test.mjs::case']) {
+		const rec = makeSocket();
+		rec.artifacts.test_proof = { note: safeVal };
+		assert.deepEqual(mod.receiptSocketProblems(rec), [], `rejected safe value ${safeVal}`);
+	}
+	const depth4 = { a: { b: { c: { d: 1 } } } };
+	const depth5 = { a: { b: { c: { d: { e: 1 } } } } };
+	const okDepth = makeSocket();
+	okDepth.artifacts.test_proof = depth4;
+	okDepth.extensions.ledger = depth4;
+	assert.deepEqual(mod.receiptSocketProblems(okDepth), []);
+	for (const where of ['artifacts', 'extensions']) {
+		const badDepth = makeSocket();
+		if (where === 'artifacts') badDepth.artifacts.test_proof = depth5;
+		else badDepth.extensions.ledger = depth5;
+		assert.match(mod.receiptSocketProblems(badDepth).join('\n'), /nests past 4 levels/, `accepted depth 5 in ${where}`);
+	}
+});
