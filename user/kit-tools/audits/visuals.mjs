@@ -31,6 +31,8 @@ const UNIT_WORD = { B: 'bytes', '': 'tokens', $: 'dollars', s: 'seconds', '%': '
 // The image line the writer makes, and the only one a section may hold (the 1.42.0 Visuals sweep): this repo's own
 // raw file at a full commit, under docs/visuals/, with no "..", alt text naming the numbers.
 export const CHART_LINE = /^!\[Chart: ([^\]\n]*)\]\((https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:png|svg)))\)$/;
+// A UI change shows itself as a pair of screenshots, pinned and placed the way the chart is.
+export const SHOT_LINE = /^!\[(Before|After): [^\]\n]*\]\(https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.png\)$/;
 // What must never reach public text: a home folder, an email, a token.
 const PRIVATE = /[A-Za-z]:[\\/]+Users[\\/]|\/Users\/[^/\s]+|\/home\/[^/\s]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b(ghp|gho|ghs|github_pat|sk|xox[abp])[-_][A-Za-z0-9_-]{10,}/;
 
@@ -297,11 +299,14 @@ export function claimedMoves(text) {
 // The checks the audits run (DESIGN 6), and the writer runs on its own output: one section, at the right level; the
 // outcome sentence's numbers in the rows; every change and derived row recomputed; the chart bounded; every row given
 // its why; an image only as this repo's pinned chart; no link, no private data, the prose capped.
-// opts: { require: a section must be there; repo: "owner/name" the image must come from }
+// opts: { require: a section must be there; repo: "owner/name" the image must come from; record: the build record,
+// whose visuals.itemIds each name one of its items[].id }
 export function checkSection(text, level = '###', opts = {}) {
 	const all = locateAll(String(text).replace(/\r\n/g, '\n'));
-	if (!all.length) return opts.require ? ['Visuals: no section found (a fold whose summary starts "Visuals:", or a Visuals heading)'] : [];
-	const faults = [];
+	const ids = opts.record?.visuals?.itemIds;
+	const have = new Set((opts.record?.items || []).map((i) => i && i.id));
+	const faults = (Array.isArray(ids) ? ids : []).filter((id) => !have.has(id)).map((id) => `Visuals: the record's visuals.itemIds names ${id}, which no record item has`);
+	if (!all.length) return opts.require ? [...faults, 'Visuals: no section found (a fold whose summary starts "Visuals:", or a Visuals heading)'] : faults;
 	if (all.length > 1) faults.push(`Visuals: ${all.length} Visuals sections; a body carries one`);
 	const found = all[0];
 	if (found.level && found.level !== level) faults.push(`Visuals: the heading is ${found.level} Visuals where ${level} Visuals belongs`);
@@ -363,9 +368,16 @@ export function checkSection(text, level = '###', opts = {}) {
 	}
 	// No image but the pinned chart, no HTML image, no link (a tracking pixel or an outside host).
 	let images = 0;
+	const shots = { Before: 0, After: 0 };
 	for (const l of lines) {
 		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; the chart is a markdown image of this repo\'s pinned file');
 		if (!/!\[|\]\(|\]\[|https?:\/\//i.test(l)) continue;
+		const shot = SHOT_LINE.exec(l.trim());
+		if (shot) {
+			shots[shot[1]]++;
+			if (opts.repo && `${shot[2]}/${shot[3]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a screenshot comes from ${shot[2]}/${shot[3]}, not this repo (${opts.repo})`);
+			continue;
+		}
 		const img = CHART_LINE.exec(l.trim());
 		if (!img) { faults.push('Visuals: a link or image other than the chart image pinned to a full commit under docs/visuals/'); continue; }
 		images++;
@@ -373,8 +385,9 @@ export function checkSection(text, level = '###', opts = {}) {
 		rows.forEach(([, before, after], i) => { if (!img[1].includes(before) || !img[1].includes(after)) faults.push(`Visuals: the chart's alt text names no number of row ${i + 1}`); });
 	}
 	if (images > 1) faults.push('Visuals: more than one chart image');
+	if (shots.Before !== shots.After || shots.Before > 1) faults.push('Visuals: screenshots come as one Before and one After');
 	// The section is off the body's word ceilings, so its own prose is capped: the sentence and the why lines.
-	const prose = lines.filter((l, i) => !/^\s*\|/.test(l) && !CHART_LINE.test(l.trim()) && !(fenceAt >= 0 && i >= fenceAt && i <= lines.indexOf('```', fenceAt + 1)));
+	const prose = lines.filter((l, i) => !/^\s*\|/.test(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !(fenceAt >= 0 && i >= fenceAt && i <= lines.indexOf('```', fenceAt + 1)));
 	const words = prose.join(' ').split(/\s+/).filter(Boolean).length;
 	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
 	return faults;

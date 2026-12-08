@@ -4,6 +4,8 @@
 // removed by it, and the cut list goes to the owner before anything is deleted (E31: security and owner-rule tests are
 // never cut).
 //   node scripts/test-value.mjs <map.json> <flips.json>... [--out <value.json>]   a summary on stdout, rows in --out
+//   node scripts/test-value.mjs    (from a project root) runs the mutation tool kit.config.json names in
+//                                  "mutationCommand" and prints its report, "not measured" with none; report only
 // The groups, first match wins:
 //   guards     a security or owner rule: a "why: guards" tag, a pin of the owner's words (pin: 4), or a test in a
 //              security test file. Kept, never cut.
@@ -15,6 +17,7 @@
 //   nothing    reaches flips and catches none, or reaches nothing and reads nothing, and guards no rule: the cut list.
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 // The test files whose every test guards the owner's machine against a tool (the guards, the owner's yes, the push
@@ -106,7 +109,33 @@ export function sortTests(root, map, flips) {
 	return { rows, counts };
 }
 
+// The project's test value step (L5, from the retired user/kit-tools tool): report only, so it ends 0 whatever the
+// named tool prints or does.
+function measureProject() {
+	let cmd = '';
+	let why = 'no mutationCommand in kit.config.json';
+	try {
+		cmd = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'kit.config.json'), 'utf8')).mutationCommand || '';
+	} catch {
+		why = 'kit.config.json cannot be read';
+	}
+	if (typeof cmd !== 'string' || !cmd.trim()) {
+		process.stdout.write(`Test value: not measured (${why})\n`);
+		return 0;
+	}
+	// No shell reads the command: it is split into a program and its arguments, so a "&&", a pipe or a $() in the config is
+	// an argument, never a second program. The word node is this run's own node, not one found in the project folder.
+	const words = (cmd.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'));
+	const program = words[0] === 'node' ? process.execPath : words[0];
+	const r = spawnSync(program, words.slice(1), { cwd: process.cwd(), shell: false, windowsHide: true, encoding: 'utf8', maxBuffer: 1 << 28 });
+	process.stdout.write(r.stdout || '');
+	process.stderr.write(r.stderr || '');
+	if (r.error || r.status !== 0) process.stdout.write(`Test value: the mutation tool ended with ${r.error ? r.error.message : `exit ${r.status}`}; report only\n`);
+	return 0;
+}
+
 export function main(argv) {
+	if (!argv.length) return measureProject();
 	const outAt = argv.indexOf('--out');
 	const out = outAt >= 0 ? argv[outAt + 1] : null;
 	// With no --out, nothing is taken from the list (the first file was dropped, so the sort could not run without it).

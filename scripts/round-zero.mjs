@@ -12,11 +12,14 @@
 //                   unless CLOCK_ALLOWED names the file.
 //   hooks           every settings*.json: a hook command with a shell token (||, &&, |, ;, &, <(, >(, $(, a backtick or a
 //                   newline) is a finding, as is a command that runs a shell (sh -c, env -S, watch, flock -c, behind any
-//                   prefix); on Windows each other command is also read by PowerShell's own parser.
+//                   prefix); on Windows each other command is also read by PowerShell's own parser. A hook that could allow in
+//                   silence is a finding too: a guard event with no onFailure "block", a background guard, and a wired script
+//                   whose output never reaches the model (plain text, a bare systemMessage, another event's name).
 //   twins           .kit/twin-manifest.json ({ "groups": [ { "name", "files": [...] } ] }), else the kit's own list: the
 //                   files of a group must be byte for byte the same, and a file that cannot be read is a finding.
 //   duplicates      a code file name (case-folded, .mjs/.cjs/.js of one stem the same name) that appears twice across user/,
 //                   project/ and scripts/ is a finding unless one twin group lists every copy or DUPLICATE_ALLOWED names it.
+//                   A tracked, byte-identical project/.agents/skills/ copy of a user/skills/ file counts as that one file.
 // Exit 0 clean, 1 any finding, 2 a usage error. The report holds no time, so a run on one tree twice is the same text.
 // --day0 moves list rows only by running the project's own .claude/state.mjs (it never writes the list file), one command
 // per row of the plan, and prints the open count before and after; with no --apply it prints the commands and runs none.
@@ -44,7 +47,7 @@ const CLOCK_ALLOWED = new Map([
 	'model-table-enforcers.test.mjs', 'own-hook-error.test.mjs', 'owner-grant.test.mjs', 'owner-yes-record.test.mjs', 'recall-arms.test.mjs',
 	'resume-packet.test.mjs', 'rule-cues-quiet.test.mjs', 'safe-spawn.test.mjs', 'side-job.test.mjs', 'state.test.mjs', 'sweep-lock.test.mjs',
 	'sweep-proven.test.mjs', 'sweep-resume.test.mjs', 'sweep-trips.test.mjs', 'test-check.test.mjs', 'test-lock.test.mjs', 'unit-check.test.mjs',
-	'use-check.test.mjs', 'warm-agents.test.mjs', 'watch.test.mjs', 'why-at-write.test.mjs',
+	'use-check.test.mjs', 'warm-agents.test.mjs', 'watch.test.mjs', 'why-at-write.test.mjs', 'coherence-audit.test.mjs', 'test-contract.test.mjs',
 ].map((f) => [`tests/${f}`, CLOCK_REASON]));
 
 // The kit's own twin groups: one file copied to the places that load it alone (scripts/kit.mjs writes or install copies).
@@ -107,8 +110,11 @@ function walk(root, keep) {
 }
 
 // The last character before a "{" that makes it an object literal (a value is expected there), not a block.
-const OBJECT_AFTER = new Set(['=', '(', ',', '[', '?', '&', '|', '!', '+', '-', '*', '%', '<', '>', '~', '^']);
-const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+const OBJECT_AFTER = new Set(['=', '(', ',', '[', '?', '&', '|', '!', '+', '-', '*', '%', '<', '>', '~', '^', '${', '...']);
+// "of" is not here: it is a keyword only inside a for head, and a plain name anywhere else.
+const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+// The heads whose closing bracket starts a statement, so a slash after it opens a regex.
+const COND_HEAD = new Set(['if', 'while', 'for', 'with', 'catch']);
 
 /**
  * Read a JavaScript source to its end. Comments, strings, template text and regex literals are blanked in `code` (newlines
@@ -130,6 +136,8 @@ export function lexJs(src) {
 	const open = (kind) => { stack.push(kind); qs.push(0); };
 	const close = () => { qs.pop(); return stack.pop(); };
 	let paren = 0;
+	// One entry per open "(": whether it is a statement head, a for head, and whether that for head has had its ";".
+	const pStack = [];
 	// A function or class expression waiting for its body brace: that brace closes a value, so a slash after it divides.
 	let pending = null;
 	let colonValue = false;
@@ -149,9 +157,17 @@ export function lexJs(src) {
 	let regexOk = true;
 	let last = '';
 	let lastWord = '';
+	let priorWord = '';
+	const isName = () => /[\p{L}\p{N}_$]/u.test(last);
+	const inForHead = () => {
+		const top = pStack[pStack.length - 1];
+		return Boolean(top && top.isFor && !top.semi && /[\p{L}\p{N}_$\]}]/u.test(last));
+	};
+	// async is a modifier only when what it decorates follows on the same line; before an operator it is a plain name.
+	const isAsyncModifier = (from) => /^(?:[ \t]|\/\*.*?\*\/)*[\p{L}\p{N}_$([*'"#]/u.test(src.slice(from, from + 200));
 	// Whether a value (not a statement) starts at the next token; `arrow` also counts the position after =>.
 	const valueAfter = (arrow) => regexOk && (last === ':' ? colonValue : OBJECT_AFTER.has(last) || (arrow && last === '=>')
-		|| (/[\p{L}\p{N}_$]/u.test(last) && REGEX_AFTER.has(lastWord) && lastWord !== 'else' && lastWord !== 'do'));
+		|| (isName() && (REGEX_AFTER.has(lastWord) || lastWord === 'of') && lastWord !== 'else' && lastWord !== 'do'));
 	if (src.startsWith('#!')) while (i < n && src[i] !== '\n') i++;
 	while (i < n) {
 		const c = src[i];
@@ -186,7 +202,7 @@ export function lexJs(src) {
 			if (t.open) open('tpl');
 			i = t.next;
 			regexOk = t.open;
-			last = '`';
+			last = t.open ? '${' : '`';
 			continue;
 		}
 		if (c === '{') {
@@ -210,7 +226,7 @@ export function lexJs(src) {
 				if (t.open) open('tpl');
 				i = t.next;
 				regexOk = t.open;
-				last = '`';
+				last = t.open ? '${' : '`';
 				continue;
 			}
 			put(i, i + 1);
@@ -244,17 +260,19 @@ export function lexJs(src) {
 			const word = src.slice(i, k);
 			put(i, k);
 			// async only decorates the function that follows, so it leaves the state as the token before it set it.
-			if (word === 'async' && last !== '.') { i = k; continue; }
+			if (word === 'async' && last !== '.' && isAsyncModifier(k)) { i = k; continue; }
 			let after = k;
 			while (after < n && /\s/.test(src[after])) after++;
 			if ((word === 'function' || word === 'class') && last !== '.' && src[after] !== ':' && valueAfter(true)) pending = { paren, depth: stack.length };
 			// A keyword after a dot is a property name (obj.in), so it ends a value like any name.
-			regexOk = REGEX_AFTER.has(word) && last !== '.';
+			regexOk = (REGEX_AFTER.has(word) || (word === 'of' && inForHead())) && last !== '.';
+			priorWord = isName() ? lastWord : '';
 			lastWord = last === '.' ? '' : word;
 			last = word[word.length - 1];
 			i = k;
 			continue;
 		}
+		if (c === '.' && d === '.' && src[i + 2] === '.') { put(i, i + 3); i += 3; regexOk = true; last = '...'; continue; }
 		if (c === '=' && d === '>') { put(i, i + 2); i += 2; regexOk = true; last = '=>'; continue; }
 		// a postfix ++ or -- ends a value, so a slash after it divides
 		if ((c === '+' || c === '-') && d === c) { put(i, i + 2); i += 2; regexOk = false; last = c; continue; }
@@ -265,12 +283,19 @@ export function lexJs(src) {
 			if (ternary) qs[qs.length - 1]--;
 			colonValue = ternary || stack[stack.length - 1] === 'obj';
 		}
-		if (c === '(') paren++;
-		if (c === ')') { paren = Math.max(0, paren - 1); if (pending && paren < pending.paren) pending = null; }
-		if (c === ';') pending = null;
+		let closed = null;
+		if (c === '(') {
+			paren++;
+			const word = isName() ? lastWord : '';
+			const head = word === 'await' && priorWord === 'for' ? 'for' : word;
+			pStack.push({ cond: COND_HEAD.has(head), isFor: head === 'for', semi: false });
+		}
+		if (c === ')') { paren = Math.max(0, paren - 1); closed = pStack.pop(); if (pending && paren < pending.paren) pending = null; }
+		if (c === ';') { pending = null; if (pStack.length) pStack[pStack.length - 1].semi = true; }
 		put(i, i + 1);
 		i++;
-		regexOk = c !== ')' && c !== ']';
+		if (c === ')') regexOk = Boolean(closed && closed.cond);
+		else regexOk = c !== ']';
 		last = c;
 	}
 	return stack.length ? fail('a brace that never closes') : { code: out.join(''), computed };
@@ -407,6 +432,56 @@ function commandsOf(node, out = []) {
 	return out;
 }
 
+// A hook that fails to start or answers badly blocks the call only on these events, and only with onFailure "block".
+const GUARD_EVENTS = new Set(['PreToolUse', 'PreSkillShellCommand', 'ConfigChange']);
+// A background hook on one of these can never stop what it judges.
+const NO_ASYNC_EVENTS = new Set(['PreToolUse', 'PreSkillShellCommand', 'PermissionRequest', 'ConfigChange', 'UserPromptSubmit', 'UserPromptExpansion', 'Stop', 'SubagentStop']);
+// The events whose plain exit-0 output Claude Code hands on; on every other one it goes to the debug log only.
+const TEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion', 'PreCompact', 'PostModelSwitch', 'WorktreeCreate']);
+const PLAIN_OUTPUT = /\b(?:console\.log|process\.stdout\.write)\(\s*(?:'(?!\{)[^'\n]|"(?!\{)[^"\n]|`(?!\{|\$\{)[^`])/;
+const BARE_MESSAGE = /JSON\.stringify\(\s*\{\s*systemMessage\b[^{}]*\}\s*\)/;
+
+// The script a hook entry runs, when it sits under the root: its name and its source with whole-line comments dropped.
+function wiredScript(root, settings, h) {
+	const words = [String(h.command || ''), ...(Array.isArray(h.args) ? h.args.map(String) : [])].flatMap((w, k) => (k ? [w] : [...w.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3])));
+	const word = words.find((w) => JS.test(w));
+	if (!word) return null;
+	const folder = path.dirname(settings);
+	const project = path.basename(folder) === '.claude' ? path.dirname(folder) : folder;
+	const file = path.resolve(project, word.replace(/\{\{PROJECT_DIR\}\}|\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR|%CLAUDE_PROJECT_DIR%/g, () => project));
+	if (path.relative(root, file).startsWith('..') || path.isAbsolute(path.relative(root, file))) return null;
+	try { return { name: path.basename(file), words, src: fs.readFileSync(file, 'utf8').replace(/^\s*\/\/.*$/gm, '') }; } catch { return null; }
+}
+
+// One settings file's hooks by event. `judged` is false for a file git does not list: the owner's own local hooks are
+// not the tree's code, so only a background guard is named there.
+function channelFaults(root, settings, doc, judged) {
+	const found = [];
+	const file = rel(root, settings);
+	const hooks = doc && typeof doc === 'object' && doc.hooks && typeof doc.hooks === 'object' ? doc.hooks : {};
+	for (const [event, groups] of Object.entries(hooks)) {
+		for (const g of Array.isArray(groups) ? groups : []) {
+			for (const h of g && Array.isArray(g.hooks) ? g.hooks : []) {
+				if (!h || typeof h !== 'object') continue;
+				const at = `${file}: ${clean(event, 40)} hook`;
+				if (NO_ASYNC_EVENTS.has(event)) for (const key of ['async', 'asyncRewake']) if (h[key]) found.push(`${at} sets ${key} on a blocking event, so it can never block`);
+				if (!judged) continue;
+				if (GUARD_EVENTS.has(event) && h.onFailure !== 'block') found.push(`${at} lacks onFailure: "block", so a hook that fails to run allows the call`);
+				const script = wiredScript(root, settings, h);
+				if (!script) continue;
+				// The kit's own compact hook shows the owner a message on purpose; its other modes name their events.
+				if (script.name === 'kit-hook.cjs' && event === 'PreCompact' && script.words.includes('pre-compact')) continue;
+				const of = `${at} script ${clean(script.name, 40)}`;
+				const names = [...script.src.matchAll(/hookEventName\s*:\s*['"](\w+)['"]/g)].map((m) => m[1]);
+				if (names.length && !names.includes(event)) found.push(`${of} names hookEventName ${clean(names[0], 40)}, so its answer is refused`);
+				if (BARE_MESSAGE.test(script.src)) found.push(`${of} prints a bare systemMessage, which the model never reads`);
+				if (!TEXT_EVENTS.has(event) && PLAIN_OUTPUT.test(script.src)) found.push(`${of} prints plain text at exit 0, which only the debug log keeps`);
+			}
+		}
+	}
+	return found;
+}
+
 function hookGate(root) {
 	const found = [];
 	// A project's own .claude/settings*.json is often gitignored (the local one) yet it still runs hooks, so it is read from
@@ -414,11 +489,13 @@ function hookGate(root) {
 	const named = (name) => /^settings.*\.json$/i.test(name);
 	const own = [];
 	try { for (const e of fs.readdirSync(path.join(root, '.claude'), { withFileTypes: true })) if (e.isFile() && named(e.name)) own.push(path.join(root, '.claude', e.name)); } catch { /* no .claude folder */ }
-	const files = [...new Set([...walk(root, named), ...own])].sort();
+	const listed = new Set(walk(root, named));
+	const files = [...new Set([...listed, ...own])].sort();
 	for (const p of files) {
 		const file = rel(root, p);
 		let doc;
 		try { doc = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { found.push(`${file}: cannot be read as JSON`); continue; }
+		found.push(...channelFaults(root, p, doc, listed.has(p)));
 		const commands = commandsOf(doc);
 		const open = [];
 		commands.forEach((cmd, n) => {
@@ -468,13 +545,26 @@ function twinGate(root) {
 // the ci-fix hook and its tool (one stem, two programs: the hook fence and the fixer CLI).
 const DUPLICATE_ALLOWED = [/^user\/skills\/[^/]+\/audit\.mjs$/, /^scripts\/test-value\.mjs$/, /^user\/kit-tools\/test-value\.mjs$/, /^user\/kit-hooks\/ci-fix\.cjs$/, /^user\/kit-tools\/ci-fix\.mjs$/];
 
+// The tracked files under project/.agents/skills/ that are byte for byte their user/skills/ file: one source, written to
+// both places, so the pair is one file here. A drifted copy is no mirror and is counted.
+function skillMirrors(root) {
+	const r = safeSpawn.gitRead(root, ['ls-files', '-z', '--cached', '--', 'user/skills', 'project/.agents/skills'], { encoding: 'utf8' });
+	const tracked = new Set(r.status === 0 ? String(r.stdout).split('\0').filter(Boolean) : []);
+	const same = (a, b) => { try { return fs.readFileSync(path.join(root, a)).equals(fs.readFileSync(path.join(root, b))); } catch { return false; } };
+	return new Set([...tracked].filter((f) => {
+		const source = f.replace(/^project\/\.agents\/skills\//, 'user/skills/');
+		return source !== f && tracked.has(source) && same(f, source);
+	}));
+}
+
 // A code file name that appears more than once across user/, project/ and scripts/ is a copy that no twin group watches,
 // so it can drift unseen. `groups` is one Set of root-relative files per twin group.
 function duplicateGate(root, groups) {
 	const byName = new Map();
+	const mirrors = skillMirrors(root);
 	for (const p of walk(root, (name) => JS.test(name))) {
 		const file = rel(root, p);
-		if (!/^(user|project|scripts)\//.test(file)) continue;
+		if (!/^(user|project|scripts)\//.test(file) || mirrors.has(file)) continue;
 		// One name per case-folded stem: Helper.cjs and helper.mjs are the same module name to a reader and a case-blind disk.
 		const name = file.split('/').pop().toLowerCase().replace(/\.(mjs|cjs|js)$/, '');
 		byName.set(name, [...(byName.get(name) || []), file]);

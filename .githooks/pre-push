@@ -108,7 +108,13 @@ EOF
     esac
   fi
 fi
-if [ -n "$retests" ] && [ -z "$grant_ids" ]; then
+# EVT-0070: the owner's own terminal, with no AI marker and no session, has no pop-up to ask: the ref names typed above
+# are the yes. A session or a marker of any tool keeps the pop-up check below.
+owner_terminal=0
+if [ "$KIT_OWNER_PUSH" = "1" ] && [ -z "$AI_AGENT$CLAUDECODE$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
+  owner_terminal=1
+fi
+if [ -n "$retests" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
   # read as project/.githooks/pre-push reads it: the same owner-yes.cjs, one check per ref, with the kind it reads.
   common=$(git rev-parse --git-common-dir)
@@ -135,6 +141,70 @@ EOF
     exit 1
   fi
 fi
+# K306: no video leaves, by its file name or its first bytes, in any commit the push sends (one removed again by a later
+# commit still goes out). A history the scan cannot read holds the push.
+printf '%s\n' "$refs" | node -e '
+const { spawnSync } = require("node:child_process");
+const url = process.argv[1] || "";
+const git = (args, maxBuffer) => spawnSync("git", args, { maxBuffer: maxBuffer || 1 << 28, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+const held = (what) => { console.error("Push blocked: the video scan could not read " + what + ", so the push is held."); process.exit(1); };
+const must = (args) => { const r = git(args); if (r.status !== 0) held("the history (git " + args[0] + ")"); return r.stdout.toString("utf8"); };
+const ZERO = /^0+$/;
+const NAME = /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpg|mpeg|3gp|3g2|ogv|m2ts|mts)$/i;
+const STILL = /^(heic|heix|heim|heis|hevc|hevx|mif1|msf1|avif|avis|M4A |M4B |M4P )$/;
+const video = (b) => {
+  const at4 = b.toString("latin1", 4, 8);
+  if (b.length >= 12 && at4 === "ftyp") return !STILL.test(b.toString("latin1", 8, 12));
+  if (b.length >= 12 && b.toString("latin1", 0, 4) === "RIFF") return b.toString("latin1", 8, 12) === "AVI ";
+  const hex = b.toString("hex", 0, 8);
+  return at4 === "moov" || ["1a45dfa3", "464c5601", "000001ba", "000001b3"].some((m) => hex.startsWith(m)) || hex === "3026b2758e66cf11";
+};
+// Only the first bytes are read: a long blob is cut off at the buffer, which still holds its head.
+const head = (sha) => {
+  const r = git(["cat-file", "blob", sha], 64);
+  if (r.status !== 0 && !(r.error && r.error.code === "ENOBUFS")) held("a pushed file");
+  return r.stdout || Buffer.alloc(0);
+};
+const hits = new Set();
+const check = (sha, name) => { if (NAME.test(name) || video(head(sha))) hits.add(name.replace(/[^\x20-\x7e]/g, "?")); };
+let known = null;
+const remoteHas = () => {
+  if (known) return known;
+  const r = url && !url.startsWith("-") ? git(["ls-remote", "--end-of-options", url]) : null;
+  known = r && r.status === 0 ? r.stdout.toString("utf8").split("\n").map((l) => l.split("\t")[0]).filter((s) => /^[0-9a-f]{40,64}$/.test(s) && git(["cat-file", "-e", s + "^{commit}"]).status === 0) : [];
+  return known;
+};
+const seen = new Set();
+for (const line of require("node:fs").readFileSync(0, "utf8").split("\n")) {
+  const [, lsha, , rsha] = line.trim().split(/\s+/);
+  if (!lsha || ZERO.test(lsha)) continue;
+  const kind = must(["cat-file", "-t", lsha + "^{}"]).trim();
+  if (kind === "blob") { check(lsha + "^{}", "(a tagged file)"); continue; }
+  if (kind === "tree") {
+    for (const row of must(["ls-tree", "-r", "-z", lsha + "^{}"]).split("\0")) {
+      const m = /^\d+ blob ([0-9a-f]+)\t([\s\S]*)$/.exec(row);
+      if (m) check(m[1], m[2]);
+    }
+    continue;
+  }
+  const there = rsha && !ZERO.test(rsha) && git(["cat-file", "-e", rsha + "^{commit}"]).status === 0 ? [rsha] : remoteHas();
+  for (const c of must(["rev-list", lsha, ...(there.length ? ["--not", ...there] : [])]).split("\n").filter(Boolean)) {
+    if (seen.has(c)) continue;
+    seen.add(c);
+    const parts = must(["diff-tree", "-r", "-z", "--root", "-m", "--first-parent", "--no-renames", "--no-commit-id", "--diff-filter=AMT", c]).split("\0");
+    for (let i = 0; i + 1 < parts.length; i++) {
+      if (!parts[i].startsWith(":")) continue;
+      const [, mode, , sha] = parts[i].split(" ");
+      const name = parts[++i];
+      if (mode !== "160000") check(sha, name);
+    }
+  }
+}
+if (hits.size) {
+  console.error("Push blocked: a video file is in a pushed commit: " + [...hits].slice(0, 10).join(", ") + ". Take it out of the history.");
+  process.exit(1);
+}
+' "$2" || exit 1
 # The secret scan (K371): every commit the push sends is read, not only the net change, so a key added and taken out
 # again in a later commit still goes out. A missing scan script holds the push: the scan cannot be skipped by deleting it.
 scan="$(dirname "$0")/../project/.claude/secret-shapes.mjs"

@@ -6,14 +6,16 @@
 //
 // Usage (from the project folder; the PR is the one whose merge is released):
 //   node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>]
-//                                  [--result <RESULT.md>] [--plugin <plugin build>]
+//                                  [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]
+//   --workbench   the workbench repo, whose HEAD must hold results/<tag>-step6/RESULT.md (K260); the kit repo needs it
 //   --plugin      a plugin build (kit.mjs build plugin) whose kit-build.json must record the tag and its commit (K179)
 //   --result      a verify's result file, whose "Re-run: <what>: recorded <n>, re-run <n>" line must match (J1)
 //   --repo        the GitHub repo; by default the one the project's origin remote names
 //   --copy        a release copy whose HEAD must be the tag's commit (the kit's own flow)
 //   --installed   a project whose installed kit (.kit/kit-version.json) must be the tag's version; its state check is
 //                 the one run (the kit folder has none of its own)
-// Steps: the PR is merged; every push run of main's CI passed on the merge commit; the tag holds the merge commit's
+// Steps: the PR is merged; every push run of main's CI passed on the merge commit (or on a later push whose files are
+// the tag's, K534); the tag holds the merge commit's
 // files; the release notes are published and pass the release-notes audit; the state check passes; then --copy and
 // --installed. Every fact comes from GitHub's API or a git read that runs no program (no fetch, no status): it writes
 // nothing in the project. gh and git start from Node's own folder, so a gh.exe or git.exe planted in the project is
@@ -76,6 +78,20 @@ function uncommittedCloseout(g, recRoot, ver) {
 	return co.version === ver ? gone : `the committed ${rel} says version ${co.version}, not ${ver}`;
 }
 
+// Intake #50: a record that binds its Lead Visual to items binds it to items it has; a stray id fails the notes step.
+function unboundVisual(recRoot, ver) {
+	try {
+		const rec = JSON.parse(fs.readFileSync(path.join(recRoot, 'docs', 'builds', `${ver}.json`), 'utf8'));
+		const ids = rec.visuals && rec.visuals.itemIds;
+		if (!Array.isArray(ids)) return null;
+		const have = new Set((rec.items || []).map((i) => i && i.id));
+		const stray = ids.filter((id) => !have.has(id));
+		return stray.length ? `the record's visuals.itemIds names ${stray.join(', ')}, which no item has` : null;
+	} catch {
+		return null; // an unreadable or absent record is the notes writer's own fault line
+	}
+}
+
 /** owner/name from a GitHub remote URL (https or ssh), or null. */
 export function repoOf(url) {
 	const m = String(url || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
@@ -112,7 +128,7 @@ function recordComplete(dir, tag, facts = {}) {
 		// The project's own .git folder first, as the done mark reads it. Only a linked worktree (its .git a file) takes the
 		// common folder, and only as commonDirFs proves it; a link or junction .git gets none.
 		const own = path.join(dir, '.git');
-		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(dir);
+		const home = fs.lstatSync(own).isDirectory() ? own : commonDirFs(dir, dir);
 		if (!home) return;
 		fs.appendFileSync(path.join(home, 'kit-release-checks.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), tag: String(tag), version: String(tag).replace(/^v/, ''), repo: facts.repo ?? null, steps: facts.steps ?? null, copy: Boolean(facts.copy), installed: Boolean(facts.installed), result: Boolean(facts.result), record: Boolean(facts.record), plugin: Boolean(facts.plugin), pluginSha: Boolean(facts.pluginSha), full: facts.full === true })}\n`);
 	} catch { /* the done mark asks for it, and names it */ }
@@ -122,13 +138,13 @@ function recordComplete(dir, tag, facts = {}) {
  * Check one release, every step.
  *
  * Args:
- *     opts: { tag, pr, project, repo?, copy?, installed? }
+ *     opts: { tag, pr, project, repo?, copy?, installed?, result?, plugin?, sha?, workbench? }
  *     deps: { gh(args), git(dir, ...args), state(dir), audit(body, version), log(line) } - the outside calls
  *
  * Returns:
  *     { ok, missing: [plain lines] }
  */
-export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin, sha }, deps = {}) {
+export function releaseCheck({ tag, pr, project, repo, copy, installed, result, plugin, sha, workbench }, deps = {}) {
 	const gh = deps.gh || ((args) => run('gh', args, GH_BUFFER));
 	const g = deps.git || git;
 	const log = deps.log || ((l) => process.stdout.write(`${l}\n`));
@@ -160,7 +176,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	// A committed record counts too, so deleting it from disk without a commit cannot switch the step off (K408).
 	const hasRecord = (d) => fs.existsSync(path.join(d, 'docs', 'builds', `${ver}.json`)) || g(d, 'cat-file', '-e', `HEAD:docs/builds/${ver}.json`).status === 0;
 	const recRoot = [copy, project].find((d) => d && hasRecord(d));
-	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0);
+	const steps = 5 + (copy ? 1 : 0) + (installed ? 1 : 0) + (result ? 1 : 0) + (recRoot ? 1 : 0) + (plugin ? 1 : 0) + (plugin && copy ? 1 : 0) + (plugin && sha ? 1 : 0) + (workbench ? 1 : 0);
 	const missing = [];
 	let n = 0;
 	const step = (title, why) => {
@@ -177,6 +193,22 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 	const merge = p && p.state === 'MERGED' && p.mergeCommit && p.mergeCommit.oid;
 	step(`PR ${pr} merged`, !p ? (big.has('pr') ? TOO_BIG : `PR ${pr} could not be read from GitHub`) : merge ? null : `PR ${pr} is not merged (${p.state})`);
 
+	// K534: a run on the merge commit that flaked is made good only by a later push to the base branch whose runs are all
+	// green, run each failed workflow again, and whose files are the tag's own.
+	const provenLater = (merge, branch, failed) => {
+		const later = fetch('later runs', ['run', 'list', '-R', slug, '--branch', branch, '--json', 'name,status,conclusion,headBranch,event,headSha']);
+		const at = commitOf(`refs/tags/${tag}`);
+		if (!later || !at) return false;
+		const pushes = later.filter((r) => r.headBranch === branch && r.event === 'push' && r.headSha && r.headSha !== merge);
+		return [...new Set(pushes.map((r) => r.headSha))].some((commit) => {
+			const mine = pushes.filter((r) => r.headSha === commit);
+			if (!mine.every((r) => r.status === 'completed' && GREEN.includes(r.conclusion))) return false;
+			if (!failed.every((r) => mine.some((m) => m.name === r.name))) return false;
+			const c = commitOf(commit);
+			return Boolean(c && c.tree === at.tree);
+		});
+	};
+
 	let ci = 'no merge commit to read';
 	if (merge) {
 		const runs = fetch('runs', ['run', 'list', '-R', slug, '--commit', merge, '--json', 'name,status,conclusion,headBranch,event']);
@@ -187,7 +219,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		if (!runs) ci = big.has('runs') ? TOO_BIG : 'the runs could not be read from GitHub';
 		else if (!mine.length) ci = `no push run on ${p.baseRefName} for ${merge.slice(0, 12)}`;
 		else if (mine.some((r) => r.status !== 'completed')) ci = `still running: ${mine.filter((r) => r.status !== 'completed').map((r) => one(r.name)).join(', ')}`;
-		else if (notGreen.length) ci = `not green: ${notGreen.map((r) => `${one(r.name)} ${one(r.conclusion)}`).join(', ')}`;
+		else if (notGreen.length) ci = provenLater(merge, p.baseRefName, notGreen) ? null : `not green: ${notGreen.map((r) => `${one(r.name)} ${one(r.conclusion)}`).join(', ')}`;
 		else ci = null;
 	}
 	step('main CI green on the merge commit', ci);
@@ -220,7 +252,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 		const want = (deps.notes || notesOf)(recRoot, ver, scriptRoot);
 		const title = `Methodology Kit v${ver}`;
 		const norm = (t) => String(t || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trimEnd()).join('\n').trim();
-		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
+		step('release title and notes from the build record', uncommittedCloseout(g, recRoot, ver) || unboundVisual(recRoot, ver) || (!rel ? (big.has('release') ? TOO_BIG : 'no release to compare')
 			: want === null ? `the build record's notes could not be written (node scripts/build-record.mjs notes docs/builds/${ver}.json)`
 				: rel.name !== title ? `the release title is "${one(rel.name)}", not "${title}"`
 					: norm(rel.body) !== norm(want) ? `the live notes are not the ones the build record writes: publish what node scripts/build-record.mjs release docs/builds/${ver}.json writes` : null));
@@ -291,12 +323,18 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 			: !m ? `${result} has no "Re-run:" line (Re-run: <what>: recorded <n>, re-run <n>)`
 				: num(m[2]) !== num(m[3]) ? `${one(m[1])} recorded ${m[2]}, but the re-run gave ${m[3]}: the item does not move` : null);
 	}
+	// K260: the step 6 result counts only as the workbench's HEAD holds it.
+	if (workbench) {
+		const rel = `results/${tag}-step6/RESULT.md`;
+		step(`workbench step 6 result for ${tag}`, g(workbench, 'cat-file', '-e', `HEAD:./${rel}`).status === 0 ? null : `${rel} is not committed in ${workbench}`);
+	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
-	const full = slug.toLowerCase() === KIT_REPO ? steps === 12 : true;
+	const kitSteps = steps - (workbench ? 1 : 0);
+	const full = slug.toLowerCase() === KIT_REPO ? kitSteps === 12 : true;
 	if (!missing.length && full) {
 		log(`RELEASE COMPLETE: every step of ${tag} is done.`);
 	} else if (!missing.length) {
-		log(`PARTIAL RELEASE CHECK (${steps}/12 steps): not complete; run all 12 steps for ${KIT_REPO}.`);
+		log(`PARTIAL RELEASE CHECK (${kitSteps}/12 steps): not complete; run all 12 steps for ${KIT_REPO}.`);
 	} else {
 		log(`MISSING ${missing.length} step(s): the release is not done, and the closeout does not call it done.`);
 	}
@@ -311,7 +349,7 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 /** The arguments, or a reason they are not usable: a flag with no value, or one the check does not know, is refused. */
 export function argsOf(argv) {
 	const o = { tag: argv[0] };
-	const FLAGS = ['--pr', '--repo', '--copy', '--installed', '--result', '--plugin', '--sha'];
+	const FLAGS = ['--pr', '--repo', '--copy', '--installed', '--result', '--plugin', '--sha', '--workbench'];
 	for (let i = 1; i < argv.length; i++) {
 		if (!FLAGS.includes(argv[i])) return { why: `unknown argument ${one(argv[i])}` };
 		const v = argv[i + 1];
@@ -326,10 +364,13 @@ export function argsOf(argv) {
 if (isMain(import.meta.url, process.argv[1])) {
 	const o = argsOf(process.argv.slice(2));
 	if (o.why) {
-		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>]\n`);
+		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]\n`);
 		process.exitCode = 2;
+	} else if (!o.workbench && String(o.repo || repoOf(git(process.cwd(), 'remote', 'get-url', 'origin').stdout)).toLowerCase() === KIT_REPO) {
+		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds results/${one(o.tag)}-step6/RESULT.md.\n`);
+		process.exitCode = 1;
 	} else {
-		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha });
+		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
 		process.exitCode = r.ok ? 0 : 1;
 	}
 }
