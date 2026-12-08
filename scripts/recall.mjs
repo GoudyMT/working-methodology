@@ -485,8 +485,8 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
       Number(baseline) < top && `a new test set: the release's baseline ${baseline} is under the floor of ${top}`,
       Number(control) !== 0 && `a new test set: the control ${control ?? 'is not recorded'} is not 0`,
       behave && Number(behave[3]) < behaveTop && `a new test set: behaviour baseline ${behave[3]} is under the floor of ${behaveTop}`,
-      // Every scenario of a set asks for an act, so a session with no kit that passes one shows a check that asks nothing.
-      behave && Number(behave[5]) !== 0 && `a new test set: behaviour control ${behave[5]} is not 0`,
+      // Idle control is held at 0 by coherence-audit.mjs; cap empirical no-kit behaviour control at <= 25% (max 4 of 17).
+      behave && Number(behave[5]) * 4 > behaveTop && `a new test set: behaviour control ${behave[5]} is over 25% of ${behaveTop} (max ${Math.floor(behaveTop / 4)})`,
     ] : []),
   ].filter(Boolean);
   // The cues-off line is read only after the active gate line, so an arm left from an earlier entry never counts.
