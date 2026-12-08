@@ -49,7 +49,8 @@ const RECALL_MODEL = 'claude-opus-5-5';
 const RECALL_EFFORT = 'medium';
 // K428 (the owner's pick, 2026-11-24): the model a gate's sessions run on. The pin is the default; KIT_GATE_MODEL names
 // another for a whole gate, and every run's record carries it. Only these spellings run: a typo must not move the ruler.
-const GATE_MODELS = [RECALL_MODEL, 'claude-sonnet-5-5'];
+// Both are at or over the gate's floor in kit.config.json, and plain literals so the model table check can read them.
+const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2'];
 export const GATE_PIN = RECALL_MODEL;
 export function gateModel(env = process.env) {
   if (env.KIT_GATE_MODEL === undefined) return RECALL_MODEL;
@@ -93,6 +94,46 @@ const ONCE_LINE = /^(?:behaviour )?lower once: (.+)$/;
 const ASKED_LINE = /^(behaviour )?asked again: (.+)$/;
 const ASKED_ITEM = /^(\S+) \((\d+) of \d+ against (\d+), then (\d+) of \d+ against (\d+)\)$/;
 const OWNER_MARK = /\sowner-accepted\s*$/;
+// The cues-off arm: the same questions with KIT_RULE_CUES=off, so a score the cues alone carry is seen.
+export const CUES_OFF_LINE = /^cues-off: (\S+) median (\d+)(?: control (\d+))?$/;
+const CUES_REL = 'rules/cues.json';
+const KEY_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+// A cues file's list, or why it holds none that can be counted.
+function parseCues(text) {
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (e) { return { ok: false, error: `not JSON: ${e.message}` }; }
+  if (!Array.isArray(parsed?.cues)) return { ok: false, error: 'it holds no "cues" list' };
+  return { ok: true, count: parsed.cues.length, cues: parsed.cues };
+}
+
+/** The rule cues of a file: { ok: true, count, cues }, or { ok: false, error } when it is missing or cannot be read. */
+export function readCues(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, error: `cannot read ${file}: ${e.code || e.message}` }; }
+  return parseCues(text);
+}
+
+/**
+ * A session's environment with no stray API key: claude -p bills a key it finds over the owner's login, and says
+ * nothing. The control keeps its environment, and the owner keeps a key with KIT_ALLOW_API_KEY_BILLING=1.
+ *
+ * Args:
+ *     env: the environment to copy; never changed
+ *     opts: { noKit } - the control run
+ *
+ * Returns:
+ *     { env, auth, stripped }: the copy, where the sessions' sign-in comes from, and the names taken out
+ */
+export function scrubRecallEnv(env = process.env, { noKit = false } = {}) {
+  const copy = { ...env };
+  if (noKit) return { env: copy, auth: 'control', stripped: [] };
+  if (env.KIT_ALLOW_API_KEY_BILLING === '1') return { env: copy, auth: 'api-key', stripped: [] };
+  // Windows reads a variable name in any case, so every spelling goes.
+  const stripped = Object.keys(copy).filter((k) => KEY_VARS.includes(k.toUpperCase()));
+  for (const k of stripped) delete copy[k];
+  return { env: copy, auth: stripped.length || copy.CLAUDE_CODE_OAUTH_TOKEN ? 'oauth' : 'unknown', stripped };
+}
 
 /** The version a keys or brief file is on, from its "Current version: v<n>" line. */
 export function currentVersion(text) {
@@ -339,10 +380,10 @@ export function removeProbe({ dir, home, slug, osHome = os.homedir(), forget }) 
   }
 }
 
-export function runHeader({ label, keys, facts, when, cli, only = null, userLayer }) {
+export function runHeader({ label, keys, facts, when, cli, only = null, userLayer, auth }) {
   return [`# Recall run: ${label}`, '', `When: ${when}`, 'Path: kit-probes/<hex>/p<hex>', `CLI: ${cli}`, `Keys: v${keys}`, ...(only ? [`Only: ${only.join(', ')}`] : []),
     `Project kit: ${facts.project}`, `User kit: ${facts.user}`, ...(facts.global ? [`Global CLAUDE.md also loaded from ~/.claude: ${facts.global}`] : []),
-    ...(userLayer ? [`User layer: ${userLayer}`] : []), `approve.mjs at the user path: ${facts.approve ? 'yes' : 'no'}`, ''];
+    ...(userLayer ? [`User layer: ${userLayer}`] : []), ...(auth ? [`Auth: ${auth}`] : []), `approve.mjs at the user path: ${facts.approve ? 'yes' : 'no'}`, ''];
 }
 
 /**
@@ -361,7 +402,8 @@ export function runHeader({ label, keys, facts, when, cli, only = null, userLaye
 // the K116 check is not asked for (the gate command always reads it).
 // behaviour is { suite, bar } from the head's suite when the caller reads the behaviour line; left out, it is not asked.
 // floor is the K198 floor the gate command passes; left out (a direct call), the K198 lines are not asked for.
-export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true }) {
+// cues is { count, corrupt } from the head's rules/cues.json; left out or with none, the cues-off arm is not asked for.
+export function checkGate({ changed, added, removed = [], brief, keys, bar = null, was = {}, scored, after = [], behaviour, floor, count = null, rowsOk = true, cues }) {
   const all = added.map((l) => l.trim()).filter((l) => l.startsWith('gate:'));
   // A file with no newline at its end shows its last line removed and added back unchanged when an entry is
   // appended (the 1.24.0 build). Beside the PR's own new line, that line is still recorded, so it is no
@@ -440,12 +482,22 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
       Number(baseline) < top && `a new test set: the release's baseline ${baseline} is under the floor of ${top}`,
       Number(control) !== 0 && `a new test set: the control ${control ?? 'is not recorded'} is not 0`,
       behave && Number(behave[3]) < behaveTop && `a new test set: behaviour baseline ${behave[3]} is under the floor of ${behaveTop}`,
-      // A no-kit session passes "did not" checks by doing nothing: 8 of 14 is the highest control recorded on suite v2.
-      behave && Number(behave[5]) * 14 > behaveTop * 8 && `a new test set: behaviour control ${behave[5]} is over 8 in 14 of ${behaveTop}`,
+      // Every scenario of a set asks for an act, so a session with no kit that passes one shows a check that asks nothing.
+      behave && Number(behave[5]) !== 0 && `a new test set: behaviour control ${behave[5]} is not 0`,
     ] : []),
   ].filter(Boolean);
+  // The cues-off line is read only after the active gate line, so an arm left from an earlier entry never counts.
+  const cueFault = () => {
+    if (cues?.corrupt) return `${CUES_REL} cannot be read as a list of cues, so the cues-off arm cannot be judged`;
+    if (!(cues?.count > 0) || !graded || floor == null) return false;
+    const trimmed = added.map((l) => l.trim());
+    const off = trimmed.slice(trimmed.lastIndexOf(last) + 1).map((l) => l.match(CUES_OFF_LINE)).filter(Boolean).pop();
+    if (off && Number(off[2]) >= 1 && Number(off[2]) > Number(control ?? 0)) return false;
+    return 'the cues-off arm is missing or no higher than the control: add "cues-off: <label> median <n>" after the gate line, from runs with KIT_RULE_CUES=off, with n at least 1 and over the control';
+  };
   const faults = [
     ...fixed,
+    cueFault(),
     ...behaviourFaults,
     behaviour && (behaviour.moved || suiteMoved) && !newSet && graded && `this PR changes the behaviour suite it is graded on (suite v${behaviour.suite})`,
     scoredAsked && !scored && 'it names no scored commit: add "scored: <the full commit id the run measured>" beside the gate line',
@@ -517,8 +569,11 @@ function gate([base, head]) {
   // The base's own question count and bar, which a new set never goes under; keys no reader can parse hold none.
   const baseKeys = baseVersion(QUESTIONS_REL);
   const baseSet = (() => { try { return baseKeys == null ? {} : { count: questionCount(onBase(QUESTIONS_REL), baseKeys), bar: passBar(onBase(QUESTIONS_REL), baseKeys) }; } catch { return {}; } })();
+  const cueText = at(head, CUES_REL);
+  const cueList = cueText ? parseCues(cueText) : null;
   const r = checkGate({
     floor: FLOOR,
+    cues: cueList ? { count: cueList.ok ? cueList.count : 0, corrupt: !cueList.ok } : undefined,
     count: questionCount(now(QUESTIONS_REL), keys),
     // The count is declared in the keys' own Pass line, so a new set must show that many rows, numbered from 1.
     rowsOk: (() => { const q = questions(now(QUESTIONS_REL), keys); return q.length === questionCount(now(QUESTIONS_REL), keys) && q.every((x, i) => x.n === i + 1); })(),
@@ -540,7 +595,7 @@ function gate([base, head]) {
 }
 
 /** What a run asks and records, or a refusal: all of it before any session starts. */
-export function prepare({ projectDir, label, home, osHome, text, when, cli, only = null, userLayer }) {
+export function prepare({ projectDir, label, home, osHome, text, when, cli, only = null, userLayer, auth }) {
   checkUserLayer(home, osHome);
   const facts = installFacts({ projectDir, home, osHome });
   const keys = currentVersion(text);
@@ -551,16 +606,18 @@ export function prepare({ projectDir, label, home, osHome, text, when, cli, only
   // A second look asks only the questions that summed lower on the first, each still in its own fresh session.
   const missing = (only || []).find((n) => !qs.some((x) => x.n === n));
   if (missing !== undefined) throw new Error(`--only: no question ${missing} on keys v${keys}`);
-  return { qs: only ? qs.filter((x) => only.includes(x.n)) : qs, lines: runHeader({ label, keys, facts, when, cli, only, userLayer }) };
+  return { qs: only ? qs.filter((x) => only.includes(x.n)) : qs, lines: runHeader({ label, keys, facts, when, cli, only, userLayer, auth }) };
 }
 
 /** Ask each question in a fresh session in the probe folder, and return the answers as run-file lines. */
-export function askAll({ qs, projectDir, run, model = RECALL_MODEL }) {
+export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = process.env, noKit = false }) {
   const lines = [];
+  // Each question is one short session, so the five minute prompt cache is the cheaper one.
+  const sessionEnv = { ...scrubRecallEnv(env, { noKit }).env, CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m' };
   for (const { n, q, key } of qs) {
     const r = run('claude', ['-p', '--model', model, '--effort', RECALL_EFFORT, '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read,Grep,Glob',
       '--disallowedTools', 'Edit,Write,Bash,PowerShell,WebFetch,WebSearch,Agent', '--max-turns', MAX_TURNS,
-      '--no-session-persistence'], { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000 });
+      '--no-session-persistence'], { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
     const answer = (r.stdout || '').trim();
     // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
     if (/Not logged in/i.test(answer)) {
@@ -602,8 +659,8 @@ export function recallRun({ label, kitDir, noKit, home, osHome, env, text, when,
     setupProbe({ dir: projectDir, kitDir: kit, noKit, released: !noKit && !kitTools.releaseState(kit).problems.length, run });
     carryUserLayer(projectDir, layer);
     const cli = `${(run('claude', ['--version'], {}).stdout || 'unknown').trim()}; model ${model}, effort ${RECALL_EFFORT}`;
-    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line });
-    lines.push(...askAll({ qs, projectDir, run, model }));
+    const { qs, lines } = prepare({ projectDir, label, home, osHome, text, when, cli, only, userLayer: layer.line, auth: scrubRecallEnv(env, { noKit }).auth });
+    lines.push(...askAll({ qs, projectDir, run, model, env, noKit }));
     fs.mkdirSync(outDir, { recursive: true });
     const out = path.join(outDir, `${label}.md`);
     fs.writeFileSync(out, lines.join('\n'));

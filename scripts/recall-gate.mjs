@@ -9,8 +9,10 @@
 // so an edit there could take that very file out of the pattern.
 // Why the gate lock is read fail-closed: a lock that cannot be read may be another build's gate, so nothing starts.
 // Why the timestamp is the candidate commit's own date: two runs on the same refs print the same tuple.
+// Why --ruler-unlock: a build that moves the ruler itself must check its refs, lock and probe before the new score
+// files are committed. It skips the two score file refusals and nothing else, and the output says it did.
 //
-// Usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] --base <ref> [--cand <ref>] [--probe <dir>]
+// Usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] [--ruler-unlock] --base <ref> [--cand <ref>] [--probe <dir>]
 // --smoke makes the checks that need no probe folder. Exit 0 passed, 1 refused (one line on stderr), 2 bad arguments.
 // The repo checked is the one that holds the current folder.
 import crypto from 'node:crypto';
@@ -26,9 +28,9 @@ const LOCK_FILE = 'kit-gate-lock.json';
 const PROVIDER = 'anthropic';
 const MODEL_FAMILY = 'claude';
 const VALUE_FLAGS = ['--base', '--cand', '--probe'];
-const SWITCHES = ['--smoke', '--json'];
+const SWITCHES = ['--smoke', '--json', '--ruler-unlock'];
 const LABEL = /^\w[\w.-]*$/;
-const USAGE = 'usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] --base <ref> [--cand <ref>] [--probe <dir>]';
+const USAGE = 'usage: node scripts/recall-gate.mjs <label> [--smoke] [--json] [--ruler-unlock] --base <ref> [--cand <ref>] [--probe <dir>]';
 
 class Refused extends Error {}
 
@@ -61,6 +63,7 @@ function parseArgs(argv) {
     label: labels[0],
     smoke: !!got['--smoke'],
     json: !!got['--json'],
+    rulerUnlock: !!got['--ruler-unlock'],
     base: got['--base'],
     cand: got['--cand'] ?? 'HEAD',
     probe: got['--probe'] ?? null,
@@ -187,15 +190,15 @@ function seatOf() {
 }
 
 function check(args) {
-  refuseEditedRecall();
+  if (!args.rulerUnlock) refuseEditedRecall();
   const seat = seatOf();
   const base = verifyCommitRef(args.base);
   const commitSha = verifyCommitRef(args.cand);
-  refuseDirtyRuler();
+  if (!args.rulerUnlock) refuseDirtyRuler();
   refuseGateLock();
   if (!args.smoke) refuseProbe(args.probe);
   const timestamp = gitOut(['show', '-s', '--format=%cI', '--end-of-options', commitSha], 'no commit date').trim();
-  return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, timestamp, control: 0, sessions: 0 };
+  return { label: args.label, smoke: args.smoke, base, commitSha, ...seat, timestamp, control: 0, sessions: 0, ...(args.rulerUnlock ? { rulerUnlock: true } : {}) };
 }
 
 function main(argv) {

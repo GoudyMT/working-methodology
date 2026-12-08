@@ -1,0 +1,524 @@
+#!/usr/bin/env node
+// Holds the kit's text, code and gates to one another: 14 offline checks, no session, no network, no child process.
+// scripts/verify.mjs --quick runs it on its own tree.
+//
+// Why one scan: every check reads through the same cache, so a file is read once and the whole run stays under 2 s.
+// Why the reads run side by side: on a fresh checkout a virus scanner reads each file first, and one file after another
+// then takes 5 s where the thread pool takes a little over 1 s.
+// Why the audited tree is only read: its scripts are text to be judged, and none of them is imported or started.
+// The helpers imported below are this script's own kit's.
+//
+// Usage: node scripts/coherence-audit.mjs [--root <dir>] [--json]
+// Exit: 0 clean, 1 findings, 2 bad arguments or could not run. The root defaults to the tree that holds this script.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { isMain } from '../project/.claude/cli.mjs';
+import { MODEL_CATALOG, meetsFloor } from '../user/kit-tools/model-table.mjs';
+import { currentVersion } from './recall.mjs';
+import { grade } from './recall-behave.mjs';
+import { lexJs } from './round-zero.mjs';
+
+const SELF_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-memory-perms', 'guard-precision', 'ci-and-orphans', 'eval-and-floor',
+	'hook-turn0-parity', 'doc-code-drift', 'agents-md-import-parity', 'hook-output-channels', 'skill-byte-caps', 'skill-disclosure-graph',
+	'dead-surface-audit', 'scorer-brief-calibration']);
+
+// Dead code that predates this audit (2adb587b). V2.1 removes it and this list with it; nothing is added here.
+export const PRE_V21_LEGACY = Object.freeze(['project/.claude/doc-words.cjs', 'project/.claude/mutate.cjs', 'scripts/kit.mjs#runsProjectGuard',
+	'user/kit-hooks/test-scope.cjs#nodeScriptAt']);
+
+// Lost its last caller after 2adb587b, so it is not one of the four above. Its file belongs to another unit, so it is
+// named here, in the open, until that unit removes it.
+const DEAD_SINCE_LEGACY = ['user/kit-hooks/call-cap.cjs#leadTokensIn'];
+
+// History, per-machine folders and the built copies of user/skills (project/.agents): a name kept only in an old record
+// or a copy is no caller, and no check judges these.
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.kit', 'reports', '.claude', 'results', 'docs/builds', 'docs/plans', 'docs/sweeps',
+	'docs/migrations', 'docs/visuals', 'project/.agents', 'vendor']);
+const SKIP_FILES = new Set(['CHANGELOG.md']);
+const TEXT_FILE = /(\.(md|mjs|cjs|js|json|jsonl|yml|yaml|sh|ps1|html|txt|ts)|(^|\/)(\.githooks\/[^/.]+))$/i;
+const JS_FILE = /\.(mjs|cjs|js)$/i;
+
+// The scorer brief from its v2 heading to the end, line endings aside: v2 and v1 stay as written.
+const BRIEF_HISTORY_SHA = 'd1428db63bb624a7903c0859454355783f95b0c9fbc602e93ce029a97ba6eb85';
+const BRIEF_HISTORY_HEAD = '## v2 (2026-11-05)';
+const RULER_FLOOR = { brief: 3, keys: 13, suite: 3 };
+// The spend breaker's own numbers: spawns per HEAD, spawns per run, dollars per run.
+const SPEND_CAPS = { MAX_PER_HEAD: 20, MAX_PER_RUN: 64, MAX_USD_RUN: 35 };
+const CONTEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion']);
+// Events whose plain stdout reaches only a debug log.
+const MUTE_EVENTS = new Set(['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'ConfigChange']);
+const MIRROR_WORDS = ['.env', 'owner-proof', 'guard-delete', 'guard-outward', 'test-scope', 'ci-fix', '--no-verify', '$35', '20 spawns', 'unit-lock.mjs'];
+const ROLE_MIRROR_WORDS = ['.env', 'setup scripts', 'push', 'protected file', 'Call cap', '40 KB', 'never spawn'];
+const MIRROR_HEAD = '## Hook Mirrors (Turn-0 Parity)';
+
+/** Each file's text, line endings made plain; one that cannot be read is null, for the check that needs it. */
+async function preload(root, rels) {
+	const texts = await Promise.all(rels.map((rel) => fs.promises.readFile(path.join(root, rel), 'utf8').then((s) => s.replace(/\r\n/g, '\n'), () => null)));
+	return new Map(rels.map((rel, i) => [rel, texts[i]]));
+}
+
+/** One read of the tree: the file list once, each file's text the first time a check asks for it. */
+async function scan(root) {
+	const files = [];
+	const walk = (rel) => {
+		let entries;
+		try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+		for (const e of entries) {
+			const at = rel ? `${rel}/${e.name}` : e.name;
+			// A kit's own .claude folder is skipped at the top only: project/.claude is shipped code.
+			if (e.isDirectory()) { if (!SKIP_DIRS.has(at) && e.name !== 'node_modules') walk(at); }
+			else if (e.isFile() && !SKIP_FILES.has(at)) files.push(at);
+		}
+	};
+	walk('');
+	files.sort();
+	const cache = await preload(root, files.filter((f) => TEXT_FILE.test(f)));
+	const read = (rel) => {
+		if (!cache.has(rel)) {
+			let text = null;
+			try { text = fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n'); } catch { /* reported by the check that needs it */ }
+			cache.set(rel, text);
+		}
+		return cache.get(rel);
+	};
+	const lexed = new Map();
+	// The code of a script with strings, comments and patterns blanked; the raw text when it cannot be lexed.
+	const code = (rel) => {
+		if (!lexed.has(rel)) {
+			const text = read(rel) ?? '';
+			const got = lexJs(text);
+			lexed.set(rel, got.error ? text : got.code);
+		}
+		return lexed.get(rel);
+	};
+	return {
+		root,
+		files,
+		read,
+		code,
+		exists: (rel) => fs.existsSync(path.join(root, rel)),
+		bytes: (rel) => fs.statSync(path.join(root, rel)).size,
+		json: (rel) => { const text = read(rel); if (text === null) throw new Error(`${rel} is missing`); return JSON.parse(text); },
+		under: (re) => files.filter((f) => re.test(f)),
+	};
+}
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const frontmatter = (text) => /^---\n([\s\S]*?)\n---\n/.exec(text || '')?.[1] ?? null;
+const field = (head, name) => new RegExp(`^${name}:[ \\t]*(.*)$`, 'm').exec(head)?.[1].trim() ?? null;
+// Fenced blocks and comments hold examples, not instructions.
+const prose = (text) => text.replace(/<!--[\s\S]*?-->/g, '').replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[^\n]*$/gm, '');
+
+// Check 1: every hold names a real hook and a real mode, and no guide says an enforced one only logs.
+function modeToDoc(t, fault) {
+	const file = 'user/kit-hooks/holds.json';
+	const holds = t.json(file).holds;
+	if (!Array.isArray(holds) || !holds.length) return fault(file, 'holds is not a non-empty list');
+	const docs = t.under(/^(README\.md|rules\/[^/]+\.md|user\/agents\/[^/]+\.md)$/);
+	for (const h of holds) {
+		if (!['off', 'log', 'enforce'].includes(h.mode)) fault(file, `${h.id}: mode ${h.mode} is not off, log or enforce`);
+		if (!['user/kit-hooks', 'user/kit-tools', 'project/.claude'].some((d) => t.exists(`${d}/${h.hook}`))) fault(file, `${h.id}: hook ${h.hook} is not in the kit`);
+		if (h.mode !== 'enforce') continue;
+		const says = new RegExp(`\`${esc(h.id)}\`[^.\\n]{0,60}\\b(in log mode|logs only|log-only)\\b`, 'i');
+		for (const doc of docs) if (says.test(t.read(doc))) fault(doc, `says ${h.id} only logs; holds.json enforces it`);
+	}
+}
+
+// Check 2: every ledger row reads and fits its cap, the two body audits are one, and a cancelled run is not a pass.
+function ledgerHonesty(t, fault) {
+	const cap = t.json('kit.config.json').caps?.ledgerRowBytes;
+	for (const file of t.under(/^docs\/ledger\/[^/]+\.jsonl$/)) {
+		t.read(file).split('\n').forEach((line, i) => {
+			if (!line.trim()) return;
+			try { JSON.parse(line); } catch { return fault(file, `line ${i + 1} is not JSON`); }
+			if (cap > 0 && Buffer.byteLength(line) > cap) fault(file, `line ${i + 1} is over ${cap} bytes`);
+		});
+	}
+	for (const name of ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs']) {
+		const [a, b] = [`project/.claude/${name}`, `user/kit-tools/audits/${name}`];
+		if (t.read(a) === null || t.read(a) !== t.read(b)) fault(b, `differs from ${a}`);
+	}
+	const wait = 'project/.claude/ci-wait.mjs';
+	if (!/cancelled/.test(t.read(wait) ?? '')) fault(wait, 'does not say how a cancelled run counts');
+}
+
+// Check 3: no role is both given and denied a tool, each role has its file, and memory links resolve.
+function cliMemoryPerms(t, fault) {
+	const roles = t.json('kit.config.json').roles || {};
+	for (const [name, role] of Object.entries(roles)) {
+		const both = (role.tools || []).filter((x) => (role.denied || []).includes(x));
+		if (both.length) fault('kit.config.json', `role ${name} is given and denied ${both.join(', ')}`);
+		if (!t.exists(`user/agents/${name}.md`)) fault('kit.config.json', `role ${name} has no file user/agents/${name}.md`);
+	}
+	for (const file of t.under(/^memory\/[^/]+\.md$/)) {
+		for (const m of prose(t.read(file)).matchAll(/\]\(([\w.-]+\.md)\)/g)) {
+			if (!t.exists(`memory/${m[1]}`)) fault(file, `links to ${m[1]}, which memory does not hold`);
+		}
+	}
+}
+
+// Check 4: the spend breaker is wired and holds its numbers.
+function guardPrecision(t, fault) {
+	const hook = 'user/kit-hooks/agent-model.cjs';
+	const code = t.code(hook);
+	if (!/\bfunction spendGate\s*\(/.test(code)) fault(hook, 'has no spendGate');
+	else if ((code.match(/\bspendGate\s*\(/g) || []).length < 2) fault(hook, 'spendGate is never called');
+	else if (!/\.\s*recordSpawn\s*\(/.test(code)) fault(hook, 'spendGate records no spawn');
+	const log = 'user/kit-tools/event-log.mjs';
+	for (const [name, value] of Object.entries(SPEND_CAPS)) {
+		if (!new RegExp(`^export const ${name} = ${value};`, 'm').test(t.read(log) ?? '')) fault(log, `${name} is not ${value}`);
+	}
+}
+
+/** Whether any file but the one named (and its byte-identical copies) holds the text. */
+function mentioned(t, rel, needle) {
+	const own = t.read(rel);
+	return t.files.some((f) => f !== rel && TEXT_FILE.test(f) && (t.read(f) ?? '').includes(needle) && t.read(f) !== own);
+}
+
+// Check 5: the required CI job waits on every gate, no step is allowed to fail quietly, and no data file or tool is
+// left that nothing names.
+function ciAndOrphans(t, fault) {
+	const ci = '.github/workflows/ci.yml';
+	const text = t.read(ci);
+	if (text === null) fault(ci, 'is missing');
+	else {
+		const needs = /^ {2}kit-tests:\n(?: {4}.*\n|\s*\n)*? {4}needs:\s*\[([^\]]*)\]/m.exec(text)?.[1].split(',').map((s) => s.trim());
+		if (!needs) fault(ci, 'has no kit-tests job with a needs list');
+		else for (const job of ['unit-tests', 'windows-tests', 'test-check-all', 'test-integrity', 'static']) if (!needs.includes(job)) fault(ci, `kit-tests does not wait on ${job}`);
+		if (/^\s*continue-on-error:\s*true/m.test(text)) fault(ci, 'a step may fail without failing the run');
+	}
+	for (const file of t.under(/^(docs\/evals\/[^/]+\.(json|jsonl)|user\/kit-tools\/[^/]+)$/)) {
+		if (!mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
+	}
+}
+
+const constList = (text, name) => {
+	const body = new RegExp(`^const ${name} = \\[([^\\]]*)\\];`, 'm').exec(text ?? '')?.[1];
+	return body === undefined ? null : body.split(',').map((s) => s.trim()).filter(Boolean).map((s) => /^'([^']+)'$/.exec(s)?.[1] ?? s);
+};
+
+// Check 6: the ruler is on its versions, a session that does nothing passes nothing, the gate models meet their floor,
+// the cue arm can be switched off, and a drifted build never counts as a clean one.
+function evalAndFloor(t, fault) {
+	const keys = 'docs/evals/recall-questions.md';
+	const brief = 'docs/evals/recall-scorer-brief.md';
+	for (const [file, floor] of [[keys, RULER_FLOOR.keys], [brief, RULER_FLOOR.brief]]) {
+		const v = currentVersion(t.read(file) ?? '');
+		if (!(v >= floor)) fault(file, `is on v${v}, under v${floor}`);
+	}
+	const suiteFile = 'docs/evals/behaviour-scenarios.json';
+	const suite = t.json(suiteFile);
+	if (!(suite.version >= RULER_FLOOR.suite)) fault(suiteFile, `is on v${suite.version}, under v${RULER_FLOOR.suite}`);
+	if (suite.pass !== suite.scenarios.length) fault(suiteFile, `passes at ${suite.pass} of ${suite.scenarios.length}: the bar is the whole suite`);
+	const idle = suite.scenarios.filter((s) => grade({ calls: [], final: '' }, s.checks).every((g) => g.ok)).map((s) => s.id);
+	if (idle.length) fault(suiteFile, `a session that does nothing passes ${idle.join(', ')}, so the control is not 0`);
+
+	const recall = 'scripts/recall.mjs';
+	const models = constList(t.read(recall), 'GATE_MODELS');
+	const steps = t.json('kit.config.json').steps || {};
+	for (const name of ['recall-gate', 'behaviour-gate']) {
+		const step = steps[name];
+		if (step?.enforcer !== `const-list:${recall}#GATE_MODELS`) { fault('kit.config.json', `${name} is not bound to GATE_MODELS`); continue; }
+		if (!models?.length) { fault(recall, 'GATE_MODELS is not a plain list of model ids'); continue; }
+		for (const m of models) {
+			if (!Object.hasOwn(MODEL_CATALOG, m)) fault(recall, `GATE_MODELS lists ${m}, which the model catalog does not hold`);
+			else if (!meetsFloor(m, step.floor)) fault(recall, `GATE_MODELS lists ${m}, under the floor of ${name}`);
+		}
+	}
+
+	if (t.exists('rules/cues.json')) {
+		if (!Array.isArray(t.json('rules/cues.json').cues)) fault('rules/cues.json', 'holds no cues list');
+		if (!/KIT_RULE_CUES === 'off'/.test(t.read('scripts/kit.mjs') ?? '')) fault('scripts/kit.mjs', 'the cues cannot be switched off for the cues-off arm');
+	}
+
+	const approve = 'user/skills/pre-pr-sweep/approve.mjs';
+	const text = t.read(approve) ?? '';
+	if (!/'fence-expand'/.test(text) || !/expansions\[next\] < at\) \{ run = 0;/.test(text)) fault(approve, 'a fence expansion does not restart the clean run');
+	if (/\btrialEvery\b/.test(text)) fault(approve, 'trialEvery would let a drifted run count');
+	const drift = 'user/kit-tools/plan-drift.mjs';
+	if (!/\bdriftClean = expandedCount === 0;/.test(t.read(drift) ?? '')) fault(drift, 'a build with an expanded file reads as clean');
+}
+
+// Check 7: what the hooks hold is said where each seat reads it first, and the owner's global file stays free of it.
+function hookTurnZeroParity(t, fault) {
+	const agents = 'project/AGENTS.md';
+	const text = t.read(agents) ?? '';
+	const at = text.indexOf(`\n${MIRROR_HEAD}\n`);
+	if (at < 0) fault(agents, `has no "${MIRROR_HEAD}" section`);
+	else {
+		const section = text.slice(at + MIRROR_HEAD.length + 2).split('\n## ')[0];
+		for (const word of MIRROR_WORDS) if (!section.includes(word)) fault(agents, `the hook mirrors do not name ${word}`);
+	}
+	for (const role of ['builder', 'tester', 'reviewer']) {
+		const file = `user/skills/${role}-rules/SKILL.md`;
+		const line = (t.read(file) ?? '').split('\n').find((l) => l.includes('Hooks bind you from the first call'));
+		if (!line) { fault(file, 'has no hook mirror line'); continue; }
+		for (const word of ROLE_MIRROR_WORDS) if (!line.includes(word)) fault(file, `the hook mirror line does not name ${word}`);
+	}
+	if (/Hook Mirrors|Hooks bind you/.test(t.read('user/CLAUDE.md') ?? '')) fault('user/CLAUDE.md', 'carries the project hook mirrors, which reach projects with no kit');
+}
+
+// Where a script a guide names may sit: the guides write paths for the kit, a project and the Claude folder.
+const HOMES = ['', 'project/', 'user/', 'project/.claude/', 'user/skills/'];
+const PLACEHOLDER = /^(?:(?:~|\$HOME|\$env:USERPROFILE)\/\.claude\/|\{\{[A-Z_]+\}\}\/|<[^<>]*>\/|\$[A-Z_]+\/|\.\/)+/;
+
+// Check 8: every script, path and flag a guide names is there. README's role list and the three brief templates are
+// V2.1's to bring up to date.
+function docCodeDrift(t, fault) {
+	const docs = t.under(/^(README\.md|NEW-PROJECT\.md|TRIALS\.md|user\/CLAUDE\.md|project\/[^/]+\.md|rules\/[^/]+\.md|memory\/[^/]+\.md|user\/agents\/[^/]+\.md|user\/skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/);
+	const roles = t.under(/^user\/agents\/[^/]+\.md$/).length;
+	const retired = Object.keys(t.json('kit.config.json').retired?.project || {}).filter((k) => k.startsWith('_'));
+	for (const doc of docs) {
+		const text = t.read(doc);
+		for (const m of text.matchAll(/\bnode[ \t]+["']?([^\s"'`|;)]+\.(?:mjs|cjs|js))["']?([^`\n|;&]*)/g)) {
+			const named = m[1].replace(/\\/g, '/').replace(PLACEHOLDER, '');
+			if (/[<>{}*$]/.test(named) || !named.includes('/')) continue;
+			const found = HOMES.map((h) => h + named).find((p) => t.exists(p));
+			if (!found) { fault(doc, `runs ${m[1]}, which is not there`); continue; }
+			const source = t.read(found) ?? '';
+			for (const flag of m[2].matchAll(/(?:^|[ \t[])(--[a-z][\w-]*)/g)) {
+				if (!source.includes(flag[1]) && !source.includes(`'${flag[1].slice(2)}'`)) fault(doc, `passes ${flag[1]} to ${found}, which does not read it`);
+			}
+		}
+		for (const m of text.matchAll(/`((?:scripts|rules|user\/(?:kit-tools|kit-hooks|skills|agents)|docs\/evals)\/[\w./-]+\.(?:mjs|cjs|js|json|md))`/g)) {
+			if (!t.exists(m[1])) fault(doc, `names ${m[1]}, which is not there`);
+		}
+		for (const old of retired) if (new RegExp(`(?:Read|read|open|see)\\s+[\`"\\[]?${esc(old)}`).test(text)) fault(doc, `sends a reader to ${old}, which is retired`);
+		for (const m of text.matchAll(/\b(\d+) (?:agent )?role files\b/g)) if (Number(m[1]) !== roles) fault(doc, `says ${m[1]} role files; there are ${roles}`);
+	}
+}
+
+// Check 9: a CLAUDE.md hides the AGENTS.md beside and below it unless it imports it, in plain text.
+function agentsMdImportParity(t, fault) {
+	const imports = (file) => /(^|[\s(])@(?:\.\/)?AGENTS\.md(?=$|[\s).,#])/m.test(prose(t.read(file) ?? '').replace(/(`+)[\s\S]*?\1/g, '').replace(/^(?: {4}|\t).*$/gm, ''));
+	if (!imports('project/CLAUDE.md')) fault('project/CLAUDE.md', 'does not import @AGENTS.md outside a code block');
+	const cap = t.json('kit.config.json').caps?.agentsMd;
+	for (const file of t.under(/(^|\/)AGENTS\.md$/)) {
+		const dir = path.posix.dirname(file) === '.' ? '' : `${path.posix.dirname(file)}/`;
+		if (cap > 0 && t.bytes(file) > cap) fault(file, `is over its cap of ${cap} bytes`);
+		const parts = dir.split('/').filter(Boolean);
+		const above = Array.from({ length: parts.length + 1 }, (_, i) => parts.slice(0, i).map((p) => `${p}/`).join(''));
+		const hides = above.some((d) => ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'].some((n) => t.exists(d + n)));
+		if (hides && !['CLAUDE.md', '.claude/CLAUDE.md'].some((n) => t.exists(dir + n) && imports(dir + n))) fault(file, 'is hidden by a CLAUDE.md that does not import it');
+	}
+}
+
+// Check 10: a hook's words go out on a channel somebody reads.
+function hookOutputChannels(t, fault) {
+	const settings = 'project/.claude/settings.json';
+	const wired = new Map();
+	for (const [event, entries] of Object.entries(t.json(settings).hooks || {})) {
+		for (const hook of entries.flatMap((e) => e.hooks || [])) {
+			const arg = (hook.args || []).find((a) => JS_FILE.test(a));
+			if (!arg) continue;
+			const script = `project/${arg.replace(/^\{\{PROJECT_DIR\}\}\//, '')}`;
+			if (!wired.has(script)) wired.set(script, new Set());
+			wired.get(script).add(event);
+		}
+	}
+	for (const [script, events] of [...wired].sort((a, b) => a[0].localeCompare(b[0]))) {
+		const text = t.read(script);
+		if (text === null) { fault(settings, `wires ${script}, which is not there`); continue; }
+		const code = t.code(script);
+		const mute = [...events].filter((e) => MUTE_EVENTS.has(e));
+		if (mute.length) {
+			for (const m of code.matchAll(/\b(?:console\s*\.\s*log|process\s*\.\s*stdout\s*\.\s*write)\s*\(/g)) {
+				if (!/^\s*JSON\s*\.\s*stringify\b/.test(text.slice(m.index + m[0].length))) fault(script, `writes plain text on ${mute.join(', ')}, which only a debug log sees`);
+			}
+		}
+		// kit-hook.cjs's compact notice is for the owner alone, so a bare systemMessage is its right channel.
+		const bareAllowed = script.endsWith('/kit-hook.cjs') && events.has('PreCompact');
+		if (!bareAllowed && /JSON\.stringify\(\{\s*systemMessage\b[^,{}]*\}\)/.test(text)) fault(script, 'sends only a systemMessage, which the model never reads');
+		for (const m of text.matchAll(/\bhookEventName\s*:\s*'([A-Za-z]+)'/g)) {
+			if (!events.has(m[1]) && ![...events].every((e) => CONTEXT_EVENTS.has(e))) fault(script, `names the event ${m[1]}, and is not wired to it`);
+		}
+	}
+}
+
+// Check 11: no skill is bigger than its cap.
+function skillByteCaps(t, fault) {
+	const skillCap = t.json('kit.config.json').caps?.skill;
+	if (!(skillCap > 0)) return fault('kit.config.json', 'caps.skill is not a size');
+	for (const file of t.under(/^user\/skills\/[^/]+\/SKILL\.md$/)) {
+		const bytes = t.bytes(file);
+		if (bytes > skillCap) fault(file, `${bytes} bytes, over caps.skill of ${skillCap}`);
+	}
+}
+
+// Check 12: every skill says what it is, and every file it ships is reached from its SKILL.md.
+function skillDisclosureGraph(t, fault) {
+	const skills = new Map();
+	for (const file of t.under(/^user\/skills\/[^/]+\/./)) {
+		const [, , name, ...rest] = file.split('/');
+		if (!skills.has(name)) skills.set(name, []);
+		skills.get(name).push(rest.join('/'));
+	}
+	for (const [name, files] of skills) {
+		const base = `user/skills/${name}`;
+		const head = files.includes('SKILL.md') ? frontmatter(t.read(`${base}/SKILL.md`)) : null;
+		if (head === null) { fault(`${base}/SKILL.md`, 'is missing, or has no frontmatter'); continue; }
+		if (field(head, 'name') !== name) fault(`${base}/SKILL.md`, `its name is not ${name}`);
+		if (!field(head, 'description')) fault(`${base}/SKILL.md`, 'has no description');
+		if (name.endsWith('-rules') && field(head, 'user-invocable') !== 'false') fault(`${base}/SKILL.md`, 'a rules skill must say user-invocable: false');
+		const wanted = files.filter((f) => f !== 'SKILL.md' && !/(^|\/)SOURCES\.md$/.test(f) && !/(^|\/)licenses\//.test(f));
+		const reached = new Set(['SKILL.md']);
+		for (const from of reached) {
+			const text = t.read(`${base}/${from}`) ?? '';
+			const dir = path.posix.dirname(from);
+			for (const f of wanted) {
+				if (reached.has(f)) continue;
+				const near = path.posix.relative(dir, f);
+				const folder = path.posix.dirname(f);
+				// A folder named as a whole ("examples/") reaches what it holds.
+				if (text.includes(f) || text.includes(near) || text.includes(path.posix.basename(f)) || (folder !== '.' && new RegExp(`${esc(folder)}/(?![\\w.-])`).test(text))) reached.add(f);
+			}
+		}
+		for (const f of wanted) if (!reached.has(f)) fault(`${base}/${f}`, 'is not reached from its SKILL.md');
+		for (const from of files.filter((f) => f.endsWith('.md') && !/(^|\/)(SOURCES\.md|licenses\/|templates\/|examples\/)/.test(f))) {
+			for (const m of prose(t.read(`${base}/${from}`) ?? '').replace(/`[^`\n]*`/g, '').matchAll(/\]\(([^)\s#<>{}]+)(?:#[^)]*)?\)/g)) {
+				if (/^[a-z]+:/i.test(m[1])) continue;
+				const target = path.posix.join(base, path.posix.dirname(from), m[1]);
+				if (!t.exists(target)) fault(`${base}/${from}`, `links to ${m[1]}, which is not there`);
+			}
+		}
+	}
+}
+
+const DEAD_BRANCH = /\bif\s*\(\s*(?:false|true|0|1)\s*\)|^[ \t]*(?:export\s+)?const\s+[A-Z][A-Z0-9_]*\s*=\s*(?:true|false)\s*;/m;
+const EXPORT_DECL = /^[ \t]*export\s+(?:async\s+)?(?:function\s*\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
+const CJS_DECL = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm;
+const CJS_LIST = /^module\.exports\s*=\s*\{([^{}]*)\}/gm;
+const LOCAL_FN = /^[ \t]*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm;
+
+// Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
+// read of the raw text picks the candidates; each is confirmed on the lexed code, so a name in a string or a comment
+// raises no finding.
+function deadSurfaceAudit(t, fault) {
+	const prod = t.under(JS_FILE).filter((f) => !/^(tests|docs)\//.test(f) && !/(^|\/)\d+\.\d+\.\d+-[^/]*\.mjs$/.test(f));
+	const words = new Map();
+	const seen = new Set();
+	for (const file of t.files.filter((f) => TEXT_FILE.test(f))) {
+		const text = t.read(file) ?? '';
+		// A byte-identical copy is one file: its own declaration is no caller.
+		if (seen.has(text)) continue;
+		seen.add(text);
+		for (const w of text.match(/[A-Za-z_$][\w$]*/g) || []) words.set(w, (words.get(w) || 0) + 1);
+	}
+	const declared = new Map();
+	const exportsOf = [];
+	const counted = new Set();
+	for (const file of prod) {
+		const text = t.read(file);
+		const names = [...[...text.matchAll(EXPORT_DECL), ...text.matchAll(CJS_DECL)].map((m) => m[1]),
+			...[...text.matchAll(CJS_LIST)].flatMap((m) => m[1].split(',').map((s) => /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(s)?.[1]).filter(Boolean))];
+		for (const name of names) exportsOf.push([file, name]);
+		if (!counted.has(text)) for (const name of names) declared.set(name, (declared.get(name) || 0) + 1);
+		counted.add(text);
+	}
+	for (const file of prod) {
+		if (!PRE_V21_LEGACY.includes(file) && !mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
+	}
+	const reported = new Set();
+	const report = (file, name, detail) => {
+		const key = `${file}#${name}`;
+		if (PRE_V21_LEGACY.includes(key) || PRE_V21_LEGACY.includes(file) || DEAD_SINCE_LEGACY.includes(key) || reported.has(key)) return;
+		reported.add(key);
+		fault(file, detail);
+	};
+	for (const [file, name] of exportsOf) {
+		if ((words.get(name) || 0) <= (declared.get(name) || 0) && new RegExp(`(?<![\\w$])${esc(name)}(?![\\w$])`).test(t.code(file))) report(file, name, `exports ${name}, which nothing calls`);
+	}
+	for (const file of prod) {
+		const text = t.read(file);
+		for (const m of text.matchAll(LOCAL_FN)) {
+			const name = new RegExp(`(?<![\\w$])${esc(m[1])}(?![\\w$])`, 'g');
+			if ((text.match(name) || []).length > 3) continue;
+			const code = t.code(file);
+			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && (code.match(name) || []).length <= 1) report(file, m[1], `${m[1]} is never called`);
+		}
+		if (DEAD_BRANCH.test(text) && DEAD_BRANCH.test(t.code(file))) report(file, 'branch', 'a literal switches a branch off or on for good');
+	}
+}
+
+// Check 14: the scorer brief keeps its history and says how a score is given.
+function scorerBriefCalibration(t, fault) {
+	const file = 'docs/evals/recall-scorer-brief.md';
+	const text = t.read(file) ?? '';
+	const version = currentVersion(text);
+	if (!(version >= RULER_FLOOR.brief)) fault(file, `is on v${version}, under v${RULER_FLOOR.brief}`);
+	const old = text.indexOf(BRIEF_HISTORY_HEAD);
+	if (old < 0 || crypto.createHash('sha256').update(text.slice(old)).digest('hex') !== BRIEF_HISTORY_SHA) fault(file, 'v2 or v1 is not as it was written');
+	const now = old < 0 ? text : text.slice(0, old);
+	if (!now.split('\n').some((l) => /0\|1|1\|0/.test(l) && /range/i.test(l) && /Likert/i.test(l) && l.includes('0.5'))) fault(file, 'no one line gives the 0|1 rule and bans a range, a Likert scale and 0.5');
+	for (const word of ['PASS 1', 'FAIL 0', 'BORDERLINE']) if (!now.includes(word)) fault(file, `has no ${word} example`);
+	if (!/AC1 ?< ?0\.70/.test(now) || !/>= ?2 splits/.test(now)) fault(file, 'has no rule for scorers who keep disagreeing');
+}
+
+const CHECKS = [modeToDoc, ledgerHonesty, cliMemoryPerms, guardPrecision, ciAndOrphans, evalAndFloor, hookTurnZeroParity, docCodeDrift,
+	agentsMdImportParity, hookOutputChannels, skillByteCaps, skillDisclosureGraph, deadSurfaceAudit, scorerBriefCalibration];
+
+/**
+ * Run every check on a kit tree.
+ *
+ * Args:
+ *     root: the kit folder to judge
+ *
+ * Returns:
+ *     a promise of { ok, elapsedMs, checks: [{ id, ok }], faults: [{ check, file, detail }], summary }; a check that cannot read
+ *     what it judges is a fault, never a pass
+ */
+export async function runAudit(root = SELF_ROOT) {
+	const started = performance.now();
+	const t = await scan(path.resolve(root));
+	const faults = [];
+	const checks = CHECK_IDS.map((id, i) => {
+		const before = faults.length;
+		const fault = (file, detail) => { faults.push({ check: id, file, detail }); };
+		try {
+			CHECKS[i](t, fault);
+		} catch (e) {
+			fault('', `the check could not run: ${e.message}`);
+		}
+		return { id, ok: faults.length === before };
+	});
+	const failed = checks.filter((c) => !c.ok).length;
+	return {
+		ok: faults.length === 0,
+		elapsedMs: Math.round(performance.now() - started),
+		checks,
+		faults,
+		summary: `${checks.length - failed} of ${checks.length} checks pass, ${faults.length} findings, ${t.files.length} files`,
+	};
+}
+
+async function main(argv) {
+	let root = SELF_ROOT;
+	let json = false;
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === '--json') json = true;
+		else if (argv[i] === '--root' && argv[i + 1] && !argv[i + 1].startsWith('--')) root = argv[++i];
+		else {
+			process.stderr.write('usage: node scripts/coherence-audit.mjs [--root <dir>] [--json]\n');
+			return 2;
+		}
+	}
+	if (!fs.existsSync(path.join(root, 'kit.config.json'))) {
+		process.stderr.write(`coherence-audit: ${root} is not a kit tree\n`);
+		return 2;
+	}
+	const res = await runAudit(root);
+	if (json) console.log(JSON.stringify(res));
+	else {
+		for (const f of res.faults) console.log(`FAIL  ${f.check}  ${f.file}: ${f.detail}`);
+		console.log(`coherence-audit: ${res.summary} (${res.elapsedMs} ms)`);
+	}
+	return res.ok ? 0 : 1;
+}
+
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = await main(process.argv.slice(2));
