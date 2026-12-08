@@ -491,3 +491,30 @@ test('U1 checker: worker.mjs refuses arbitrary settings.json PreToolUse hooks wh
 	const ok = await runIt(r, good(r.plugin));
 	assert.equal(ok.code, 0, `noop true PreToolUse and kit-hook.cjs pass: ${ok.out}`);
 });
+
+// why: catches branch settings.json kit-hook entries on PreToolUse or PermissionRequest while keeping lifecycle events and true
+test('worker.mjs refuses kit-hook on PreToolUse and PermissionRequest while keeping lifecycle events and true', async () => {
+	const r = repo();
+	const onBranch = (settings) => {
+		r.git('checkout', '-q', '-B', 'feat/add-login', 'trunk');
+		fs.mkdirSync(path.join(r.dir, '.claude'), { recursive: true });
+		fs.writeFileSync(path.join(r.dir, '.claude', 'settings.json'), JSON.stringify(settings));
+		r.git('add', '-f', '.claude/settings.json');
+		r.git('commit', '-qm', 'branch settings');
+		r.git('checkout', '-q', 'trunk');
+	};
+	const kitHook = { type: 'command', command: 'node', args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'prompt'] };
+	for (const event of ['PreToolUse', 'PermissionRequest']) {
+		onBranch({ hooks: { [event]: [{ matcher: 'Bash', hooks: [kitHook] }] } });
+		const bad = await runIt(r, good(r.plugin));
+		assert.equal(bad.code, 2, `${event} kit-hook must be refused: ${bad.out}`);
+		assert.equal(bad.calls.length, 0, `${event}: no spawn on kit-hook`);
+	}
+
+	onBranch({ hooks: {
+		PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }],
+		UserPromptSubmit: [{ hooks: [kitHook] }],
+	} });
+	const ok = await runIt(r, good(r.plugin));
+	assert.equal(ok.code, 0, `noop true PreToolUse and UserPromptSubmit kit-hook pass: ${ok.out}`);
+});
