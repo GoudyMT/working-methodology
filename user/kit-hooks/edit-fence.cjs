@@ -306,6 +306,14 @@ function shellCall(input, cwd) {
 	return noList(input.agent_type);
 }
 
+// A plain file with multiple hard links shares an inode across paths, which may point outside this worktree.
+function hasHardLinks(filePath) {
+	try {
+		const st = fs.lstatSync(filePath);
+		return st.isFile() && st.nlink > 1;
+	} catch { return false; }
+}
+
 // A shell call that writes: every target is one the fence can read, in this worktree and on the list.
 function writingCall(input, rootTop, listFile, targets) {
 	if (!listFile || !fs.existsSync(listFile)) return noList(input.agent_type);
@@ -316,6 +324,7 @@ function writingCall(input, rootTop, listFile, targets) {
 		const target = real(abs);
 		const rel = path.relative(root, target);
 		if (outsideOf(rel)) return refuse('Blocked: write outside your worktree: ', target, ". Write only your unit's files.");
+		if (hasHardLinks(abs) || (target !== abs && hasHardLinks(target))) return refuse('Blocked: ', rel, ' has multiple hard links (nlink > 1); refuse editing a shared inode.');
 		if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) return refuse('Blocked: ', rel, ' is a test file or the unit list; a builder reports it to the lead.');
 		if (!allowed.includes(norm(rel))) return offList(rel);
 	}
@@ -341,10 +350,15 @@ function main(input) {
 		return 0;
 	}
 	const root = real(path.resolve(top.stdout.trim()));
-	const target = real(path.resolve(cwd, file));
+	const abs = path.resolve(cwd, file);
+	const target = real(abs);
 	const rel = path.relative(root, target);
 	if (rel.startsWith('..') || path.isAbsolute(rel)) {
 		process.stderr.write(`Blocked: ${target} is outside this builder's worktree (${root}). Edit only files of your unit, in your worktree.\n`);
+		return 2;
+	}
+	if (LISTED_ROLE.test(String(input.agent_type)) && (hasHardLinks(abs) || (target !== abs && hasHardLinks(target)))) {
+		process.stderr.write(`Blocked: ${rel} has multiple hard links (nlink > 1); refuse editing a shared inode.\n`);
 		return 2;
 	}
 	if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {

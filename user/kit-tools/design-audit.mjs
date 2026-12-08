@@ -94,7 +94,7 @@ function summaryCmd(rest) {
 	process.stdout.write(`${JSON.stringify(counts)}\n`);
 }
 
-// The sections of a Markdown text from "##" down, as { level, title, body }. A section ends at the next heading of its
+// The sections of a Markdown text from "#" down, as { level, title, body }. A section ends at the next heading of its
 // level or higher, and a "#" line inside a code fence is body text.
 function sections(text) {
 	const out = [];
@@ -107,7 +107,7 @@ function sections(text) {
 		const head = !fence && !mark ? /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line) : null;
 		while (head && open.length && open[open.length - 1].level >= head[1].length) open.pop();
 		for (const s of open) s.body.push(line);
-		if (head && head[1].length >= 2) {
+		if (head && head[1].length >= 1) {
 			const s = { level: head[1].length, title: head[2].trim(), body: [] };
 			open.push(s);
 			out.push(s);

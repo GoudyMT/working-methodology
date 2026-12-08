@@ -636,7 +636,7 @@ const PIPE_WRITERS = new Set(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', '
 // A .NET static call that writes or deletes a file, as PowerShell runs it: [IO.File]::WriteAllText("a", "x").
 const DOTNET_WRITE = /\]::\s*(?:Write|Append|Delete|Move|Copy|Replace|Create|Open|SetAttributes|Encrypt|Decrypt)\w*\s*\(/i;
 // Calls in an inline script that write or delete a file.
-const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
+const SCRIPT_WRITE = /\b(?:write|append|copy|rename|link|symlink|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The words a command surely writes or deletes. shellWriteTargets' main list holds every path a command may touch, which
@@ -645,7 +645,7 @@ const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|ope
 const NULL_DEVICE = /^(?:\/dev\/(?:null|stdout|stderr|tty)|nul:?|\$null)$/i;
 // PowerShell cmdlets and their own aliases, whose targets are named by parameter or by position.
 const PS_WRITERS = new Set(['set-content', 'sc', 'add-content', 'ac', 'clear-content', 'clc', 'out-file', 'remove-item', 'ri', 'copy-item', 'cpi', 'move-item', 'mi', 'rename-item', 'rni', 'new-item', 'ni', 'tee-object', 'set-itemproperty', 'sp']);
-const PS_VALUED = ['path', 'literalpath', 'filepath', 'destination', 'value', 'newname', 'name', 'itemtype', 'type', 'encoding', 'filter', 'include', 'exclude', 'stream', 'width', 'inputobject', 'erroraction', 'warningaction', 'variable'];
+const PS_VALUED = ['path', 'literalpath', 'filepath', 'destination', 'target', 'value', 'newname', 'name', 'itemtype', 'type', 'encoding', 'filter', 'include', 'exclude', 'stream', 'width', 'inputobject', 'erroraction', 'warningaction', 'variable'];
 
 // The words of a PowerShell file cmdlet that name what it writes; null when it names nothing the guard can see.
 function cmdletWrites(name, args) {
@@ -669,8 +669,15 @@ function cmdletWrites(name, args) {
 		return first === undefined ? null : [first, ...(to === undefined ? [] : [path.join(path.dirname(unquote(first)), unquote(to))])];
 	}
 	if (name === 'new-item' || name === 'ni') {
-		if (/^dir/i.test(unquote(named.itemtype ?? named.type ?? ''))) return [];
-		if (named.name !== undefined) return [path.join(unquote(first ?? '.'), unquote(named.name))];
+		const itemType = unquote(named.itemtype ?? named.type ?? '');
+		if (/^dir/i.test(itemType)) return [];
+		const dest = named.name !== undefined ? path.join(unquote(first ?? '.'), unquote(named.name)) : first;
+		if (/^(?:hardlink|symboliclink|junction)$/i.test(itemType)) {
+			const linkTarget = named.target ?? named.value;
+			const out = [...(dest !== undefined ? [dest] : []), ...(linkTarget !== undefined ? [linkTarget] : [null])];
+			return out.length ? out : null;
+		}
+		if (named.name !== undefined) return [dest];
 	}
 	if (name === 'remove-item' || name === 'ri' || name === 'rm' || name === 'del') return where !== undefined ? [where] : free.length ? free : null;
 	if (name === 'tee-object' && first === undefined && named.variable !== undefined) return [];
@@ -684,7 +691,7 @@ function writerWords(name, args, dir) {
 	if (outFile.length) return outFile;
 	if (PS_WRITERS.has(name)) return cmdletWrites(name, args) ?? [null];
 	if (args.some((w) => /^-(?:path|literalpath|destination|filepath)$/i.test(w))) return cmdletWrites(name, args) ?? [];
-	const dosFlags = ['copy', 'move', 'del', 'erase', 'rd', 'rmdir', 'ren', 'rename'].includes(name);
+	const dosFlags = ['copy', 'move', 'del', 'erase', 'rd', 'rmdir', 'ren', 'rename', 'xcopy', 'robocopy', 'mklink'].includes(name);
 	const operands = (valued = null) => {
 		const out = [];
 		for (let i = 0; i < args.length; i++) {
@@ -701,7 +708,7 @@ function writerWords(name, args, dir) {
 		if (dest === undefined) return [];
 		let written = [dest];
 		try { if (fs.statSync(path.resolve(dir, unquote(dest))).isDirectory()) written = rest.map((s) => path.join(unquote(dest), path.basename(unquote(s)))); } catch { /* the destination is a file */ }
-		return name === 'mv' || name === 'move' ? [...rest, ...written] : written;
+		return name === 'mv' || name === 'move' || name === 'ln' ? [...rest, ...written] : written;
 	}
 	if (['rm', 'del', 'erase', 'rd', 'rmdir', 'unlink', 'shred', 'ren', 'rename', 'tee', 'patch'].includes(name)) return operands();
 	if (name === 'touch') return operands(/^-[drt]$/);
@@ -710,6 +717,79 @@ function writerWords(name, args, dir) {
 		const scripted = args.some((w) => /^(?:-[A-Za-z]*[ef]|--expression|--file)/.test(w));
 		const rest = operands(/^(?:-e|-f|--expression|--file)$/);
 		return scripted ? rest : rest.slice(1);
+	}
+	if (name === 'tar') {
+		const plain = args.map((w) => unquote(w));
+		const bsd = plain.length > 0 && !/^-/.test(plain[0]) ? plain[0] : '';
+		const isList = plain.some((w) => /^--(?:list|diff|compare)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[td]/.test(w))) || (bsd && /[td]/.test(bsd) && !/[xcru]/.test(bsd));
+		if (isList) return [];
+		const isExtract = plain.some((w) => /^--(?:extract|get)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /x/.test(w))) || (bsd && /x/.test(bsd));
+		if (isExtract) {
+			const dirs = [];
+			for (let i = 0; i < plain.length; i++) {
+				const w = plain[i];
+				if ((w === '-C' || w === '--directory') && i + 1 < plain.length) dirs.push(plain[++i]);
+				else if (/^--directory=(.+)$/s.test(w)) dirs.push(w.slice('--directory='.length));
+				else if (/^-C(.+)$/s.test(w)) dirs.push(w.slice(2));
+			}
+			return [...dirs, null];
+		}
+		const isCreate = plain.some((w) => /^--(?:create|append|update)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[cru]/.test(w))) || (bsd && /[cru]/.test(bsd));
+		if (isCreate) {
+			let archive = null;
+			for (let i = 0; i < plain.length; i++) {
+				const w = plain[i];
+				if ((w === '--file' || (/^-[A-Za-z]*f$/.test(w) && !w.startsWith('--'))) && i + 1 < plain.length) { archive = plain[i + 1]; break; }
+				const eq = /^--file=(.+)$/s.exec(w);
+				if (eq) { archive = eq[1]; break; }
+				const joined = /^-[A-Za-z]*f(.+)$/s.exec(w);
+				if (joined && !w.startsWith('--')) { archive = joined[1]; break; }
+			}
+			if (archive === null && bsd && /f/.test(bsd) && plain.length > 1) archive = plain[1];
+			return archive && archive !== '-' ? [archive] : [null];
+		}
+		return [];
+	}
+	if (name === 'unzip') {
+		const plain = args.map((w) => unquote(w));
+		if (plain.some((w) => /^--(?:list|help|version)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[lZtpvh]/.test(w)))) return [];
+		if (!plain.length) return [];
+		const dests = [];
+		for (let i = 0; i < plain.length; i++) {
+			const w = plain[i];
+			if ((w === '-d' || w === '--directory') && i + 1 < plain.length) dests.push(plain[++i]);
+			else if (/^-d(.+)$/s.test(w)) dests.push(w.slice(2));
+			else if (/^--directory=(.+)$/s.test(w)) dests.push(w.slice('--directory='.length));
+		}
+		return [...dests, null];
+	}
+	if (name === 'xcopy' || name === 'robocopy') {
+		const ops = operands();
+		if (name === 'robocopy') return ops.length >= 2 ? [ops[1], null] : ops.length ? [null] : [];
+		return ops.length >= 2 ? [ops[1], null] : ops.length ? [null] : [];
+	}
+	if (name === 'rsync') {
+		const plain = args.map((w) => unquote(w));
+		if (plain.some((w) => /^--(?:dry-run|list-only|help|version)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[nh]/.test(w)))) return [];
+		const valued = /^(?:-e|--rsh|--exclude|--exclude-from|--include|--include-from|--files-from|--filter|--chmod|--chown|--bwlimit|--timeout|--compare-dest|--copy-dest|--link-dest|--backup-dir|--suffix|--log-file|--out-format|--port|--address|--password-file|--temp-dir|--partial-dir|--sockopts)$/;
+		const ops = operands(valued);
+		if (ops.length < 2) return ops.length ? [null] : [];
+		const dest = ops[ops.length - 1];
+		const recursive = ops.length > 2 || plain.some((w) => /^--(?:recursive|archive)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[ra]/.test(w))) || /[\\/]$/.test(unquote(dest)) || (() => { try { return fs.statSync(path.resolve(dir, unquote(dest))).isDirectory(); } catch { return false; } })();
+		return recursive ? [dest, null] : [dest];
+	}
+	if (name === 'awk' || name === 'gawk') {
+		const plain = args.map((w) => unquote(w));
+		const inplace = plain.some((w, i) => (w === '-i' && /^(?:inplace|xml)$/i.test(plain[i + 1] || '')) || /^-(?:i|l)inplace$/i.test(w) || /^--(?:include|load)=inplace$/i.test(w));
+		if (!inplace) return [];
+		const ops = operands(/^(?:-[ilvFfeEW]|--(?:include|load|assign|field-separator|file|source|exec))$/);
+		const hasProg = plain.some((w) => /^(?:-[efE]|--(?:file|source|exec))(?:=|$)/.test(w));
+		const files = hasProg ? ops : ops.slice(1);
+		return files.length ? files : [null];
+	}
+	if (name === 'mklink') {
+		const ops = operands();
+		return ops.length >= 2 ? ops : ops.length ? [...ops, null] : [null];
 	}
 	if (name === 'dd') return args.flatMap((w) => { const m = /^of=(.+)$/s.exec(unquote(w)); return m ? [m[1]] : []; });
 	if (name === 'sort' || name === 'curl' || name === 'wget') {
@@ -728,7 +808,7 @@ function writerWords(name, args, dir) {
 
 // A string literal at the start of a call's argument list, followed by the next argument or the end of the call.
 const FIRST_LITERAL = /^\s*(?:[rRbBu]{1,2})?(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*(?=[,)])/;
-const SCRIPT_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|cpSync|renameSync|renames|rename|unlinkSync|unlink|rmSync|rmdirSync|rmtree|rmdir|rm|truncateSync|truncate|openSync|open|copytree|copyfile|copy2|copy|move|remove|writeSync|write|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\s*\(/g;
+const SCRIPT_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|cpSync|renameSync|renames|rename|linkSync|link|symlinkSync|symlink|unlinkSync|unlink|rmSync|rmdirSync|rmtree|rmdir|rm|truncateSync|truncate|openSync|open|copytree|copyfile|copy2|copy|move|remove|writeSync|write|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\s*\(/g;
 
 /**
  * What an inline node or python script writes.
@@ -759,10 +839,10 @@ function scriptWrites(script) {
 			const mode = /^,\s*(['"])([^'"]*)\1/.exec(after);
 			if (after.startsWith(')') || (mode && /^r[bt]?$/.test(mode[2]))) continue;
 		}
-		if (/^(?:copy|cpSync|rename|move)/.test(name)) {
+		if (/^(?:copy|cpSync|rename|move|link|symlink)/.test(name)) {
 			const second = FIRST_LITERAL.exec(after.replace(/^,/, ''));
-			if (!second) { blind = true; continue; }
-			if (/^(?:rename|move)/.test(name)) files.push(first[2]);
+			if (!second || (second[1] === '`' && second[2].includes('${'))) { blind = true; continue; }
+			if (/^(?:rename|move|link|symlink)/.test(name)) files.push(first[2]);
 			files.push(second[2]);
 			continue;
 		}
@@ -956,8 +1036,12 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 					const target = rest.slice(1).find((w) => !/^-/.test(unquote(w)));
 					if (target !== undefined) at(target);
 				}
+			const applyReadOnly = sub === 'apply' && rest.some((w) => /^--(?:check|stat|numstat|summary)$/.test(unquote(w))) && !rest.some((w) => unquote(w) === '--apply');
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
-			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
+			else if (GIT_CONTENT.has(sub) && !applyReadOnly && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) {
+				out.dynamic.push(words.join(' '));
+				if (sub === 'apply') out.blind.push(words.join(' '));
+			}
 			else if (GIT_WRITES.has(sub)) {
 				// checkout also names a branch: only a path after "--" or one on disk is surely a file it writes.
 				const dashed = rest.indexOf('--');
