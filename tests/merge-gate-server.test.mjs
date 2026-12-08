@@ -527,3 +527,66 @@ test('all kit gh --json callers ask only for fields that exist in the real gh', 
 	const unknown = calls.flatMap((c) => c.fields.filter((f) => !known.get(`${c.noun} ${c.verb}`).has(f)).map((f) => `${c.file}: gh ${c.noun} ${c.verb} --json ${f}`));
 	assert.deepEqual(unknown, []);
 });
+
+// why: guards rule:standing-grants - historical red-run rows from removed worktrees never block valid PRs while bad branch rows fail closed, and T3 receipts never satisfy standing-grant auto-merge
+test('U2 regression: merge-gate allows removed-worktree historical red-run rows and holds t3 sweeps for owner', () => {
+	const key = crypto.randomBytes(32);
+	const oldKey = crypto.randomBytes(32);
+	const signed = (sha, under = key) => contracts.signProofRow({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 8), source: 'flow-check red', tests: [{ name: 'a test', redState: 'assertion-fail' }] }, under);
+	const withRed = (lines) => {
+		const t = setup();
+		for (const d of [t.work, fs.realpathSync.native(t.work)]) {
+			const at = path.join(t.config, 'kit-guard', contracts.recordNameOf(d), 'red-run.key');
+			fs.mkdirSync(path.dirname(at), { recursive: true });
+			fs.writeFileSync(at, key);
+		}
+		fs.writeFileSync(path.join(t.work, '.git', 'kit-red-runs.jsonl'), lines(t).map((r) => JSON.stringify(r)).join('\n') + '\n');
+		return t;
+	};
+	const kept = process.env.KIT_CLAUDE_HOME;
+	try {
+		const offBranchSha = 'd'.repeat(40);
+		const ok = withRed((t) => [signed(offBranchSha, oldKey), signed(t.sha, key)]);
+		process.env.KIT_CLAUDE_HOME = ok.config;
+		const passRes = gate.check(ok.opts);
+		assert.equal(passRes.go, true, passRes.faults.join('; '));
+
+		const badBranch = withRed((t) => [signed(offBranchSha, oldKey), signed(t.sha, oldKey)]);
+		process.env.KIT_CLAUDE_HOME = badBranch.config;
+		const badBranchRes = gate.check(badBranch.opts);
+		assert.equal(badBranchRes.go, false);
+		assert.match(badBranchRes.faults.join('\n'), /kit-red-runs/);
+
+		const unsignedOld = withRed((t) => {
+			const { hmac, alg, ...rest } = signed(offBranchSha, oldKey);
+			return [rest, signed(t.sha, key)];
+		});
+		process.env.KIT_CLAUDE_HOME = unsignedOld.config;
+		const unsignedOldRes = gate.check(unsignedOld.opts);
+		assert.equal(unsignedOldRes.go, false);
+		assert.match(unsignedOldRes.faults.join('\n'), /kit-red-runs/);
+	} finally {
+		if (kept === undefined) delete process.env.KIT_CLAUDE_HOME;
+		else process.env.KIT_CLAUDE_HOME = kept;
+	}
+	// T3 receipts remain the lead's word, so merge-gate holds the PR for the owner even when draft.
+	for (const isDraft of [false, true]) {
+		const t3 = setup();
+		t3.state.pr.isDraft = isDraft;
+		const logFile = path.join(t3.work, '.git', 'kit-sweep-approvals.jsonl');
+		const contract = path.join(t3.work, 'reports/sweeps/c.json');
+		fs.rmSync(logFile);
+		for (const entry of [
+			{ kind: 'decision', contract, hash: 'c', tier: 'feature', agents: 1, decision: 'approved', head: t3.sha },
+			{ kind: 'outcome', contract, tokens: 10, t3: true },
+		]) {
+			const prevLines = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean) : [];
+			fs.appendFileSync(logFile, `${JSON.stringify({ time: '2026-11-05T00:00:00.000Z', ...entry, prev: prevLines.length ? logSha(prevLines[prevLines.length - 1]) : '' })}\n`);
+		}
+		const res = gate.arm(t3.opts);
+		assert.equal(res.armed, false);
+		assert.match(res.faults.join('\n'), /T3 receipts|owner/i);
+		assert.deepEqual(res.owed, []);
+		assert.deepEqual(merges(t3), []);
+	}
+});

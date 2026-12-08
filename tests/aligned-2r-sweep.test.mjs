@@ -469,3 +469,33 @@ test('U2 fail-closed: merge-gate missing contracts or verify.mjs decoy in consum
 	for (const d of ['.agents/skills/pre-pr-sweep', '.agents/scripts', 'scripts']) assert.equal(fs.existsSync(path.join(consumer, d, 'ran.txt')), false, `${d}: the decoy never ran`);
 	assert.match(fs.readFileSync(path.join(consumer, '.git', 'kit-guard-open.log'), 'utf8'), /verify/);
 });
+
+// why: catches an approve.mjs that rejects valid historical red-run rows signed in removed worktrees while still holding bad branch rows
+test('U2 regression: approve.mjs allows removed-worktree historical red-run rows while rejecting bad branch rows', async () => {
+	const { approveIn, sweepRepo } = await import('./kit-helpers.mjs');
+	const { recordNameOf, signProofRow } = await import('../user/kit-tools/contracts.mjs');
+	const crypto = require('node:crypto');
+	const key = crypto.randomBytes(32);
+	const oldKey = crypto.randomBytes(32);
+	const setupWithRed = (makeRows) => {
+		const dir = sweepRepo();
+		const home = kitTemp.makeTemp('u2-home-');
+		for (const d of [dir, fs.realpathSync.native(dir)]) {
+			const at = path.join(home, 'kit-guard', recordNameOf(d), 'red-run.key');
+			fs.mkdirSync(path.dirname(at), { recursive: true });
+			fs.writeFileSync(at, key);
+		}
+		const head = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+		const row = (commit, under) => signProofRow({ at: '2026-12-01T00:00:00.000Z', commit, short: commit.slice(0, 8), source: 'flow-check red', tests: [{ name: 'a test', redState: 'assertion-fail' }] }, under);
+		fs.writeFileSync(path.join(dir, '.git', 'kit-red-runs.jsonl'), makeRows(head, row).map((r) => JSON.stringify(r)).join('\n') + '\n');
+		const f = path.join(dir, 'sweeps', 'contract.json');
+		fs.writeFileSync(f, JSON.stringify(featureContract()));
+		return approveIn(dir, [f], { CLAUDE_CONFIG_DIR: home });
+	};
+	const offBranchSha = 'd'.repeat(40);
+	const ok = setupWithRed((head, row) => [row(offBranchSha, oldKey), row(head, key)]);
+	assert.equal(ok.status, 0, ok.stdout);
+	const bad = setupWithRed((head, row) => [row(offBranchSha, oldKey), row(head, oldKey)]);
+	assert.notEqual(bad.status, 0, bad.stdout);
+	assert.match(bad.stdout + bad.stderr, /kit-red-runs/);
+});
