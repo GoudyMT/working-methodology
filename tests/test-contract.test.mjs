@@ -339,3 +339,49 @@ test('U1 why-rule exports in-process contractCheck loads rule index and preserve
 		assert.ok(r.faults.some((f) => /raw.?temp|mk.?dtemp|temp folder/i.test(f)), `${label} was not faulted: ${r.faults.join('; ')}`);
 	}
 });
+
+// why: catches M3 gate-lock preload flags, exported NODE_OPTIONS, and unrecorded runners/package scripts
+test('U1 checker: why-rule M3 holds preloads, exported NODE_OPTIONS, npx/tsx, and npm run', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const { createHash } = await import('node:crypto');
+	const sha = (b) => createHash('sha256').update(b).digest('hex');
+	const root = kitTemp.makeTemp('tc-m3-fix-');
+	const repo = path.join(root, 'app');
+	const home = path.join(root, 'home');
+	const kitRoot = path.join(root, 'kit-release');
+	for (const dir of [path.join(repo, 'tests'), path.join(home, 'kit-hooks'), path.join(kitRoot, 'scripts')]) fs.mkdirSync(dir, { recursive: true });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/x'], { cwd: repo }).status, 0);
+	fs.writeFileSync(path.join(repo, 'tests', 'sample.test.mjs'), '// sample\n');
+	fs.writeFileSync(path.join(kitRoot, 'scripts', 'test-run.mjs'), 'console.log(1);\n');
+	const hook = path.join(home, 'kit-hooks', 'why-rule.cjs');
+	fs.copyFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), hook);
+	const posixed = (p) => p.split(path.sep).join('/');
+	const recorded = posixed(path.join(kitRoot, 'scripts', 'test-run.mjs'));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ version: '2.0.0', files: { 'kit-hooks/why-rule.cjs': sha(fs.readFileSync(hook)) }, kitRoot: posixed(kitRoot),
+		kitScripts: { 'scripts/test-run.mjs': sha('console.log(1);\n') } }));
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none', branch: 'feat/x' }));
+	const heldOf = (commands) => {
+		const probe = `const wr = require(${JSON.stringify(hook)}); const list = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+			process.stdout.write(JSON.stringify(list.map((command) => Boolean(wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: ${JSON.stringify(repo)} })?.held))));`;
+		const r = spawnSync(process.execPath, ['-e', probe], { input: JSON.stringify(commands), encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const expectAll = (commands, want) => heldOf(commands).forEach((got, i) => assert.equal(got, want, `${want ? 'held' : 'allowed'}: ${commands[i]}`));
+
+	expectAll([
+		`node -r evil ${recorded}`,
+		`node --import evil ${recorded}`,
+		`node --require=evil ${recorded}`,
+		`export NODE_OPTIONS="-r ./evil.js"; node ${recorded}`,
+		'npx tsx evil.js',
+		'tsx evil.js',
+		'npm run build',
+		`node -e "console.log(1)" -r evil`,
+	], true);
+	expectAll([
+		`NODE_OPTIONS= node ${recorded}`,
+		'node --test tests/sample.test.mjs',
+		'node --test --test-reporter tap tests/sample.test.mjs',
+	], false);
+});

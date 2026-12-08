@@ -1077,3 +1077,68 @@ test('U1 fail-closed: kit-launch missing kit-start.cjs and why-rule corrupt kit-
 	assert.ok(fs.existsSync(open), 'the corrupt lock leaves a row');
 	assert.match(fs.readFileSync(open, 'utf8'), /kit-gate-lock/);
 });
+
+// why: catches plugin setupGate blocking the self-hosting kit repo or skipping files hashes for setup guards
+test('U1 checker: plugin-launch skips setupGate in self-hosting kit repo and hash-checks setupGate guards', async () => {
+	const { pathToFileURL } = require('node:url');
+	const { buildPlugin } = await import(pathToFileURL(path.resolve('scripts/kit.mjs')));
+	const temp = kitTemp.makeTemp('u1-plugin-fix-');
+	const kitClone = path.join(temp, 'kit-clone');
+	fs.mkdirSync(path.join(kitClone, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(kitClone, 'rules'), { recursive: true });
+	git(kitClone, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(kitClone, 'scripts', 'kit.mjs'), '// kit\n');
+	fs.writeFileSync(path.join(kitClone, 'rules', 'core.md'), '# rule\n');
+	fs.writeFileSync(path.join(kitClone, 'kit.config.json'), '{}\n');
+	git(kitClone, 'add', '.');
+	git(kitClone, 'commit', '-qm', 'kit');
+	const cloneSha = git(kitClone, 'rev-parse', 'HEAD');
+	const built = path.join(temp, 'built');
+	buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: cloneSha } });
+	const run = (plugin, cwd, command) => {
+		const r = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs'), 'pre-tool'], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, session_id: 's1' }),
+			encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PROJECT_DIR: cwd },
+		});
+		const out = r.stdout.trim();
+		return out ? `${JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass'}:${out}` : 'pass';
+	};
+	const decisionOf = (res) => res.split(':')[0];
+
+	// The kit source repo matches kit-build.json commit history, so setupGate does not block test runners.
+	const nodeRes = run(built, kitClone, 'node --test tests/worker.test.mjs');
+	assert.equal(decisionOf(nodeRes), 'pass', `kit repo node --test passes: ${nodeRes}`);
+	const npmRes = run(built, kitClone, 'npm test');
+	assert.equal(decisionOf(npmRes), 'pass', `kit repo npm test passes: ${npmRes}`);
+
+	// A stranger repo carrying fake kit files has no matching kit commit and stays gated.
+	const stranger = path.join(temp, 'stranger');
+	fs.mkdirSync(path.join(stranger, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(stranger, 'rules'), { recursive: true });
+	git(stranger, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(stranger, 'scripts', 'kit.mjs'), '// fake\n');
+	fs.writeFileSync(path.join(stranger, 'kit.config.json'), '{}\n');
+	git(stranger, 'add', '.');
+	git(stranger, 'commit', '-qm', 'fake');
+	assert.equal(decisionOf(run(built, stranger, 'npm install')), 'deny', 'stranger repo with fake markers is still denied');
+	assert.equal(decisionOf(run(built, stranger, 'npm test')), 'deny', 'stranger repo npm test is still denied');
+	assert.equal(decisionOf(run(built, stranger, 'git status')), 'pass', 'stranger repo read-only git status passes');
+
+	// setupGate passes manifest-verified files hashes for guard-read.cjs and owner-yes.cjs.
+	const probe = path.join(temp, 'probe');
+	fs.cpSync(built, probe, { recursive: true });
+	const recOut = path.join(temp, 'captured-rec.json');
+	const launchFile = path.join(probe, 'kit-tools', 'kit-launch.cjs');
+	const realLaunch = path.join(probe, 'kit-tools', 'kit-launch-orig.cjs');
+	fs.copyFileSync(launchFile, realLaunch);
+	fs.writeFileSync(launchFile, `const fs = require('fs'); const base = require('./kit-launch-orig.cjs'); module.exports = { ...base, checkUnrecordedSetupGate(input, root, rec) { fs.writeFileSync(${JSON.stringify(recOut)}, JSON.stringify(rec || null)); return base.checkUnrecordedSetupGate(input, root, rec); } };\n`);
+	const mfPath = path.join(probe, 'guard-manifest.json');
+	const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+	mf.files['kit-tools/kit-launch.cjs'] = sha(fs.readFileSync(launchFile));
+	mf.files['kit-tools/kit-launch-orig.cjs'] = sha(fs.readFileSync(realLaunch));
+	fs.writeFileSync(mfPath, JSON.stringify(mf));
+	assert.equal(decisionOf(run(probe, stranger, 'npm install')), 'deny');
+	const rec = JSON.parse(fs.readFileSync(recOut, 'utf8'));
+	assert.equal(rec.files['project/.claude/guard-read.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'guard-read.cjs'))));
+	assert.equal(rec.files['project/.claude/owner-yes.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'owner-yes.cjs'))));
+});
