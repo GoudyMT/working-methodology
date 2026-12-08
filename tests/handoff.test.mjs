@@ -2074,6 +2074,41 @@ test('U1 repeat: edit-fence hydration one-time claim and why-rule contractCheck 
 	}
 });
 
+// why: catches edit-fence allowing listed roles to hard-link outside worktree or edit nlink>1 shared inodes
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"return st.isFile() && st.nlink > 1;","to":"return false && st.isFile() && st.nlink > 1;"}
+test('U1 sweep: edit-fence blocks listed-role ln from outside worktree and edits to nlink > 1 files', () => {
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const root = tempDir();
+	const main = path.join(root, 'app');
+	const wt = path.join(root, 'wt');
+	fs.mkdirSync(main, { recursive: true });
+	const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+	git('init', '-q', '-b', 'feat/lead');
+	fs.writeFileSync(path.join(main, 'README.md'), 'hi\n');
+	git('add', '.');
+	git('commit', '-qm', 'init');
+	git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+	const list = path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt');
+	fs.writeFileSync(list, 'listed.txt\nnormal.txt\n');
+	const outsideFile = path.join(root, 'outside.txt');
+	fs.writeFileSync(outsideFile, 'outside\n');
+	const call = (tool_name, tool_input) => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8',
+		input: JSON.stringify({ tool_name, tool_input, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder' }) });
+
+	const lnCall = call('Bash', { command: `ln "${outsideFile.replace(/\\/g, '/')}" listed.txt` });
+	assert.equal(lnCall.status, 2, `ln from outside worktree must block: ${lnCall.stderr}`);
+
+	fs.linkSync(outsideFile, path.join(wt, 'listed.txt'));
+	const editLinked = call('Edit', { file_path: path.join(wt, 'listed.txt'), old_string: 'outside', new_string: 'pwn' });
+	assert.equal(editLinked.status, 2, `Edit of nlink > 1 file must block: ${editLinked.stderr}`);
+	const bashLinked = call('Bash', { command: 'echo x > listed.txt' });
+	assert.equal(bashLinked.status, 2, `Bash redirect to nlink > 1 file must block: ${bashLinked.stderr}`);
+
+	fs.writeFileSync(path.join(wt, 'normal.txt'), 'ok\n');
+	const editNormal = call('Edit', { file_path: path.join(wt, 'normal.txt'), old_string: 'ok', new_string: 'ok2' });
+	assert.equal(editNormal.status, 0, `Edit of nlink === 1 file must pass: ${editNormal.stderr}`);
+});
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {

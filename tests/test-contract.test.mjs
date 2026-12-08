@@ -1013,3 +1013,37 @@ test('why-rule holds assign-redirect chains, PowerShell call and dot-source oper
 		'return git status',
 	], false);
 });
+
+// why: catches shellWriteTargets missing archive/sync/patch/awk/link writers or ln/New-Item link sources
+// planted: {"file":"user/kit-hooks/why-rule.cjs","was":"return name === 'mv' || name === 'move' || name === 'ln' ? [...rest, ...written] : written;","to":"return name === 'mv' || name === 'move' ? [...rest, ...written] : written;"}
+test('U1 sweep: shellWriteTargets catches archive sync patch awk mklink fs.link and link sources without blinding readers', () => {
+	need('shellWriteTargets');
+	const cwd = kitTemp.makeTemp('swt-sweep-');
+	for (const cmd of ['tar -xf a.tar', 'tar xf a.tar -C out', 'unzip -o a.zip', 'unzip a.zip -d out', 'xcopy src dst /s', 'robocopy src dst', 'rsync -a src/ dst/', 'git apply p.patch']) {
+		const t = wr.shellWriteTargets(cmd, cwd);
+		assert.ok(t.writes.length > 0 || t.blind.length > 0, `expected write or blind for: ${cmd}`);
+	}
+	for (const cmd of ['tar -xf a.tar', 'unzip -o a.zip', 'xcopy src dst /s', 'robocopy src dst', 'rsync -a src/ dst/', 'git apply p.patch']) {
+		assert.ok(wr.shellWriteTargets(cmd, cwd).blind.length > 0, `expected blind for: ${cmd}`);
+	}
+	assert.ok(wr.shellWriteTargets('tar -cf out.tar src', cwd).writes.includes(path.resolve(cwd, 'out.tar')), 'tar -cf archive target');
+	assert.ok(wr.shellWriteTargets("awk -i inplace '{print}' f.txt", cwd).writes.includes(path.resolve(cwd, 'f.txt')), 'awk -i inplace target');
+	assert.ok(wr.shellWriteTargets("gawk -i inplace '{print}' f.txt", cwd).writes.includes(path.resolve(cwd, 'f.txt')), 'gawk -i inplace target');
+	const mk = wr.shellWriteTargets('mklink link.txt target.txt', cwd);
+	assert.ok(mk.writes.includes(path.resolve(cwd, 'link.txt')) && mk.writes.includes(path.resolve(cwd, 'target.txt')), 'mklink both operands');
+	for (const fn of ['linkSync', 'symlinkSync']) {
+		const res = wr.shellWriteTargets(`node -e "fs.${fn}('src.txt', 'dst.txt')"`, cwd);
+		assert.ok(res.writes.includes(path.resolve(cwd, 'src.txt')) && res.writes.includes(path.resolve(cwd, 'dst.txt')), `${fn} both args`);
+	}
+	assert.ok(wr.shellWriteTargets('node -e "fs.linkSync(a, b)"', cwd).blind.length > 0, 'non-literal fs.linkSync is blind');
+	const lnT = wr.shellWriteTargets('ln ../../main/file listed.txt', cwd);
+	assert.ok(lnT.writes.includes(path.resolve(cwd, '../../main/file')) && lnT.writes.includes(path.resolve(cwd, 'listed.txt')), 'ln source and dest');
+	const niT = wr.shellWriteTargets('New-Item -ItemType HardLink -Path listed.txt -Target ../../main/file', cwd);
+	assert.ok(niT.writes.includes(path.resolve(cwd, 'listed.txt')) && niT.writes.includes(path.resolve(cwd, '../../main/file')), 'New-Item HardLink path and target');
+
+	for (const cmd of ['tar -tf a.tar', 'unzip -l a.zip', 'rsync -n a b', 'git apply --check p.patch', "awk '{print}' f.txt", 'node --test tests/a.test.mjs', 'npm test', 'npx tsc --noEmit', 'rg foo src/', 'eslint src/']) {
+		const t = wr.shellWriteTargets(cmd, cwd);
+		assert.equal(t.writes.length, 0, `reader must have 0 writes: ${cmd}`);
+		assert.equal(t.blind.length, 0, `reader must have 0 blind: ${cmd}`);
+	}
+});
