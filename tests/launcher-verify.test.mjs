@@ -218,21 +218,24 @@ test('the launcher holds a kit tool run from another Claude folder, and names th
 	assert.equal(call('node ~/.claude/skills/pre-pr-sweep/approve.mjs c.json'), null);
 });
 
-// The build 22 sweep: the settings line ran a bare sh, found first on the session's PATH, so a planted sh could answer for
-// every guard. It names /bin/sh, and a line that still says sh is not the wired one.
-// why: guards rule:security-standards (a settings line that runs a sh found on the session's PATH)
-test('the settings line runs /bin/sh, and a bare sh line is not the wired one', () => {
+// Weekly #3 / build 22 sweep: the settings line runs pinned node with kit-start.cjs (never bare node or old
+// /bin/sh kit-start.sh found on PATH), and a downgraded or unpinned line is not wired.
+// why: guards rule:security-standards (a settings line that runs an unpinned executable or old sh launcher)
+test('the settings line runs pinned node with kit-start.cjs, and a bare node or kit-start.sh line is not wired', () => {
 	const { file, L } = launcher();
 	const node = process.execPath;
 	let line = '';
 	assert.doesNotThrow(() => { line = L.launchCommand(file, node); }, 'launchCommand builds the line');
-	assert.ok(line.startsWith("NODE_OPTIONS= /bin/sh '"), line);
+	assert.ok(line.startsWith("NODE_OPTIONS= '"), line);
+	assert.match(line, /kit-start\.cjs'\s+'[^']*kit-launch\.cjs'/);
+	assert.doesNotMatch(line, /\/bin\/sh|kit-start\.sh/);
 	const settings = (command) => ({ hooks: {
 		PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command, onFailure: 'block' }] }],
 		ConfigChange: [{ hooks: [{ type: 'command', command: L.launchCommand(file, node, 'config-change'), onFailure: 'block' }] }],
 	} });
 	assert.equal(L.launcherWired(settings(line), file, node), true, 'the line install writes is wired');
-	assert.equal(L.launcherWired(settings(line.replace('/bin/sh', 'sh')), file, node), false, 'a bare sh is not');
+	assert.equal(L.launcherWired(settings(line.replace(/'[^']*node(?:\.exe)?'/i, 'node')), file, node), false, 'a bare node is not');
+	assert.equal(L.launcherWired(settings(line.replace('kit-start.cjs', 'kit-start.sh')), file, node), false, 'an old kit-start.sh line is not');
 });
 
 // K216 (build 23b): in config-change mode a thrown error printed nothing, and nothing printed lets a settings change
