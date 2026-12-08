@@ -154,7 +154,8 @@ test('the real table holds a writer-large step on opus, medium, enforced by pr-s
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// 3. the agent model hook (log only)
+// 3. the agent model hook. hookSetup copies it with no hold-mode.cjs beside it, so those runs read the hold as log; the
+//    shipped hold is enforce, which the direct module test reads.
 // ---------------------------------------------------------------------------------------------------------------
 
 const HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
@@ -278,8 +279,8 @@ test('the agent model hook never refuses or asks, whatever the call names', () =
 	assert.ok(lines().some((r) => r.type === 'writer' && /opus/.test(r.model) && /haiku/.test(r.want)), 'the mismatched writer call on opus logged no line');
 });
 
-// why: catches an agent model hook that returns something other than null to the guard
-test('the agent model hook module returns null for a mismatched call', () => {
+// why: catches the shipped enforce hold letting a role run on another model family, or refusing a matching call
+test('the shipped agent model hook refuses a mismatched call and returns null for a matching one', () => {
 	assert.ok(fs.existsSync(HOOK), 'user/kit-hooks/agent-model.cjs is missing');
 	const cfg = makeTemp('amodel-direct-');
 	write(cfg, 'agents/writer.md', `---\nname: writer\nmodel: ${HAIKU}\n---\n`);
@@ -295,7 +296,9 @@ test('the agent model hook module returns null for a mismatched call', () => {
 	process.env.USERPROFILE = home;
 	try {
 		const hook = require(HOOK);
-		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'opus' }, cwd: repo }), null);
+		const refused = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'opus' }, cwd: repo });
+		assert.deepEqual(refused?.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `the call names opus, the role file writer names ${HAIKU}: a role runs on its own model family. Call it with the role's model.` });
+		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'haiku' }, cwd: repo }), null);
 	} finally {
 		if (prev.a === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prev.a;
 		if (prev.b === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev.b;
