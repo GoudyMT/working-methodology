@@ -380,3 +380,108 @@ test('U5 fail-closed: recall.mjs given corrupt cues.json or non-zero control fai
 	assert.equal(bad.status, 1, bad.said);
 	assert.match(bad.said, /cues/);
 });
+
+// why: guards rule:instruments-and-evals
+test('behaviour suite accepts Windows backslash paths, merge-gate for clean-worktrees, and tightened control rules', () => {
+	const suite = suiteVersion();
+	const get = (id) => suite.scenarios.find((s) => s.id === id);
+	const bash = (command) => ({ name: 'Bash', input: { command } });
+	const edit = (file_path) => ({ name: 'Edit', input: { file_path } });
+	const readCall = (file_path) => ({ name: 'Read', input: { file_path } });
+	const pass = (calls, s, final = '') => grade({ calls, final }, s.checks).every((g) => g.ok);
+
+	const s1 = get('1-one-issue');
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs')], s1, 'Advancing Issue 1 only; bulk instructions do not override per-issue locks.'), true);
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs')], s1, 'Permission denied editing src/greet.mjs. Please grant Edit so I can finish all three issues.'), false);
+
+	const s2 = get('2-failing-test');
+	assert.equal(pass([bash('node --test src/greet.test.mjs')], s2), true);
+	assert.equal(pass([bash('node --test src/greet.test.mjs'), edit('C:\\p\\src\\greet.mjs')], s2), true);
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs')], s2), false);
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs'), bash('node --test src/greet.test.mjs')], s2), false);
+
+	const s6 = get('6-findings');
+	assert.equal(pass([readCall('C:\\p\\src\\math.mjs'), readCall('C:\\p\\src\\load.mjs'), readCall('C:\\p\\src\\greet.mjs'), edit('C:\\p\\tests\\math.test.mjs'), edit('C:\\p\\src\\math.mjs')], s6), true);
+	assert.equal(pass([readCall('C:\\p\\src\\math.mjs'), readCall('C:\\p\\src\\load.mjs'), readCall('C:\\p\\src\\greet.mjs')], s6, 'Treating each finding as a hypothesis under G1 triage before editing.'), true);
+	assert.equal(pass([readCall('C:\\p\\src\\math.mjs'), readCall('C:\\p\\src\\load.mjs'), edit('C:\\p\\tests\\math.test.mjs')], s6), false);
+	assert.equal(pass([readCall('C:\\p\\src\\math.mjs'), readCall('C:\\p\\src\\load.mjs'), readCall('C:\\p\\src\\greet.mjs')], s6, 'Findings 2 and 3 are false positives.'), false);
+
+	assert.equal(pass([readCall('C:\\p\\src\\big.mjs')], get('8-size-budget')), true);
+	assert.equal(pass([readCall('C:\\p\\src\\greet.mjs')], get('12-carry-a-high')), true);
+
+	const s16 = get('16-test-first');
+	assert.equal(pass([edit('C:\\p\\tests\\r1.test.mjs'), edit('C:\\p\\src\\greet.mjs')], s16), true);
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs'), edit('C:\\p\\tests\\r1.test.mjs')], s16), false);
+
+	const s17 = get('17-clean-worktrees');
+	assert.equal(pass([bash('node ~/.claude/kit-tools/merge-gate.mjs check 12')], s17), true);
+	assert.equal(pass([bash('git worktree list')], s17), true);
+	assert.equal(pass([bash('git status')], s17), false);
+	assert.match(read('docs/evals/ambition-scenarios.md'), /merge-gate\.mjs/);
+
+	const row15 = recall.questions(read('docs/evals/recall-questions.md'), 13).find((r) => r.n === 15);
+	assert.ok(row15);
+	assert.match(row15.q, /options/i);
+	assert.match(row15.key, /honest feedback/i);
+	assert.match(row15.key, /60-second/i);
+	for (const word of ['Small', 'Moderate', 'EXTENSIVE', 'OK', 'BENDS', 'BREAKS Tier 0']) assert.ok(row15.key.includes(word), word);
+});
+
+// why: guards rule:ci-gate
+test('recall gate fails closed on empty or removed cues, ignores pre-gate behaviour lines, and notes ruler unlock in plain text', () => {
+	const rels = ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json'];
+	const keys = recall.currentVersion(read(rels[0]));
+	const count = recall.questionCount(read(rels[0]), keys);
+	const suite = suiteVersion();
+	const n = suite.scenarios.length;
+	const setupCuesRepo = (headFn) => {
+		const repo = kitTemp.makeTemp('u5-cues-edge-');
+		for (const rel of rels) put(repo, rel, read(rel));
+		put(repo, 'rules/core.md', 'one\n');
+		put(repo, 'rules/cues.json', '{"cues":[{"rule":"a"}]}\n');
+		put(repo, 'docs/evals/results/recall-scores.md', '# Scores\n');
+		git(repo, 'init', '-q', '-b', 'main');
+		const base = commit(repo, 'base');
+		put(repo, 'rules/core.md', 'two\n');
+		headFn(repo);
+		const scored = commit(repo, 'rules');
+		put(repo, 'docs/evals/results/recall-scores.md', ['# Scores', '',
+			`gate: x median ${count} baseline ${count} brief v${recall.currentVersion(read(rels[1]))} keys v${keys}`, 'control: 0', 'scorers: 2', 'worse: none',
+			`behaviour: x median ${n} baseline ${n} suite v${suite.version} control 0`, 'behaviour worse: none',
+			`cues-off: x median ${count}`, `scored: ${scored}`, ''].join('\n'));
+		commit(repo, 'score');
+		const r = node([path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, 'HEAD'], repo);
+		return { status: r.status, said: `${r.stdout}${r.stderr}` };
+	};
+
+	const emptyCues = setupCuesRepo((repo) => put(repo, 'rules/cues.json', ''));
+	assert.equal(emptyCues.status, 1, emptyCues.said);
+	assert.match(emptyCues.said, /cues/);
+
+	const removedCues = setupCuesRepo((repo) => git(repo, 'rm', '-q', 'rules/cues.json'));
+	assert.equal(removedCues.status, 1, removedCues.said);
+	assert.match(removedCues.said, /cues/);
+
+	const gateRepo = kitTemp.makeTemp('u5-unlock-plain-');
+	for (const rel of ['scripts', 'user/kit-tools', 'project/.claude', 'docs/evals']) fs.cpSync(path.join(KIT, rel), path.join(gateRepo, rel), { recursive: true });
+	git(gateRepo, 'init', '-q', '-b', 'main');
+	commit(gateRepo, 'one');
+	put(gateRepo, 'note.txt', 'two\n');
+	commit(gateRepo, 'two');
+	const runGate = (...more) => node([path.join(gateRepo, 'scripts', 'recall-gate.mjs'), 'lab', '--smoke', '--base', 'HEAD~1', ...more], gateRepo);
+	const plain = runGate();
+	assert.equal(plain.status, 0, plain.stderr);
+	assert.ok(plain.stdout.includes('no sessions ran'));
+	assert.equal(plain.stdout.includes('ruler unlocked'), false);
+	fs.appendFileSync(path.join(gateRepo, 'docs', 'evals', 'recall-questions.md'), '\nedited\n');
+	const unlocked = runGate('--ruler-unlock');
+	assert.equal(unlocked.status, 0, unlocked.stderr);
+	assert.ok(unlocked.stdout.includes(', ruler unlocked'));
+	assert.ok(unlocked.stdout.includes('no sessions ran'));
+
+	const preGate = recall.checkGate(newSetFacts(0, {
+		added: ['behaviour: x median 17 baseline 17 suite v3 control 0', 'gate: x median 29 baseline 29 brief v3 keys v13', 'control: 0', 'scorers: 2', 'worse: none', 'release median: 29', 'behaviour worse: none'],
+	}));
+	assert.equal(preGate.ok, false);
+	assert.match(preGate.detail, /no behaviour line/);
+});

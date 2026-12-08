@@ -187,3 +187,21 @@ test('U5 repeat: coherence-audit.mjs and mine-rules.mjs run twice emit determini
 	assert.deepEqual(await run(prs, findings), first);
 	assert.deepEqual(await run([...prs].reverse(), [...findings].reverse()), first, 'the order of the input changes nothing');
 });
+
+// why: guards rule:ci-gate
+test('coherence-audit exports frozen DEAD_SINCE_LEGACY and checks hook-output-channels per event entry', async () => {
+	const mod = await audit();
+	assert.ok(Array.isArray(mod.DEAD_SINCE_LEGACY) && Object.isFrozen(mod.DEAD_SINCE_LEGACY), 'DEAD_SINCE_LEGACY is a frozen list');
+	assert.deepEqual([...mod.DEAD_SINCE_LEGACY], ['user/kit-hooks/call-cap.cjs#leadTokensIn']);
+
+	await caught('hook-output-channels', {
+		'project/.claude/kit-hook.cjs': (t) => `${t}\nif (MODE === 'prompt') process.stdout.write(JSON.stringify({ systemMessage: 'bare' }));\n`,
+	});
+	await caught('hook-output-channels', {
+		'project/.claude/settings.json': (t) => {
+			const s = JSON.parse(t);
+			s.hooks.PostToolUse = [...(s.hooks.PostToolUse || []), { hooks: [{ type: 'command', command: 'node', args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'prompt'] }] }];
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	});
+});
