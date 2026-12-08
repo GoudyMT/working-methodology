@@ -1,9 +1,9 @@
 'use strict';
 // K174: the kit plugin's one hook launcher. `kit.mjs build plugin` copies this file to <plugin root>/launch.cjs, and
 // the plugin's hooks/hooks.json runs it for every event the plugin wires:
-//   (no mode)       PreToolUse, started through kit-tools/kit-start.sh (K205's timed retry)
+//   (no mode)       PreToolUse, started through kit-tools/kit-start.cjs (K205's timed retry)
 //   session-start   SessionStart: the kit's start-up report, from the plugin's own kit copy (kit-hook.cjs)
-//   prompt          UserPromptSubmit: the kit gate, then kit-hook.cjs prompt
+//   prompt          UserPromptSubmit: the kit gate and kit-hook.cjs prompt, both answers as one
 //   subagent-stop   SubagentStop: each role's Stop hooks
 //   config-change   ConfigChange: a change that takes the guards or this plugin off is blocked
 // The plugin root is the Claude-folder stand-in, laid out as install user lays one out (kit-tools/, kit-hooks/,
@@ -19,6 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const Module = require('module');
 const { spawnSync } = require('child_process');
 
 const ROOT = __dirname;
@@ -490,6 +491,25 @@ function attestApprove(input, root) {
 	}
 }
 
+// The edit-on-main hold, compiled from the bytes just hashed (it loads node builtins only).
+function editOnMain(input, root, bytes) {
+	const held = bytes.get('kit-hooks/edit-on-main.cjs');
+	if (!held || !FILE_WRITES.includes(String(input.tool_name || ''))) return null;
+	const file = path.join(root, 'kit-hooks', 'edit-on-main.cjs');
+	const m = new Module(file, null);
+	m.filename = file;
+	m.paths = Module._nodeModulePaths(path.dirname(file));
+	m._compile(held.toString('utf8'), file);
+	return m.exports.check(input);
+}
+
+// The PC launcher's hold on setup scripts in a repo the kit has no record of, with the guards and the kit scripts this
+// plugin's manifest vouches for (the plugin's install record names no kit folder).
+function setupGate(input, root, bytes, launch) {
+	const kitScripts = Object.fromEntries([...bytes].map(([rel, b]) => [rel, sha(b)]));
+	return launch.checkUnrecordedSetupGate(input, undefined, { kitDir: path.join(root, 'kit'), kitRoot: root, kitScripts });
+}
+
 /** PreToolUse: the strictest answer of the checks above, then the kit's guard from the checked bytes. */
 function preTool(input, root = ROOT) {
 	if (!input || typeof input !== 'object') return deny('Held: the kit plugin launcher could not read this call.');
@@ -507,6 +527,9 @@ function preTool(input, root = ROOT) {
 	const launch = require(path.join(root, 'kit-tools', 'kit-launch.cjs'));
 	const other = launch.otherHomeTool(input, root);
 	if (other) return other;
+	if ((process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE) && /^(?:Agent|Task)$/.test(String(input.tool_name || ''))) return deny('Held: a cloud worker starts no agent of its own.');
+	const early = editOnMain(input, root, m.bytes) || setupGate(input, root, m.bytes, launch);
+	if (early) return early;
 	const role = roleHooks(input, 'PreToolUse', root);
 	if (role) return role;
 	// The guard and every file it loads come from the bytes just hashed (the PC launcher's runGuard), so a file swapped
@@ -535,15 +558,44 @@ function sessionStart(input, raw, root = ROOT) {
 	return r.stdout || '';
 }
 
-/** UserPromptSubmit: the kit gate (a folder with no kit is a full stop), then the kit's per-message check. */
+// Two hooks' answers as one: their messages and added context joined, every other field kept.
+function mergeAnswers(texts) {
+	if (texts.length < 2) return texts[0] || '';
+	const parsed = texts.map((t) => {
+		try { const o = JSON.parse(t); if (o && typeof o === 'object') return o; } catch { /* plain text is added context */ }
+		return { hookSpecificOutput: { additionalContext: t } };
+	});
+	const out = Object.assign({}, ...parsed);
+	const join = (pick) => parsed.map(pick).filter(Boolean).join('\n');
+	const message = join((o) => o.systemMessage);
+	const context = join((o) => o.hookSpecificOutput && o.hookSpecificOutput.additionalContext);
+	if (message) out.systemMessage = message;
+	if (context) out.hookSpecificOutput = { hookEventName: 'UserPromptSubmit', additionalContext: context };
+	return JSON.stringify(out);
+}
+const blocks = (t) => { try { const o = JSON.parse(t); return o.decision === 'block' || o.continue === false; } catch { return false; } };
+const SHIP_PROMPT = /^\s*\/?(?:kit:)?(?:ship|ship-local|steward|claude-approvals)(?:\s|$)/i;
+
+/** UserPromptSubmit: the kit gate (a folder with no kit is a full stop) and the kit's per-message check, both run. */
 function prompt(input, raw, root = ROOT) {
+	const block = (msg) => JSON.stringify({ decision: 'block', reason: msg, systemMessage: msg });
 	const m = checkManifest(root);
-	if (m.changed.length) return JSON.stringify({ systemMessage: `Kit plugin: ${heldText(m.changed)}` });
+	if (m.changed.length) return block(`Kit plugin: ${heldText(m.changed)}`);
+	// A polled event is no message of the owner's: nothing to check, and no process per poll.
+	if (input && input.source === 'poll_event') return '';
+	const typed = String((input && input.prompt) || '');
+	if ((/^\s*\//.test(typed) && SHIP_PROMPT.test(typed)) || (input && input.command_name && SHIP_PROMPT.test(String(input.command_name)))) {
+		return block('Never by a tool: the ship and steward commands are disabled (Claude Ship / approvals policy).');
+	}
+	const answers = [];
 	for (const [file, args] of [[path.join(root, 'kit-hooks', 'kit-gate.cjs'), []], [path.join(root, 'kit', 'project', '.claude', 'kit-hook.cjs'), ['prompt']]]) {
 		const r = spawnSync(process.execPath, [file, ...args], { input: raw, cwd: projectOf(input), encoding: 'utf8', timeout: 4000, env: { ...childEnv(root), CLAUDE_PROJECT_DIR: projectOf(input) } });
-		if (r.stdout && r.stdout.trim()) return r.stdout;
+		const text = String(r.stdout || '').trim();
+		if (!text) continue;
+		if (blocks(text)) return r.stdout;
+		answers.push(r.stdout);
 	}
-	return '';
+	return mergeAnswers(answers);
 }
 
 /** SubagentStop: the role's Stop hooks. Returns { code, stderr }. */

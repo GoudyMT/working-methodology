@@ -33,6 +33,23 @@ const isTestFile = (rel) => {
 	return parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 };
 
+// The known rule id at most two letters away from a mistyped one, or '': the deny can then name the fix.
+function nearestRule(id, known) {
+	let best = '';
+	let bestAt = 3;
+	for (const rule of known) {
+		if (Math.abs(rule.length - id.length) >= bestAt) continue;
+		let prev = Array.from({ length: rule.length + 1 }, (_, i) => i);
+		for (let i = 1; i <= id.length; i++) {
+			const row = [i];
+			for (let j = 1; j <= rule.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (id[i - 1] === rule[j - 1] ? 0 : 1));
+			prev = row;
+		}
+		if (prev[rule.length] < bestAt) { best = rule; bestAt = prev[rule.length]; }
+	}
+	return best;
+}
+
 /**
  * A6: what is wrong with a test's why line, or null when it has one of the kit's shapes (rule:test-value; the owner,
  * 2026-11-17: "we have the standard, now we just need to enforce it").
@@ -50,7 +67,10 @@ function whyFault(body, known = null) {
 	if (/^guards\b/.test(why)) {
 		const rules = [...why.matchAll(/\brule:([a-z0-9-]+)/g)].map((m) => m[1]);
 		const unknown = known ? rules.filter((r) => !known.has(r)) : [];
-		if (unknown.length) return `its why line names rule:${unknown.join(', rule:')}, which is not in the rule index`;
+		if (unknown.length) {
+			const near = nearestRule(unknown[0], known);
+			return `its why line names rule:${unknown.join(', rule:')}, which is not in the rule index${near ? `; did you mean rule:${near}?` : ''}`;
+		}
 		return rules.length || /\bthe owner/.test(why) ? null : 'its why line says guards but names no rule (rule:<id>) and not the owner';
 	}
 	if (/^catches\b/.test(why)) return why.trim().split(/\s+/).length >= 6 ? null : 'its why line is too short to name the failure it catches (6 words or more)';
@@ -111,7 +131,7 @@ function codeLines(lines) {
 				prev = c;
 				continue;
 			}
-			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
+			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|for\s+await|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
 			if (c === ')') { const cond = pStack.length ? pStack.pop() : false; put(c); prev = cond ? ';' : ')'; k++; continue; }
 			if ((c === '+' && d === '+') || (c === '-' && d === '-')) { put(c + d); prev = ')'; k += 2; continue; }
 			if (c === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /\.\.\.\s*$/.test(tail) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|await|yield|new|else|do)\s*$/.test(tail))) {
@@ -198,6 +218,42 @@ function tests(text) {
 // are required, so this file still loads alone from an installed kit's hook folder.
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+// The rule index of a project: where each rule id is listed, read once per change of the file.
+const RULE_INDEXES = ['project/standards/INDEX.md', 'standards/INDEX.md'];
+const MAX_INDEX_BYTES = 256 * 1024;
+const ruleCache = new Map();
+
+/**
+ * The rule ids a project's rule index lists.
+ *
+ * Args:
+ *     dir: the project's top folder
+ *
+ * Returns:
+ *     null when there is no index; else a Set of ids, empty when the index is a link, too big or unreadable (a why line
+ *     can then name no rule)
+ */
+function loadRuleIndex(dir) {
+	for (const rel of RULE_INDEXES) {
+		const file = path.join(dir, rel);
+		try {
+			const st = fs.lstatSync(file);
+			if (!st.isFile() || st.size > MAX_INDEX_BYTES) return new Set();
+			const hit = ruleCache.get(file);
+			if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.ids;
+			const ids = new Set([...fs.readFileSync(file, 'utf8').matchAll(/^\|[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*\|/gm)].map((m) => m[1]).filter((id) => id !== 'id' && !/^-+$/.test(id)));
+			ruleCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, ids });
+			return ids;
+		} catch (e) {
+			if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+			return new Set();
+		}
+	}
+	return null;
+}
 
 // The kit's twin pairs: one file copied to each place that loads it alone. scripts/round-zero.mjs lists the same groups
 // and tests/test-contract.test.mjs holds the two lists equal.
@@ -288,7 +344,22 @@ function activeGateLock(cwd) {
 // A lock holds graded writes once the gate starts (a startedCommit) or when its plan says no score gate runs.
 const lockHolds = (lock) => Boolean(lock && (lock.plan === 'none' || lock.startedCommit));
 
-const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
+// A shell word as the program gets it: every quote pair comes off, inside a word too, so ru"le"s reads as rules. A
+// backslash inside double quotes keeps both characters, as an inline script needs them.
+function unquote(w) {
+	let out = '';
+	let q = '';
+	for (let i = 0; i < w.length; i++) {
+		const c = w[i];
+		if (q) {
+			if (c === '\\' && q === '"' && i + 1 < w.length) out += c + w[++i];
+			else if (c === q) q = '';
+			else out += c;
+		} else if ((c === '"' || c === "'") && w.indexOf(c, i + 1) > i) q = c;
+		else out += c;
+	}
+	return out;
+}
 const REDIRECT = '>';
 
 // A command line split into its commands at ; & | and line ends outside quotes, each command as its words with quotes
@@ -353,6 +424,145 @@ const DOTNET_WRITE = /\]::\s*(?:Write|Append|Delete|Move|Copy|Replace|Create|Ope
 // Calls in an inline script that write or delete a file.
 const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The words a command surely writes or deletes. shellWriteTargets' main list holds every path a command may touch, which
+// is right for the graded files but too wide for a test file or a unit's file list: `npm test -- tests/a` writes none.
+
+const NULL_DEVICE = /^(?:\/dev\/(?:null|stdout|stderr|tty)|nul:?|\$null)$/i;
+// PowerShell cmdlets and their own aliases, whose targets are named by parameter or by position.
+const PS_WRITERS = new Set(['set-content', 'sc', 'add-content', 'ac', 'clear-content', 'clc', 'out-file', 'remove-item', 'ri', 'copy-item', 'cpi', 'move-item', 'mi', 'rename-item', 'rni', 'new-item', 'ni', 'tee-object', 'set-itemproperty', 'sp']);
+const PS_VALUED = ['path', 'literalpath', 'filepath', 'destination', 'value', 'newname', 'name', 'itemtype', 'type', 'encoding', 'filter', 'include', 'exclude', 'stream', 'width', 'inputobject', 'erroraction', 'warningaction', 'variable'];
+
+// The words of a PowerShell file cmdlet that name what it writes; null when it names nothing the guard can see.
+function cmdletWrites(name, args) {
+	const named = {};
+	const free = [];
+	for (let i = 0; i < args.length; i++) {
+		const m = /^-([A-Za-z]+)(?::(.*))?$/s.exec(args[i]);
+		if (!m) { free.push(args[i]); continue; }
+		const key = m[1].toLowerCase();
+		const full = PS_VALUED.find((p) => p === key) || (key.length > 1 ? PS_VALUED.find((p) => p.startsWith(key)) : undefined);
+		if (m[2] !== undefined) named[full || key] = m[2];
+		else if (full) named[full] = args[++i];
+	}
+	const where = named.path ?? named.literalpath ?? named.filepath;
+	const first = where ?? free[0];
+	const second = named.destination ?? free[where === undefined ? 1 : 0];
+	if (name === 'copy-item' || name === 'cpi' || name === 'cp' || name === 'copy') return second === undefined ? null : [second];
+	if (name === 'move-item' || name === 'mi' || name === 'mv' || name === 'move') return first === undefined ? null : [first, ...(second === undefined ? [] : [second])];
+	if (name === 'rename-item' || name === 'rni' || name === 'ren') {
+		const to = named.newname ?? free[where === undefined ? 1 : 0];
+		return first === undefined ? null : [first, ...(to === undefined ? [] : [path.join(path.dirname(unquote(first)), unquote(to))])];
+	}
+	if (name === 'new-item' || name === 'ni') {
+		if (/^dir/i.test(unquote(named.itemtype ?? named.type ?? ''))) return [];
+		if (named.name !== undefined) return [path.join(unquote(first ?? '.'), unquote(named.name))];
+	}
+	if (name === 'remove-item' || name === 'ri' || name === 'rm' || name === 'del') return where !== undefined ? [where] : free.length ? free : null;
+	if (name === 'tee-object' && first === undefined && named.variable !== undefined) return [];
+	return first === undefined ? null : [first];
+}
+
+// The words a command surely writes, read by its name; an empty list for a command that is no file writer.
+function writerWords(name, args, dir) {
+	const values = (flags) => args.flatMap((w, i) => (flags.test(w) && i + 1 < args.length ? [args[i + 1]] : []));
+	const outFile = values(/^-outfile$/i);
+	if (outFile.length) return outFile;
+	if (PS_WRITERS.has(name)) return cmdletWrites(name, args) ?? [null];
+	if (args.some((w) => /^-(?:path|literalpath|destination|filepath)$/i.test(w))) return cmdletWrites(name, args) ?? [];
+	const dosFlags = ['copy', 'move', 'del', 'erase', 'rd', 'rmdir', 'ren', 'rename'].includes(name);
+	const operands = (valued = null) => {
+		const out = [];
+		for (let i = 0; i < args.length; i++) {
+			if (valued && valued.test(args[i])) { i++; continue; }
+			if (/^-./.test(args[i]) || (dosFlags && /^\/[A-Za-z?](?::.*)?$/.test(args[i]))) continue;
+			out.push(args[i]);
+		}
+		return out;
+	};
+	if (['cp', 'copy', 'ln', 'install', 'mv', 'move'].includes(name)) {
+		const into = [...values(/^(?:-t|--target-directory)$/), ...args.flatMap((w) => { const m = /^--target-directory=(.+)$/s.exec(w); return m ? [m[1]] : []; })];
+		const rest = operands(/^(?:-t|--target-directory)$/);
+		const dest = into[0] ?? (rest.length > 1 ? rest.pop() : undefined);
+		if (dest === undefined) return [];
+		let written = [dest];
+		try { if (fs.statSync(path.resolve(dir, unquote(dest))).isDirectory()) written = rest.map((s) => path.join(unquote(dest), path.basename(unquote(s)))); } catch { /* the destination is a file */ }
+		return name === 'mv' || name === 'move' ? [...rest, ...written] : written;
+	}
+	if (['rm', 'del', 'erase', 'rd', 'rmdir', 'unlink', 'shred', 'ren', 'rename', 'tee', 'patch'].includes(name)) return operands();
+	if (name === 'touch') return operands(/^-[drt]$/);
+	if (name === 'truncate') return operands(/^(?:-s|-r|--size|--reference)$/);
+	if (name === 'sed' && args.some((w) => /^(?:-[A-Za-z]*i|--in-place)/.test(w))) {
+		const scripted = args.some((w) => /^(?:-[A-Za-z]*[ef]|--expression|--file)/.test(w));
+		const rest = operands(/^(?:-e|-f|--expression|--file)$/);
+		return scripted ? rest : rest.slice(1);
+	}
+	if (name === 'dd') return args.flatMap((w) => { const m = /^of=(.+)$/s.exec(unquote(w)); return m ? [m[1]] : []; });
+	if (name === 'sort' || name === 'curl' || name === 'wget') {
+		const flag = name === 'wget' ? 'O' : 'o';
+		const long = name === 'wget' ? '--output-document' : '--output';
+		return args.flatMap((w, i) => {
+			const text = unquote(w);
+			if (text.startsWith(`${long}=`)) return [text.slice(long.length + 1)];
+			const m = new RegExp(`^-[A-Za-z0-9]*?${flag}(.*)$`, 's').exec(text);
+			if (text !== long && (!m || text.startsWith('--'))) return [];
+			return m && m[1] ? [m[1]] : args.slice(i + 1, i + 2);
+		});
+	}
+	return [];
+}
+
+// A string literal at the start of a call's argument list, followed by the next argument or the end of the call.
+const FIRST_LITERAL = /^\s*(?:[rRbBu]{1,2})?(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*(?=[,)])/;
+const SCRIPT_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|cpSync|renameSync|renames|rename|unlinkSync|unlink|rmSync|rmdirSync|rmtree|rmdir|rm|truncateSync|truncate|openSync|open|copytree|copyfile|copy2|copy|move|remove|writeSync|write|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\s*\(/g;
+
+/**
+ * What an inline node or python script writes.
+ *
+ * Args:
+ *     script: the script text
+ *
+ * Returns:
+ *     { files, blind }: the paths named as plain literals, and true when a write's target is not one
+ */
+function scriptWrites(script) {
+	const s = String(script).replace(/\\(["'])/g, '$1');
+	const files = [];
+	let blind = /\[\s*(['"`])(?:write|append|rm|unlink|rename|copy|truncate)\w*\1\s*\]\s*\(/.test(s);
+	for (const m of s.matchAll(SCRIPT_CALL)) {
+		const name = m[1];
+		const before = s.slice(0, m.index);
+		const method = before.endsWith('.');
+		const owner = (/([\w$]+)\.$/.exec(before) || [])[1] || '';
+		// A method on an open handle or a list (f.write, a.remove, d.copy) names no path; the open that made it did.
+		if (method && (name === 'write' || ((name === 'copy' || name === 'remove') && !/^(?:os|fs|shutil)$/.test(owner)) || (name === 'open' && !/^(?:fs|io|codecs|gzip|promises)$/.test(owner)))) continue;
+		const rest = s.slice(m.index + m[0].length);
+		if (/^\s*\)/.test(rest) || (name === 'writeSync' && /^\s*[12]\s*,/.test(rest))) continue;
+		const first = FIRST_LITERAL.exec(rest);
+		if (!first || (first[1] === '`' && first[2].includes('${'))) { blind = true; continue; }
+		const after = rest.slice(first[0].length);
+		if (name === 'open' || name === 'openSync') {
+			const mode = /^,\s*(['"])([^'"]*)\1/.exec(after);
+			if (after.startsWith(')') || (mode && /^r[bt]?$/.test(mode[2]))) continue;
+		}
+		if (/^(?:copy|cpSync|rename|move)/.test(name)) {
+			const second = FIRST_LITERAL.exec(after.replace(/^,/, ''));
+			if (!second) { blind = true; continue; }
+			if (/^(?:rename|move)/.test(name)) files.push(first[2]);
+			files.push(second[2]);
+			continue;
+		}
+		files.push(first[2]);
+	}
+	// A python Path object carries its own path, so its writing methods are read from the Path( ) before them.
+	for (const m of s.matchAll(/\.(?:write_text|write_bytes)\s*\(/g)) {
+		const made = /\bPath\s*\(\s*(['"])([^'"]*)\1\s*\)\s*$/.exec(s.slice(0, m.index));
+		if (made) files.push(made[2]);
+		else blind = true;
+	}
+	return { files, blind };
+}
+
 /**
  * The files and folders a shell command may write or delete, as absolute paths: redirect targets, the words of a
  * command that is not a plain reader, the paths of git's writing subcommands, and the quoted paths an inline script
@@ -366,11 +576,14 @@ const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|ope
  *     depth: the nesting of inline shells (internal)
  *
  * Returns:
- *     the absolute target paths, with .dynamic: the targets the guard cannot read
+ *     the absolute target paths, with .dynamic: the targets the guard cannot read; .writes: the paths the command surely
+ *     writes or deletes; and .blind: the surely written targets it cannot read
  */
 function shellWriteTargets(cmd, cwd, depth = 0) {
 	const out = [];
 	out.dynamic = [];
+	out.writes = [];
+	out.blind = [];
 	let dir = path.resolve(cwd || '.');
 	let dirKnown = true;
 	// A Git Bash drive path ("/c/work/x") names "C:/work/x" on win32; path.resolve would read it from the current drive.
@@ -386,10 +599,22 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			if (p !== raw) out.push(path.resolve(dir, raw));
 		}
 	};
+	// A surely written word; null stands for a writer that names no target the guard can see.
+	const written = (w) => {
+		if (w === null) { out.blind.push('an unnamed target'); return; }
+		const p = native(unquote(w));
+		if (!p || p === '&' || p === '--' || NULL_DEVICE.test(p)) return;
+		if (DYNAMIC.test(p) || (!dirKnown && !path.isAbsolute(p))) out.blind.push(p);
+		else out.writes.push(path.resolve(dir, p));
+	};
 	const nested = (script, shell) => {
-		if (depth >= 3) { out.dynamic.push(script); return; }
+		if (depth >= 3) { out.dynamic.push(script); out.blind.push(script); return; }
 		const inner = shell ? shellWriteTargets(script, dir, depth + 1) : null;
-		if (inner) { out.push(...inner); out.dynamic.push(...inner.dynamic); return; }
+		if (inner) { out.push(...inner); out.dynamic.push(...inner.dynamic); out.writes.push(...inner.writes); out.blind.push(...inner.blind); return; }
+		const named = scriptWrites(script);
+		named.files.forEach(written);
+		// A write whose target is built when the script runs cannot be told apart from a write to a graded file.
+		if (named.blind) { out.blind.push(script); out.dynamic.push(script); }
 		if (!SCRIPT_WRITE.test(script)) return;
 		const literals = [...script.matchAll(/(['"`])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2].replace(/\\\\/g, '\\'));
 		// A script that writes with no path the guard can read in it writes somewhere it cannot name.
@@ -420,8 +645,9 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		// A .NET static call names its file in a quoted argument; with none the guard can read, it writes somewhere unknown.
 		if (words.some((w) => DOTNET_WRITE.test(w))) {
 			const literals = [...words.join(' ').matchAll(/(['"])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2]);
-			if (!literals.length) out.dynamic.push(words.join(' '));
+			if (!literals.length) { out.dynamic.push(words.join(' ')); out.blind.push(words.join(' ')); }
 			literals.forEach(at);
+			literals.slice(0, 1).forEach(written);
 			continue;
 		}
 		// xargs hands the program its arguments from the input, which the guard cannot read.
@@ -429,7 +655,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		const args = [];
 		for (let i = 0; i < words.length; i++) {
 			if (words[i] !== REDIRECT) { if (i > 0) args.push(words[i]); continue; }
-			if (i + 1 < words.length) at(words[++i]);
+			if (i + 1 < words.length) { written(words[i + 1]); at(words[++i]); }
 		}
 		if (words[0] === REDIRECT) continue;
 		const name = unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
@@ -446,6 +672,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		}
 		if (PIPE_WRITERS.has(name) && !args.some((w) => w !== REDIRECT && !/^-/.test(w))) {
 			out.dynamic.push(words.join(' '));
+			out.blind.push(words.join(' '));
 			continue;
 		}
 		if (SHELL_RUNNERS.has(name) || SCRIPT_RUNNERS.has(name)) {
@@ -459,7 +686,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			if (shell && args.some((w) => /^-e(ncodedcommand|nc|c)?$/i.test(w) && !/^-e$/i.test(w))) out.dynamic.push(args.join(' '));
 			if (script !== null) nested(script, shell);
 			// perl -i and -pi edit their file arguments in place.
-			if (name === 'perl' && args.some((w) => /^-[a-z]*i/.test(w))) args.filter((w, k) => !/^-/.test(w) && k !== flag + 1).forEach(at);
+			if (name === 'perl' && args.some((w) => /^-[a-z]*i/.test(w))) args.filter((w, k) => !/^-/.test(w) && k !== flag + 1).forEach((w) => { written(w); at(w); });
 			continue;
 		}
 		if (name === 'git') {
@@ -500,6 +727,10 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
 			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
 			else if (GIT_WRITES.has(sub)) {
+				// checkout also names a branch: only a path after "--" or one on disk is surely a file it writes.
+				const dashed = rest.indexOf('--');
+				if (sub === 'rm' || sub === 'mv' || sub === 'restore') paths.forEach(written);
+				else if (sub === 'checkout') paths.filter((w) => (dashed >= 0 && rest.indexOf(w) > dashed) || fs.existsSync(path.resolve(dir, unquote(w)))).forEach(written);
 				paths.forEach(at);
 				// clean and restore with no path write the whole tree.
 				if (!paths.length && (sub === 'clean' || sub === 'restore')) out.dynamic.push(words.join(' '));
@@ -514,6 +745,9 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		}
 		// dd writes the file its of= word names.
 		if (name === 'dd') for (const w of args) { const of = /^of=(.+)$/s.exec(unquote(w)); if (of) at(of[1]); }
+		// sort writes the file joined to its -o (sort -orules/core.md).
+		if (name === 'sort') for (const w of args) { const o = /^-[A-Za-z0-9]*o(.+)$/s.exec(unquote(w)); if (o && !unquote(w).startsWith('--')) at(o[1]); }
+		writerWords(name, args, dir).forEach(written);
 		args.filter((w) => !/^-/.test(w)).forEach(at);
 	}
 	return out;
@@ -792,7 +1026,11 @@ function fileFaults(src) {
 		if (!reason) faults.push([`skip:${lines[i].trim()}`, `line ${i + 1}: a skipped, only or todo test with no skip-reason line`]);
 	});
 	// A raw temp folder outside comments (rule:test-integrity): tests make temp folders through kit-temp.cjs.
-	if (/(?:\btmpdir|\b(?:mkdtempSync|mkdtemp))\s*\(/.test(code.join('\n')) && !/\bkit-?temp\b|\bkitTemp\b/i.test(stripComments(src))) faults.push(['raw-temp', 'a raw temp folder: use kit-temp.cjs']);
+	// A bracket call (fs['mkdtempSync']) is the same call: it counts when its "[" is code, not text in a string.
+	const bracketTemp = lines.some((l, i) => [...l.matchAll(/\[\s*(['"`])(?:mkdtempSync|mkdtemp|tmpdir)\1\s*\]\s*\(/g)].some((m) => code[i][m.index] === '['));
+	// The helper counts when the code uses its name or a string names its file; a string that merely says kitTemp does not.
+	const helper = /\bkit_?temp\b/i.test(code.join('\n')) || /(['"`])(?:[^'"`\n]*\/kit-temp(?:\.[cm]?js)?|kit-temp\.[cm]?js)\1/i.test(stripComments(src));
+	if ((bracketTemp || /(?:\btmpdir|\b(?:mkdtempSync|mkdtemp))\s*\(/.test(code.join('\n'))) && !helper) faults.push(['raw-temp', 'a raw temp folder: use kit-temp.cjs']);
 	for (const name of tests(src).twice) faults.push([`dup:${name}`, `two tests named ${name}`]);
 	return faults;
 }
@@ -929,6 +1167,194 @@ function textAfter(tool, given, current) {
 	return edits.length ? text : null;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Under a gate lock a script file is run only when the kit's installer recorded its bytes: any other script could write
+// a graded file where no guard reads the command. The record is kit-install.json in the Claude folder, outside the repo;
+// nothing inside the repo (.kit/kit-version.json included) names a script as trusted.
+
+// The Claude folder: beside an installed copy of this file, else the one the environment or the user's home names.
+function claudeHome() {
+	const beside = path.dirname(__dirname);
+	if (path.basename(__dirname) === 'kit-hooks' && path.basename(beside) !== 'user' && fs.existsSync(path.join(beside, 'kit-install.json'))) return beside;
+	return process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+// True when a part of rel under root is a link or junction.
+function linkUnder(root, rel) {
+	let at = root;
+	for (const part of rel.split('/')) {
+		at = path.join(at, part);
+		try { if (fs.lstatSync(at).isSymbolicLink()) return true; } catch { return false; }
+	}
+	return false;
+}
+
+// True when the file is a script of the kit's release copy with the bytes the installer recorded.
+function recordedKitScript(file) {
+	try {
+		const record = JSON.parse(fs.readFileSync(path.join(claudeHome(), 'kit-install.json'), 'utf8'));
+		if (typeof record.kitRoot !== 'string' || !path.isAbsolute(record.kitRoot) || !record.kitScripts) return false;
+		const root = path.resolve(record.kitRoot);
+		const rel = relTo(root, file);
+		if (!rel || rel === '.' || !Object.hasOwn(record.kitScripts, rel) || linkUnder(root, rel)) return false;
+		return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === record.kitScripts[rel];
+	} catch {
+		return false;
+	}
+}
+
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|js|mjs|cjs|ts|pl|rb)$/i;
+// Runner options whose next word is a value, not the script.
+const VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|--test-reporter-destination|-C|--conditions|--title|--input-type|--env-file|--env-file-if-exists|-W|-X|-I|-executionpolicy|-ex|-ep|-version|-windowstyle|-o|-O)$/i;
+const PRELOAD_OPTS = /^(?:-r|--require|--import|--loader|--experimental-loader|--test-reporter|--test-global-setup|--rcfile|--init-file)$/;
+const STARTS_PROGRAMS = /child_process|worker_threads|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|\beval\s*\(|\bFunction\s*\(|\bexec\s*\(\s*(?:open|compile)|\brunpy\b|\bimportlib\b|['"](?:node:)?vm['"]|process\s*\.\s*(?:binding|dlopen)/;
+
+/**
+ * The script a command runs that the installer did not record, in words, or null.
+ *
+ * Args:
+ *     cmd: the command text
+ *     cwd: the folder it runs in
+ *     top: the worktree top
+ *     depth: the nesting of inline shells (internal)
+ *
+ * Returns:
+ *     what would run, or null
+ */
+function unrecordedRun(cmd, cwd, top, depth = 0) {
+	if (depth > 3) return 'a command nested too deep to read';
+	let dir = path.resolve(cwd);
+	const native = (p) => (process.platform === 'win32' ? p.replace(/^\/([A-Za-z])(\/.*)?$/s, (m, d, rest) => `${d}:${rest || '/'}`) : p);
+	const file = (word) => {
+		if (DYNAMIC.test(word)) return word;
+		const full = path.resolve(dir, native(word));
+		return recordedKitScript(full) ? null : word;
+	};
+	// node --test runs test files only: each named one must be a test file that is there and is no link.
+	const testFile = (word) => {
+		const full = path.resolve(dir, native(word));
+		const where = placeOf(full);
+		if (/[*?[]/.test(word)) return isTestFile(word) ? null : word;
+		const ok = where && isTestFile(where.rel) && fs.existsSync(full) && !linkUnder(where.top, where.rel);
+		return ok ? null : file(word);
+	};
+	const inline = (script) => {
+		if (STARTS_PROGRAMS.test(script)) return 'an inline script that starts a program or runs code it builds';
+		for (const m of script.matchAll(/\b(?:require|import)\s*\(\s*([^)]*)\)|\bfrom\s+(['"])((?:\.|\/|[A-Za-z]:)[^'"]*)\2/g)) {
+			const lit = m[3] !== undefined ? [m[0], '', m[3]] : /^\\?(['"`])([^'"`$]*)\\?\1\s*$/.exec(m[1].trim());
+			if (!lit) return 'an inline script that loads a module it builds';
+			if (/^(?:\.|\/|\\|[A-Za-z]:)/.test(lit[2]) && !/\.json$/i.test(lit[2])) { const held = file(lit[2]); if (held) return held; }
+		}
+		// A python import of a module that sits in the folder runs that file.
+		for (const m of script.matchAll(/(?:^|[;\n])\s*(?:from|import)\s+([A-Za-z_]\w*)/g)) {
+			if (fs.existsSync(path.join(dir, `${m[1]}.py`)) || fs.existsSync(path.join(dir, m[1], '__init__.py'))) return `${m[1]}.py`;
+		}
+		return null;
+	};
+	for (const all of shellCommands(String(cmd || ''))) {
+		const words = [...all];
+		for (;;) {
+			while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) {
+				if (/^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT)=["']?[^"'\s]/.test(words[0])) return words[0];
+				words.shift();
+			}
+			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') : '';
+			if (!WRAPPERS.has(first)) break;
+			words.shift();
+			while (words.length && (/^-/.test(words[0]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[0]))) words.shift();
+		}
+		if (!words.length || words[0] === REDIRECT) continue;
+		const args = [];
+		for (let i = 1; i < words.length; i++) {
+			if (words[i] === REDIRECT) i++;
+			else args.push(words[i]);
+		}
+		const program = unquote(words[0]);
+		const name = program.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+		if (SHELL_DIR.has(name)) {
+			const target = args.find((w) => !/^-/.test(w));
+			if (target && !DYNAMIC.test(unquote(target))) dir = path.resolve(dir, native(unquote(target)));
+			continue;
+		}
+		if (EVALS.has(name)) { const held = unrecordedRun(args.map(unquote).join(' '), dir, top, depth + 1); if (held) return held; continue; }
+		if (name === 'source' || name === '.') { const held = args.length ? file(unquote(args[0])) : null; if (held) return held; continue; }
+		const shell = SHELL_RUNNERS.has(name) || name === 'dash' || name === 'ksh';
+		const runner = SCRIPT_RUNNERS.has(name) || name === 'nodejs' || /^python\d(?:\.\d+)?$/.test(name);
+		if (!shell && !runner) {
+			// A program named by its path, or by a script's file name, is a script file when it is one or sits in the worktree.
+			const full = path.resolve(dir, native(program));
+			const pathed = /[\\/]/.test(program);
+			if ((pathed && (SCRIPT_FILE.test(program) || (relTo(top, full) && fs.existsSync(full)))) || (!pathed && SCRIPT_FILE.test(program) && fs.existsSync(full))) {
+				const held = file(program);
+				if (held) return held;
+			}
+			continue;
+		}
+		if (args.some((w) => w.startsWith('<'))) return `${name} reading its script from the input`;
+		const node = name === 'node' || name === 'nodejs';
+		let testing = false;
+		let ran = false;
+		let sub = name === 'deno' || name === 'bun';
+		for (let i = 0; i < args.length; i++) {
+			const w = unquote(args[i]);
+			const joined = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(w);
+			const opt = joined ? joined[1] : w;
+			const value = () => (joined ? joined[2] : unquote(args[++i] || ''));
+			if (/^(?:--version|--help)$|^-[vVh]$|^-version$/i.test(w) && (node || runner)) { ran = true; break; }
+			if (shell) {
+				if (name === 'cmd' ? /^\/[ck]$/i.test(w) : /^-(?:c|command)$/i.test(w) || (!/^(?:pwsh|powershell)$/.test(name) && /^-[a-z]*c[a-z]*$/.test(w))) {
+					const script = name === 'cmd' || /^(?:pwsh|powershell)$/.test(name) ? args.slice(i + 1).map(unquote).join(' ') : unquote(args[i + 1] || '');
+					const held = unrecordedRun(script, dir, top, depth + 1);
+					if (held) return held;
+					ran = true;
+					break;
+				}
+				if (/^(?:pwsh|powershell)$/.test(name) && /^-(?:e|ec|enc|encodedcommand)$/i.test(w)) return 'an encoded command';
+				if (w === '-n' && /^(?:bash|sh|zsh|dash|ksh)$/.test(name)) { ran = true; break; }
+				if (/^-(?:f|file)$/i.test(w) && /^(?:pwsh|powershell)$/.test(name)) { const held = file(unquote(args[++i] || '')); if (held) return held; ran = true; break; }
+				if (name === 'cmd' && /^\//.test(w)) continue;
+			} else {
+				if (w === '-' || (name === 'bun' && w === '--eval') || (name === 'deno' && sub && w === 'eval')) {
+					if (w === '-') return `${name} reading its script from the input`;
+				}
+				if (node && (w === '-c' || w === '--check')) { ran = true; break; }
+				if (/^(?:-e|--eval|--print)$/.test(opt) || (node && /^-p[e]?$/.test(w)) || (!node && w === '-c')) { const held = inline(value()); if (held) return held; ran = true; break; }
+				if (name === 'deno' && sub && w === 'eval') { const held = inline(unquote(args[i + 1] || '')); if (held) return held; ran = true; break; }
+				if (/^python|^py$/.test(name) && opt === '-m') {
+					const mod = value().split('.')[0];
+					if (fs.existsSync(path.join(dir, `${mod}.py`)) || fs.existsSync(path.join(dir, mod))) return mod;
+					ran = true;
+					break;
+				}
+			}
+			if (opt === '--test' && node) { testing = true; continue; }
+			if (PRELOAD_OPTS.test(opt)) {
+				const loaded = value();
+				if (/^(?:\.|\/|\\|[A-Za-z]:)/.test(loaded) || SCRIPT_FILE.test(loaded) || fs.existsSync(path.resolve(dir, loaded))) { const held = file(loaded); if (held) return held; }
+				continue;
+			}
+			if (/^-/.test(w)) { if (!joined && VALUED_OPTS.test(w)) i++; continue; }
+			if (sub) {
+				sub = false;
+				if (w === 'test') { testing = true; continue; }
+				if (w === 'run') continue;
+				if (!SCRIPT_FILE.test(w)) { ran = true; break; }
+			}
+			if (testing) { const held = testFile(w); if (held) return held; continue; }
+			const held = file(w);
+			if (held) return held;
+			ran = true;
+			break;
+		}
+		// A runner given no script, no inline text and no test run reads its script from the pipe or the keyboard.
+		if (!ran && !testing && !sub) return `${name} reading its script from the input`;
+	}
+	return null;
+}
+
+// A repo that opted out of the kit holds no test write and no script run.
+const optedOut = (top) => fs.existsSync(path.join(top, '.kit', 'no-kit'));
+
 const CONTRACT_SHELLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
 const CONTRACT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
@@ -944,23 +1370,51 @@ const CONTRACT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
  *     { held: { file, reason } }, { note }, or null
  */
 function contractCheck(call) {
+	const answer = judgeCall(call);
+	if (answer && answer.held) logCorruptLock(call.cwd);
+	return answer;
+}
+
+// A hold made by a gate lock that cannot be read leaves a row where the lead reads hook errors, so the lock gets fixed.
+function logCorruptLock(cwd) {
+	try {
+		const state = activeGateLock(cwd);
+		const common = state.corrupt ? gitDirs(worktreeTop(cwd))[1] : null;
+		if (!common) return;
+		const row = { kind: 'hook-error', id: 'why-rule', hook: 'why-rule.cjs', tier: 'high', error: `corrupt gate lock (kit-gate-lock): ${state.file}`, at: new Date().toISOString() };
+		fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify(row)}\n`);
+	} catch { /* the hold stands without its row */ }
+}
+
+const lockedState = (state) => Boolean(state.corrupt || lockHolds(state.lock));
+
+// The holds on one shell command: the records and graded files first, then, under a gate lock, a test file written past
+// the test contract, a target the guard cannot read, and a script the installer did not record.
+function judgeShell(command, cwd) {
+	const targets = shellWriteTargets(command, cwd);
+	for (const abs of targets) {
+		const held = pathHold(abs);
+		if (held) return { held };
+	}
+	for (const abs of targets.writes) {
+		const where = placeOf(path.resolve(openedName(abs)));
+		if (!where || !isTestFile(where.rel) || optedOut(where.top) || !lockedState(activeGateLock(where.top))) continue;
+		return { held: { file: where.rel, reason: `Held: ${where.rel} is a test file and a gate-lock file is in force; write it with Write or Edit, so the test contract reads it.` } };
+	}
+	const top = worktreeTop(cwd);
+	if (!top || !lockedState(activeGateLock(cwd))) return null;
+	if (targets.dynamic.length) return { held: { file: targets.dynamic[0], reason: `Held: this command writes to ${targets.dynamic[0].slice(0, 80)}, a target the guard cannot read while a gate-lock file is in force; name the file plainly.` } };
+	if (optedOut(top)) return null;
+	const run = unrecordedRun(command, cwd, top);
+	return run ? { held: { file: run, reason: `Held: ${run.slice(0, 80)} is no script the kit's installer recorded, and a gate-lock file is in force; stop and ask the lead.` } } : null;
+}
+
+function judgeCall(call) {
 	const tool = String((call && call.tool_name) || '');
 	const cwd = call && call.cwd;
 	const given = (call && call.tool_input) || {};
 	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
-	if (CONTRACT_SHELLS.has(tool)) {
-		if (typeof given.command !== 'string') return null;
-		const targets = shellWriteTargets(given.command, cwd);
-		for (const abs of targets) {
-			const held = pathHold(abs);
-			if (held) return { held };
-		}
-		if (targets.dynamic.length) {
-			const state = activeGateLock(cwd);
-			if (state.corrupt || lockHolds(state.lock)) return { held: { file: targets.dynamic[0], reason: `Held: this command writes to ${targets.dynamic[0].slice(0, 80)}, a target the guard cannot read while a gate-lock file is in force; name the file plainly.` } };
-		}
-		return null;
-	}
+	if (CONTRACT_SHELLS.has(tool)) return typeof given.command === 'string' ? judgeShell(given.command, cwd) : null;
 	if (!CONTRACT_WRITES.has(tool)) return null;
 	const file = String(given.file_path || given.notebook_path || '');
 	if (!file) return null;
@@ -980,7 +1434,7 @@ function contractCheck(call) {
 		try { current = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'); } catch { /* a new file */ }
 		const next = textAfter(tool, given, current);
 		if (next !== null) {
-			const res = lint(next, { file: rel, ...(current !== null ? { oldText: current } : {}) });
+			const res = lint(next, { file: rel, knownRules: loadRuleIndex(where.top), ...(current !== null ? { oldText: current } : {}) });
 			if (!res.ok) return { held: { file: rel, reason: `Held: this write breaks the test contract in ${rel}: ${res.faults.slice(0, 3).join('; ')}.` } };
 		}
 	}
@@ -991,5 +1445,5 @@ function contractCheck(call) {
 module.exports = {
 	NAMED, LOOP, headOf, isTestFile, whyFault, tests, testStarts, codeLines,
 	TWINS, GRADED_FILES, GATE_LOCK_RE, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold,
-	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck,
+	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck, loadRuleIndex,
 };

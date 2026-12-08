@@ -10,8 +10,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+const PHASE_ACK_MODE = 'enforce';
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const FINDING_KEYS = ['id', 'severity', 'status', 'where', 'claim', 'proof', 'fix'];
 // The statuses a test-reviewer may write (K310). Other roles' statuses are not checked here.
@@ -273,7 +275,38 @@ function readEvents(file) {
 	return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-// phase-write appends a handoff. phase-ack appends only when a newer handoff is waiting and the stored hash matches.
+// What is wrong with the unit-close log, or null: the kit's close step signs every row with the red-run key kept outside
+// the repo, so a row without that signature was written by something else. No log is no fault.
+function closeLogFault(common) {
+	const file = path.join(common, 'kit-unit-close.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return null;
+	if (!st.isFile()) return 'kit-unit-close.jsonl is not a plain file';
+	try {
+		// Loaded only when there is a log to check, so a copy of this file alone still checks records.
+		const { readRedRunKey, verifyProofRow } = createRequire(import.meta.url)('./contracts.mjs');
+		const dirs = new Set([path.dirname(common)]);
+		const top = gitOut(['rev-parse', '--show-toplevel']);
+		if (top) dirs.add(path.resolve(top));
+		for (const m of (gitOut(['worktree', 'list', '--porcelain']) || '').matchAll(/^worktree (.+)$/gm)) dirs.add(path.resolve(m[1].trim()));
+		const keys = [...dirs].map((d) => readRedRunKey([d])).filter(Boolean);
+		const bad = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim())
+			.findIndex((l) => { const row = JSON.parse(l); return !keys.some((key) => verifyProofRow(row, key)); });
+		return bad < 0 ? null : `kit-unit-close.jsonl row ${bad + 1} has no valid signature`;
+	} catch (e) {
+		return `kit-unit-close.jsonl cannot be checked: ${String(e.message).split('\n')[0]}`;
+	}
+}
+
+// True when a failed phase-ack check stops the ack; in log mode it is only reported.
+function ackHeld(why) {
+	const enforced = PHASE_ACK_MODE === 'enforce';
+	console.error(`phase-ack ${enforced ? 'refused' : 'would refuse'}: ${why}`);
+	return enforced;
+}
+
+// phase-write appends a handoff. phase-ack appends only when a newer handoff is waiting, the stored hash matches and the
+// unit-close log carries only signed rows.
 function phaseMain(cmd, rest) {
 	const parsed = optMap(rest);
 	if (parsed.error) { console.error(parsed.error); return 2; }
@@ -296,8 +329,10 @@ function phaseMain(cmd, rest) {
 	const stored = events[lastHandoff].canaryHash;
 	let given = opt['canary-hash'];
 	if (opt.phrase !== undefined) given = crypto.createHash('sha256').update(opt.phrase).digest('hex');
-	if (!given) { console.error('phase-ack refused: a stored canaryHash must be checked with --phrase or --canary-hash'); return 1; }
-	if (given !== stored) { console.error('phase-ack refused: canaryHash does not match the phase-write handoff'); return 1; }
+	if (!given) { if (ackHeld('a stored canaryHash must be checked with --phrase or --canary-hash')) return 1; }
+	else if (given !== stored && ackHeld('canaryHash does not match the phase-write handoff')) return 1;
+	const fault = closeLogFault(common);
+	if (fault && ackHeld(fault)) return 1;
 	fs.appendFileSync(file, `${JSON.stringify({ kind: 'phase-ack', unit, at: new Date().toISOString(), msg: 'ok' })}\n`);
 	return 0;
 }
