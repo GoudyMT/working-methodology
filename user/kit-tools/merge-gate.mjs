@@ -34,7 +34,7 @@
 // GO: `gh pr merge <n> --auto --squash --match-head-commit <sha>`, read back, and one line in kit-merge-gate.log in the common git folder.
 // NO GO: <git dir>/kit-merge-gate-triage.md says what failed; exit 1.
 //
-// `live` reads a body as published and audits it (rule:release-notes, I21): a PR body with the base's PR-body audit,
+// `live` reads a body as published and audits it (rule:post-merge-check, I21): a PR body with the base's PR-body audit,
 // a release body with the installed release-notes audit.
 //
 // Usage (from the repo, on the PR's branch):
