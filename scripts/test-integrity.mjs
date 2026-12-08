@@ -428,7 +428,7 @@ function judgePath(c, parents, p) {
 	return weakTests(lines, fresh).join('; ') || null;
 }
 
-function run(base, audit) {
+function run(base) {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
@@ -457,7 +457,7 @@ function run(base, audit) {
 			const stray = files.filter((f) => !isTest(f));
 			for (const f of stray) findings.push(`${short} ${f}: a retest: commit may touch test files only`);
 			if (!stray.length) retests.push({ sha: c, subject, files, kind: 'retest' });
-			if (audit && parents.length) weaken(short, parents[0], c, files.filter(isTest), '');
+			if (parents.length) weaken(short, parents[0], c, files.filter(isTest), '');
 			continue;
 		}
 		// The test runner and the CI wiring decide which tests run, so a commit that edits them is listed for the merge yes.
@@ -503,7 +503,7 @@ function run(base, audit) {
 		if (why) findings.push(`${head.slice(0, SHORT)} ${f}: ${why} (the whole branch against the base)`);
 	}
 	// A path a retest: commit names is exempt from the line rule above, never from this: the branch's net change to it.
-	if (audit && named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
+	if (named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
 	return { findings, retests };
 }
 
@@ -514,7 +514,7 @@ try {
 	if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
 	const base = args.filter((a, i) => at < 0 || (i !== at && i !== at + 1))[0];
 	if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>]');
-	const { findings, retests } = run(base, Boolean(file));
+	const { findings, retests } = run(base);
 	if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
 	const summary = process.env.GITHUB_STEP_SUMMARY;
 	if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
