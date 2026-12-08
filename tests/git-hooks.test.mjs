@@ -741,8 +741,10 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	held(consumer({ main: { '.github/workflows/ci.yml': `name: CI\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n# uses: ${POLICY}@${PIN}\n` } }), 'a commented kit-policy pin');
 	held(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: ${POLICY}@main`) } }), 'an unpinned kit-policy ref');
 	held(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: ${POLICY}@${'0'.repeat(40)}`) } }), 'an all-zero kit-policy pin');
-	// (d) The default branch's own commit carries the check, so CI judges the feature branch and the hook steps aside.
-	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'a test-integrity script on the default branch');
+	// (d) K529: a .claude copy alone stays held; the default branch relaxes feature-branch pushes only when a pull_request workflow invokes it or pins kit-policy.
+	const runIntegrityWf = 'name: CI\non:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n';
+	held(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'an uninvoked .claude/test-integrity.mjs on the default branch');
+	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n', '.github/workflows/ci.yml': runIntegrityWf } }), 'a workflow-invoked .claude/test-integrity.mjs on the default branch');
 	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
 });
 

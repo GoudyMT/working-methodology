@@ -109,9 +109,9 @@ test('a feature-branch push that edits, deletes or retests a test passes both pr
 			was = sha;
 		}
 	}
-	// K439: project hook relaxes feature-branch test edits when origin main enforces test integrity (.claude/test-integrity.mjs or pinned kit-policy.yml).
+	// K439 + K529: project hook relaxes feature-branch test edits when origin main enforces test integrity (workflow-invoked .claude/test-integrity.mjs or pinned kit-policy.yml).
 	for (const [caseName, extra] of [
-		['project hook + .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n' }],
+		['project hook + workflow-invoked .claude/test-integrity.mjs', { '.claude/test-integrity.mjs': '// ci test-integrity\n', '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n' }],
 		['project hook + pinned kit-policy.yml', { '.github/workflows/ci.yml': 'on:\n  pull_request:\njobs:\n  policy:\n    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@0123456789abcdef0123456789abcdef01234567\n' }],
 	]) {
 		const { dir, red, bare } = pushRepo(extra);
@@ -978,10 +978,13 @@ test('test-check does not count K48 as covered by a test named K480', () => {
 	assert.match(out, /K48\b/, 'the uncovered id is named');
 });
 
-// why: catches K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies (K521 U1-S3)
+// why: catches K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies (K521 U1-S3, K529)
 test('K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs alongside scripts and .claude copies', () => {
 	for (const rel of ['scripts/test-integrity.mjs', '.claude/test-integrity.mjs', '.claude/ci-test-integrity.mjs']) {
-		const { dir, red, bare } = pushRepo({ [rel]: '// ci test-integrity\n' });
+		const extra = rel.startsWith('.claude/')
+			? { [rel]: '// ci test-integrity\n', '.github/workflows/ci.yml': `on:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node ${rel} "$BASE_SHA"\n` }
+			: { [rel]: '// ci test-integrity\n' };
+		const { dir, red, bare } = pushRepo(extra);
 		put(dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
 		const edit = commit(dir, 'fix: change the add case');
 		put(dir, { 'tests/add.test.mjs': T0 });

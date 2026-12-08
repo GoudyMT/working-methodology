@@ -40,8 +40,8 @@ const SURVIVING = [...SURVIVING_OLD, 'fix-round-limit'].sort();
 const tagRe = new RegExp(`rule:(${RETIRED_IDS.join('|')})(?![a-z0-9-])`, 'g');
 const RETIRED_TAG = `rule:${'pr-body'}`;
 
-// The 17 retired-tag occurrences the frozen U0a files and their round-zero twins still hold.
-const PINNED = { 'user/kit-tools/merge-gate.mjs': 1, 'project/.claude/pr-body-audit.mjs': 5, 'project/.claude/pr-body-audit-lean.mjs': 3, 'user/kit-tools/audits/pr-body-audit.mjs': 5, 'user/kit-tools/audits/pr-body-audit-lean.mjs': 3 };
+// The 5 formerly frozen U0a files and their round-zero twins now hold 0 retired tags (retired in B6 U3a).
+const PINNED = { 'user/kit-tools/merge-gate.mjs': 0, 'project/.claude/pr-body-audit.mjs': 0, 'project/.claude/pr-body-audit-lean.mjs': 0, 'user/kit-tools/audits/pr-body-audit.mjs': 0, 'user/kit-tools/audits/pr-body-audit-lean.mjs': 0 };
 
 // The pre-grade module, loaded only after its file is known to exist.
 async function grader() {
@@ -222,18 +222,20 @@ test('scripts/pre-grade-check.mjs exports PINNED_U0A_ALLOWLIST of 17 frozen occu
 	const mod = await grader();
 	assert.equal(typeof mod.preGradeCheck, 'function', 'preGradeCheck is exported');
 	assert.ok(mod.PINNED_U0A_ALLOWLIST, 'PINNED_U0A_ALLOWLIST is exported');
-	assert.deepEqual({ ...mod.PINNED_U0A_ALLOWLIST }, PINNED, 'the allowlist is the 5 files and their counts');
+	assert.deepEqual({ ...mod.PINNED_U0A_ALLOWLIST }, {}, 'the allowlist is retired to empty after U0a unlock');
 	assert.equal(Object.isFrozen(mod.PINNED_U0A_ALLOWLIST), true, 'the allowlist is frozen');
-	assert.equal(Object.values(mod.PINNED_U0A_ALLOWLIST).reduce((a, b) => a + b, 0), 17, '17 occurrences in all');
-	// The pinned counts are the truth of the files today: a file that gains or loses a tag changes the pin on purpose.
+	assert.equal(Object.values(mod.PINNED_U0A_ALLOWLIST).reduce((a, b) => a + b, 0), 0, '0 occurrences remain allowlisted');
+	// The formerly pinned files now hold 0 retired tags: any retired tag added back fails the check.
 	for (const [rel, n] of Object.entries(PINNED)) assert.equal((need(rel).match(tagRe) || []).length, n, `${rel} holds ${n} retired tags`);
 	// docs/builds/*.json are records of past builds: their retired tags are history.
 	const history = fixture({ 'docs/builds/1.55.2.json': `{"text":"${RETIRED_TAG}"}` });
 	assert.deepEqual(faultsOf(mod.preGradeCheck(history, { baseRef: 'HEAD' })), [], 'a retired tag in docs/builds is skipped');
-	const same = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n` });
-	assert.deepEqual(faultsOf(mod.preGradeCheck(same, { baseRef: 'HEAD' })), [], 'a pinned file at its pinned count is clean');
+	const clean = fixture({ 'user/kit-tools/merge-gate.mjs': '// rule:ci-gate\n' });
+	assert.deepEqual(faultsOf(mod.preGradeCheck(clean, { baseRef: 'HEAD' })), [], 'a formerly pinned file with 0 retired tags is clean');
+	const one = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n` });
+	assert.match(faultsOf(mod.preGradeCheck(one, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'even one retired tag in a formerly pinned file is named');
 	const more = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n// ${RETIRED_TAG}\n` });
-	assert.match(faultsOf(mod.preGradeCheck(more, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'a pinned file over its count is named');
+	assert.match(faultsOf(mod.preGradeCheck(more, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'a formerly pinned file over 0 retired tags is named');
 	const noCap = fixture({ 'kit.config.json': JSON.stringify({ caps: { module: 14000 } }), 'user/skills/small/SKILL.md': '# small\n' });
 	assert.match(faultsOf(mod.preGradeCheck(noCap, { baseRef: 'HEAD' })).join('\n'), /caps\.skill/, 'no caps.skill fails closed');
 });
