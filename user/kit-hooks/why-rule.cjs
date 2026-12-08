@@ -1207,6 +1207,14 @@ const SCRIPT_FILE = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|js|mjs|cjs|ts|pl|rb)$/i;
 // Runner options whose next word is a value, not the script.
 const VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|--test-reporter-destination|-C|--conditions|--title|--input-type|--env-file|--env-file-if-exists|-W|-X|-I|-executionpolicy|-ex|-ep|-version|-windowstyle|-o|-O)$/i;
 const PRELOAD_OPTS = /^(?:-r|--require|--import|--loader|--experimental-loader|--test-reporter|--test-global-setup|--rcfile|--init-file)$/;
+const EXEC_ENV_NAME = /^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT)$/i;
+const EXTRA_RUNNERS = new Set(['tsx', 'ts-node', 'ts-node-esm', 'jiti', 'esno', 'babel-node']);
+const PKG_EXEC = new Set(['npx', 'pnpx', 'bunx', 'dlx']);
+const PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
+const PKG_EXEC_SUB = /^(?:run|run-script|test|t|tst|exec|x|start|stop|restart|install|i|ci|add|up|update|upgrade|rebuild|postinstall|preinstall|dlx|create|init)$/i;
+const YARN_SAFE_SUB = new Set(['list', 'ls', 'info', 'why', 'versions', 'config', 'cache', 'bin', 'global', 'help', 'outdated', 'audit', 'licenses']);
+const PKG_VALUED = /^(?:--prefix|-C|--dir|--cwd|--registry|--config|--userconfig|--cache|--filter|-F|-w|--workspace)$/i;
+const BUILTIN_TEST_REPORTER = /^(?:tap|spec|dot|junit|lcov)$/;
 const STARTS_PROGRAMS = /child_process|worker_threads|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|\beval\s*\(|\bFunction\s*\(|\bexec\s*\(\s*(?:open|compile)|\brunpy\b|\bimportlib\b|['"](?:node:)?vm['"]|process\s*\.\s*(?:binding|dlopen)/;
 
 /**
@@ -1251,15 +1259,21 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		}
 		return null;
 	};
+	const checkPreload = (opt, loaded) => {
+		if (!loaded) return `${opt} preload`;
+		if (opt === '--test-reporter' && BUILTIN_TEST_REPORTER.test(loaded)) return null;
+		return file(loaded);
+	};
 	for (const all of shellCommands(String(cmd || ''))) {
 		const words = [...all];
 		for (;;) {
 			while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) {
-				if (/^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT)=["']?[^"'\s]/.test(words[0])) return words[0];
+				const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(unquote(words[0]));
+				if (m && EXEC_ENV_NAME.test(m[1]) && m[2].trim()) return words[0];
 				words.shift();
 			}
 			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') : '';
-			if (!WRAPPERS.has(first)) break;
+			if (!WRAPPERS.has(first) || PKG_EXEC.has(first)) break;
 			words.shift();
 			while (words.length && (/^-/.test(words[0]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[0]))) words.shift();
 		}
@@ -1271,6 +1285,21 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		}
 		const program = unquote(words[0]);
 		const name = program.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
+		const psEnv = /^\$env:([A-Za-z_]\w*)(?:=(.*))?$/i.exec(program);
+		if (psEnv && EXEC_ENV_NAME.test(psEnv[1])) {
+			const val = psEnv[2] !== undefined ? psEnv[2] : (args[0] === '=' ? unquote(args[1] || '') : '1');
+			if (val.trim()) return program;
+			continue;
+		}
+		if ((name === 'set-item' || name === 'new-item') && args.some((a) => { const em = /^env:([A-Za-z_]\w*)$/i.exec(unquote(a)); return Boolean(em && EXEC_ENV_NAME.test(em[1])); })) return program;
+		if (name === 'setx' && args[0] && EXEC_ENV_NAME.test(unquote(args[0])) && unquote(args[1] || '').trim()) return args[0];
+		if (name === 'export' || name === 'set' || name === 'declare' || name === 'typeset' || name === 'local') {
+			for (const a of args) {
+				const m = /^([A-Za-z_]\w*)=(.*)$/s.exec(unquote(a));
+				if (m && EXEC_ENV_NAME.test(m[1]) && m[2].trim()) return a;
+			}
+			continue;
+		}
 		if (SHELL_DIR.has(name)) {
 			const target = args.find((w) => !/^-/.test(w));
 			if (target && !DYNAMIC.test(unquote(target))) dir = path.resolve(dir, native(unquote(target)));
@@ -1278,8 +1307,24 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		}
 		if (EVALS.has(name)) { const held = unrecordedRun(args.map(unquote).join(' '), dir, top, depth + 1); if (held) return held; continue; }
 		if (name === 'source' || name === '.') { const held = args.length ? file(unquote(args[0])) : null; if (held) return held; continue; }
+		if (PKG_EXEC.has(name)) {
+			if (args.length === 1 && /^(?:--version|--help|-v|-V|-h)$/.test(unquote(args[0]))) continue;
+			return `${name} running an unrecorded package or script`;
+		}
+		if (PKG_MANAGERS.has(name)) {
+			let subcmd = '';
+			for (let i = 0; i < args.length; i++) {
+				const w = unquote(args[i]);
+				if (w === '--') break;
+				if (/^-/.test(w)) { if (!w.includes('=') && PKG_VALUED.test(w)) i++; continue; }
+				subcmd = w;
+				break;
+			}
+			if (subcmd && (PKG_EXEC_SUB.test(subcmd) || (name === 'yarn' && !YARN_SAFE_SUB.has(subcmd.toLowerCase())))) return `${name} ${subcmd}`;
+			continue;
+		}
 		const shell = SHELL_RUNNERS.has(name) || name === 'dash' || name === 'ksh';
-		const runner = SCRIPT_RUNNERS.has(name) || name === 'nodejs' || /^python\d(?:\.\d+)?$/.test(name);
+		const runner = SCRIPT_RUNNERS.has(name) || EXTRA_RUNNERS.has(name) || name === 'nodejs' || /^python\d(?:\.\d+)?$/.test(name);
 		if (!shell && !runner) {
 			// A program named by its path, or by a script's file name, is a script file when it is one or sits in the worktree.
 			const full = path.resolve(dir, native(program));
@@ -1293,13 +1338,42 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		if (args.some((w) => w.startsWith('<'))) return `${name} reading its script from the input`;
 		const node = name === 'node' || name === 'nodejs';
 		let testing = false;
+		let sawTestFile = false;
 		let ran = false;
 		let sub = name === 'deno' || name === 'bun';
+		const trailingPreload = (start) => {
+			for (let j = start; j < args.length; j++) {
+				const a = unquote(args[j]);
+				if (a === '--') break;
+				const jm = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(a);
+				const jopt = jm ? jm[1] : a;
+				if (PRELOAD_OPTS.test(jopt)) {
+					const held = checkPreload(jopt, jm ? jm[2] : unquote(args[++j] || ''));
+					if (held) return held;
+				} else if (node && !jm && a.startsWith('-r') && a.length > 2) {
+					const held = checkPreload('-r', a.slice(2));
+					if (held) return held;
+				} else if (!jm && VALUED_OPTS.test(a)) {
+					j++;
+				}
+			}
+			return null;
+		};
 		for (let i = 0; i < args.length; i++) {
 			const w = unquote(args[i]);
 			const joined = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(w);
 			const opt = joined ? joined[1] : w;
 			const value = () => (joined ? joined[2] : unquote(args[++i] || ''));
+			if (PRELOAD_OPTS.test(opt)) {
+				const held = checkPreload(opt, value());
+				if (held) return held;
+				continue;
+			}
+			if (node && !joined && w.startsWith('-r') && w.length > 2) {
+				const held = checkPreload('-r', w.slice(2));
+				if (held) return held;
+				continue;
+			}
 			if (/^(?:--version|--help)$|^-[vVh]$|^-version$/i.test(w) && (node || runner)) { ran = true; break; }
 			if (shell) {
 				if (name === 'cmd' ? /^\/[ck]$/i.test(w) : /^-(?:c|command)$/i.test(w) || (!/^(?:pwsh|powershell)$/.test(name) && /^-[a-z]*c[a-z]*$/.test(w))) {
@@ -1317,9 +1391,25 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 				if (w === '-' || (name === 'bun' && w === '--eval') || (name === 'deno' && sub && w === 'eval')) {
 					if (w === '-') return `${name} reading its script from the input`;
 				}
-				if (node && (w === '-c' || w === '--check')) { ran = true; break; }
-				if (/^(?:-e|--eval|--print)$/.test(opt) || (node && /^-p[e]?$/.test(w)) || (!node && w === '-c')) { const held = inline(value()); if (held) return held; ran = true; break; }
-				if (name === 'deno' && sub && w === 'eval') { const held = inline(unquote(args[i + 1] || '')); if (held) return held; ran = true; break; }
+				if (node && (w === '-c' || w === '--check')) { const pre = trailingPreload(i + 1); if (pre) return pre; ran = true; break; }
+				if (/^(?:-e|--eval|--print)$/.test(opt) || (node && /^-p[e]?$/.test(w)) || (!node && w === '-c')) {
+					const script = value();
+					const pre = trailingPreload(i + 1);
+					if (pre) return pre;
+					const held = inline(script);
+					if (held) return held;
+					ran = true;
+					break;
+				}
+				if (name === 'deno' && sub && w === 'eval') {
+					const script = unquote(args[i + 1] || '');
+					const pre = trailingPreload(i + 2);
+					if (pre) return pre;
+					const held = inline(script);
+					if (held) return held;
+					ran = true;
+					break;
+				}
 				if (/^python|^py$/.test(name) && opt === '-m') {
 					const mod = value().split('.')[0];
 					if (fs.existsSync(path.join(dir, `${mod}.py`)) || fs.existsSync(path.join(dir, mod))) return mod;
@@ -1328,11 +1418,6 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 				}
 			}
 			if (opt === '--test' && node) { testing = true; continue; }
-			if (PRELOAD_OPTS.test(opt)) {
-				const loaded = value();
-				if (/^(?:\.|\/|\\|[A-Za-z]:)/.test(loaded) || SCRIPT_FILE.test(loaded) || fs.existsSync(path.resolve(dir, loaded))) { const held = file(loaded); if (held) return held; }
-				continue;
-			}
 			if (/^-/.test(w)) { if (!joined && VALUED_OPTS.test(w)) i++; continue; }
 			if (sub) {
 				sub = false;
@@ -1340,14 +1425,14 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 				if (w === 'run') continue;
 				if (!SCRIPT_FILE.test(w)) { ran = true; break; }
 			}
-			if (testing) { const held = testFile(w); if (held) return held; continue; }
+			if (testing) { const held = testFile(w); if (held) return held; sawTestFile = true; continue; }
 			const held = file(w);
 			if (held) return held;
 			ran = true;
 			break;
 		}
 		// A runner given no script, no inline text and no test run reads its script from the pipe or the keyboard.
-		if (!ran && !testing && !sub) return `${name} reading its script from the input`;
+		if (!ran && (!testing || (name === 'bun' && !sawTestFile)) && !sub) return `${name} reading its script from the input`;
 	}
 	return null;
 }

@@ -503,11 +503,35 @@ function editOnMain(input, root, bytes) {
 	return m.exports.check(input);
 }
 
+// True when cwd sits inside a genuine git clone/worktree of the kit commit this plugin was built from.
+function selfHostingPluginRepo(cwd, bytes) {
+	if (!cwd || !bytes) return null;
+	let commit = '';
+	try { commit = String(JSON.parse(bytes.get('kit-build.json').toString('utf8')).commit || ''); } catch { return null; }
+	if (!/^[0-9a-f]{40}$/i.test(commit)) return null;
+	for (let dir = path.resolve(String(cwd)); ; dir = path.dirname(dir)) {
+		if (fs.existsSync(path.join(dir, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(dir, 'rules')) && fs.existsSync(path.join(dir, 'kit.config.json'))) {
+			const r = spawnSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'cat-file', '-e', `${commit}^{commit}`], { encoding: 'utf8', timeout: 3000, windowsHide: true, cwd: SAFE_CWD, env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' } });
+			return r.status === 0 ? dir : null;
+		}
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+	}
+}
+
 // The PC launcher's hold on setup scripts in a repo the kit has no record of, with the guards and the kit scripts this
 // plugin's manifest vouches for (the plugin's install record names no kit folder).
 function setupGate(input, root, bytes, launch) {
-	const kitScripts = Object.fromEntries([...bytes].map(([rel, b]) => [rel, sha(b)]));
-	return launch.checkUnrecordedSetupGate(input, undefined, { kitDir: path.join(root, 'kit'), kitRoot: root, kitScripts });
+	if (input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;
+	const kitScripts = {};
+	const files = {};
+	for (const [rel, b] of bytes) {
+		const h = sha(b);
+		kitScripts[rel] = h;
+		files[rel] = h;
+		if (rel.startsWith('kit/')) files[rel.slice(4)] = h;
+	}
+	return launch.checkUnrecordedSetupGate(input, undefined, { kitDir: path.join(root, 'kit'), kitRoot: root, kitScripts, files });
 }
 
 /** PreToolUse: the strictest answer of the checks above, then the kit's guard from the checked bytes. */
