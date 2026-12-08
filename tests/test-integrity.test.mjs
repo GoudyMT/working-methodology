@@ -1136,3 +1136,34 @@ test('U3a bypass: test-integrity blocks cross-file retest deletions and hookGate
 	assert.equal(lost.code, 1, `plain stdout after a tool call reaches only the debug log: ${lost.out}`);
 	assert.match(lost.out, /settings\.json/);
 });
+
+// why: catches a weakening retest or merge-dropped base test on a named retest file slipping past test-integrity when --retests is omitted (U3a R1-F1)
+test('U3a R1-F1 test-integrity runs retest weakening and whole-branch named audit without --retests -> U3a-S2', () => {
+	const weak = prRepo();
+	put(weak.dir, { 'tests/add.test.mjs': T0.replace('  assert.equal(1 + 1, 2);', '  assert.ok(1 + 1);') });
+	commit(weak.dir, 'retest: weaken the add check');
+	const rWeak = integrity(weak.dir, weak.base);
+	assert.equal(rWeak.code, 1, `a weakened retest fails even without --retests: ${rWeak.out}`);
+	assert.match(rWeak.out, /WEAKENED_ASSERTION/);
+
+	const branch = prRepo();
+	git(branch.dir, ['checkout', '-q', 'main']);
+	put(branch.dir, { 'tests/add.test.mjs': `${T0}\ntest('adds two', () => {\n  assert.equal(2 + 2, 4);\n});\n` });
+	const mainTip = commit(branch.dir, 'test: add the two case on main');
+	git(branch.dir, ['checkout', '-q', 'feat/x']);
+	put(branch.dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+	commit(branch.dir, 'retest: adjust the add case');
+	git(branch.dir, ['merge', '-q', '--no-ff', '-s', 'ours', '-m', 'chore: merge main', 'main']);
+	const rBranch = integrity(branch.dir, mainTip);
+	assert.equal(rBranch.code, 1, `dropping a main test on a named retest file fails whole-branch even without --retests: ${rBranch.out}`);
+	assert.match(rBranch.out, /WEAKENED_ASSERTION/);
+	assert.match(rBranch.out, /whole branch against the base/);
+
+	const eq = prRepo();
+	put(eq.dir, { 'tests/add.test.mjs': T0.replace('1 + 1', '1 + 2') });
+	commit(eq.dir, 'retest: equal-tier edit');
+	const kit = integrity(eq.dir, eq.base);
+	assert.equal(kit.code, 0, `equal-tier retest still passes without --retests: ${kit.out}`);
+	const port = spawnSync(process.execPath, [path.resolve('project/.claude/ci-test-integrity.mjs'), eq.base], { cwd: eq.dir, env: isolatedEnv({ GITHUB_STEP_SUMMARY: '' }), encoding: 'utf8' });
+	assert.equal(kit.out, `${port.stdout}${port.stderr}`, 'equal-tier output stays byte-identical to ci-test-integrity.mjs');
+});
