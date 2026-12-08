@@ -481,7 +481,7 @@ test('U3a EVT-0041 round-zero duplicateGate allows tracked .agents/skills mirror
 			write(root, `${dir}/pr-body/audit.mjs`, 'export const body = 2;\n');
 			write(root, `${dir}/adr/slots.mjs`, 'export const slots = 3;\n');
 		}
-		git('init', '-q');
+		git('init', '-q', '-b', 'main');
 		git('add', '-A');
 		const mirrored = roundZero(root);
 		assert.equal(mirrored.code, 0, `an exact tracked mirror is no duplicate: ${mirrored.out}`);
