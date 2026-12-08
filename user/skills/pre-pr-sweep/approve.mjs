@@ -1135,21 +1135,33 @@ function verifyFaults(root) {
 		: 'the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
 }
 
-// Every row of the git folder's kit-red-runs.jsonl must be signed by a proof key of this repo (its checkout, the main
-// checkout or a worktree). No file is no red run; a file that cannot be checked is a fault.
-function redLogFaults() {
+// Every row of the git folder's kit-red-runs.jsonl must keep the signed row shape, and every row for a commit on
+// this branch (base..head) must verify under a proof key of an active checkout (historical rows from removed worktrees
+// sit outside base..head). No file is no red run; a file that cannot be checked is a fault.
+function redLogFaults(facts) {
 	const file = path.join(path.dirname(LOG), 'kit-red-runs.jsonl');
 	const fault = (why) => [`kit-red-runs.jsonl ${why}`];
 	let text = '';
-	try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? [] : fault(`cannot be read (${e.code || e.message})`); }
+	try {
+		if (!fs.lstatSync(file).isFile()) return fault('is not a plain file');
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) { return e.code === 'ENOENT' ? [] : fault(`cannot be read (${e.code || e.message})`); }
 	if (!proof || typeof proof.validateRedLogRow !== 'function') return fault('cannot be verified: contracts.mjs is not in the installed kit-tools folder (run install user)');
+	let branchCommits = null;
+	if (facts && facts.base && facts.head) {
+		const rev = git('rev-list', `${facts.base}..${facts.head}`);
+		if (rev.status !== 0) return fault(`cannot be verified: git could not list commits in ${facts.base}..${facts.head}`);
+		branchCommits = new Set(rev.stdout.split('\n').map((s) => s.trim()).filter(Boolean));
+	}
 	const listed = git('worktree', 'list', '--porcelain').stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim());
 	const keys = [...new Set([...repoRoots(), ...listed])].map((d) => proof.readRedRunKey([d])).filter(Boolean);
 	const bad = text.split('\n').map((l, i) => {
 		if (!l.trim()) return 0;
 		let row = null;
 		try { row = JSON.parse(l); } catch { /* a line that is not JSON is not a signed row */ }
-		return proof.validateRedLogRow(row).ok && keys.some((k) => proof.verifyProofRow(row, k)) ? 0 : i + 1;
+		if (!proof.validateRedLogRow(row).ok) return i + 1;
+		if (branchCommits !== null && !branchCommits.has(row.commit)) return 0;
+		return keys.some((k) => proof.verifyProofRow(row, k)) ? 0 : i + 1;
 	}).filter(Boolean);
 	return bad.length ? fault(`line ${bad.slice(0, 5).join(', ')} is not a red run signed with this repo's proof key${keys.length ? '' : ' (no proof key can be read)'}`) : [];
 }
@@ -1190,7 +1202,7 @@ function decide() {
 	// The pre-sweep gate: nothing parked is left open, and the project adapter holds no placeholder in a Value cell.
 	if (toplevel()) fix.push(...preSweepGateFaults(toplevel()), ...verifyFaults(toplevel()));
 	// A red run nobody signed is the owner's to read: no rewrite of the contract fixes it.
-	why.push(...redLogFaults());
+	why.push(...redLogFaults(facts));
 	const head = git('rev-parse', 'HEAD').stdout.trim() || null;
 	// A stop is cured by adding what it named, not by asking for less: a lighter contract at the HEAD of a stop is the
 	// owner's, whatever its file is called, however often it is rerun and whatever outcome came between. A new commit

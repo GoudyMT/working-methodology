@@ -250,7 +250,7 @@ function judge({ pr, cwd, config = configDir(), run = realRun }) {
 
 	// 8. The branch's history, its red runs and its tests' strength.
 	faults.push(...linearHistoryFaults({ cwd, base: baseRef, head: p.headRefOid, run }));
-	faults.push(...redRunFaults({ cwd, git }));
+	faults.push(...redRunFaults({ cwd, git, baseRef, head: p.headRefOid }));
 	faults.push(...strengthFaults({ cwd, baseRef, git, run }));
 
 	return { go: faults.length === 0 && owed.length === 0, faults, owed, facts };
@@ -313,9 +313,10 @@ export function linearHistoryFaults({ cwd, base, head, run = realRun }) {
 	});
 }
 
-// <common git folder>/kit-red-runs.jsonl records each test seen failing before its code. A line typed by a session
-// carries no signature, so each must verify under a proof key of this repo's checkouts. No file is no red run.
-function redRunFaults({ cwd, git }) {
+// <common git folder>/kit-red-runs.jsonl records each test seen failing before its code. Every row must keep the signed
+// row shape, and every row for a commit in this PR (base..head) must verify under a proof key of an active checkout
+// (historical rows from removed worktrees are outside base..head). No file is no red run.
+function redRunFaults({ cwd, git, baseRef, head }) {
 	const common = git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
 	if (!common) return ['kit-red-runs.jsonl: git names no common folder to read it from'];
 	const file = path.join(common, 'kit-red-runs.jsonl');
@@ -327,16 +328,23 @@ function redRunFaults({ cwd, git }) {
 		return e.code === 'ENOENT' ? [] : [`kit-red-runs.jsonl cannot be read: ${e.code || e.message}`];
 	}
 	if (!contracts || typeof contracts.validateRedLogRow !== 'function') return ['kit-red-runs.jsonl cannot be verified: contracts.mjs is not beside the merge gate (run install user)'];
+	let branchCommits = null;
+	if (baseRef && head) {
+		const rev = git('rev-list', `${baseRef}..${head}`);
+		if (rev.status !== 0) return [`kit-red-runs.jsonl cannot be verified: git could not list commits in ${baseRef}..${head}`];
+		branchCommits = new Set(rev.stdout.split('\n').map((s) => s.trim()).filter(Boolean));
+	}
 	const listed = git('worktree', 'list', '--porcelain').stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim());
 	const dirs = [...new Set([git('rev-parse', '--show-toplevel').stdout.trim() || cwd, cwd, path.dirname(path.resolve(common)), ...listed])];
 	const keys = dirs.map((d) => contracts.readRedRunKey([d])).filter(Boolean);
-	if (!keys.length) return ['kit-red-runs.jsonl cannot be verified: no proof key of this project can be read'];
 	return text.split('\n').flatMap((line, i) => {
 		if (!line.trim()) return [];
 		let row = null;
 		try { row = JSON.parse(line); } catch { /* not a signed row */ }
-		const good = contracts.validateRedLogRow(row).ok && keys.some((k) => contracts.verifyProofRow(row, k));
-		return good ? [] : [`kit-red-runs.jsonl line ${i + 1} is not a red run signed with this project's proof key`];
+		if (!contracts.validateRedLogRow(row).ok) return [`kit-red-runs.jsonl line ${i + 1} is not a red run signed with this project's proof key`];
+		if (branchCommits !== null && !branchCommits.has(row.commit)) return [];
+		const good = keys.some((k) => contracts.verifyProofRow(row, k));
+		return good ? [] : [`kit-red-runs.jsonl line ${i + 1} is not a red run signed with this project's proof key${keys.length ? '' : ' (no proof key can be read)'}`];
 	});
 }
 
@@ -455,7 +463,8 @@ function approvals(git) {
 		const later = log.slice(i + 1).filter((x) => x.contract === e.contract);
 		const closing = later.find((x) => x.kind === 'outcome' || x.kind === 'unread');
 		const tier = e.tier ?? log.slice(0, i).reverse().find((x) => x.kind === 'decision' && x.contract === e.contract)?.tier;
-		return [{ head: e.head, contract: e.contract, tier, ran: closing?.kind === 'outcome' && !closing.noneRan }];
+		const t3 = Boolean(closing?.kind === 'outcome' && closing.t3);
+		return [{ head: e.head, contract: e.contract, tier, ran: closing?.kind === 'outcome' && !closing.noneRan && !t3, t3 }];
 	});
 	return { clearings };
 }
@@ -567,6 +576,7 @@ function sweepFaults({ cwd, config, branch, head, git, run, baseRef, files }) {
 	// The whole commit, never a short prefix: seven hex digits are few enough to match a commit made to match.
 	const clearing = clearings.filter((c) => c.head === best.sha).pop();
 	if (!clearing) missing.push(`the sweep at ${best.sha.slice(0, 12)} was never cleared: no approval in the log names that commit`);
+	else if (clearing.t3) faults.push(`the sweep at ${best.sha.slice(0, 12)} was closed with T3 receipts (the lead's word, not a harness transcript): this merge is the owner's`);
 	else if (!clearing.ran) missing.push(`the sweep at ${best.sha.slice(0, 12)} has no reviewer outcome in the log: none ran, or it was cut short`);
 	for (const r of reports) {
 		if (clearing && r.tier !== clearing.tier) faults.push(`${r.f} names tier ${r.tier || 'none'}; the sweep was cleared as ${clearing.tier}`);
