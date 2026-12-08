@@ -898,6 +898,10 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			nested(args.map(unquote).join(' '), true);
 			continue;
 		}
+		if ((name === 'return' || name === 'throw') && args.length && !/^['"\d$@\[+-]/.test(args[0])) {
+			nested(args.join(' '), true);
+			continue;
+		}
 		if (PIPE_WRITERS.has(name) && !args.some((w) => w !== REDIRECT && !/^-/.test(w))) {
 			out.dynamic.push(words.join(' '));
 			out.blind.push(words.join(' '));
