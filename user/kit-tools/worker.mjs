@@ -94,8 +94,10 @@ function noopPreToolHook(h) {
 	return Boolean(h && h.type === 'command' && h.command === 'true' && (!h.args || (Array.isArray(h.args) && h.args.length === 0)));
 }
 
-// A branch's hooks run in the worker. Committed settings.json may carry only the kit's own project hooks (plus the
-// no-output "true" PreToolUse hook used by stream-audit tests); settings.local.json and every other hook are refused.
+const KIT_PROJECT_EVENTS = new Set(['SessionStart', 'PreCompact', 'UserPromptSubmit']);
+
+// A branch's hooks run in the worker. Committed settings.json may carry only the kit's own project hooks on its three
+// lifecycle events (plus the no-output "true" PreToolUse hook used by stream-audit tests); all other hooks are refused.
 function hookFaults(hooks, file) {
 	if (hooks === undefined) return [];
 	if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return [`${file} has hooks the runner cannot read`];
@@ -103,7 +105,7 @@ function hookFaults(hooks, file) {
 	const out = [];
 	for (const [event, groups] of Object.entries(hooks)) {
 		const list = Array.isArray(groups) ? groups.flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [g])) : [groups];
-		const ok = !local && list.length > 0 && list.every((h) => kitProjectHook(h) || (event === 'PreToolUse' && noopPreToolHook(h)));
+		const ok = !local && list.length > 0 && list.every((h) => (event === 'PreToolUse' ? noopPreToolHook(h) : (KIT_PROJECT_EVENTS.has(event) && kitProjectHook(h))));
 		if (!ok) out.push(`${file} adds a ${event} hook`);
 	}
 	return out;
