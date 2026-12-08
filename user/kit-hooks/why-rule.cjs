@@ -1723,7 +1723,7 @@ function subExprs(text, psMode = false) {
 function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 	if (depth > 3) return 'a command nested too deep to read';
 	const rawCmd = String(cmd || '');
-	if (forcePs === null && /[\\`]|@["']|<#/.test(rawCmd)) {
+	if (forcePs === null && /[\\`]|@["']|<#|&\s*\(/.test(rawCmd)) {
 		return unrecordedRun(rawCmd, cwd, top, depth, false) || unrecordedRun(rawCmd, cwd, top, depth, true);
 	}
 	const psMode = Boolean(forcePs);
@@ -1770,49 +1770,60 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 	}
 	const parsed = shellCommands(rawCmd, psMode);
 	if (parsed.blind) return 'a command with an unclosed heredoc the guard cannot parse';
+	let caseDepth = 0;
 	for (const all of parsed) {
 		const words = [...all];
 		for (;;) {
 			if (words.length && words[0] === REDIRECT) { words.shift(); if (words.length) words.shift(); continue; }
-			if (!psMode && words.length && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
 			if (!psMode && words.length && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
+			if (!psMode && words.length && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
 			while (words.length && /^[A-Za-z_][\w-]*(?:\[[^\]]*\])?\+?=/.test(unquote(words[0]))) {
 				const m = /^([A-Za-z_][\w-]*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/.exec(unquote(words[0]));
 				if (m && EXEC_ENV_NAME.test(m[1]) && (m[2] === '+' || m[3].trim())) return words[0];
 				words.shift();
 			}
 			const first = words.length ? unescapeWord(words[0], psMode).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/, '') : '';
-			if (first === 'case') {
+			if (!psMode && first === 'case') {
 				const inIdx = words.findIndex((w, idx) => idx >= 2 && unescapeWord(w, psMode).toLowerCase() === 'in');
+				caseDepth++;
 				if (inIdx >= 2) { words.splice(0, inIdx + 1); continue; }
+				words.length = 0;
+				break;
 			}
-			const afterCase = words.length ? stripCasePattern(words[0], psMode) : null;
-			if (afterCase !== null) {
-				if (afterCase) words[0] = afterCase;
-				else words.shift();
-				continue;
-			}
-			if (!psMode && words.length >= 2 && words[1].startsWith(')') && !hasUnquotedParen(words[0].startsWith('(') ? words[0].slice(1) : words[0])) {
+			if (!psMode && first === 'esac' && caseDepth > 0) {
+				caseDepth--;
 				words.shift();
-				const rest = words[0].slice(1);
-				if (rest) words[0] = rest;
-				else words.shift();
 				continue;
 			}
-			if (!psMode && words.length >= 2 && words[0] === '(') {
-				if (words.length >= 3 && !hasUnquotedParen(words[1]) && words[2].startsWith(')')) {
-					words.splice(0, 2);
+			if (!psMode && caseDepth > 0) {
+				const afterCase = words.length ? stripCasePattern(words[0], false) : null;
+				if (afterCase !== null) {
+					if (afterCase) words[0] = afterCase;
+					else words.shift();
+					continue;
+				}
+				if (words.length >= 2 && words[1].startsWith(')') && !hasUnquotedParen(words[0].startsWith('(') ? words[0].slice(1) : words[0])) {
+					words.shift();
 					const rest = words[0].slice(1);
 					if (rest) words[0] = rest;
 					else words.shift();
 					continue;
 				}
-				const spacedAfter = stripCasePattern(words[1], false);
-				if (spacedAfter !== null) {
-					words.shift();
-					if (spacedAfter) words[0] = spacedAfter;
-					else words.shift();
-					continue;
+				if (words.length >= 2 && words[0] === '(') {
+					if (words.length >= 3 && !hasUnquotedParen(words[1]) && words[2].startsWith(')')) {
+						words.splice(0, 2);
+						const rest = words[0].slice(1);
+						if (rest) words[0] = rest;
+						else words.shift();
+						continue;
+					}
+					const spacedAfter = stripCasePattern(words[1], false);
+					if (spacedAfter !== null) {
+						words.shift();
+						if (spacedAfter) words[0] = spacedAfter;
+						else words.shift();
+						continue;
+					}
 				}
 			}
 			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
@@ -1820,8 +1831,8 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 			words.shift();
 			while (words.length) {
 				if (words[0] === REDIRECT) { words.shift(); if (words.length) words.shift(); continue; }
-				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
 				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
 				const peek = unescapeWord(words[0], psMode);
 				if (peek === '--') { words.shift(); break; }
 				const isTimeoutDur = first === 'timeout' && /^(?:\d+(?:\.\d+)?[smhd]?|infinity)$/i.test(peek);
@@ -1895,8 +1906,8 @@ function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 			if (args.length === 1 && /^(?:--version|--help|-v|-h)$/.test(unescapeWord(args[0], psMode))) continue;
 			let wi = 0;
 			while (wi < args.length) {
-				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(args[wi])) { wi++; continue; }
 				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(args[wi])) { wi += 2; continue; }
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(args[wi])) { wi++; continue; }
 				const w = unescapeWord(args[wi], psMode);
 				if (w === '--') { wi++; break; }
 				if (!/^-/.test(w)) break;
