@@ -1603,17 +1603,17 @@ test('kit-hook.cjs prompt resolves kit-prompt.mjs through kitDir, and runs its i
   assert.equal(outside.ran, false);
 });
 
-// why: pin: holds.json carries 5 security, 16 high and 2 process holds with fixed tiers (U6 B1-5)
+// why: pin: holds.json carries 5 security, 18 high and 2 process holds with fixed tiers (U6 B1-5)
 test('holds.json carries 5 security, 16 high and 2 process holds, with grounding and warm-agents process and ci-fix enforce', () => {
   const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
   const count = (t) => holds.filter((h) => h.tier === t).length;
-  assert.deepEqual([count('security'), count('high'), count('process')], [5, 16, 2]);
+  assert.deepEqual([count('security'), count('high'), count('process')], [5, 18, 2]);
   const tierOf = (id) => holds.find((h) => h.id === id)?.tier;
   assert.equal(tierOf('grounding'), 'process');
   assert.equal(tierOf('warm-agents'), 'process');
   for (const id of ['kit-gate', 'spawn-list', 'record-counts']) assert.equal(tierOf(id), 'high', id);
   assert.equal(holds.find((h) => h.id === 'ci-fix').mode, 'enforce');
-  assert.equal(holds.length, 23, 'no hold added or dropped by the flip');
+  assert.equal(holds.length, 25, 'no hold added or dropped by the flip');
 });
 
 // why: catches scripts/kit-prompt.mjs promptCheckReport drifting from scripts/kit.mjs promptCheckReport (U6)
