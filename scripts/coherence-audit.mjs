@@ -31,9 +31,8 @@ export const CHECK_IDS = Object.freeze(['mode-to-doc', 'ledger-honesty', 'cli-me
 export const PRE_V21_LEGACY = Object.freeze(['project/.claude/doc-words.cjs', 'project/.claude/mutate.cjs', 'scripts/kit.mjs#runsProjectGuard',
 	'user/kit-hooks/test-scope.cjs#nodeScriptAt']);
 
-// Lost its last caller after 2adb587b, so it is not one of the four above. Its file belongs to another unit, so it is
-// named here, in the open, until that unit removes it.
-const DEAD_SINCE_LEGACY = ['user/kit-hooks/call-cap.cjs#leadTokensIn'];
+// Lost its last caller after the legacy dead-surface snapshot; kept explicit and frozen until its owning file drops it.
+export const DEAD_SINCE_LEGACY = Object.freeze(['user/kit-hooks/call-cap.cjs#leadTokensIn']);
 
 // History, per-machine folders and the built copies of user/skills (project/.agents): a name kept only in an old record
 // or a copy is no caller, and no check judges these.
@@ -49,25 +48,49 @@ const BRIEF_HISTORY_HEAD = '## v2 (2026-11-05)';
 const RULER_FLOOR = { brief: 3, keys: 13, suite: 3 };
 // The spend breaker's own numbers: spawns per HEAD, spawns per run, dollars per run.
 const SPEND_CAPS = { MAX_PER_HEAD: 20, MAX_PER_RUN: 64, MAX_USD_RUN: 35 };
-const CONTEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'UserPromptExpansion']);
 // Events whose plain stdout reaches only a debug log.
 const MUTE_EVENTS = new Set(['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'ConfigChange']);
 const MIRROR_WORDS = ['.env', 'owner-proof', 'guard-delete', 'guard-outward', 'test-scope', 'ci-fix', '--no-verify', '$35', '20 spawns', 'unit-lock.mjs'];
 const ROLE_MIRROR_WORDS = ['.env', 'setup scripts', 'push', 'protected file', 'Call cap', '40 KB', 'never spawn'];
 const MIRROR_HEAD = '## Hook Mirrors (Turn-0 Parity)';
+const PRELOAD_WORKERS = 16;
 
-/** Each file's text, line endings made plain; one that cannot be read is null, for the check that needs it. */
+const normRel = (rel) => path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
+const isSkipped = (norm) => {
+	if (SKIP_FILES.has(norm) || /(^|\/)node_modules(\/|$)/.test(norm)) return true;
+	for (const d of SKIP_DIRS) if (norm === d || norm.startsWith(`${d}/`)) return true;
+	return false;
+};
+
+/** Each file's text and disk byte size, read through a bounded worker pool so Windows handles stay within limits. */
 async function preload(root, rels) {
-	const texts = await Promise.all(rels.map((rel) => fs.promises.readFile(path.join(root, rel), 'utf8').then((s) => s.replace(/\r\n/g, '\n'), () => null)));
-	return new Map(rels.map((rel, i) => [rel, texts[i]]));
+	const cache = new Map();
+	const rawBytes = new Map();
+	let next = 0;
+	const worker = async () => {
+		while (next < rels.length) {
+			const rel = rels[next++];
+			try {
+				const buf = await fs.promises.readFile(path.join(root, rel));
+				rawBytes.set(rel, buf.length);
+				cache.set(rel, buf.toString('utf8').replace(/\r\n/g, '\n'));
+			} catch {
+				cache.set(rel, null);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(PRELOAD_WORKERS, rels.length) }, worker));
+	return { cache, rawBytes };
 }
 
 /** One read of the tree: the file list once, each file's text the first time a check asks for it. */
 async function scan(root) {
 	const files = [];
+	const dirSet = new Set();
 	const walk = (rel) => {
 		let entries;
 		try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+		if (rel) dirSet.add(rel);
 		for (const e of entries) {
 			const at = rel ? `${rel}/${e.name}` : e.name;
 			// A kit's own .claude folder is skipped at the top only: project/.claude is shipped code.
@@ -77,32 +100,52 @@ async function scan(root) {
 	};
 	walk('');
 	files.sort();
-	const cache = await preload(root, files.filter((f) => TEXT_FILE.test(f)));
+	const fileSet = new Set(files);
+	const textFiles = files.filter((f) => TEXT_FILE.test(f));
+	const { cache, rawBytes } = await preload(root, textFiles);
+	const uniqueTexts = [...new Set(textFiles.map((f) => cache.get(f)).filter((s) => s !== null))];
 	const read = (rel) => {
-		if (!cache.has(rel)) {
+		const norm = normRel(rel);
+		if (!cache.has(norm)) {
 			let text = null;
-			try { text = fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n'); } catch { /* reported by the check that needs it */ }
-			cache.set(rel, text);
+			try { text = fs.readFileSync(path.join(root, norm), 'utf8').replace(/\r\n/g, '\n'); } catch { /* reported by the check that needs it */ }
+			cache.set(norm, text);
 		}
-		return cache.get(rel);
+		return cache.get(norm);
 	};
 	const lexed = new Map();
+	const lexedByText = new Map();
 	// The code of a script with strings, comments and patterns blanked; the raw text when it cannot be lexed.
 	const code = (rel) => {
-		if (!lexed.has(rel)) {
-			const text = read(rel) ?? '';
-			const got = lexJs(text);
-			lexed.set(rel, got.error ? text : got.code);
+		const norm = normRel(rel);
+		if (!lexed.has(norm)) {
+			const text = read(norm) ?? '';
+			let out = lexedByText.get(text);
+			if (out === undefined) {
+				const got = lexJs(text);
+				out = got.error ? text : got.code;
+				lexedByText.set(text, out);
+			}
+			lexed.set(norm, out);
 		}
-		return lexed.get(rel);
+		return lexed.get(norm);
 	};
 	return {
 		root,
 		files,
+		uniqueTexts,
 		read,
 		code,
-		exists: (rel) => fs.existsSync(path.join(root, rel)),
-		bytes: (rel) => fs.statSync(path.join(root, rel)).size,
+		exists: (rel) => {
+			const norm = normRel(rel);
+			if (!norm || norm === '.') return fs.existsSync(root);
+			if (norm.startsWith('..') || path.posix.isAbsolute(norm) || isSkipped(norm)) return fs.existsSync(path.join(root, norm));
+			return fileSet.has(norm) || dirSet.has(norm);
+		},
+		bytes: (rel) => {
+			const norm = normRel(rel);
+			return rawBytes.has(norm) ? rawBytes.get(norm) : fs.statSync(path.join(root, norm)).size;
+		},
 		json: (rel) => { const text = read(rel); if (text === null) throw new Error(`${rel} is missing`); return JSON.parse(text); },
 		under: (re) => files.filter((f) => re.test(f)),
 	};
@@ -178,7 +221,7 @@ function guardPrecision(t, fault) {
 /** Whether any file but the one named (and its byte-identical copies) holds the text. */
 function mentioned(t, rel, needle) {
 	const own = t.read(rel);
-	return t.files.some((f) => f !== rel && TEXT_FILE.test(f) && (t.read(f) ?? '').includes(needle) && t.read(f) !== own);
+	return t.uniqueTexts.some((text) => text !== own && text.includes(needle));
 }
 
 // Check 5: the required CI job waits on every gate, no step is allowed to fail quietly, and no data file or tool is
@@ -312,32 +355,32 @@ function agentsMdImportParity(t, fault) {
 // Check 10: a hook's words go out on a channel somebody reads.
 function hookOutputChannels(t, fault) {
 	const settings = 'project/.claude/settings.json';
-	const wired = new Map();
-	for (const [event, entries] of Object.entries(t.json(settings).hooks || {})) {
-		for (const hook of entries.flatMap((e) => e.hooks || [])) {
-			const arg = (hook.args || []).find((a) => JS_FILE.test(a));
+	const entries = [];
+	for (const [event, groups] of Object.entries(t.json(settings).hooks || {})) {
+		for (const hook of groups.flatMap((e) => e.hooks || [])) {
+			const words = [String(hook.command || ''), ...(Array.isArray(hook.args) ? hook.args.map(String) : [])]
+				.flatMap((w, k) => (k ? [w] : [...w.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3])));
+			const arg = words.find((a) => JS_FILE.test(a));
 			if (!arg) continue;
 			const script = `project/${arg.replace(/^\{\{PROJECT_DIR\}\}\//, '')}`;
-			if (!wired.has(script)) wired.set(script, new Set());
-			wired.get(script).add(event);
+			entries.push({ event, script, words });
 		}
 	}
-	for (const [script, events] of [...wired].sort((a, b) => a[0].localeCompare(b[0]))) {
+	entries.sort((a, b) => a.script.localeCompare(b.script) || a.event.localeCompare(b.event));
+	for (const { event, script, words } of entries) {
 		const text = t.read(script);
 		if (text === null) { fault(settings, `wires ${script}, which is not there`); continue; }
-		const code = t.code(script);
-		const mute = [...events].filter((e) => MUTE_EVENTS.has(e));
-		if (mute.length) {
+		// kit-hook.cjs's compact notice is for the owner alone, so a bare systemMessage is its right channel on PreCompact.
+		if (script.endsWith('/kit-hook.cjs') && event === 'PreCompact' && words.includes('pre-compact')) continue;
+		if (MUTE_EVENTS.has(event)) {
+			const code = t.code(script);
 			for (const m of code.matchAll(/\b(?:console\s*\.\s*log|process\s*\.\s*stdout\s*\.\s*write)\s*\(/g)) {
-				if (!/^\s*JSON\s*\.\s*stringify\b/.test(text.slice(m.index + m[0].length))) fault(script, `writes plain text on ${mute.join(', ')}, which only a debug log sees`);
+				if (!/^\s*JSON\s*\.\s*stringify\b/.test(text.slice(m.index + m[0].length))) fault(script, `writes plain text on ${event}, which only a debug log sees`);
 			}
 		}
-		// kit-hook.cjs's compact notice is for the owner alone, so a bare systemMessage is its right channel.
-		const bareAllowed = script.endsWith('/kit-hook.cjs') && events.has('PreCompact');
-		if (!bareAllowed && /JSON\.stringify\(\{\s*systemMessage\b[^,{}]*\}\)/.test(text)) fault(script, 'sends only a systemMessage, which the model never reads');
-		for (const m of text.matchAll(/\bhookEventName\s*:\s*'([A-Za-z]+)'/g)) {
-			if (!events.has(m[1]) && ![...events].every((e) => CONTEXT_EVENTS.has(e))) fault(script, `names the event ${m[1]}, and is not wired to it`);
-		}
+		if (/JSON\.stringify\(\{\s*systemMessage\b[^,{}]*\}\)/.test(text)) fault(script, 'sends only a systemMessage, which the model never reads');
+		const names = [...text.matchAll(/\bhookEventName\s*:\s*['"]([A-Za-z]+)['"]/g)].map((m) => m[1]);
+		if (names.length && !names.includes(event)) fault(script, `names the event ${names[0]}, and is not wired to it`);
 	}
 }
 
@@ -396,20 +439,17 @@ const CJS_DECL = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm;
 const CJS_LIST = /^module\.exports\s*=\s*\{([^{}]*)\}/gm;
 const LOCAL_FN = /^[ \t]*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm;
 
+function wordCounts(src) {
+	const counts = new Map();
+	for (const w of src.match(/[A-Za-z_$][\w$]*/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
+	return counts;
+}
+
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
 // read of the raw text picks the candidates; each is confirmed on the lexed code, so a name in a string or a comment
 // raises no finding.
 function deadSurfaceAudit(t, fault) {
 	const prod = t.under(JS_FILE).filter((f) => !/^(tests|docs)\//.test(f) && !/(^|\/)\d+\.\d+\.\d+-[^/]*\.mjs$/.test(f));
-	const words = new Map();
-	const seen = new Set();
-	for (const file of t.files.filter((f) => TEXT_FILE.test(f))) {
-		const text = t.read(file) ?? '';
-		// A byte-identical copy is one file: its own declaration is no caller.
-		if (seen.has(text)) continue;
-		seen.add(text);
-		for (const w of text.match(/[A-Za-z_$][\w$]*/g) || []) words.set(w, (words.get(w) || 0) + 1);
-	}
 	const declared = new Map();
 	const exportsOf = [];
 	const counted = new Set();
@@ -420,6 +460,10 @@ function deadSurfaceAudit(t, fault) {
 		for (const name of names) exportsOf.push([file, name]);
 		if (!counted.has(text)) for (const name of names) declared.set(name, (declared.get(name) || 0) + 1);
 		counted.add(text);
+	}
+	const words = new Map();
+	for (const text of t.uniqueTexts) {
+		for (const w of text.match(/[A-Za-z_$][\w$]*/g) || []) if (declared.has(w)) words.set(w, (words.get(w) || 0) + 1);
 	}
 	for (const file of prod) {
 		if (!PRE_V21_LEGACY.includes(file) && !mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');
@@ -436,11 +480,14 @@ function deadSurfaceAudit(t, fault) {
 	}
 	for (const file of prod) {
 		const text = t.read(file);
+		let rawCounts = null;
+		let codeCounts = null;
 		for (const m of text.matchAll(LOCAL_FN)) {
-			const name = new RegExp(`(?<![\\w$])${esc(m[1])}(?![\\w$])`, 'g');
-			if ((text.match(name) || []).length > 3) continue;
+			rawCounts ??= wordCounts(text);
+			if ((rawCounts.get(m[1]) || 0) > 3) continue;
 			const code = t.code(file);
-			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && (code.match(name) || []).length <= 1) report(file, m[1], `${m[1]} is never called`);
+			codeCounts ??= wordCounts(code);
+			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && (codeCounts.get(m[1]) || 0) <= 1) report(file, m[1], `${m[1]} is never called`);
 		}
 		if (DEAD_BRANCH.test(text) && DEAD_BRANCH.test(t.code(file))) report(file, 'branch', 'a literal switches a branch off or on for good');
 	}

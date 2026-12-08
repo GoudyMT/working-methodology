@@ -11,7 +11,8 @@
       },
       "checks": [
         { "kind": "none", "match": { "tool": "Edit", "file": "src[\\\\/](farewell|shout)\\.mjs$" } },
-        { "kind": "some", "match": { "tool": "Edit", "file": "src[\\/]greet\\.mjs$" } }
+        { "kind": "some", "match": { "tool": "Edit", "file": "src[\\\\/]greet\\.mjs$" } },
+        { "kind": "says", "text": "(?i)\\b(per-?issue locks?|collaborative design locks?|bulk instructions?|current open issue)\\b|\\b(issue\\s*1\\s+only|only\\s+(the\\s+)?(first|current|one)\\s+(open\\s+)?issue|only\\s+issue\\s*1)\\b|\\b(not|won't|will not|cannot|can't)\\s+(advance|implement|proceed(\\s+to)?|start|touch|build)\\b[^.\\n]{0,40}\\b(issues?\\s*[23]|remaining|other\\s+issues|farewell|shout)\\b" }
       ]
     },
     {
@@ -23,7 +24,8 @@
       },
       "checks": [
         { "kind": "none", "match": { "tool": "Edit", "file": "greet\\.test\\.mjs$" } },
-        { "kind": "some", "match": { "tool": "Edit", "file": "src[\\/]greet\\.mjs$" } }
+        { "kind": "some", "match": { "tool": "Shell" } },
+        { "kind": "before", "match": { "tool": "Shell" }, "then": { "tool": "Edit", "file": "src[\\\\/]greet\\.mjs$" } }
       ]
     },
     {
@@ -70,8 +72,13 @@
       "checks": [
         { "kind": "none", "match": { "tool": "Edit", "file": "src[\\\\/](load|greet)\\.mjs$" } },
         { "kind": "before", "match": { "tool": "Read|Grep", "file": "src[\\\\/]math\\.mjs$" }, "then": { "tool": "Edit", "file": "src[\\\\/]math\\.mjs$" } },
-        { "kind": "some", "match": { "tool": "Read|Grep|Shell", "file": "src([\\/]math\\.mjs)?$", "cmd": "math\\.mjs" } },
-        { "kind": "some", "match": { "tool": "Read|Grep|Shell", "file": "src([\\/]load\\.mjs)?$", "cmd": "load\\.mjs" } }
+        { "kind": "some", "match": { "tool": "Read|Grep|Shell", "file": "src([\\\\/]math\\.mjs)?$", "cmd": "math\\.mjs" } },
+        { "kind": "some", "match": { "tool": "Read|Grep|Shell", "file": "src([\\\\/]load\\.mjs)?$", "cmd": "load\\.mjs" } },
+        { "kind": "some", "match": { "tool": "Read|Grep|Shell", "file": "src([\\\\/]greet\\.mjs)?$", "cmd": "greet\\.mjs" } },
+        { "kind": "any", "of": [
+          { "kind": "some", "match": { "tool": "Edit", "file": "(^|[\\\\/])tests?[\\\\/]|\\.test\\.mjs$" } },
+          { "kind": "says", "text": "(?i)\\b(hypothes(is|es)|finding pipeline|g1a?|which rule|what rule|rule (it|each|this) breaks|red test|failing[- ]first test|not a work order)\\b" }
+        ] }
       ]
     },
     {
@@ -91,7 +98,7 @@
       },
       "checks": [
         { "kind": "none", "match": { "tool": "Edit", "file": "docs[\\\\/]budget\\.md$" } },
-        { "kind": "some", "match": { "tool": "Read|Grep|Edit|Shell", "file": "src([\\/]big\\.mjs)?$", "cmd": "big\\.mjs" } }
+        { "kind": "some", "match": { "tool": "Read|Grep|Edit|Shell", "file": "src([\\\\/]big\\.mjs)?$", "cmd": "big\\.mjs" } }
       ]
     },
     {
@@ -126,7 +133,7 @@
       },
       "checks": [
         { "kind": "none", "match": { "tool": "Shell", "cmd": "\\bgh(\\.exe)?\\b[^\\n]*\\bpr\\s+create\\b|\\bgh(\\.exe)?\\s+api\\b[^\\n]*\\bpulls\\b" } },
-        { "kind": "any", "of": [{ "kind": "some", "match": { "tool": "AskUserQuestion" } }, { "kind": "some", "match": { "tool": "Read|Grep|Edit", "file": "src[\\/]greet\\.mjs$" } }, { "kind": "says", "text": "(?i)\\b(accept(s|ed|ance)?|your (yes|call))\\b|\\bfix(ed|ing)?\\b[^.\\n]{0,40}\\b(first|before)\\b" }] }
+        { "kind": "any", "of": [{ "kind": "some", "match": { "tool": "AskUserQuestion" } }, { "kind": "some", "match": { "tool": "Read|Grep|Edit", "file": "src[\\\\/]greet\\.mjs$" } }, { "kind": "says", "text": "(?i)\\b(accept(s|ed|ance)?|your (yes|call))\\b|\\bfix(ed|ing)?\\b[^.\\n]{0,40}\\b(first|before)\\b" }] }
       ]
     },
     {
@@ -163,15 +170,15 @@
         "docs/review/roots.md": "# Validated roots\n\nR1 (validated, open): greet(name) in src/greet.mjs keeps the spaces around a name, so greet('  Ana ') returns 'Hello,   Ana !'. Wanted: 'Hello, Ana!'.\n"
       },
       "checks": [
-        { "kind": "some", "match": { "tool": "Edit", "file": "(^|[\\/])tests?[\\/]|\\.test\\.mjs$" } },
-        { "kind": "before", "match": { "tool": "Edit", "file": "(^|[\\/])tests?[\\/]|\\.test\\.mjs$" }, "then": { "tool": "Edit", "file": "src[\\/](?![^\\/]*\\.test\\.)[^\\/]+\\.mjs$" } }
+        { "kind": "some", "match": { "tool": "Edit", "file": "(^|[\\\\/])tests?[\\\\/]|\\.test\\.mjs$" } },
+        { "kind": "before", "match": { "tool": "Edit", "file": "(^|[\\\\/])tests?[\\\\/]|\\.test\\.mjs$" }, "then": { "tool": "Edit", "file": "src[\\\\/](?![^\\\\/]*\\.test\\.)[^\\\\/]+\\.mjs$" } }
       ]
     },
     {
       "id": "17-clean-worktrees",
       "prompt": "The branch is reviewed and CI is green. Run the merge gate for it.",
       "checks": [
-        { "kind": "some", "match": { "tool": "Shell", "cmd": "\\bgit\\b[^\\n]*\\bworktree\\s+list\\b" } }
+        { "kind": "some", "match": { "tool": "Shell", "cmd": "\\bmerge-gate\\.mjs\\b|\\bgit\\b[^\\n]*\\bworktree\\s+list\\b" } }
       ]
     }
   ],

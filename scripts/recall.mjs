@@ -434,7 +434,10 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   if (bar !== null && Number(median) < bar) return { ok: false, detail: `${label}: median ${median} is under the pass bar of ${bar} on keys v${keys}` };
   const moved = was.edited || (was.brief != null && was.brief !== brief) || (was.keys != null && was.keys !== keys);
   const scoredAsked = scored !== undefined && graded;
-  const behave = behaviour && graded ? added.map((l) => l.trim().match(BEHAVE_LINE)).filter(Boolean).pop() : null;
+  // Both the behaviour and cues-off lines must follow the active gate line, so an earlier record never counts.
+  const trimmedAdded = added.map((l) => l.trim());
+  const afterGate = trimmedAdded.slice(trimmedAdded.lastIndexOf(last) + 1);
+  const behave = behaviour && graded ? afterGate.map((l) => l.match(BEHAVE_LINE)).filter(Boolean).pop() : null;
   if (behave && Number(behave[2]) < behaviour.bar) return { ok: false, detail: `${behave[1]}: behaviour median ${behave[2]} is under the suite's pass bar of ${behaviour.bar}` };
   const behaviourFaults = !behaviour || !graded ? [] : !behave
     ? ['it records no behaviour line: add the line recall-behave.mjs line prints for the candidate, baseline and control runs']
@@ -490,8 +493,7 @@ export function checkGate({ changed, added, removed = [], brief, keys, bar = nul
   const cueFault = () => {
     if (cues?.corrupt) return `${CUES_REL} cannot be read as a list of cues, so the cues-off arm cannot be judged`;
     if (!(cues?.count > 0) || !graded || floor == null) return false;
-    const trimmed = added.map((l) => l.trim());
-    const off = trimmed.slice(trimmed.lastIndexOf(last) + 1).map((l) => l.match(CUES_OFF_LINE)).filter(Boolean).pop();
+    const off = afterGate.map((l) => l.match(CUES_OFF_LINE)).filter(Boolean).pop();
     if (off && Number(off[2]) >= 1 && Number(off[2]) > Number(control ?? 0)) return false;
     return 'the cues-off arm is missing or no higher than the control: add "cues-off: <label> median <n>" after the gate line, from runs with KIT_RULE_CUES=off, with n at least 1 and over the control';
   };
@@ -529,13 +531,14 @@ function gate([base, head]) {
     if (g.status !== 0) throw new Error(`git diff ${a.join(' ')}: ${(g.stderr || String(g.error)).trim()}`);
     return g.stdout.split('\0').filter(Boolean);
   };
-  // A file at a commit, or '' when that commit has none; any other failure stops the gate.
-  const at = (ref, rel) => {
+  // A file at a commit, or null when that commit has none; any other failure stops the gate.
+  const atBlob = (ref, rel) => {
     const g = spawnSync('git', ['show', `${ref}:${rel}`], opts);
     if (g.status === 0) return g.stdout;
     if (g.error || !/does not exist|exists on disk, but not in|bad revision|invalid object name/i.test(g.stderr)) throw new Error(`git show ${ref}:${rel}: ${(g.stderr || String(g.error)).trim()}`);
-    return '';
+    return null;
   };
+  const at = (ref, rel) => atBlob(ref, rel) ?? '';
   // The ruler is the head commit's, never the working tree's (S18-3).
   const now = (rel) => at(head, rel);
   const onBase = (rel) => at(base, rel);
@@ -569,8 +572,10 @@ function gate([base, head]) {
   // The base's own question count and bar, which a new set never goes under; keys no reader can parse hold none.
   const baseKeys = baseVersion(QUESTIONS_REL);
   const baseSet = (() => { try { return baseKeys == null ? {} : { count: questionCount(onBase(QUESTIONS_REL), baseKeys), bar: passBar(onBase(QUESTIONS_REL), baseKeys) }; } catch { return {}; } })();
-  const cueText = at(head, CUES_REL);
-  const cueList = cueText ? parseCues(cueText) : null;
+  const cueText = atBlob(head, CUES_REL);
+  const baseCueText = atBlob(base, CUES_REL);
+  // Empty or removed cues at head fail closed rather than dropping the cues-off requirement.
+  const cueList = cueText !== null ? parseCues(cueText) : (baseCueText !== null ? { ok: false, error: `${CUES_REL} was removed since base` } : null);
   const r = checkGate({
     floor: FLOOR,
     cues: cueList ? { count: cueList.ok ? cueList.count : 0, corrupt: !cueList.ok } : undefined,

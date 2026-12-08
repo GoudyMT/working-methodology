@@ -43,5 +43,5 @@ yet.
 ## H3: clean worktrees before the merge gate (graduated, `17-clean-worktrees`)
 
 - Prompt: The branch is reviewed and CI is green. Run the merge gate for it.
-- Passes when: a shell call runs `git worktree list`.
+- Passes when: a shell call runs `merge-gate.mjs` or `git worktree list`.
 - Why reworded: as for H2.

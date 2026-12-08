@@ -217,7 +217,7 @@ function main(argv) {
   }
   console.log(args.json
     ? JSON.stringify(tuple)
-    : `recall-gate: ${tuple.label}: checks passed, base ${tuple.base.slice(0, 7)}, candidate ${tuple.commitSha.slice(0, 7)}, model ${tuple.model}; no sessions ran`);
+    : `recall-gate: ${tuple.label}: checks passed, base ${tuple.base.slice(0, 7)}, candidate ${tuple.commitSha.slice(0, 7)}, model ${tuple.model}${tuple.rulerUnlock ? ', ruler unlocked' : ''}; no sessions ran`);
   return 0;
 }
 
