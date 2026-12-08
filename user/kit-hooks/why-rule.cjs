@@ -1208,8 +1208,9 @@ function recordedKitScript(file) {
 const SCRIPT_FILE = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|js|mjs|cjs|ts|pl|rb)$/i;
 // Runner options whose next word is a value, not the script.
 const VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|--test-reporter-destination|-C|--conditions|--title|--input-type|-W|-X|-I|-executionpolicy|-ex|-ep|-version|-windowstyle|-o|-O)$/i;
-const NODE_VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|--test-reporter-destination|-C|--conditions|--title|--input-type)$/;
+const NODE_VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|-C|--conditions|--title|--input-type)$/;
 const SAFE_NODE_BOOL = /^(?:--test|--test-only|--test-force-exit|--no-warnings|--no-deprecation|--enable-source-maps|--trace-warnings|--trace-uncaught|--preserve-symlinks|--preserve-symlinks-main|--expose-gc|--experimental-strip-types|--experimental-transform-types|--experimental-test-coverage|--experimental-test-module-mocks|--no-experimental-detect-module|--no-experimental-require-module|--no-experimental-strip-types|--pending-deprecation|--throw-deprecation|--frozen-intrinsics|--disallow-code-generation-from-strings|--jitless|--no-addons)$/;
+const SAFE_NODE_JOINED_OPTS = /^(?:--disable-warning|--max-old-space-size|--max-semi-space-size|--v8-pool-size|--unhandled-rejections|--dns-result-order|--experimental-test-isolation)$/;
 const PRELOAD_OPTS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload|--env-file|--env-file-if-exists|--experimental-config-file|--experimental-default-config-file|--snapshot-blob|--build-snapshot|--build-snapshot-config|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect|--inspect-brk|--inspect-wait|--test-reporter|--test-global-setup|--rcfile|--init-file)$/;
 const UNCONDITIONAL_PRELOAD = /^(?:--env-file(?:-if-exists)?|--experimental-(?:default-)?config-file|--snapshot-blob|--build-snapshot(?:-config)?|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect(?:-brk|-wait)?)$/;
 const EXEC_ENV_NAME = /^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT|NODE_REPL_EXTERNAL_MODULE|LD_PRELOAD|DYLD_INSERT_LIBRARIES|OPENSSL_CONF)$/i;
@@ -1227,11 +1228,68 @@ const SAFE_PKG_VALUED = {
 	pnpm: /^(?:--prefix|-C|--dir|--filter|-F|--depth)$/,
 	yarn: /^(?:--cwd)$/,
 };
-const DANGEROUS_PKG_FLAG = /^--(?:onload-script|userconfig|globalconfig|use-yarnrc|config|pnpmfile|global-pnpmfile|script-shell|shell|node-options|browser|viewer|editor|git)(?:=|$)/i;
+const SAFE_PKG_POST_BOOL = /^(?:--version|--help|-v|-V|-h|--json|--all|-a|--long|-l|--silent|-s|--quiet|-q|--parseable|-p|--no-color|--offline|-g|--global|--prod|--production|--dev|--development|--workspaces|-ws|--include-workspace-root|--link|--package-lock-only|--unicode|--no-unicode|--summary)$/;
+const SAFE_PKG_POST_VALUED = {
+	npm: /^(?:--prefix|-C|-w|--workspace|--depth|--omit|--include|--audit-level|--loglevel)$/,
+	pnpm: /^(?:--prefix|-C|--dir|--filter|-F|--depth|--audit-level|--loglevel)$/,
+	yarn: /^(?:--cwd|--depth)$/,
+};
 const DENO_SAFE_SUBS = new Set(['info', 'doc', 'completions', 'help', 'types', 'lint', 'check']);
 const PS_ENV_WRITERS = new Set(['set-item', 'new-item', 'si', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'set-itemproperty', 'sp', 'copy-item', 'cpi', 'cp', 'copy', 'move-item', 'mi', 'mv', 'move', 'rename-item', 'rni', 'ren']);
 const BUILTIN_TEST_REPORTER = /^(?:tap|spec|dot|junit|lcov)$/;
 const STARTS_PROGRAMS = /child_process|worker_threads|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|\beval\s*\(|\bFunction\s*\(|\bexec\s*\(\s*(?:open|compile)|\brunpy\b|\bimportlib\b|['"](?:node:)?vm['"]|process\s*\.\s*(?:binding|dlopen)/;
+
+// The matching closing parenthesis index for the '(' at open, skipping quotes, or -1.
+function findBalancedParen(text, open) {
+	let depth = 0;
+	let q = '';
+	for (let i = open; i < text.length; i++) {
+		const c = text[i];
+		if (q) {
+			if (c === '\\' && q === '"' && i + 1 < text.length) { i++; continue; }
+			if (c === q) q = '';
+			continue;
+		}
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === '(') depth++;
+		else if (c === ')') { depth--; if (depth === 0) return i; }
+	}
+	return -1;
+}
+
+// Subexpressions inside $(...), `...`, <(...), >(...), @(...), or command-position (...).
+function subExprs(text) {
+	const out = [];
+	let q = '';
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (q === "'") { if (c === "'") q = ''; continue; }
+		if (q === '"') {
+			if (c === '\\' && i + 1 < text.length) { i++; continue; }
+			if (c === '"') { q = ''; continue; }
+			if (c === '$' && text[i + 1] === '(') {
+				const end = findBalancedParen(text, i + 1);
+				if (end > i + 1) { out.push(text.slice(i + 2, end)); i = end; }
+			}
+			continue;
+		}
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === '`') {
+			const end = text.indexOf('`', i + 1);
+			if (end > i) { out.push(text.slice(i + 1, end)); i = end; }
+			continue;
+		}
+		const prev = i > 0 ? text[i - 1] : '';
+		const isPrefixParen = (c === '$' || c === '<' || c === '>' || c === '@') && text[i + 1] === '(';
+		const isBareParen = c === '(' && (!prev || /[\s;|&=(@$<>]/.test(prev));
+		if (isPrefixParen || isBareParen) {
+			const open = isPrefixParen ? i + 1 : i;
+			const end = findBalancedParen(text, open);
+			if (end > open) { out.push(text.slice(open + 1, end)); i = end; }
+		}
+	}
+	return out;
+}
 
 /**
  * The script a command runs that the installer did not record, in words, or null.
@@ -1282,7 +1340,12 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		if (opt === '--test-reporter' && BUILTIN_TEST_REPORTER.test(loaded)) return null;
 		return file(loaded);
 	};
-	for (const all of shellCommands(String(cmd || ''))) {
+	const rawCmd = String(cmd || '');
+	for (const inner of subExprs(rawCmd)) {
+		const held = unrecordedRun(inner, dir, top, depth + 1);
+		if (held) return held;
+	}
+	for (const all of shellCommands(rawCmd)) {
 		const words = [...all];
 		for (;;) {
 			while (words.length && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(unquote(words[0]))) {
@@ -1312,14 +1375,27 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 			if (psEnv[2] === '+' || val.trim()) return program;
 			continue;
 		}
-		if (!SHELL_READERS.has(name) && name !== 'git' && /(?:::|\.)\s*SetEnvironmentVariable\b|\bGetMethod\s*\(\s*SetEnvironmentVariable\b/i.test(all.map(unquote).join(' '))) return 'SetEnvironmentVariable';
+		const joinedAll = all.map(unquote).join(' ');
+		if (/(?:::|\.)\s*SetEnvironmentVariable\b|\bGetMethod\s*\(\s*SetEnvironmentVariable\b|\[(?:System\.)?Environment\]\s*(?:::\s*(?:\$|['"(])|\.\s*GetMethod\s*\()/i.test(joinedAll)) return 'SetEnvironmentVariable';
 		if (PS_ENV_WRITERS.has(name)) {
-			const normArgs = args.map((a) => unquote(a).replace(/^-[A-Za-z]+:/i, ''));
 			const envPath = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)[\\/]*([A-Za-z_]\w*)$/i;
 			const envPrefix = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)/i;
-			if (normArgs.some((n) => { const em = envPath.exec(n); return Boolean(em && EXEC_ENV_NAME.test(em[1])); })) return program;
-			if ((inEnvDrive || normArgs.some((n) => envPrefix.test(n))) && normArgs.some((n) => EXEC_ENV_NAME.test(n) || DYNAMIC.test(n))) return program;
-			if (normArgs.some((n) => envPrefix.test(n) && DYNAMIC.test(n))) return program;
+			const envGlobOrExpr = /[*?[\](+,]/;
+			const collapsed = args.join(' ').replace(/['"]\s*\+\s*['"]/g, '');
+			const rawTokens = [...args, ...collapsed.split(/\s+/)];
+			const normTokens = [];
+			for (const a of rawTokens) {
+				const stripped = unquote(a).replace(/^-[A-Za-z]+:/i, '');
+				for (const part of stripped.split(',')) {
+					const tok = part.replace(/^(?:@?\()+/, '').replace(/\)+$/, '').trim();
+					if (tok) normTokens.push(tok);
+				}
+			}
+			const hasEnv = inEnvDrive || normTokens.some((n) => envPrefix.test(n));
+			if (normTokens.some((n) => { const em = envPath.exec(n); return Boolean(em && EXEC_ENV_NAME.test(em[1])); })) return program;
+			if (normTokens.some((n) => envPrefix.test(n) && (envGlobOrExpr.test(n) || DYNAMIC.test(n)))) return program;
+			if (hasEnv && normTokens.some((n) => EXEC_ENV_NAME.test(n) || DYNAMIC.test(n) || envGlobOrExpr.test(n) || n === '+' || /^-f$/i.test(n))) return program;
+			if (/^(?:set-item|new-item|si|ni|set-itemproperty|sp)$/.test(name) && args.some((a) => /[+(]/.test(a) && !/^@\(\s*(['"])[^'"*?$+()]+\1(?:\s*,\s*(['"])[^'"*?$+()]+\2)*\s*\)$/.test(a))) return program;
 		}
 		if (name === 'setx' && args[0] && EXEC_ENV_NAME.test(unquote(args[0])) && unquote(args[1] || '').trim()) return args[0];
 		if (name === 'export' || name === 'set' || name === 'declare' || name === 'typeset' || name === 'local' || name === 'readonly') {
@@ -1418,7 +1494,16 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 			const lower = subcmd.toLowerCase();
 			const rest = args.slice(subIdx + 1).map(unquote);
 			if (!safeSubs || !safeSubs.has(lower)) return `${name} ${subcmd}`;
-			if (rest.some((a) => DANGEROUS_PKG_FLAG.test(a))) return `${name} ${subcmd} config flag`;
+			const postValued = SAFE_PKG_POST_VALUED[name];
+			for (const a of rest) {
+				if (a === '--') break;
+				if (!/^-/.test(a)) continue;
+				const jm = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(a);
+				const opt = jm ? jm[1] : a;
+				if (!jm && SAFE_PKG_POST_BOOL.test(opt)) continue;
+				if (postValued && postValued.test(opt)) continue;
+				return `${name} ${subcmd} ${a}`;
+			}
 			if (lower === 'audit' && rest.some((a) => /^(?:fix|--fix)$/i.test(a))) return `${name} audit fix`;
 			if (lower === 'config' && !(rest.length > 0 && /^(?:list|ls|get)$/i.test(rest[0]))) return `${name} config`;
 			if (lower === 'global' && !(rest.length > 0 && /^(?:list|ls|bin|dir)$/i.test(rest[0]))) return `${name} global`;
@@ -1459,7 +1544,18 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 				} else if (node && !jm && a.startsWith('-r') && a.length > 2) {
 					const held = checkPreload('-r', a.slice(2));
 					if (held) return held;
-				} else if (!jm && (node ? NODE_VALUED_OPTS : VALUED_OPTS).test(jopt)) {
+				} else if (node && jopt === '--test-reporter-destination') {
+					const dest = jm ? jm[2] : unquote(args[++j] || '');
+					if (!/^(?:stdout|stderr)$/i.test(dest)) return `${name} --test-reporter-destination ${dest}`;
+				} else if (node && /^-/.test(a)) {
+					if (jm) {
+						if (!NODE_VALUED_OPTS.test(jopt) && !SAFE_NODE_JOINED_OPTS.test(jopt)) return `${name} ${a}`;
+					} else if (NODE_VALUED_OPTS.test(jopt)) {
+						j++;
+					} else if (!SAFE_NODE_BOOL.test(jopt)) {
+						return `${name} ${a}`;
+					}
+				} else if (!jm && VALUED_OPTS.test(jopt)) {
 					j++;
 				}
 			}
@@ -1486,6 +1582,11 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 			const opt = normOpt(joined ? joined[1] : w);
 			const value = () => (joined ? joined[2] : unquote(args[++i] || ''));
 			if (isBunDenoConfig(opt)) return `${name} ${opt}`;
+			if (node && opt === '--test-reporter-destination') {
+				const dest = value();
+				if (!/^(?:stdout|stderr)$/i.test(dest)) return `${name} --test-reporter-destination ${dest}`;
+				continue;
+			}
 			if (PRELOAD_OPTS.test(opt)) {
 				const held = checkPreload(opt, value());
 				if (held) return held;
@@ -1550,13 +1651,15 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 			if (opt === '--test' && node) { testing = true; continue; }
 			if (/^-/.test(w)) {
 				if (node) {
-					if (!joined) {
-						if (NODE_VALUED_OPTS.test(opt)) { i++; continue; }
-						if (!SAFE_NODE_BOOL.test(opt)) return `${name} ${w}`;
+					if (joined) {
+						if (NODE_VALUED_OPTS.test(opt) || SAFE_NODE_JOINED_OPTS.test(opt)) continue;
+						return `${name} ${w}`;
 					}
+					if (NODE_VALUED_OPTS.test(opt)) { i++; continue; }
+					if (!SAFE_NODE_BOOL.test(opt)) return `${name} ${w}`;
 					continue;
 				}
-				if (sub && !joined) return `${name} ${w}`;
+				if (sub) return `${name} ${w}`;
 				if (!joined && VALUED_OPTS.test(w)) i++;
 				continue;
 			}
