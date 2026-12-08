@@ -365,7 +365,9 @@ const REDIRECT = '>';
 // A command line split into its commands at ; & | and line ends outside quotes, each command as its words with quotes
 // kept, so an inline script is read whole. A redirect (>, >>, >|, &>, 2>, *>, 2>&1) becomes the word '>' wherever it
 // sits, so `echo x>file` reads as `echo x > file`; a quoted '>' keeps its quotes and is never a redirect.
-function shellCommands(cmd) {
+function shellCommands(cmd, psMode = false) {
+	const esc = psMode ? '`' : '\\';
+	const heredocs = [];
 	const cmds = [];
 	let words = [];
 	let cur = '';
@@ -375,7 +377,59 @@ function shellCommands(cmd) {
 	const end = () => { flush(); if (words.length) cmds.push(words); words = []; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
-		if (q) { cur += c; if (c === '\\' && q === '"' && i + 1 < cmd.length) cur += cmd[++i]; else if (c === q) q = ''; continue; }
+		if (q) { cur += c; if (c === esc && q === '"' && i + 1 < cmd.length) cur += cmd[++i]; else if (c === q) q = ''; continue; }
+		if (c === esc && i + 1 < cmd.length && (psMode || !/\s/.test(cmd[i + 1]))) { cur += c + cmd[++i]; continue; }
+		if (psMode && cur === '' && !quoted && c === '<' && cmd[i + 1] === '#') {
+			const close = cmd.indexOf('#>', i + 2);
+			if (close < 0) break;
+			i = close + 1;
+			continue;
+		}
+		if (cur === '' && !quoted && c === '#') {
+			while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++;
+			continue;
+		}
+		if (psMode && cur === '' && !quoted && c === '@' && (cmd[i + 1] === '"' || cmd[i + 1] === "'") && (cmd[i + 2] === '\n' || (cmd[i + 2] === '\r' && cmd[i + 3] === '\n'))) {
+			const hq = cmd[i + 1];
+			const bodyStart = cmd[i + 2] === '\r' ? i + 4 : i + 3;
+			const closeRe = new RegExp(`(?:^|\\n)${hq}@(?=$|[\\s;|&)\\r\\n])`);
+			const m = closeRe.exec(cmd.slice(bodyStart - 1));
+			if (m) {
+				const endAt = (bodyStart - 1) + m.index + m[0].length;
+				cur += cmd.slice(i, endAt);
+				quoted = true;
+				i = endAt - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
+			const hm = /^<<(-?)[ \t]*([^\s;|&<>()]+)/.exec(cmd.slice(i));
+			if (hm) {
+				const delim = hm[2].replace(/\\(.)/g, '$1').replace(/['"]/g, '');
+				if (delim) heredocs.push({ delim, stripTabs: hm[1] === '-' });
+				flush();
+				words.push(hm[0]);
+				i += hm[0].length - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '\n' && heredocs.length) {
+			end();
+			let pos = i + 1;
+			while (heredocs.length && pos <= cmd.length) {
+				const hd = heredocs.shift();
+				while (pos <= cmd.length) {
+					const nl = cmd.indexOf('\n', pos);
+					const endPos = nl < 0 ? cmd.length : nl;
+					let line = cmd.slice(pos, endPos).replace(/\r$/, '');
+					if (hd.stripTabs) line = line.replace(/^\t+/, '');
+					pos = nl < 0 ? cmd.length + 1 : nl + 1;
+					if (line === hd.delim) break;
+				}
+			}
+			i = Math.min(pos, cmd.length) - 1;
+			continue;
+		}
 		if (c === '"' || c === "'") { q = c; quoted = true; cur += c; continue; }
 		if (c === '>' || (c === '&' && cmd[i + 1] === '>')) {
 			if (c === '&') i++;
@@ -1213,15 +1267,16 @@ const SAFE_NODE_BOOL = /^(?:--test|--test-only|--test-force-exit|--no-warnings|-
 const SAFE_NODE_JOINED_OPTS = /^(?:--disable-warning|--max-old-space-size|--max-semi-space-size|--v8-pool-size|--unhandled-rejections|--dns-result-order|--experimental-test-isolation)$/;
 const PRELOAD_OPTS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload|--env-file|--env-file-if-exists|--experimental-config-file|--experimental-default-config-file|--snapshot-blob|--build-snapshot|--build-snapshot-config|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect|--inspect-brk|--inspect-wait|--test-reporter|--test-global-setup|--rcfile|--init-file)$/;
 const UNCONDITIONAL_PRELOAD = /^(?:--env-file(?:-if-exists)?|--experimental-(?:default-)?config-file|--snapshot-blob|--build-snapshot(?:-config)?|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect(?:-brk|-wait)?)$/;
-const EXEC_ENV_NAME = /^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT|NODE_REPL_EXTERNAL_MODULE|LD_PRELOAD|DYLD_INSERT_LIBRARIES|OPENSSL_CONF)$/i;
+const EXEC_ENV_NAME = /^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT|NODE_REPL_EXTERNAL_MODULE|LD_PRELOAD|DYLD_INSERT_LIBRARIES|OPENSSL_CONF|npm_config_[\w-]+|YARN_(?:RC_FILENAME|PLUGINS)|GIT_(?:EXEC_PATH|EXTERNAL_DIFF|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_GLOBAL|CONFIG_SYSTEM))$/i;
 const EXTRA_RUNNERS = new Set(['tsx', 'ts-node', 'ts-node-esm', 'jiti', 'esno', 'babel-node']);
 const PKG_EXEC = new Set(['npx', 'pnpx', 'bunx', 'dlx']);
 const PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
 const SAFE_PKG_SUBS = {
-	npm: new Set(['list', 'ls', 'info', 'view', 'show', 'why', 'explain', 'config', 'cache', 'bin', 'help', 'outdated', 'audit', 'root', 'prefix', 'whoami', 'ping']),
-	pnpm: new Set(['list', 'ls', 'info', 'view', 'why', 'config', 'help', 'outdated', 'audit', 'licenses', 'root', 'bin']),
-	yarn: new Set(['list', 'info', 'why', 'versions', 'config', 'cache', 'bin', 'global', 'help', 'outdated', 'audit', 'licenses']),
+	npm: new Set(['list', 'ls', 'info', 'view', 'show', 'why', 'explain', 'config', 'cache', 'bin', 'outdated', 'audit', 'root', 'prefix', 'whoami', 'ping']),
+	pnpm: new Set(['list', 'ls', 'info', 'view', 'why', 'config', 'outdated', 'audit', 'licenses', 'root', 'bin']),
+	yarn: new Set(['list', 'info', 'why', 'versions', 'config', 'cache', 'bin', 'global', 'outdated', 'audit', 'licenses']),
 };
+const SHELL_PREFIX = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc']);
 const SAFE_PKG_BOOL = /^(?:--version|--help|-v|-V|-h|--json|--all|-a|--long|-l|--silent|-s|--quiet|-q|--parseable|-p|--no-color|--offline)$/;
 const SAFE_PKG_VALUED = {
 	npm: /^(?:--prefix|-C|-w|--workspace|--depth)$/,
@@ -1239,56 +1294,199 @@ const PS_ENV_WRITERS = new Set(['set-item', 'new-item', 'si', 'ni', 'set-content
 const BUILTIN_TEST_REPORTER = /^(?:tap|spec|dot|junit|lcov)$/;
 const STARTS_PROGRAMS = /child_process|worker_threads|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|\beval\s*\(|\bFunction\s*\(|\bexec\s*\(\s*(?:open|compile)|\brunpy\b|\bimportlib\b|['"](?:node:)?vm['"]|process\s*\.\s*(?:binding|dlopen)/;
 
-// The matching closing parenthesis index for the '(' at open, skipping quotes, or -1.
-function findBalancedParen(text, open) {
+// The matching closing delimiter index for openCh at open, respecting quotes, escapes, and comments, or -1.
+function findBalancedDelim(text, open, openCh, closeCh, psMode = false) {
+	const esc = psMode ? '`' : '\\';
 	let depth = 0;
 	let q = '';
 	for (let i = open; i < text.length; i++) {
 		const c = text[i];
 		if (q) {
-			if (c === '\\' && q === '"' && i + 1 < text.length) { i++; continue; }
+			if (c === esc && q === '"' && i + 1 < text.length) { i++; continue; }
 			if (c === q) q = '';
 			continue;
 		}
+		if (c === esc && i + 1 < text.length) { i++; continue; }
+		if (psMode && c === '<' && text[i + 1] === '#') {
+			const close = text.indexOf('#>', i + 2);
+			if (close < 0) return -1;
+			i = close + 1;
+			continue;
+		}
+		if (c === '#' && (i === open || /[\s;|&(\n]/.test(text[i - 1]) || (text[i - 1] === '{' && text[i - 2] !== '$'))) {
+			while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+			continue;
+		}
 		if (c === "'" || c === '"') { q = c; continue; }
-		if (c === '(') depth++;
-		else if (c === ')') { depth--; if (depth === 0) return i; }
+		if (c === openCh) depth++;
+		else if (c === closeCh) { depth--; if (depth === 0) return i; }
 	}
 	return -1;
 }
 
-// Subexpressions inside $(...), `...`, <(...), >(...), @(...), or command-position (...).
-function subExprs(text) {
-	const out = [];
+// The matching unescaped backtick index after start, or -1.
+function findClosingBacktick(text, start) {
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === '\\' && i + 1 < text.length) { i++; continue; }
+		if (text[i] === '`') return i;
+	}
+	return -1;
+}
+
+// Subexpressions inside $(...), `...`, <(...), >(...), @(...), ${...:=...}, heredocs, here-strings, and unquoted (...)/{...}.
+function subExprs(text, psMode = false) {
+	const esc = psMode ? '`' : '\\';
+	const exprs = [];
+	const heredocs = [];
+	let blind = false;
+	const scanExpandable = (body) => {
+		for (let k = 0; k < body.length; k++) {
+			const ch = body[k];
+			if (ch === esc && k + 1 < body.length) { k++; continue; }
+			if (ch === '$' && body[k + 1] === '(') {
+				const end = findBalancedDelim(body, k + 1, '(', ')', psMode);
+				if (end < 0) { blind = true; return; }
+				exprs.push(body.slice(k + 2, end));
+				k = end;
+			} else if (!psMode && ch === '`') {
+				const end = findClosingBacktick(body, k + 1);
+				if (end < 0) { blind = true; return; }
+				exprs.push(body.slice(k + 1, end).replace(/\\([`$\\])/g, '$1'));
+				k = end;
+			}
+		}
+	};
 	let q = '';
+	let qStart = -1;
 	for (let i = 0; i < text.length; i++) {
 		const c = text[i];
-		if (q === "'") { if (c === "'") q = ''; continue; }
+		if (q === "'") {
+			if (c === "'") { q = ''; qStart = -1; }
+			continue;
+		}
 		if (q === '"') {
-			if (c === '\\' && i + 1 < text.length) { i++; continue; }
-			if (c === '"') { q = ''; continue; }
+			if (c === esc && i + 1 < text.length) { i++; continue; }
+			if (c === '"') { q = ''; qStart = -1; continue; }
 			if (c === '$' && text[i + 1] === '(') {
-				const end = findBalancedParen(text, i + 1);
-				if (end > i + 1) { out.push(text.slice(i + 2, end)); i = end; }
+				const end = findBalancedDelim(text, i + 1, '(', ')', psMode);
+				if (end < 0) { blind = true; break; }
+				exprs.push(text.slice(i + 2, end));
+				i = end;
+			} else if (c === '$' && text[i + 1] === '{') {
+				const end = findBalancedDelim(text, i + 1, '{', '}', psMode);
+				if (end < 0) { blind = true; break; }
+				const inner = text.slice(i + 2, end);
+				const assign = /^([A-Za-z_][\w-]*):?=([\s\S]*)$/.exec(inner);
+				if (assign && EXEC_ENV_NAME.test(assign[1]) && assign[2].trim()) exprs.push(`${assign[1]}=${assign[2]}`);
+				scanExpandable(inner);
+				i = end;
+			} else if (!psMode && c === '`') {
+				const end = findClosingBacktick(text, i + 1);
+				if (end < 0) { blind = true; break; }
+				exprs.push(text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1'));
+				i = end;
 			}
 			continue;
 		}
-		if (c === "'" || c === '"') { q = c; continue; }
-		if (c === '`') {
-			const end = text.indexOf('`', i + 1);
-			if (end > i) { out.push(text.slice(i + 1, end)); i = end; }
+		if (c === esc && i + 1 < text.length) { i++; continue; }
+		if (psMode && c === '<' && text[i + 1] === '#') {
+			const close = text.indexOf('#>', i + 2);
+			if (close < 0) { blind = true; break; }
+			i = close + 1;
 			continue;
 		}
-		const prev = i > 0 ? text[i - 1] : '';
-		const isPrefixParen = (c === '$' || c === '<' || c === '>' || c === '@') && text[i + 1] === '(';
-		const isBareParen = c === '(' && (!prev || /[\s;|&=(@$<>]/.test(prev));
-		if (isPrefixParen || isBareParen) {
-			const open = isPrefixParen ? i + 1 : i;
-			const end = findBalancedParen(text, open);
-			if (end > open) { out.push(text.slice(open + 1, end)); i = end; }
+		if (psMode && c === '@' && (text[i + 1] === '"' || text[i + 1] === "'") && (text[i + 2] === '\n' || (text[i + 2] === '\r' && text[i + 3] === '\n'))) {
+			const hq = text[i + 1];
+			const bodyStart = text[i + 2] === '\r' ? i + 4 : i + 3;
+			const closeRe = new RegExp(`(?:^|\\n)${hq}@(?=$|[\\s;|&)\\r\\n])`);
+			const m = closeRe.exec(text.slice(bodyStart - 1));
+			if (!m) { blind = true; break; }
+			const closeStart = (bodyStart - 1) + m.index + (m[0].startsWith('\n') ? 1 : 0);
+			if (hq === '"') scanExpandable(text.slice(bodyStart, closeStart));
+			i = closeStart + 1;
+			continue;
+		}
+		if (c === '#' && (i === 0 || /[\s;|&(\n]/.test(text[i - 1]) || (text[i - 1] === '{' && text[i - 2] !== '$'))) {
+			while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+			continue;
+		}
+		if (!psMode && c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+			const hm = /^<<(-?)[ \t]*([^\s;|&<>()]+)/.exec(text.slice(i));
+			if (hm) {
+				const rawDelim = hm[2];
+				const delim = rawDelim.replace(/\\(.)/g, '$1').replace(/['"]/g, '');
+				if (delim) heredocs.push({ delim, stripTabs: hm[1] === '-', quoted: /['"\\]/.test(rawDelim) });
+				i += hm[0].length - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '\n' && heredocs.length) {
+			let pos = i + 1;
+			while (heredocs.length && pos <= text.length) {
+				const hd = heredocs.shift();
+				const bodyStart = pos;
+				let bodyEnd = text.length;
+				let closed = false;
+				while (pos <= text.length) {
+					const nl = text.indexOf('\n', pos);
+					const lineEnd = nl < 0 ? text.length : nl;
+					let line = text.slice(pos, lineEnd).replace(/\r$/, '');
+					if (hd.stripTabs) line = line.replace(/^\t+/, '');
+					if (line === hd.delim) {
+						bodyEnd = pos;
+						pos = nl < 0 ? text.length + 1 : nl + 1;
+						closed = true;
+						break;
+					}
+					pos = nl < 0 ? text.length + 1 : nl + 1;
+				}
+				if (!hd.quoted) {
+					const body = text.slice(bodyStart, bodyEnd);
+					scanExpandable(body);
+					if (!closed && /\$\(|`/.test(body)) blind = true;
+				}
+			}
+			i = Math.min(pos, text.length) - 1;
+			continue;
+		}
+		if (c === "'" || c === '"') { q = c; qStart = i; continue; }
+		if (!psMode && c === '`') {
+			const end = findClosingBacktick(text, i + 1);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1'));
+			i = end;
+			continue;
+		}
+		if ((c === '$' || c === '<' || c === '>' || c === '@') && text[i + 1] === '(') {
+			const end = findBalancedDelim(text, i + 1, '(', ')', psMode);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 2, end));
+			i = end;
+			continue;
+		}
+		if (c === '$' && text[i + 1] === '{') {
+			const end = findBalancedDelim(text, i + 1, '{', '}', psMode);
+			if (end < 0) { blind = true; break; }
+			const inner = text.slice(i + 2, end);
+			const assign = /^([A-Za-z_][\w-]*):?=([\s\S]*)$/.exec(inner);
+			if (assign && EXEC_ENV_NAME.test(assign[1]) && assign[2].trim()) exprs.push(`${assign[1]}=${assign[2]}`);
+			scanExpandable(inner);
+			i = end;
+			continue;
+		}
+		if (c === '(' || c === '{') {
+			const closeCh = c === '(' ? ')' : '}';
+			const end = findBalancedDelim(text, i, c, closeCh, psMode);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 1, end));
+			i = end;
 		}
 	}
-	return out;
+	if (!blind && q && qStart >= 0) {
+		const tail = text.slice(qStart + 1);
+		if (psMode ? /\$\(/.test(tail) : /\$\(|`/.test(tail)) blind = true;
+	}
+	return { exprs, blind };
 }
 
 /**
@@ -1303,8 +1501,13 @@ function subExprs(text) {
  * Returns:
  *     what would run, or null
  */
-function unrecordedRun(cmd, cwd, top, depth = 0) {
+function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
 	if (depth > 3) return 'a command nested too deep to read';
+	const rawCmd = String(cmd || '');
+	if (forcePs === null && /[\\`]|@["']|<#/.test(rawCmd)) {
+		return unrecordedRun(rawCmd, cwd, top, depth, false) || unrecordedRun(rawCmd, cwd, top, depth, true);
+	}
+	const psMode = Boolean(forcePs);
 	let dir = path.resolve(cwd);
 	let inEnvDrive = false;
 	const native = (p) => (process.platform === 'win32' ? p.replace(/^\/([A-Za-z])(\/.*)?$/s, (m, d, rest) => `${d}:${rest || '/'}`) : p);
@@ -1340,24 +1543,27 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		if (opt === '--test-reporter' && BUILTIN_TEST_REPORTER.test(loaded)) return null;
 		return file(loaded);
 	};
-	const rawCmd = String(cmd || '');
-	for (const inner of subExprs(rawCmd)) {
+	const subs = subExprs(rawCmd, psMode);
+	if (subs.blind) return 'a command substitution the guard cannot parse';
+	for (const inner of subs.exprs) {
 		const held = unrecordedRun(inner, dir, top, depth + 1);
 		if (held) return held;
 	}
-	for (const all of shellCommands(rawCmd)) {
+	for (const all of shellCommands(rawCmd, psMode)) {
 		const words = [...all];
 		for (;;) {
-			while (words.length && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(unquote(words[0]))) {
-				const m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/.exec(unquote(words[0]));
+			while (words.length && /^[A-Za-z_][\w-]*(?:\[[^\]]*\])?\+?=/.test(unquote(words[0]))) {
+				const m = /^([A-Za-z_][\w-]*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/.exec(unquote(words[0]));
 				if (m && EXEC_ENV_NAME.test(m[1]) && (m[2] === '+' || m[3].trim())) return words[0];
 				words.shift();
 			}
 			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/, '') : '';
+			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
 			if (!WRAPPERS.has(first) || PKG_EXEC.has(first)) break;
 			words.shift();
 			while (words.length && (/^-/.test(words[0]) || /^\d+(?:\.\d+)?[smhd]?$/.test(words[0]))) {
 				const w = unquote(words.shift());
+				if (first === 'env' && /^(?:-S|--split-string)(?:=|$)/.test(w)) return all.join(' ');
 				if (first === 'env' && /^(?:-u|-C|--unset|--chdir)$/.test(w) && words.length) words.shift();
 			}
 		}
@@ -1369,16 +1575,17 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		}
 		const program = unquote(words[0]);
 		const name = program.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/, '');
-		const psEnv = /^\$\{?env:([A-Za-z_]\w*)\}?(?:(\+?)=([\s\S]*))?$/i.exec(program);
+		const psEnv = /^\$\{?env:([A-Za-z_][\w-]*)\}?(?:(\+?)=([\s\S]*))?$/i.exec(program);
 		if (psEnv && EXEC_ENV_NAME.test(psEnv[1])) {
 			const val = psEnv[3] !== undefined ? psEnv[3] : (args[0] === '=' ? unquote(args[1] || '') : '1');
 			if (psEnv[2] === '+' || val.trim()) return program;
 			continue;
 		}
+		const rawAll = all.join(' ');
 		const joinedAll = all.map(unquote).join(' ');
-		if (/(?:::|\.)\s*SetEnvironmentVariable\b|\bGetMethod\s*\(\s*SetEnvironmentVariable\b|\[(?:System\.)?Environment\]\s*(?:::\s*(?:\$|['"(])|\.\s*GetMethod\s*\()/i.test(joinedAll)) return 'SetEnvironmentVariable';
+		if (/::\s*(?:\$|['"(\[])|(?:\$\w+|\]|\))\s*\.\s*(?:\$\w+|['"][^'"]*['"]|\([^)]*\))\s*\(/.test(rawAll) || /(?:::|\.)\s*SetEnvironmentVariable\b|\.\s*(?:GetMethods?|GetMembers?|InvokeMember)\s*\(/i.test(joinedAll)) return 'SetEnvironmentVariable';
 		if (PS_ENV_WRITERS.has(name)) {
-			const envPath = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)[\\/]*([A-Za-z_]\w*)$/i;
+			const envPath = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)[\\/]*([A-Za-z_][\w-]*)$/i;
 			const envPrefix = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)/i;
 			const envGlobOrExpr = /[*?[\](+,]/;
 			const collapsed = args.join(' ').replace(/['"]\s*\+\s*['"]/g, '');
@@ -1396,6 +1603,12 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 			if (normTokens.some((n) => envPrefix.test(n) && (envGlobOrExpr.test(n) || DYNAMIC.test(n)))) return program;
 			if (hasEnv && normTokens.some((n) => EXEC_ENV_NAME.test(n) || DYNAMIC.test(n) || envGlobOrExpr.test(n) || n === '+' || /^-f$/i.test(n))) return program;
 			if (/^(?:set-item|new-item|si|ni|set-itemproperty|sp)$/.test(name) && args.some((a) => /[+(]/.test(a) && !/^@\(\s*(['"])[^'"*?$+()]+\1(?:\s*,\s*(['"])[^'"*?$+()]+\2)*\s*\)$/.test(a))) return program;
+			if (args.some((a) => /^@[A-Za-z_]/.test(unquote(a)))) return program;
+		}
+		if (name === 'new-psdrive' || name === 'ndr' || name === 'mount') {
+			const collapsed = args.join(' ').replace(/['"]\s*\+\s*['"]/g, '');
+			const check = `${args.map(unquote).join(' ')} ${unquote(collapsed)}`;
+			if (/(?:^|[\s:=\\(\[])(?:Microsoft\.PowerShell\.Core\\)?Environment(?:$|[\s)\],])/i.test(check) || args.some((a) => DYNAMIC.test(unquote(a)) || /^@[A-Za-z_]/.test(unquote(a)) || /[+(]/.test(a))) return program;
 		}
 		if (name === 'setx' && args[0] && EXEC_ENV_NAME.test(unquote(args[0])) && unquote(args[1] || '').trim()) return args[0];
 		if (name === 'export' || name === 'set' || name === 'declare' || name === 'typeset' || name === 'local' || name === 'readonly') {
@@ -1412,7 +1625,7 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 				const eq = w.indexOf('=');
 				const lhs = eq >= 0 ? w.slice(0, eq) : w;
 				if (DYNAMIC.test(lhs)) return a;
-				const m = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:(\+?)=([\s\S]*))?$/.exec(w);
+				const m = /^([A-Za-z_][\w-]*)(?:\[[^\]]*\])?(?:(\+?)=([\s\S]*))?$/.exec(w);
 				if (m && EXEC_ENV_NAME.test(m[1]) && (cmdPrompt || m[3] === undefined || m[2] === '+' || m[3].trim())) return a;
 			}
 			continue;
@@ -1452,9 +1665,9 @@ function unrecordedRun(cmd, cwd, top, depth = 0) {
 		}
 		if ((name === 'for' || name === 'select') && args[0] && (DYNAMIC.test(unquote(args[0])) || EXEC_ENV_NAME.test(unquote(args[0])))) return args[0];
 		if (SHELL_DIR.has(name)) {
-			const target = args.find((w) => !/^-/.test(w));
+			const target = args.find((w) => !/^-/.test(w) || /^-(?:path|literalpath):/i.test(unquote(w)));
 			if (target) {
-				const t = unquote(target);
+				const t = unquote(target).replace(/^-(?:path|literalpath):/i, '');
 				if (/^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)/i.test(t)) inEnvDrive = true;
 				else if (!DYNAMIC.test(t)) { inEnvDrive = false; dir = path.resolve(dir, native(t)); }
 			}
