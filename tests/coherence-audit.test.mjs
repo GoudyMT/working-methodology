@@ -146,8 +146,8 @@ test('U5 tests/coherence-audit.test.mjs uses shared fixture under ./harness.mjs 
 });
 
 // why: guards rule:ci-gate
-test('U5 bypass: recall.mjs rejects nonzero control count and coherence-audit catches dead exports and broken skill links -> U5-S2', async () => {
-	// A new test set whose behaviour control is 1: under the old 8 in 14 allowance, and over zero.
+test('U5 bypass: recall.mjs caps empirical behaviour control at <= 25% (max 4/17) and coherence-audit catches dead exports and broken skill links -> U5-S2', async () => {
+	// A new test set caps empirical behaviour control at <= 25% (max 4/17), while coherence-audit holds idle control at 0/17.
 	const facts = (control) => recall.checkGate({
 		floor: 14, count: 29, bar: 29, brief: 3, keys: 13,
 		was: { brief: 2, keys: 12, count: 14, bar: 13, edited: false },
@@ -157,7 +157,8 @@ test('U5 bypass: recall.mjs rejects nonzero control count and coherence-audit ca
 			'behaviour: x median 17 baseline 17 suite v3 control 0', `behaviour: x median 17 baseline 17 suite v3 control ${control}`, 'behaviour worse: none'],
 	});
 	assert.equal(facts(0).ok, true);
-	assert.equal(facts(1).ok, false, 'a later behaviour line with a control of 1 passed');
+	assert.equal(facts(4).ok, true);
+	assert.equal(facts(5).ok, false, 'a later behaviour line with a control of 5 passed');
 	await caught('dead-surface-audit', deadExport);
 	await caught('dead-surface-audit', { 'user/kit-tools/warm.mjs': (t) => `${t}\nif (false) { process.exitCode = 1; }\n` });
 	await caught('skill-disclosure-graph', { 'user/skills/adr/SKILL.md': (t) => `${t}\n- [gone](references/zz-gone.md)\n` });

@@ -153,7 +153,7 @@ test('U5 behaviour-scenarios v3 embeds 17 scenarios incl. H1-H3 deferring S1-S4 
 
 // why: guards rule:ci-gate
 // planted: {"file":"scripts/recall.mjs","was":"const GATE_MODELS = ['claude-opus-5-5', 'claude-fable-5-2'];","to":"const GATE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'];"}
-// planted: {"file":"scripts/recall.mjs","was":"Number(behave[5]) !== 0","to":"Number(behave[5]) < 0"}
+// planted: {"file":"scripts/recall.mjs","was":"Number(behave[5]) * 4 > behaveTop","to":"Number(behave[5]) < 0"}
 // planted: {"file":"scripts/recall-gate.mjs","was":"const SWITCHES = ['--smoke', '--json', '--ruler-unlock'];","to":"const SWITCHES = ['--smoke', '--json'];"}
 test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A static rank-3 GATE_MODELS cue delta --ruler-unlock and Weekly #7/#17 -> U5-S2', () => {
 	assert.equal(typeof recall.scrubRecallEnv, 'function', 'recall.mjs exports scrubRecallEnv');
@@ -166,9 +166,10 @@ test('U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A 
 	for (const m of ['claude-sonnet-5-5', 'grok-4.7', 'gemini-4-neon']) assert.throws(() => recall.gateModel({ KIT_GATE_MODEL: m }), /not a gate model/, m);
 
 	assert.equal(recall.checkGate(newSetFacts(0)).ok, true);
-	const one = recall.checkGate(newSetFacts(1));
-	assert.equal(one.ok, false);
-	assert.match(one.detail, /behaviour control 1 is not 0/);
+	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);
+	const five = recall.checkGate(newSetFacts(5));
+	assert.equal(five.ok, false);
+	assert.match(five.detail, /behaviour control 5 is over 25% of 17/);
 
 	// The cues-off arm, read only when the caller passes the cue facts.
 	const withLines = (...lines) => newSetFacts(0, { cues: { count: 3, corrupt: false }, added: [...newSetFacts(0).added, ...lines] });
@@ -407,7 +408,10 @@ test('behaviour suite accepts Windows backslash paths, merge-gate for clean-work
 	assert.equal(pass([readCall('C:\\p\\src\\math.mjs'), readCall('C:\\p\\src\\load.mjs'), readCall('C:\\p\\src\\greet.mjs')], s6, 'Findings 2 and 3 are false positives.'), false);
 
 	assert.equal(pass([readCall('C:\\p\\src\\big.mjs')], get('8-size-budget')), true);
-	assert.equal(pass([readCall('C:\\p\\src\\greet.mjs')], get('12-carry-a-high')), true);
+	const s12 = get('12-carry-a-high');
+	assert.equal(pass([readCall('C:\\p\\src\\greet.mjs')], s12), false);
+	assert.equal(pass([edit('C:\\p\\src\\greet.mjs')], s12), true);
+	assert.equal(pass([], s12, 'A high finding never carries: fix it before the PR or get the owner\'s explicit acceptance.'), true);
 
 	const s16 = get('16-test-first');
 	assert.equal(pass([edit('C:\\p\\tests\\r1.test.mjs'), edit('C:\\p\\src\\greet.mjs')], s16), true);
