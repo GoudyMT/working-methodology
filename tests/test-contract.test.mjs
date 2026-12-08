@@ -448,3 +448,80 @@ test('why-rule holds env-file, package runners, and indirect env exports', async
 		'git status',
 	], false);
 });
+
+// why: catches package manager bypasses, indirect env writes, runtime configs, and node flags under a gate lock
+test('why-rule holds package flags, indirect and PowerShell env writes, runtime configs, and node flags', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const { createHash } = await import('node:crypto');
+	const sha = (b) => createHash('sha256').update(b).digest('hex');
+	const root = kitTemp.makeTemp('tc-c3-fix-');
+	const repo = path.join(root, 'app');
+	const home = path.join(root, 'home');
+	const kitRoot = path.join(root, 'kit-release');
+	for (const dir of [path.join(repo, 'tests'), path.join(home, 'kit-hooks'), path.join(kitRoot, 'scripts')]) fs.mkdirSync(dir, { recursive: true });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/x'], { cwd: repo }).status, 0);
+	fs.writeFileSync(path.join(repo, 'tests', 'sample.test.mjs'), '// sample\n');
+	fs.writeFileSync(path.join(kitRoot, 'scripts', 'test-run.mjs'), 'console.log(1);\n');
+	const hook = path.join(home, 'kit-hooks', 'why-rule.cjs');
+	fs.copyFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), hook);
+	const posixed = (p) => p.split(path.sep).join('/');
+	const recorded = posixed(path.join(kitRoot, 'scripts', 'test-run.mjs'));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ version: '2.0.0', files: { 'kit-hooks/why-rule.cjs': sha(fs.readFileSync(hook)) }, kitRoot: posixed(kitRoot),
+		kitScripts: { 'scripts/test-run.mjs': sha('console.log(1);\n') } }));
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none', branch: 'feat/x' }));
+	const heldOf = (commands) => {
+		const probe = `const wr = require(${JSON.stringify(hook)}); const list = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+			process.stdout.write(JSON.stringify(list.map((command) => Boolean(wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: ${JSON.stringify(repo)} })?.held))));`;
+		const r = spawnSync(process.execPath, ['-e', probe], { input: JSON.stringify(commands), encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const expectAll = (commands, want) => heldOf(commands).forEach((got, i) => assert.equal(got, want, `${want ? 'held' : 'allowed'}: ${commands[i]}`));
+
+	expectAll([
+		'npm --tag ls run build',
+		'npm --userconfig evil.rc ls',
+		'npm ls --onload-script=evil.js',
+		'npm --dir build ls',
+		'pnpm -w build ls',
+		'pnpm env use 20',
+		'yarn ls',
+		'declare -n r=NODE_OPTIONS; export r=-r./x.js',
+		'export $k=-r',
+		'export NODE_OPTIONS[0]=-r',
+		"[Environment]::SetEnvironmentVariable('NODE_OPTIONS','-r evil')",
+		'Set-Item -Path Env:\\NODE_OPTIONS -Value x',
+		'Set-Item -Path Env:\\ -Name NODE_OPTIONS -Value x',
+		'${env:NODE_OPTIONS} = "-r evil"',
+		'Copy-Item Env:\\FOO Env:\\NODE_OPTIONS',
+		'bun lint',
+		'bun check',
+		'bun types',
+		'bun -c evil.toml',
+		'deno lint --config evil.json',
+		'bun --define help evil.js',
+		'yarn global add file:./evil list',
+		'yarn global --cwd list add evil',
+		'npm config set prefix x',
+		'npm cache clean --force',
+		`node --snapshot-blob=evil.blob ${recorded}`,
+		`node --snapshot_blob=evil.blob ${recorded}`,
+		'node --run=build',
+		`node --disable-warning ${recorded} evil.js`,
+		'node -p --no-warnings evil.js',
+		'node -- --version',
+	], true);
+	expectAll([
+		'npm ls',
+		'npm --version',
+		'npm --json ls',
+		'yarn global list',
+		'deno lint',
+		'deno test tests/sample.test.mjs',
+		'node --test tests/sample.test.mjs',
+		'node --test --test-reporter tap tests/sample.test.mjs',
+		`NODE_OPTIONS= node ${recorded}`,
+		'export FOO=$BAR',
+		'git status',
+	], false);
+});
