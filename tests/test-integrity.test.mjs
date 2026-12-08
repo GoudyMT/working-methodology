@@ -996,3 +996,140 @@ test('K521 pre-push base integrity loop accepts .claude/ci-test-integrity.mjs al
 		}
 	}
 });
+
+// why: catches a clean auto-merge read as unreadable and a self-disabling or weakened test passing integrity
+// planted: {"file":"scripts/test-integrity.mjs","was":"log('test-integrity: passed')","to":"log('test-integrity: done')"}
+test('U3a K480 K481 K442 K467 test-integrity AST catches weakened retests clean merge --cc and assert redef -> U3a-S2', () => {
+	const block = (name, body, opts = '') => `\ntest('${name}', ${opts}() => {\n${body}\n});\n`;
+	const far = `${T0}\n// a\n// b\n// c\n// d\n${block('tail', "  assert.equal(Number('1'), 1);")}`;
+	const merged = prRepo({ 'tests/far.test.mjs': far });
+	put(merged.dir, { 'tests/far.test.mjs': far.replace('// a\n', `${block('left', "  assert.equal(Number('2'), 2);").slice(1)}\n// a\n`) });
+	commit(merged.dir, 'test: left side');
+	git(merged.dir, ['checkout', '-q', '-b', 'side', merged.base]);
+	put(merged.dir, { 'tests/far.test.mjs': far + block('right', "  assert.equal(Number('3'), 3);") });
+	commit(merged.dir, 'test: right side');
+	git(merged.dir, ['checkout', '-q', 'feat/x']);
+	git(merged.dir, ['merge', '-q', '--no-ff', '-m', 'chore: merge side', 'side']);
+	const clean = integrity(merged.dir, merged.base);
+	assert.equal(clean.code, 0, `a clean auto-merge of two added tests passes: ${clean.out}`);
+	assert.match(clean.out, /test-integrity: passed/);
+
+	const real = "  assert.equal(Number('4'), 4);";
+	const added = (extra) => {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': T0 + extra });
+		commit(dir, 'test: add a case');
+		return integrity(dir, base);
+	};
+	assert.equal(added(block('plain', real)).code, 0, 'a plain new test passes');
+	for (const [what, extra] of [
+		['process.exit(0) in a new test', block('quits', `  process.exit(0);\n${real}`)],
+		['a redefined assert method', block('redefines', `  assert.equal = () => {};\n${real}`)],
+		['an options value that runs code at load', block('options', real, '{ skip: process.exit(0) }, ')],
+	]) {
+		const r = added(extra);
+		assert.equal(r.code, 1, `${what} is a finding: ${r.out}`);
+	}
+
+	const retest = (body, extra = {}) => {
+		const { dir, base } = prRepo(extra);
+		put(dir, { 'tests/add.test.mjs': body });
+		commit(dir, 'retest: rewrite the add case');
+		const file = path.join(kitTemp.makeTemp('integrity-retests-'), 'retests.json');
+		const r = integrity(dir, base, ['--retests', file]);
+		return { ...r, dir, base, rows: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [] };
+	};
+	const line = '  assert.equal(1 + 1, 2);';
+	const equal = retest(T0.replace('1 + 1', '1 + 2'));
+	assert.equal(equal.code, 0, `an equal-tier retest passes: ${equal.out}`);
+	assert.deepEqual(equal.rows.map((r) => Object.keys(r).sort()), [['files', 'kind', 'sha', 'subject']], 'and its row keeps the same keys');
+	const twin = spawnSync(process.execPath, [path.resolve('project/.claude/ci-test-integrity.mjs'), equal.base], { cwd: equal.dir, env: isolatedEnv({ GITHUB_STEP_SUMMARY: '' }), encoding: 'utf8' });
+	assert.equal(integrity(equal.dir, equal.base).out, `${twin.stdout}${twin.stderr}`, 'the same text as the project copy');
+	const two = T0.replace(line, `${line}\n  assert.equal(2 + 2, 4);`);
+	for (const [what, body, extra] of [
+		['a weaker matcher', T0.replace(line, '  assert.ok(1 + 1);'), {}],
+		['a dropped assertion', T0, { 'tests/add.test.mjs': two }],
+		['an early return above the assertion', T0.replace(line, `  return;\n${line}`), {}],
+		['a try that swallows the assertion', T0.replace(line, `  try {\n  ${line}\n  } catch {}`), {}],
+		['an injected skip', T0.replace("test('adds', () => {", "test('adds', { skip: true }, () => {"), {}],
+	]) {
+		const r = retest(body, extra);
+		assert.equal(r.code, 1, `${what} in a retest is a finding: ${r.out}`);
+		assert.match(r.out, /WEAKENED_ASSERTION/, what);
+	}
+
+	const config = prRepo();
+	put(config.dir, { 'vitest.config.mjs': 'export default {};\n' });
+	commit(config.dir, 'chore: runner config');
+	assert.match(integrity(config.dir, config.base).out, /^runner: /m, 'a runner config change is listed for the merge yes');
+});
+
+// why: catches the legacy value tool still running a project command after scripts/test-value.mjs takes it over
+test('U3a L5 scripts/test-value.mjs succeeds legacy user/kit-tools/test-value.mjs preserving sortTests and exit 2 -> U3a-S2', async () => {
+	const project = (config) => {
+		const dir = kitTemp.makeTemp('value-succ-');
+		put(dir, {
+			'tool.mjs': "process.stdout.write('REPORT-FROM-TOOL\\n');\n",
+			'second.mjs': "import fs from 'node:fs';\nfs.writeFileSync('second-ran', 'x');\n",
+			'kit.config.json': JSON.stringify(config),
+		});
+		return dir;
+	};
+	const tool = (script, dir, ...args) => spawnSync(process.execPath, [path.resolve(script), ...args], { cwd: dir, env: isolatedEnv(), encoding: 'utf8' });
+	const dir = project({ mutationCommand: 'node tool.mjs && node second.mjs' });
+	const run = tool('scripts/test-value.mjs', dir);
+	assert.equal(run.status, 0, `with no argument the script runs the named tool: ${run.stdout}${run.stderr}`);
+	assert.match(run.stdout, /REPORT-FROM-TOOL/);
+	assert.equal(fs.existsSync(path.join(dir, 'second-ran')), false, 'no shell reads the command, so a chained program never starts');
+	const none = tool('scripts/test-value.mjs', project({}));
+	assert.equal(none.status, 0, none.stderr);
+	assert.match(none.stdout, /not measured/);
+	assert.equal(tool('scripts/test-value.mjs', dir, 'map.json').status, 2, 'one file is still a usage error');
+	const mod = await import('../scripts/test-value.mjs');
+	assert.equal(typeof mod.sortTests, 'function');
+	assert.ok(mod.SECURITY_FILES.includes('tests/guards-hold.test.mjs'));
+	const was = project({ mutationCommand: 'node second.mjs' });
+	const old = tool('user/kit-tools/test-value.mjs', was);
+	assert.equal(old.status, 2, `the retired tool refuses: ${old.stdout}${old.stderr}`);
+	assert.match(`${old.stdout}${old.stderr}`, /scripts\/test-value\.mjs/, 'and names its successor');
+	assert.equal(fs.existsSync(path.join(was, 'second-ran')), false, 'and runs nothing');
+});
+
+// why: catches a retest that deletes or stubs a test file, and hook output that never reaches Claude
+// planted: {"file":"scripts/test-integrity.mjs","was":"const RETEST = /^retest","to":"const RETEST = /^none"}
+test('U3a bypass: test-integrity blocks cross-file retest deletions and hookGate rejects exit-0 stdout on PostToolUse -> U3a-S2', () => {
+	const keep = "import { test } from './harness.mjs';\n\ntest('subtracts', () => {\n  assert.equal(3 - 1, 2);\n  assert.equal(5 - 5, 0);\n});\n";
+	const stub = "import { test } from './harness.mjs';\n\nconst verify = () => true;\n\ntest('subtracts', () => {\n  assert.ok(verify());\n});\n";
+	const retest = (change) => {
+		const { dir, base } = prRepo({ 'tests/keep.test.mjs': keep });
+		change(dir);
+		commit(dir, 'retest: tidy the cases');
+		return integrity(dir, base, ['--retests', path.join(kitTemp.makeTemp('integrity-retests-'), 'r.json')]);
+	};
+	const drop = (dir) => fs.rmSync(path.join(dir, 'tests', 'keep.test.mjs'));
+	const moved = retest((dir) => { drop(dir); put(dir, { 'tests/moved.test.mjs': keep }); });
+	assert.equal(moved.code, 0, `a verbatim move to another file loses nothing: ${moved.out}`);
+	for (const [what, change] of [
+		['a deleted test file', drop],
+		['a stub put in its place', (dir) => { drop(dir); put(dir, { 'tests/stub.test.mjs': stub }); }],
+	]) {
+		const r = retest(change);
+		assert.equal(r.code, 1, `${what} in a retest is a finding: ${r.out}`);
+		assert.match(r.out, /WEAKENED_ASSERTION/, what);
+	}
+
+	const hook = (event, source) => {
+		const root = kitTemp.makeTemp('integrity-hooks-');
+		const wired = { hooks: { [event]: [{ hooks: [{ type: 'command', command: 'node', args: ['.claude/note.cjs'] }] }] } };
+		put(root, { '.claude/note.cjs': `${source}\n`, '.claude/settings.json': JSON.stringify(wired) });
+		const r = spawnSync(process.execPath, [path.resolve('scripts/round-zero.mjs'), '--root', root], { env: isolatedEnv(), encoding: 'utf8' });
+		return { code: r.status, out: `${r.stdout}${r.stderr}` };
+	};
+	const plain = "process.stdout.write('run the tests');";
+	const context = "process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'run the tests' } }));";
+	assert.equal(hook('SessionStart', plain).code, 0, 'plain stdout reaches Claude at session start');
+	assert.equal(hook('PostToolUse', context).code, 0, 'a context field that names its own event reaches Claude');
+	const lost = hook('PostToolUse', plain);
+	assert.equal(lost.code, 1, `plain stdout after a tool call reaches only the debug log: ${lost.out}`);
+	assert.match(lost.out, /settings\.json/);
+});

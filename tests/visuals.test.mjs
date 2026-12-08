@@ -362,3 +362,26 @@ test('the release audit checks a Visuals section in the notes, in any form', () 
 	assert.match(rel(notes(vis.replace('## Visuals', '### Visuals'))).stdout, /### Visuals where ## Visuals belongs/);
 	assert.match(rel(notes(`<details>\n<summary>Visuals: x</summary>\n\n${vis.replace('## Visuals\n\n', '').replace(/(\*\*Always-loaded rules file:\*\* )[^\n]*/, '$1<why>')}</details>\n`)).stdout, /a <why> line is still open/);
 });
+
+// why: catches a wall of prose or an unbound Lead Visual passing, and a twin drifting from its source
+test('U3a pr-body-audit* and visuals* twins enforce Stage 2 ratchet with identical base behavior -> U3a-S4', () => {
+	const retired = JSON.parse(fs.readFileSync(path.resolve('docs/migrations/2.0.0-retired.json'), 'utf8')).retired.map((r) => r.id);
+	const stale = new RegExp(`rule:(${retired.join('|')})(?![a-z0-9-])`, 'g');
+	const tags = ['project/.claude', 'user/kit-tools/audits'].flatMap((dir) => ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs']
+		.flatMap((name) => (fs.readFileSync(path.resolve(dir, name), 'utf8').match(stale) || []).map((tag) => `${dir}/${name} ${tag}`)));
+	assert.deepEqual(tags, [], 'the audits cite no retired rule');
+	for (const name of ['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'visuals.mjs']) {
+		assert.equal(fs.readFileSync(path.resolve('user/kit-tools/audits', name), 'utf8'), fs.readFileSync(path.resolve('project/.claude', name), 'utf8'), `${name} twins are byte-identical`);
+	}
+	// Stage 2: at most 300 words of prose above the folds in a Standard body (tables and headings are not prose).
+	const body = standard().replace(/\r\n/g, '\n');
+	const wall = Array.from({ length: 8 }, () => 'The check reads one public page and says plainly what it found there today.').join('\n\n');
+	const long = audit('project/.claude/pr-body-audit.mjs', body.replace('### Review', `${wall}\n\n### Review`), TITLE);
+	assert.match(long.stdout, /FAIL +size[^\n]*\b300\b/, long.stdout);
+	assert.equal(audit('project/.claude/pr-body-audit.mjs', body, TITLE).status, 0, 'the Standard example stays within the cap');
+	// A Lead Visual is bound to the record's items by id.
+	const vis = visualsOf('###').replace(/\r\n/g, '\n');
+	const bound = (itemIds) => checkSection(vis, '###', { record: { items: [{ id: 'cache' }], visuals: { itemIds } } });
+	assert.deepEqual(bound(['cache']), [], 'a bound visual passes');
+	assert.match(bound(['ghost']).join('\n'), /itemIds[^\n]*ghost/, 'an id no record item has is a fault');
+});

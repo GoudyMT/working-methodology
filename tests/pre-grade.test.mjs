@@ -486,3 +486,23 @@ test('fail-closed: pre-grade-check holds every size-baseline file to the cap, co
 	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/AGENTS.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
 	for (const files of [undefined, {}, []]) assert.match(verdict({ capBytes: 22000, files }), /names no files/, `files ${JSON.stringify(files)}`);
 });
+
+// why: catches a retired rule whose preserved heading was renamed while the check still prints clean
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"ALLOWLIST = Object.freeze(","to":"ALLOWLIST = Object.assign("}
+test('U3a pre-grade-check retires PINNED_U0A_ALLOWLIST to empty frozen object and verifies K537 retired anchors -> U3a-S1', async () => {
+	const mod = await grader();
+	assert.deepEqual(Object.keys(mod.PINNED_U0A_ALLOWLIST), [], 'the U0a allowlist is retired to an empty object');
+	assert.equal(Object.isFrozen(mod.PINNED_U0A_ALLOWLIST), true, 'and stays frozen, so no caller adds an entry back');
+	const live = faultsOf(mod.preGradeCheck(KIT, { baseRef: 'HEAD' }));
+	assert.deepEqual(live.filter((f) => /retired tag|retired anchor/.test(f)), [], 'the live tree holds no retired tag and every preserved anchor resolves');
+	const moved = (preservedIn, rule = '# Code\n\n## Code Standards {#code-standards}\n') => {
+		const entry = { id: 'sweep-tiers', action: 'fold', decisionRef: 'D-1', approvalStatus: 'approved', preservedIn };
+		const map = JSON.stringify({ version: '2.0.0', surviving: ['code-standards'], retired: [entry] });
+		const root = fixture({ 'rules/code.md': rule, 'docs/migrations/2.0.0-retired.json': map });
+		return faultsOf(mod.preGradeCheck(root, { baseRef: 'HEAD' })).join('\n');
+	};
+	assert.equal(moved('rules/code.md#code-standards'), '', 'a destination heading that exists is clean');
+	assert.match(moved('rules/code.md#gone-anchor'), /retired anchor missing: rules\/code\.md#gone-anchor/, 'a destination heading that does not exist is a fault');
+	const fenced = '# Code\n\n## Code Standards {#code-standards}\n\n```\n## Fenced {#fenced}\n```\n';
+	assert.match(moved('rules/code.md#fenced', fenced), /retired anchor missing: rules\/code\.md#fenced/, 'a heading inside a code fence is no anchor');
+});

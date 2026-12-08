@@ -334,3 +334,23 @@ test('a job over the limit on 3 main runs in a row is named as a trend, and 2 in
 	assert.match(failed.stderr, /FAIL slow-fail: failure/);
 	assert.deepEqual(jsonOf(failed).failed, [{ name: 'slow-fail', s: 400, reason: 'failure' }, { name: 'windows-tests (0)', s: 60, reason: 'failure' }]);
 });
+
+// why: catches a job whose tests run past 90 s staying silent because the whole job is under 180 s
+// planted: {"file":"scripts/ci-budget.mjs","was":"const DEFAULT_TEST_LIMIT = 90;","to":"const DEFAULT_TEST_LIMIT = 900;"}
+test('U3a ci-budget adds 90s/75s test timing envelope preserving --jobs --self and --skip flags -> U3a-S4', () => {
+	const timed = (ms) => ({ 'a.test.mjs::one': ms, 'b.test.mjs::two': 45000 });
+	const r = run([job('unit-tests (0)', 150), job('unit-tests (1)', 150), job('minimal-code', 150), job('budget', 10)], {
+		timings: { 'unit-tests (0)': timed(50000), 'unit-tests (1)': timed(35000), 'minimal-code': timed(50000), budget: timed(50000) },
+		args: ['--self', 'budget', '--skip', 'minimal-code'],
+	});
+	const over = (name) => r.stdout.split('\n').some((l) => l.includes(name) && /\b90 s\b/.test(l) && /test/i.test(l.replace(name, '')));
+	assert.equal(r.status, 0, `the envelope reports, it does not fail: ${r.stdout}${r.stderr}`);
+	assert.equal(over('unit-tests (0)'), true, `95 s of tests in a 150 s job is over the 90 s test limit: ${r.stdout}`);
+	assert.equal(over('unit-tests (1)'), false, '80 s of tests is inside it');
+	assert.equal(over('minimal-code'), false, 'a skipped job is not judged');
+	assert.equal(over('budget'), false, 'nor is the job that runs the check');
+	assert.doesNotMatch(r.stdout, /OVER unit-tests \(0\): 150 s/, 'the whole job is still inside 180 s');
+	const src = fs.readFileSync(SCRIPT, 'utf8');
+	assert.match(src, /const DEFAULT_LIMIT = 180;/);
+	assert.match(src, /const TREND_TEST_LIMIT = 75;/);
+});

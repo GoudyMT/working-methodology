@@ -323,3 +323,57 @@ test('the Hold check step has no || true, || exit 0, || : or set +e after its no
 	assert.doesNotMatch(hold, /\|\|\s*(true|exit\s+0|:)(\s|$)/, 'no softening || after the check');
 	assert.doesNotMatch(hold, /set\s+\+e/, 'errexit stays on');
 });
+
+// why: catches an installed guard that no CI case ever feeds a known-bad call to
+test('U3a ci-install-check D2 covers 21/21 known-bad guard matrix and unrecorded skill-less repo probe -> U3a-S6', async () => {
+	const src = read('scripts/ci-install-check.mjs');
+	assert.match(src, /^export const GUARD_MATRIX = \[/m, 'D2 holds its known-bad cases in one exported list'); // pin: 1 (the list is the contract)
+	const { spawnSync } = await import('node:child_process');
+	const { pathToFileURL } = await import('node:url');
+	const url = pathToFileURL(path.resolve('scripts/ci-install-check.mjs')).href;
+	const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(m.GUARD_MATRIX));`], { encoding: 'utf8', timeout: 60000 });
+	assert.equal(r.status, 0, r.stderr);
+	assert.doesNotMatch(r.stdout, /INSTALL CHECK/, 'an import reads the list and installs nothing');
+	const cases = JSON.parse(r.stdout);
+	assert.ok(new Set(cases.map((c) => c.name)).size >= 21, `21 named cases: ${cases.length}`);
+	assert.ok(cases.some((c) => c.event === 'PreSkillShellCommand'), 'the skill shell event has a case');
+	assert.match(src, /say\([^\n]*GUARD_MATRIX|for \(const [^)]* of GUARD_MATRIX\)/, 'D2 runs the list'); // pin: 1
+	assert.match(src, /say\([^\n]*unrecorded[^\n]*skill-less|say\([^\n]*skill-less[^\n]*unrecorded/, 'D2 reports the probe of an unrecorded repo with no skill'); // pin: 1 (CI prints it)
+});
+
+// why: catches a PR that loosens its own merge approvals with no owner label
+// planted: {"file":".github/workflows/workflow-guard.yml","was":"(^|/)\\.claude/(approvals\\.ya?ml$|classifiers/)","to":"^\\.claude/(approvals\\.ya?ml$|classifiers/)"}
+test('U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/approvals and ci-budget envelopes -> U3a-S6', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const kt = job(read('.github/workflows/ci.yml').replace(/\r\n/g, '\n'), 'kit-tests');
+	for (const name of ['Attempt check', 'Time budget of the run\'s jobs']) {
+		assert.match(step(kt, name), /if: \$\{\{ !cancelled\(\) \}\}/, `${name} runs after an earlier failed step`);
+	}
+	const budget = step(kt, 'Time budget of the run\'s jobs');
+	assert.match(budget, /scripts\/ci-budget\.mjs" --jobs [^\n]*--self [^\n]*--skip minimal-code/); // pin: 1 (GitHub runs it)
+	assert.doesNotMatch(budget, /--limit\b/, 'the script\'s own limits hold, with no override');
+	const g = read('.github/workflows/workflow-guard.yml').replace(/\r\n/g, '\n');
+	assert.ok(g.includes("grep -E '^(\\.github/workflows/|user/kit-hooks/holds\\.json$)'"), 'the first protected-path line stays as it is');
+	const lines = g.split('\n');
+	const at = lines.findIndex((l) => l === '        run: |');
+	assert.ok(at >= 0, 'workflow-guard run block found');
+	const dir = kitTemp.makeTemp('guard-u3a-');
+	fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/bash\ncase "$*" in\n *"/files"*) printf \'%s\\n\' "$STUB_ROWS" ;;\n *) printf \'%s\\n\' "$STUB_NOW" ;;\nesac\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), lines.slice(at + 1).map((l) => l.slice(10)).join('\n'));
+	const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'o/r', PR: '5', CHANGED: '1', ACTION: 'synchronize', LABEL: '', HEAD: 'aaa', SENDER: 'dev', OWNER: 'owner', STUB_NOW: 'aaa' };
+	const run = (rows, over = {}) => spawnSync(bash, ['run.sh'], { cwd: dir, env: { ...env, ...over, STUB_ROWS: rows }, encoding: 'utf8' });
+	for (const rows of ['F .claude/approvals.yml', 'F services/api/.claude/approvals.yaml', 'F .claude/classifiers/risk.md', 'F docs/old.yml\nP .claude/approvals.yml']) {
+		const r = run(rows);
+		assert.equal(r.status, 1, `${rows}: needs the owner label: ${r.stdout}${r.stderr}`);
+		assert.match(r.stdout, /\.claude\//, `${rows}: the path is named`);
+	}
+	for (const rows of ['F .claude/plans/next.md', 'F docs/approvals.yml', 'F .claude/approvals.yml.md']) {
+		assert.equal(run(rows).status, 0, `${rows}: not a protected path`);
+	}
+	assert.equal(run('F .claude/approvals.yml', { ACTION: 'labeled', LABEL: 'owner-approved', SENDER: 'owner' }).status, 0, 'the owner label passes it');
+});
