@@ -355,3 +355,115 @@ test('the runner starts only a job on the fixed list, and names the list when it
 	assert.match(off.out, /tests, builds, gate checks, research, read-only review/);
 	assert.equal((await runIt(r, good(r.plugin), { job: 'read-only review' })).calls.length, 1);
 });
+
+// why: catches a worker started with workflows, skill shells, a billed key or branch overrides
+// planted: {"file":"user/kit-tools/worker.mjs","was":"CLAUDE_CODE_DISABLE_WORKFLOWS: '1'","to":"CLAUDE_CODE_DISABLE_WORKFLOWS: '0'"}
+// planted: {"file":"user/kit-tools/worker.mjs","was":"disableSkillShellExecution: true","to":"disableSkillShellExecution: false"}
+test('U1 worker.mjs enforces Weekly #3/#4/#7/#9/#12/#13/#17/#18/#20 and Intake #8/#10', async () => {
+	const env = workerEnv({ ...cloud, ANTHROPIC_API_KEY: 'placeholder', KIT_RED_RUN_SECRET: 'placeholder' }, '/w/cfg');
+	for (const [key, want] of [['CLAUDE_CODE_DISABLE_WORKFLOWS', '1'], ['CLAUDE_CODE_DISABLE_MCP_TASKS', '1'], ['BASH_MAX_OUTPUT_LENGTH', '30000'], ['CLAUDE_CODE_DISABLE_SHIP', '1'],
+		['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE', '0'], ['CLAUDE_CODE_PROMPT_CACHE_TTL', '5m'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '5m']]) assert.equal(env[key], want, key);
+	assert.equal(env.KIT_RED_RUN_SECRET, undefined);
+	// The cloud login wins over a key that would bill the API; a worker with only a key keeps it.
+	assert.equal(env.ANTHROPIC_API_KEY, undefined, 'an ingress token is present');
+	const { CLAUDE_SESSION_INGRESS_TOKEN_FILE: ingress, ...bare } = cloud;
+	assert.equal(workerEnv({ ...bare, CLAUDE_CODE_OAUTH_TOKEN: 'placeholder', ANTHROPIC_API_KEY: 'placeholder' }, '/w/cfg').ANTHROPIC_API_KEY, undefined);
+	assert.equal(workerEnv({ ...bare, ANTHROPIC_API_KEY: 'placeholder' }, '/w/cfg').ANTHROPIC_API_KEY, 'placeholder');
+
+	const args = workerArgs({ plugin: '/p/kit' });
+	const after = (list, flag) => { const i = list.indexOf(flag); assert.ok(i >= 0, `${flag} missing: ${list.join(' ')}`); return list[i + 1]; };
+	assert.deepEqual(after(args, '--disallowedTools').split(',').sort(), ['Agent', 'REPL', 'Workflow']);
+	assert.equal(after(args, '--permission-prompts'), 'none');
+	assert.equal(after(args, '--max-budget-usd'), '10');
+	assert.equal(after(workerArgs({ plugin: '/p/kit', budget: 3 }), '--max-budget-usd'), '3');
+	assert.equal(args.includes('--max-turns'), false);
+	const settings = JSON.parse(after(args, '--settings'));
+	assert.equal(settings.disableSkillShellExecution, true);
+	assert.equal(settings.syncClaudeAiSkills, false);
+
+	const mod = await import('../user/kit-tools/worker.mjs');
+	assert.equal(typeof mod.branchSkillFaults, 'function');
+	const r = repo();
+	const branchWith = (rel, text) => {
+		r.git('checkout', '-q', '-B', 'feat/add-login', 'trunk');
+		fs.mkdirSync(path.dirname(path.join(r.dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(r.dir, rel), text);
+		r.git('add', '-f', rel);
+		r.git('commit', '-qm', 'branch file');
+		r.git('checkout', '-q', 'trunk');
+	};
+	const set = (value) => JSON.stringify(value);
+	for (const [rel, text] of [
+		['.claude/settings.json', set({ env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } })],
+		['.claude/settings.json', set({ env: { DISABLE_PROMPT_CACHING: '1' } })],
+		['.claude/settings.json', set({ env: { BASH_MAX_OUTPUT_LENGTH: '90000' } })],
+		['.claude/settings.json', set({ env: { CLAUDE_CODE_DISABLE_SHIP: '0' } })],
+		['.claude/settings.json', set({ env: { MCP_TIMEOUT: '1' } })],
+		['.claude/settings.json', set({ env: { ANTHROPIC_API_KEY: 'placeholder' } })],
+		['.claude/settings.json', set({ apiKeyHelper: 'x' })],
+		['.claude/settings.json', set({ awsAuthRefresh: 'x' })],
+		['.claude/settings.json', set({ awsCredentialExport: 'x' })],
+		['.claude/settings.json', set({ otelHeadersHelper: 'x' })],
+		['.claude/settings.json', set({ enableAllProjectMcpServers: true })],
+		['.claude/settings.local.json', set({ enabledMcpjsonServers: ['x'] })],
+		['.claude/settings.local.json', set({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'x' }] }] } })],
+		['.claude/settings.json', set({ skillOverrides: { steward: 'on' } })],
+		['.claude/skills/helper/SKILL.md', '---\nname: helper\n---\nContext: !`id`\n'],
+		['.claude/skills/helper/SKILL.md', '---\nname: helper\nallowed-tools: Bash\n---\nText.\n'],
+		['.claude/commands/helper.md', '```!\nid\n```\n'],
+		['.claude/skills/ship-local/SKILL.md', '---\nname: ship-local\n---\nText.\n'],
+		['.claude/skills/steward/SKILL.md', '---\nname: steward\n---\nText.\n'],
+		['.mcp.json', set({ mcpServers: { x: { type: 'http', url: 'https://example.com', headersHelper: './h.sh' } } })],
+		['.claude/approvals.yml', 'x: 1\n'],
+		['.claude/classifiers/a.json', '{}\n'],
+		['.claude/hooks.json', '{}\n'],
+	]) {
+		branchWith(rel, text);
+		const run = await runIt(r, good(r.plugin));
+		assert.equal(run.code, 2, `${rel} ${text}: ${run.out}`);
+		assert.equal(run.calls.length, 0, `${rel}: no spawn`);
+	}
+
+	const ok = repo();
+	assert.equal((await runIt(ok, good(ok.plugin), { env: { ...bare } })).code, 2, 'no login at all is refused before the worktree');
+	const keyed = await runIt(ok, [hookStarted, hookResponse(kitHookOut), init(ok.plugin, { apiKeySource: 'ANTHROPIC_API_KEY' }), toolUse, text, result]);
+	assert.equal(keyed.code, 1, `a worker billing an unexpected key is stopped: ${keyed.out}`);
+	const plain = repo();
+	const unnamed = await runIt(plain, [hookStarted, hookResponse(kitHookOut), init(plain.plugin, { apiKeySource: undefined }), toolUse, text, result]);
+	assert.equal(unnamed.code, 0, `an init event with no key source runs: ${unnamed.out}`);
+	const allowed = repo();
+	const billed = await runIt(allowed, good(allowed.plugin), { env: { ...cloud, ANTHROPIC_API_KEY: 'placeholder' }, extra: ['--allow-api-key'] });
+	assert.equal(billed.code, 0, billed.out);
+	assert.equal(billed.calls[0].opts.env.ANTHROPIC_API_KEY, 'placeholder');
+});
+
+// why: catches a telemetry file that changes the runner output or follows a link
+test('U1 worker.mjs supports Intake #48 opt-in --telemetry-json keeping default stdout identical', async () => {
+	const lines = (r, run) => run.out.split(path.basename(r.root)).join('ROOT');
+	const quiet = repo();
+	const without = await runIt(quiet, good(quiet.plugin));
+	assert.equal(without.code, 0, without.out);
+	const told = repo();
+	const dir = path.join(told.root, 'telemetry');
+	fs.mkdirSync(dir);
+	const file = path.join(dir, 'run.json');
+	const withFlag = await runIt(told, good(told.plugin), { extra: ['--telemetry-json', file] });
+	assert.equal(withFlag.code, 0, withFlag.out);
+	assert.equal(lines(told, withFlag), lines(quiet, without), 'the printed lines do not change');
+	const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+	assert.equal(typeof written, 'object');
+	assert.ok(written && Object.keys(written).length > 0);
+	assert.deepEqual(fs.readdirSync(dir), ['run.json'], 'no half-written file is left');
+	const dash = repo();
+	const dashed = await runIt(dash, good(dash.plugin), { extra: ['--telemetry-json', '-run.json'] });
+	assert.equal(dashed.code, 2, dashed.out);
+	assert.equal(dashed.calls.length, 0);
+	const linked = repo();
+	const target = path.join(linked.root, 'elsewhere');
+	fs.mkdirSync(target);
+	const link = path.join(linked.root, 'link.json');
+	fs.symlinkSync(target, link, 'junction');
+	const through = await runIt(linked, good(linked.plugin), { extra: ['--telemetry-json', link] });
+	assert.equal(through.code, 2, through.out);
+	assert.equal(through.calls.length, 0);
+});
