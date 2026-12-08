@@ -67,8 +67,9 @@
     "checker": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "role:checker", "floor": "claude-opus-5-5" },
     "sweep-breadth": { "model": "claude-sonnet-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#DEFAULT_MODEL", "floor": "claude-sonnet-5-5" },
     "sweep-lens": { "model": "claude-opus-5-5", "effort": "high", "enforcer": "const:user/skills/pre-pr-sweep/approve.mjs#TOP_DEFAULT", "floor": "claude-opus-5-5" },
-    "recall-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const:scripts/recall.mjs#RECALL_MODEL", "floor": "claude-opus-5-5" },
-    "behaviour-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const:scripts/recall-behave.mjs#MODEL", "floor": "claude-opus-5-5" },
+    "recall-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-opus-5-5" },
+    "behaviour-gate": { "model": "claude-opus-5-5", "effort": "fixed", "enforcer": "const-list:scripts/recall.mjs#GATE_MODELS", "floor": "claude-opus-5-5" },
+    "mine-rules": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "script:scripts/mine-rules.mjs" },
     "scorers": { "model": "claude-opus-5-5", "effort": "medium", "enforcer": "lead", "floor": "claude-opus-5-5" },
     "scanner": { "model": "claude-haiku-5-5", "effort": "low", "enforcer": "role:scanner" },
     "researcher": { "model": "claude-haiku-5-5", "effort": "medium", "enforcer": "role:researcher" },
@@ -105,7 +106,8 @@
     "retiring": []
   },
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
-  "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000 },
+  "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
+  "board": { "visualLockApproved": true, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
   "vendor": {
     "dir": "../kit-vendor",
     "plugins": [

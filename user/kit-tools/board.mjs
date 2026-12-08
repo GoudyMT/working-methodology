@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// Build 6 U4: the Build Dashboard. It reads docs/ledger/{runs,findings,list-moves,asks}.jsonl and the fence-expand rows
+// of <git common>/kit-events.jsonl, and nothing else. A server starts only behind the visual lock, and only on 127.0.0.1.
+//   node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import safeSpawn from './safe-spawn.cjs';
+import { LEDGER_FILES, readLedger } from './ledger.mjs';
+import { fenceExpandSummary } from './plan-drift.mjs';
+
+export const DASHBOARD_TITLE = 'Build Dashboard';
+export const FORBIDDEN_TELEMETRY_FILES = Object.freeze(['triage-spans.jsonl', 'b5b-shadow.jsonl']);
+
+const STATE_FILE = 'kit-dashboard.json';
+const DEFAULT_PORT = 4718;
+const DEFAULT_STREAK_TARGET = 10;
+const START_WAIT_MS = 5000;
+const FORMULA_LEAD = /^[\s|=+\-@]/;
+const CSV_COLUMNS = ['ver', 'build', 'ts', 'evRef', 'cleanRun', 'cleanChecksTotal', 'streak', 'repN', 'repUsd', 'repPct', 'hookP50', 'hookP95', 'contractFaults', 'stage', 'kneeMaxPct', 'airbags', 'handoffs', 'singleFamilyRoots', 'redRejectedFp', 'add', 'del', 'codeAdd', 'testAdd', 'auth', 'apiUsd', 'subEqUsd', 'tokTurn', 'callTurn', 'shChars', 'subHitPct', 'subCwTok', 'exp', 'l4'];
+
+// The real path of target when it stays inside root, else null (a missing file, or a link that leads out).
+function containedPath(root, target) {
+	let realRoot;
+	let real;
+	try {
+		realRoot = fs.realpathSync.native(root);
+		real = fs.realpathSync.native(path.resolve(realRoot, target));
+	} catch {
+		return null;
+	}
+	const rel = path.relative(realRoot, real);
+	const inside = rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+	return inside ? real : null;
+}
+
+const jsonAt = (file) => {
+	try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+};
+const boardConfig = (root) => jsonAt(path.join(root, 'kit.config.json'))?.board || {};
+
+/**
+ * Whether the owner's visual lock is approved. A kit source checkout reads its kit.config.json board block and needs the
+ * named spec file inside the root; another project reads .kit/visual-lock-approved.json inside its root.
+ *
+ * Args:
+ *     root: the project folder
+ *     opts.isKitRepo: which of the two to read; left out, a kit.config.json means a kit checkout
+ *
+ * Returns:
+ *     { ok } or { ok: false, reason }
+ */
+export function checkVisualLock(root, opts = {}) {
+	const kit = opts.isKitRepo ?? fs.existsSync(path.join(root, 'kit.config.json'));
+	const at = containedPath(root, kit ? 'kit.config.json' : path.join('.kit', 'visual-lock-approved.json'));
+	const data = at === null ? null : jsonAt(at);
+	const board = (kit ? data?.board : data) || {};
+	if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };
+	if (!kit) return { ok: true };
+	const ref = board.visualSpecRef;
+	if (typeof ref !== 'string' || ref === '' || path.isAbsolute(ref) || ref.split(/[\\/]/).includes('..')) return { ok: false, reason: 'the visual lock names no spec file inside the project' };
+	const spec = containedPath(root, ref);
+	if (spec === null || !fs.statSync(spec).isFile()) return { ok: false, reason: 'the visual lock spec file is missing or outside the project' };
+	return { ok: true };
+}
+
+/** One CSV cell: text a spreadsheet would run as a formula gets a leading quote mark. */
+export function csvCell(value) {
+	let text = value === null || value === undefined ? '' : String(value);
+	if (typeof value === 'string' && FORMULA_LEAD.test(text)) text = `'${text}`;
+	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// The rows of one ledger file inside the root; a shadow file, a file outside it or a faulty row throws.
+function ledgerRows(file, root, kind) {
+	const refuse = (name) => {
+		if (FORBIDDEN_TELEMETRY_FILES.includes(name)) throw new Error(`board: ${name} is shadow telemetry and is never read`);
+	};
+	refuse(path.basename(file));
+	const real = containedPath(root, file);
+	if (real === null) throw new Error(`board: ${path.basename(file)} is outside the project root, or cannot be read`);
+	refuse(path.basename(real));
+	const read = readLedger(real, kind);
+	if (!read.ok) throw new Error(`board: ${path.basename(file)}: ${read.errors[0]}`);
+	return read.rows;
+}
+
+/** The number of things a ledger records: each row's count, or 1 when it has none. */
+export function streamCount(file, { root, kind }) {
+	return ledgerRows(file, root, kind).reduce((n, row) => n + (Number.isInteger(row.count) ? row.count : 1), 0);
+}
+
+function commonDirOf(root) {
+	const r = safeSpawn.gitRead(root, ['rev-parse', '--git-common-dir'], { encoding: 'utf8' });
+	return r.status === 0 ? path.resolve(root, r.stdout.trim()) : null;
+}
+
+/**
+ * What the page shows, read from the committed ledgers and the fence-expand events.
+ *
+ * Args:
+ *     root: the project folder
+ *     opts.isKitRepo: as checkVisualLock takes it
+ *
+ * Returns:
+ *     the summary object; a ledger that cannot be read is named in needsYou
+ */
+export function buildSummary(root, opts = {}) {
+	const kit = opts.isKitRepo ?? fs.existsSync(path.join(root, 'kit.config.json'));
+	const config = boardConfig(root);
+	const needsYou = [];
+	const read = (kind) => {
+		const file = path.join(root, 'docs', 'ledger', LEDGER_FILES[kind]);
+		if (!fs.existsSync(file)) return [];
+		try { return ledgerRows(file, root, kind); } catch (e) { needsYou.push(e.message); return []; }
+	};
+	const runs = read('runs');
+	const findings = read('findings');
+	const listMoves = read('list-moves');
+	const asks = read('asks');
+	let drift = { plannedCount: 0, expandedCount: 0, expandedFiles: [] };
+	try {
+		const common = commonDirOf(root);
+		if (common !== null) {
+			const { plannedCount, expandedCount, expandedFiles } = fenceExpandSummary(common);
+			drift = { plannedCount, expandedCount, expandedFiles };
+		}
+	} catch (e) {
+		needsYou.push(e.message);
+	}
+	const total = (rows) => rows.reduce((n, r) => n + (Number.isInteger(r.count) ? r.count : 1), 0);
+	const simple = config.viewMode === 'simple' || (config.viewMode !== 'developer' && !kit);
+	return {
+		title: DASHBOARD_TITLE,
+		view: simple ? 'simple' : 'developer',
+		streakTarget: config.cleanRunStreakTarget ?? DEFAULT_STREAK_TARGET,
+		runs,
+		latest: runs.length ? runs[runs.length - 1] : null,
+		counts: { findings: total(findings), listMoves: total(listMoves), asks: total(asks) },
+		drift,
+		needsYou,
+	};
+}
+
+/** The runs rows as CSV, one line per build. */
+export function renderCsv(summary) {
+	const columns = [...new Set([...CSV_COLUMNS, ...summary.runs.flatMap((row) => Object.keys(row))])];
+	return [columns, ...summary.runs.map((row) => columns.map((c) => row[c]))].map((cells) => `${cells.map(csvCell).join(',')}\n`).join('');
+}
+
+const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ENTITIES[c]);
+const shown = (value, unit = '') => (value === null || value === undefined ? 'not measured' : `${value}${unit}`);
+
+/**
+ * The page: Needs you, the four cards, the four health pills, planned against expanded files and the Simple | Dev switch.
+ * Every value from a ledger is escaped.
+ */
+export function renderHtml(summary, opts = {}) {
+	const view = opts.viewMode ?? summary.view;
+	const latest = summary.latest || {};
+	const both = (dev, simple) => `<span class="dev">${dev}</span><span class="simple">${simple}</span>`;
+	const card = (label, value, note) => `<section class="card"><h2>${label}</h2><p class="big">${esc(value)}</p><p class="note">${esc(note)}</p></section>`;
+	const pill = (label, value) => `<li>${label}: <b>${esc(value)}</b></li>`;
+	const spent = summary.latest ? `$${((latest.apiUsd || 0) + (latest.subEqUsd || 0)).toFixed(2)}` : 'not measured';
+	const clean = summary.latest ? (latest.cleanRun ? 'clean' : 'not clean') : 'no build yet';
+	const needs = summary.needsYou.length
+		? `<ol>${summary.needsYou.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>`
+		: '<p class="quiet">&#10003; Nothing is waiting on you</p>';
+	const files = summary.drift.expandedFiles.map((f) => `<li>${esc(f)}</li>`).join('');
+	return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>${DASHBOARD_TITLE}</title>
+<style>
+:root { color-scheme: dark; --bg: #0f1216; --panel: #181d24; --text: #e6e9ee; --muted: #9aa4b2; --line: #2a313b; }
+body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+header, .cards, .pills { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.card, .box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin: 6px 0; }
+.card { flex: 1 1 180px; }
+.big { font-size: 24px; margin: 4px 0; }
+.note, .quiet { color: var(--muted); margin: 0; }
+.needs { max-height: 160px; overflow: auto; }
+.pills { list-style: none; padding: 0; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 13px; margin: 0; color: var(--muted); }
+button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+body[data-view="developer"] .simple, body[data-view="simple"] .dev:not(button) { display: none; }
+</style>
+</head>
+<body data-view="${view === 'simple' ? 'simple' : 'developer'}">
+<header><h1>${DASHBOARD_TITLE}</h1><span class="note">${esc(latest.build ?? 'no build yet')}</span><span><button type="button" data-set="simple">Simple</button> | <button type="button" data-set="developer">Dev</button></span></header>
+<section class="box needs"><h2>Needs you</h2>${needs}</section>
+<div class="cards">
+${card(both('Accuracy', 'Quality'), clean, `Clean-run streak ${latest.streak ?? 0} of ${summary.streakTarget}`)}
+${card('Time', 'not measured', 'elapsed against plan')}
+${card(both('Cost', 'Spent'), spent, `tokens per turn: ${shown(latest.tokTurn)}`)}
+${card(both('Drift', 'On Track'), summary.drift.expandedCount, 'files added to the plan')}
+</div>
+<ul class="pills box">
+${pill('Unplanned stops', shown(latest.airbags))}
+${pill('Idle re-read waste', 'not measured')}
+${pill('Busy shared slots', 'not measured')}
+${pill('Asks the rules required', summary.counts.asks)}
+</ul>
+<section class="box"><h2>Planned against expanded files</h2><p>planned: ${esc(summary.drift.plannedCount || 'not recorded')} | expanded: ${esc(summary.drift.expandedCount)}</p><ul>${files}</ul></section>
+<p class="note">from kit-events.jsonl and docs/ledger; confirmed findings and moves on record: ${esc(summary.counts.findings)} and ${esc(summary.counts.listMoves)}</p>
+<script>
+for (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });
+</script>
+</body>
+</html>
+`;
+}
+
+// The health reply of a server on this port, or null.
+function health(port) {
+	return new Promise((resolve) => {
+		const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout: 1000 }, (res) => {
+			let body = '';
+			res.on('data', (d) => { body += d; });
+			res.on('end', () => { try { resolve(JSON.parse(body)); } catch { resolve(null); } });
+		});
+		req.on('timeout', () => req.destroy());
+		req.on('error', () => resolve(null));
+	});
+}
+
+// The recorded server of this project, when it still answers as this project with the recorded process.
+async function running(root, common) {
+	const state = jsonAt(path.join(common, STATE_FILE));
+	if (!state || !Number.isInteger(state.port) || !Number.isInteger(state.pid)) return null;
+	const reply = await health(state.port);
+	return reply && reply.ok === true && reply.root === fs.realpathSync.native(root) && reply.pid === state.pid ? state : null;
+}
+
+function serve(root, port, common) {
+	const realRoot = fs.realpathSync.native(root);
+	const server = http.createServer((req, res) => {
+		const send = (status, type, body) => {
+			res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+			res.end(body);
+		};
+		const bound = server.address().port;
+		// Another host name that resolves here (DNS rebinding) is refused.
+		if (![`127.0.0.1:${bound}`, `localhost:${bound}`].includes(req.headers.host)) return send(403, 'text/plain', 'forbidden\n');
+		if (req.method !== 'GET') return send(405, 'text/plain', 'read only\n');
+		try {
+			if (req.url === '/api/health') return send(200, 'application/json', JSON.stringify({ ok: true, root: realRoot, pid: process.pid }));
+			if (req.url === '/') return send(200, 'text/html', renderHtml(buildSummary(root)));
+			if (req.url === '/report.csv') return send(200, 'text/csv', renderCsv(buildSummary(root)));
+			return send(404, 'text/plain', 'not found\n');
+		} catch (e) {
+			return send(500, 'text/plain', `${e.message}\n`);
+		}
+	});
+	server.on('error', (e) => {
+		process.stderr.write(`board: cannot listen on 127.0.0.1:${port}: ${e.code || e.message}; set another board.port or --port\n`);
+		process.exitCode = 1;
+	});
+	server.listen(port, '127.0.0.1', () => {
+		const bound = server.address().port;
+		const url = `http://127.0.0.1:${bound}/`;
+		if (common !== null) {
+			const tmp = path.join(common, `${STATE_FILE}.${process.pid}.tmp`);
+			fs.writeFileSync(tmp, `${JSON.stringify({ pid: process.pid, port: bound, url, root: realRoot })}\n`);
+			fs.renameSync(tmp, path.join(common, STATE_FILE));
+		}
+		process.stdout.write(`${DASHBOARD_TITLE}: ${url}\n`);
+	});
+}
+
+// Why an automatic start is held back, or null.
+function autoHeld(root) {
+	const env = process.env;
+	if (env.CI || env.GITHUB_ACTIONS) return 'a CI run';
+	if (env.NODE_TEST_CONTEXT) return 'a test run';
+	if (env.KIT_NO_DASHBOARD === '1') return 'KIT_NO_DASHBOARD is set';
+	if (boardConfig(root).autoStart === false) return 'board.autoStart is false';
+	const lock = checkVisualLock(root);
+	return lock.ok ? null : lock.reason;
+}
+
+async function ensure(root, port, auto) {
+	const held = auto ? autoHeld(root) : null;
+	if (held !== null) {
+		process.stdout.write(`board: not started: ${held}\n`);
+		return 0;
+	}
+	const lock = checkVisualLock(root);
+	const common = commonDirOf(root);
+	if (!lock.ok || common === null) {
+		process.stderr.write(`board: ${lock.ok ? 'the root is not a git repository' : lock.reason}\n`);
+		return 1;
+	}
+	let state = await running(root, common);
+	if (state === null) {
+		fs.rmSync(path.join(common, STATE_FILE), { force: true });
+		spawn(process.execPath, [fileURLToPath(import.meta.url), 'ui', '--root', root, '--port', String(port)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+		for (let waited = 0; state === null && waited < START_WAIT_MS; waited += 100) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			state = await running(root, common);
+		}
+	}
+	if (state === null) {
+		process.stderr.write(`board: no server answered on port ${port}; another project may hold it\n`);
+		return 1;
+	}
+	process.stdout.write(`${state.url}\n`);
+	return 0;
+}
+
+async function stop(root) {
+	const common = commonDirOf(root);
+	if (common === null) return 0;
+	// A recorded process that no longer answers as this project is never signalled: its number may be another's now.
+	const state = await running(root, common);
+	if (state !== null) process.kill(state.pid);
+	fs.rmSync(path.join(common, STATE_FILE), { force: true });
+	process.stdout.write(state === null ? 'board: no server was running\n' : 'board: stopped\n');
+	return 0;
+}
+
+function main(argv) {
+	const [cmd, ...rest] = argv;
+	const flags = new Set();
+	let root = '.';
+	let port = null;
+	for (let i = 0; i < rest.length; i++) {
+		if (rest[i] === '--root' && rest[i + 1] !== undefined) root = rest[++i];
+		else if (rest[i] === '--port' && /^\d{1,5}$/.test(rest[i + 1] ?? '')) port = Number(rest[++i]);
+		else if (['--json', '--csv', '--auto'].includes(rest[i])) flags.add(rest[i]);
+		else flags.add('unknown');
+	}
+	if (!['summary', 'report', 'ensure', 'stop', 'ui'].includes(cmd) || flags.has('unknown')) {
+		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]\n');
+		return 2;
+	}
+	root = path.resolve(root);
+	port = port ?? boardConfig(root).port ?? DEFAULT_PORT;
+	if (cmd === 'ensure') return ensure(root, port, flags.has('--auto'));
+	if (cmd === 'stop') return stop(root);
+	if (cmd === 'ui') {
+		const lock = checkVisualLock(root);
+		if (!lock.ok) {
+			process.stderr.write(`board: ${lock.reason}\n`);
+			return 1;
+		}
+		serve(root, port, commonDirOf(root));
+		return 0;
+	}
+	const summary = buildSummary(root);
+	if (flags.has('--json')) process.stdout.write(`${JSON.stringify(summary)}\n`);
+	else if (flags.has('--csv')) process.stdout.write(renderCsv(summary));
+	else process.stdout.write(`${DASHBOARD_TITLE}: ${summary.runs.length} build(s), ${summary.counts.findings} finding(s), ${summary.counts.asks} ask(s), ${summary.drift.expandedCount} file(s) added to the plan, ${summary.needsYou.length} needing you\n`);
+	return 0;
+}
+
+const ranDirectly = () => {
+	try { return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (ranDirectly()) {
+	Promise.resolve(main(process.argv.slice(2))).then((code) => { if (code) process.exitCode = code; });
+}
