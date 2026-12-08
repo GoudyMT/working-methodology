@@ -15,14 +15,18 @@ const STEP_KINDS = ['spawn', 'handback', 'unit-close', 'round', 'static', 'verif
 // The two conditions of cleanRun: a step ran, and the plan did not widen.
 const CLEAN_CHECKS = 2;
 
-/** The finite number fields of the rows of one evRef, summed into an object with no prototype. */
-export function sumByEvRef(events, evRef) {
+function sumRows(rows) {
 	const out = Object.create(null);
-	for (const row of events) {
-		if (!row || row.evRef !== evRef) continue;
+	for (const row of rows) {
+		if (!row) continue;
 		for (const [key, value] of Object.entries(row)) if (Number.isFinite(value)) out[key] = (out[key] || 0) + value;
 	}
 	return out;
+}
+
+/** The finite number fields of the rows of one evRef, summed into an object with no prototype. */
+export function sumByEvRef(events, evRef) {
+	return sumRows(events.filter((row) => row && row.evRef === evRef));
 }
 
 function readEvents(file) {
@@ -70,13 +74,15 @@ const percentile = (list, p) => {
  * Returns:
  *     the row, which passes the runs ledger's format; else a throw
  */
-export function computeTotals({ events, eventsFile, drift, build, ver, evRef, ts, priorStreak, l4 = null }) {
+export function computeTotals({ events, eventsFile, drift, build, ver, evRef, ts, priorStreak, since, l4 = null }) {
 	const all = events === undefined ? readEvents(eventsFile) : events;
 	if (!Array.isArray(all)) throw new Error('build-totals: the events are not a list');
-	const rows = all.filter((r) => r && r.evRef === evRef);
-	const sum = sumByEvRef(all, evRef);
+	const sinceAt = typeof since === 'string' && since !== '' ? since : null;
+	const inScope = (r) => r && (r.evRef === evRef || r.evRef === undefined) && (sinceAt === null || (typeof r.at === 'string' && r.at >= sinceAt));
+	const rows = all.filter(inScope);
+	const sum = sumRows(rows);
 	const ofKind = (kind) => rows.filter((r) => r.kind === kind);
-	const expanded = new Set(all.filter((r) => r && r.kind === 'fence-expand').map((r) => String(r.file)));
+	const expanded = new Set(rows.filter((r) => r.kind === 'fence-expand').map((r) => String(r.file || '(unnamed)')));
 	const stepEvents = rows.filter((r) => STEP_KINDS.includes(r.kind)).length;
 	const driftClean = drift ? drift.driftClean === true : expanded.size === 0;
 	const cleanRun = stepEvents > 0 && driftClean === true;

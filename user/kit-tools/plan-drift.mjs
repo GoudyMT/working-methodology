@@ -57,7 +57,8 @@ export function numstatSummary(root, baseRef, headRef = 'HEAD') {
  * Returns:
  *     { plannedCount, expandedCount, expandedFiles, driftClean }; a whole line that is not JSON throws
  */
-export function fenceExpandSummary(commonDir) {
+export function fenceExpandSummary(commonDir, opts = {}) {
+	const { evRef, since } = opts;
 	let text = '';
 	try { text = fs.readFileSync(path.join(commonDir, 'kit-events.jsonl'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 	const files = new Set();
@@ -66,7 +67,11 @@ export function fenceExpandSummary(commonDir) {
 		if (!line.trim()) return;
 		let row;
 		try { row = JSON.parse(line); } catch { throw new Error(`plan-drift: kit-events.jsonl line ${i + 1} is corrupt JSON`); }
-		if (row && row.kind === 'fence-expand') files.add(String(row.file || '(unnamed)'));
+		if (row && row.kind === 'fence-expand') {
+			if (evRef !== undefined && row.evRef !== undefined && row.evRef !== evRef) return;
+			if (since !== undefined && (typeof row.at !== 'string' || row.at < since)) return;
+			files.add(String(row.file || '(unnamed)'));
+		}
 	});
 	const expandedCount = files.size;
 	const driftClean = expandedCount === 0;
@@ -74,8 +79,8 @@ export function fenceExpandSummary(commonDir) {
 }
 
 /** Both summaries in one object; plannedCount is the number of plannedFiles. */
-export function measurePlanDrift({ root, baseRef, headRef = 'HEAD', commonDir, plannedFiles = [] }) {
-	return { ...numstatSummary(root, baseRef, headRef), ...fenceExpandSummary(commonDir), plannedCount: plannedFiles.length };
+export function measurePlanDrift({ root, baseRef, headRef = 'HEAD', commonDir, plannedFiles = [], evRef, since }) {
+	return { ...numstatSummary(root, baseRef, headRef), ...fenceExpandSummary(commonDir, { evRef, since }), plannedCount: plannedFiles.length };
 }
 
 function main(argv) {

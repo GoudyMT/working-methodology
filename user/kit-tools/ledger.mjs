@@ -107,6 +107,18 @@ function readLine(kind, line, no) {
 	return { row, errors: errors.map((e) => `line ${no}: ${e}`) };
 }
 
+function parseLedgerText(text, kind) {
+	const lines = linesOf(text);
+	const rows = [];
+	const errors = [];
+	lines.forEach((line, i) => {
+		const r = readLine(kind, line, i + 1);
+		if (r.errors.length) errors.push(...r.errors);
+		else rows.push(r.row);
+	});
+	return { ok: errors.length === 0, lines, rows, errors };
+}
+
 /**
  * Reads a ledger file.
  *
@@ -120,14 +132,8 @@ function readLine(kind, line, no) {
 export function readLedger(file, kind) {
 	let text;
 	try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, rows: [], errors: [`cannot read the ledger: ${e.code || e.message}`] }; }
-	const rows = [];
-	const errors = [];
-	linesOf(text).forEach((line, i) => {
-		const r = readLine(kind, line, i + 1);
-		if (r.errors.length) errors.push(...r.errors);
-		else rows.push(r.row);
-	});
-	return { ok: errors.length === 0, rows, errors };
+	const { ok, rows, errors } = parseLedgerText(text, kind);
+	return { ok, rows, errors };
 }
 
 /** Appends one row; a row that fails its format throws and nothing is written. */
@@ -165,22 +171,31 @@ function putBack(file, bytes) {
  */
 export function rollupLedger({ file, kind, archiveDir, keepRecent = 10, openEvRefs = [] }) {
 	if (!Number.isInteger(keepRecent) || keepRecent < 0) throw new Error('keepRecent must be a non-negative integer');
-	const read = readLedger(file, kind);
-	if (!read.ok) throw new Error(`rollup refused, the ledger is not clean: ${read.errors.join('; ')}`);
-	const lines = linesOf(fs.readFileSync(file, 'utf8'));
+	let raw;
+	try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { throw new Error(`rollup refused, cannot read the ledger: ${e.code || e.message}`); }
+	const parsed = parseLedgerText(raw, kind);
+	if (!parsed.ok) throw new Error(`rollup refused, the ledger is not clean: ${parsed.errors.join('; ')}`);
+	const { lines, rows } = parsed;
 	const name = `${LEDGER_FILES[kind]}.gz`;
 	const gz = path.join(archiveDir, name);
 	const state = `${file}.archive.json`;
 	const prevGz = bytesAt(gz);
 	const prevState = bytesAt(state);
 	if (prevState !== null && prevGz === null) throw new Error(`rollup refused: the prior archive ${name} is missing`);
+	if (prevGz !== null && prevState === null) throw new Error(`rollup refused: the archive ${name} has no hash state`);
 	let old = Buffer.alloc(0);
 	if (prevGz !== null) {
 		try { old = zlib.gunzipSync(prevGz); } catch (e) { throw new Error(`rollup refused: the archive ${name} is corrupt: ${e.message}`); }
-		if (prevState !== null && JSON.parse(prevState.toString('utf8')).sha256 !== sha256(prevGz)) throw new Error(`rollup refused: the archive ${name} is not the one the last rollup wrote`);
+		let expectedHash = '';
+		try {
+			const meta = JSON.parse(prevState.toString('utf8'));
+			expectedHash = meta && typeof meta.sha256 === 'string' ? meta.sha256 : '';
+		} catch { /* handled below */ }
+		if (!/^[0-9a-f]{64}$/i.test(expectedHash)) throw new Error(`rollup refused: the archive state for ${name} is corrupt`);
+		if (expectedHash.toLowerCase() !== sha256(prevGz)) throw new Error(`rollup refused: the archive ${name} is not the one the last rollup wrote`);
 	}
 	const open = new Set(openEvRefs);
-	const stays = lines.map((_, i) => i >= lines.length - keepRecent || open.has(read.rows[i].evRef));
+	const stays = lines.map((_, i) => i >= lines.length - keepRecent || open.has(rows[i].evRef));
 	const moved = lines.filter((_, i) => !stays[i]);
 	const kept = lines.filter((_, i) => stays[i]);
 	if (moved.length === 0) return { ok: true, archived: 0, kept: kept.length };

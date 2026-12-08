@@ -62,7 +62,7 @@ export const RECEIPT_ARTIFACTS = Object.freeze(['repro_trace', 'diff_summary', '
 export const RECEIPT_EXTENSIONS = Object.freeze(['roadmap', 'governor', 'role_relay', 'ledger', 'immune', 'blueprint', 'antibody', 'notary']);
 const RECEIPT_CAPS = { artifact: 2048, artifacts: 8192, extensions: 4096, depth: 4, list: 32 };
 const CONTROL = /[\u0000-\u001f\u007f\u061c\u200e-\u200f\u202a-\u202e\u2066-\u2069]/;
-const HOME_PATH = /[A-Za-z]:[\\/]+Users[\\/]|(^|[^\w.-])\/(home|Users|root)\//i;
+const HOME_PATH = /(^|[^\w.-])[A-Za-z]:[\\/]|(^|[^\w.-])\/(home|Users|root|tmp|var|private|etc|opt|mnt)\//i;
 const VENDOR = /\b(anthropic|claude|openai|chatgpt|gpt-\d|gemini|grok|codex)\b/i;
 const PROTO_KEYS = ['__proto__', 'constructor', 'prototype'];
 
@@ -118,7 +118,11 @@ export function receiptSocketProblems(rec) {
 			const names = Object.keys(rec.extensions);
 			need(names.length <= RECEIPT_EXTENSIONS.length, `extensions holds over ${RECEIPT_EXTENSIONS.length} namespaces`);
 			need(names.every((n) => /^[a-z][a-z0-9_]{1,31}$/.test(n)), 'extensions holds a bad namespace name');
-			walk(rec.extensions, 'extensions', 0);
+			for (const [ns, value] of Object.entries(rec.extensions)) {
+				need(!PROTO_KEYS.includes(ns), 'extensions holds a prototype key');
+				textFaults(ns, 'a key of extensions');
+				walk(value, /^[a-z][a-z0-9_]{1,31}$/.test(ns) ? `extensions.${ns}` : 'extensions', 1);
+			}
 			need(bytes(rec.extensions) <= RECEIPT_CAPS.extensions, `extensions is over ${RECEIPT_CAPS.extensions} bytes`);
 		}
 	}
@@ -237,8 +241,22 @@ export function problems(rec) {
 			need(!unknown.length, `visuals itemIds names ${unknown.join(', ')}, which is no item of the record`);
 		}
 	}
+	if (rec.valueCard !== undefined) {
+		need(typeof rec.valueCard === 'boolean', 'valueCard is not true or false');
+		if (rec.valueCard === true) {
+			if (s && text(s.tier) && text(s.commit) && rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after)) {
+				need(valueCardProof(rec).length <= 110, 'valueCard Proof line is over 110 characters');
+			}
+			if (Array.isArray(rec.verification)) {
+				const bullets = rec.verification.flatMap((line) => `- ${String(line)}`.split('\n')).filter((l) => l.startsWith('- ')).length + 1;
+				need(bullets >= 1 && bullets <= 4, 'valueCard verification must render 1 to 4 bullets');
+			}
+		}
+	}
 	return out;
 }
+
+const valueCardProof = (rec) => `Proof: ${rec.sweep.tier.replace(/ \(.*\)$/, '')} review of ${rec.sweep.commit.slice(0, 12)}; tests ${rec.tests.before} before, ${rec.tests.after} after.`;
 
 // The PR body audit's mechanism words (project/.claude/pr-body-audit.mjs), so a record cannot write a body it fails.
 const BANNED = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
@@ -298,7 +316,7 @@ export function prBody(rec) {
 	const s = rec.sweep;
 	const count = (list) => (list && list.length ? list.map((x) => `  - ${x}`).join('\n') : null);
 	// Intake #50: a record with valueCard true says its proof in one line under the outcome, at most 110 characters.
-	const proof = rec.valueCard === true ? [`Proof: ${s.tier.replace(/ \(.*\)$/, '')} review of ${s.commit.slice(0, 12)}; tests ${rec.tests.before} before, ${rec.tests.after} after.`, ''] : [];
+	const proof = rec.valueCard === true ? [valueCardProof(rec), ''] : [];
 	const out = [`## ${rec.area}: ${subject}`, '', `${rec.headline.trim()} Releases as v${rec.version}.`, '', ...proof, '### Summary', '',
 		'| Where | Before | After |', '|---|---|---|', ...rows.map((it) => `| ${it.where} | ${it.before} | ${it.after} |`), ''];
 	if ((rec.decisions || []).length) out.push('### Design decisions', '', ...rec.decisions.map((d) => `- **${d.decision}:** ${d.why}`), '');

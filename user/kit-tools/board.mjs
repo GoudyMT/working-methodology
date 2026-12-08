@@ -3,6 +3,7 @@
 // of <git common>/kit-events.jsonl, and nothing else. A server starts only behind the visual lock, and only on 127.0.0.1.
 //   node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -36,29 +37,57 @@ function containedPath(root, target) {
 	return inside ? real : null;
 }
 
+const normPath = (p) => {
+	let s = String(p).replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '');
+	return process.platform === 'win32' ? s.toLowerCase() : s;
+};
+const kitToolsDirOf = (opts = {}) => opts.kitToolsDir ?? path.join(opts.homeDir ?? os.homedir(), '.claude', 'kit-tools');
 const jsonAt = (file) => {
 	try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 };
 const boardConfig = (root) => jsonAt(path.join(root, 'kit.config.json'))?.board || {};
+const isValidPort = (p) => Number.isInteger(p) && p >= 1 && p <= 65535;
+
+// A repo is a kit source checkout only when the out-of-repo installer record matches both this script's path and the repo's git common dir.
+function isKitRepoRoot(root, opts = {}) {
+	if (typeof opts.isKitRepo === 'boolean') return opts.isKitRepo;
+	const at = containedPath(kitToolsDirOf(opts), 'kit-source.json');
+	const src = at === null ? null : jsonAt(at);
+	if (!src || typeof src.sourceRoot !== 'string' || src.sourceRoot === '' || typeof src.gitCommonDir !== 'string' || src.gitCommonDir === '') return false;
+	const common = commonDirOf(root);
+	if (common === null) return false;
+	try {
+		const selfReal = fs.realpathSync.native(fileURLToPath(import.meta.url));
+		const expectedBoard = fs.realpathSync.native(path.join(src.sourceRoot, 'user', 'kit-tools', 'board.mjs'));
+		if (normPath(selfReal) !== normPath(expectedBoard)) return false;
+		return normPath(fs.realpathSync.native(common)) === normPath(fs.realpathSync.native(src.gitCommonDir));
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Whether the owner's visual lock is approved. A kit source checkout reads its kit.config.json board block and needs the
- * named spec file inside the root; another project reads .kit/visual-lock-approved.json inside its root.
+ * named spec file inside the root; another project reads ~/.claude/kit-tools/visual-lock-approved.json outside the repo.
  *
  * Args:
  *     root: the project folder
- *     opts.isKitRepo: which of the two to read; left out, a kit.config.json means a kit checkout
+ *     opts.isKitRepo: explicit override for kit vs consumer repo
+ *     opts.homeDir: home folder holding .claude/kit-tools (for tests)
  *
  * Returns:
  *     { ok } or { ok: false, reason }
  */
 export function checkVisualLock(root, opts = {}) {
-	const kit = opts.isKitRepo ?? fs.existsSync(path.join(root, 'kit.config.json'));
-	const at = containedPath(root, kit ? 'kit.config.json' : path.join('.kit', 'visual-lock-approved.json'));
+	const kit = isKitRepoRoot(root, opts);
+	const at = kit ? containedPath(root, 'kit.config.json') : containedPath(kitToolsDirOf(opts), 'visual-lock-approved.json');
 	const data = at === null ? null : jsonAt(at);
 	const board = (kit ? data?.board : data) || {};
 	if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };
-	if (!kit) return { ok: true };
+	if (!kit) {
+		if (boardConfig(root).visualLockApproved === false) return { ok: false, reason: 'the visual lock is turned off in repo config' };
+		return { ok: true };
+	}
 	const ref = board.visualSpecRef;
 	if (typeof ref !== 'string' || ref === '' || path.isAbsolute(ref) || ref.split(/[\\/]/).includes('..')) return { ok: false, reason: 'the visual lock names no spec file inside the project' };
 	const spec = containedPath(root, ref);
@@ -108,7 +137,7 @@ function commonDirOf(root) {
  *     the summary object; a ledger that cannot be read is named in needsYou
  */
 export function buildSummary(root, opts = {}) {
-	const kit = opts.isKitRepo ?? fs.existsSync(path.join(root, 'kit.config.json'));
+	const kit = isKitRepoRoot(root, opts);
 	const config = boardConfig(root);
 	const needsYou = [];
 	const read = (kind) => {
@@ -240,6 +269,7 @@ async function running(root, common) {
 }
 
 function serve(root, port, common) {
+	if (!isValidPort(port)) throw new Error('board: port must be an integer between 1 and 65535');
 	const realRoot = fs.realpathSync.native(root);
 	const server = http.createServer((req, res) => {
 		const send = (status, type, body) => {
@@ -333,16 +363,29 @@ function main(argv) {
 	let port = null;
 	for (let i = 0; i < rest.length; i++) {
 		if (rest[i] === '--root' && rest[i + 1] !== undefined) root = rest[++i];
-		else if (rest[i] === '--port' && /^\d{1,5}$/.test(rest[i + 1] ?? '')) port = Number(rest[++i]);
+		else if (rest[i] === '--port' && rest[i + 1] !== undefined) {
+			const val = rest[++i];
+			if (/^\d{1,5}$/.test(val) && isValidPort(Number(val))) port = Number(val);
+			else flags.add('bad-port');
+		}
 		else if (['--json', '--csv', '--auto'].includes(rest[i])) flags.add(rest[i]);
 		else flags.add('unknown');
+	}
+	if (flags.has('bad-port')) {
+		process.stderr.write('board: port must be an integer between 1 and 65535\n');
+		return 2;
 	}
 	if (!['summary', 'report', 'ensure', 'stop', 'ui'].includes(cmd) || flags.has('unknown')) {
 		process.stderr.write('usage: node user/kit-tools/board.mjs summary | report [--json | --csv] | ensure [--auto] | stop | ui  [--root <dir>] [--port <n>]\n');
 		return 2;
 	}
 	root = path.resolve(root);
-	port = port ?? boardConfig(root).port ?? DEFAULT_PORT;
+	const rawPort = port !== null ? port : boardConfig(root).port;
+	if (rawPort !== undefined && !isValidPort(rawPort)) {
+		process.stderr.write('board: port must be an integer between 1 and 65535\n');
+		return 2;
+	}
+	port = rawPort ?? DEFAULT_PORT;
 	if (cmd === 'ensure') return ensure(root, port, flags.has('--auto'));
 	if (cmd === 'stop') return stop(root);
 	if (cmd === 'ui') {
