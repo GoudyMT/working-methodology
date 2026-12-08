@@ -588,3 +588,85 @@ test('why-rule holds npm abbreviations, subexpressions, PowerShell env expressio
 		'git status',
 	], false);
 });
+
+// why: catches escaped quotes, heredocs, here-strings, braces, PowerShell reflection, PSDrive, splats, and npm config bypasses
+test('why-rule holds escapes, heredocs, here-strings, braces, dynamic PowerShell calls, PSDrive, splats, and npm config', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const { createHash } = await import('node:crypto');
+	const sha = (b) => createHash('sha256').update(b).digest('hex');
+	const root = kitTemp.makeTemp('tc-c5-fix-');
+	const repo = path.join(root, 'app');
+	const home = path.join(root, 'home');
+	const kitRoot = path.join(root, 'kit-release');
+	for (const dir of [path.join(repo, 'tests'), path.join(home, 'kit-hooks'), path.join(kitRoot, 'scripts')]) fs.mkdirSync(dir, { recursive: true });
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/x'], { cwd: repo }).status, 0);
+	fs.writeFileSync(path.join(repo, 'tests', 'sample.test.mjs'), '// sample\n');
+	fs.writeFileSync(path.join(kitRoot, 'scripts', 'test-run.mjs'), 'console.log(1);\n');
+	const hook = path.join(home, 'kit-hooks', 'why-rule.cjs');
+	fs.copyFileSync(path.resolve('user/kit-hooks/why-rule.cjs'), hook);
+	const posixed = (p) => p.split(path.sep).join('/');
+	const recorded = posixed(path.join(kitRoot, 'scripts', 'test-run.mjs'));
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ version: '2.0.0', files: { 'kit-hooks/why-rule.cjs': sha(fs.readFileSync(hook)) }, kitRoot: posixed(kitRoot),
+		kitScripts: { 'scripts/test-run.mjs': sha('console.log(1);\n') } }));
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none', branch: 'feat/x' }));
+	const heldOf = (commands) => {
+		const probe = `const wr = require(${JSON.stringify(hook)}); const list = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+			process.stdout.write(JSON.stringify(list.map((command) => Boolean(wr.contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: ${JSON.stringify(repo)} })?.held))));`;
+		const r = spawnSync(process.execPath, ['-e', probe], { input: JSON.stringify(commands), encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const expectAll = (commands, want) => heldOf(commands).forEach((got, i) => assert.equal(got, want, `${want ? 'held' : 'allowed'}: ${commands[i]}`));
+
+	expectAll([
+		"echo \\'$(node evil.js)\\'",
+		"cat <<EOF\ndon't\n$(node evil.js)\nEOF",
+		"cat <<EOF && $(node evil.js)\nhi\nEOF",
+		'echo "`node evil.js`"',
+		'echo "\\\\`node evil.js`"',
+		'Write-Output "a\\"; node evil.js; echo "\\"',
+		'Write-Output "\\$(node evil.js)"',
+		"Write-Output @\"\n\"'$(node evil.js)'\n\"@",
+		"# don't\nnode evil.js\n# can't",
+		'if(node evil.js){}',
+		'if node evil.js; then echo ok; fi',
+		'! node evil.js',
+		'1,(node evil.js)',
+		'[string](node evil.js)',
+		'!(node evil.js)',
+		'& {node evil.js}',
+		'{ node evil.js; }',
+		'echo "${NODE_OPTIONS:=-r ./evil.js}"',
+		"$t=[Environment]; $n='SetEnvironment'+'Variable'; $t::$n('NODE_OPTIONS','-r ./evil.js')",
+		"$t.GetMethod('SetEnvironmentVariable').Invoke($null, @('NODE_OPTIONS','-r ./evil.js'))",
+		"$t.InvokeMember('SetEnvironmentVariable', 'InvokeMethod', $null, $null, @('NODE_OPTIONS','-r ./evil.js'))",
+		"$m='GetMethod'; $t.$m('SetEnvironmentVariable')",
+		"New-PSDrive -Name Q -PSProvider Environment -Root '\\\\'; Set-Item Q:\\\\NODE_OPTIONS -Value '-r ./evil.js'",
+		"ndr -Name Q -PSProvider Microsoft.PowerShell.Core\\\\Environment -Root ''",
+		"$p=@{Name='Q';PSProvider='Environment';Root=''}; New-PSDrive @p",
+		"$p=@{Path='Env:\\\\NODE_OPTIONS';Value='-r ./evil.js'}; Set-Item @p",
+		'npm_config_browser=evil.cmd npm ls',
+		"$env:npm_config_browser = 'evil.cmd'; npm ls",
+		"${env:npm_config_script-shell} = 'evil.cmd'; npm ls",
+		'npm help ls',
+		'env -S "node evil.js"',
+	], true);
+	expectAll([
+		'npm ls --json',
+		'npm ls --depth=0',
+		'npm ls --depth 0',
+		'npm --help',
+		'yarn global list',
+		'Set-Item -Path Env:\\FOO -Value bar',
+		`node --disable-warning=ExperimentalWarning ${recorded}`,
+		'node --test --test-concurrency=4 --test-reporter=tap --test-reporter-destination=stdout tests/sample.test.mjs',
+		`NODE_OPTIONS= node ${recorded}`,
+		'npm_config_browser= npm ls',
+		'export FOO=$BAR',
+		'echo ${FOO}',
+		'echo "\\`node evil.js\\`"',
+		"cat <<'EOF'\n$(node evil.js)\nEOF",
+		'if git status; then echo ok; fi',
+		'git status',
+	], false);
+});
