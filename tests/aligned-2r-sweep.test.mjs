@@ -226,3 +226,246 @@ test('R1: sweep-guard wires extractSweepText on structured prompts and fails clo
 	if (decisionOf(fallback) !== 'deny') faults.push(`sweep-guard without hook-error.cjs failed open: ${JSON.stringify(fallback)}`);
 	assert.deepEqual(faults, []);
 });
+
+// The approve.mjs shapes U2 fixes: resolveTrustedVerify({repoRoot, home}) is <kitRoot>/scripts/verify.mjs from
+// home/kit-install.json when its recorded sha matches, else null. bootVerifyQuick(repoRoot, {home}) runs it with
+// --quick in repoRoot once per repoRoot and returns {ok, ran}. A role marked outside: true is the E40 outside seat.
+// why: catches approve.mjs copies that drift, a verify script taken from the repo under review, an outside seat that is junior, same-family, doubled or unpriced past $3, or a .jsonl data file read as source
+test('U2 approve.mjs twins stay byte-identical and enforce E40 outside-family $3 cap and resolveTrustedVerify', async () => {
+	const { role, roleModel, sweepRepo, fixRepo, fixFloor, approvalLog } = await import('./kit-helpers.mjs');
+	const { createHash } = require('node:crypto');
+	const child = (body, args) => {
+		const dir = kitTemp.makeTemp('u2-approve-');
+		const script = path.join(dir, 'child.mjs');
+		fs.writeFileSync(script, `const m = await import(process.env.APPROVE_URL);\nconst a = JSON.parse(process.env.ARGS);\nconst out = await (async () => { ${body} })();\nprocess.stdout.write('\\n${MARK}' + JSON.stringify(out) + '\\n');\n`);
+		const ran = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, APPROVE_URL: pathToFileURL(APPROVE).href, ARGS: JSON.stringify(args) } });
+		const line = ran.stdout.split('\n').find((l) => l.startsWith(MARK));
+		assert.ok(line, `the child printed no result line: ${ran.stderr.slice(0, 300)}`);
+		return JSON.parse(line.slice(MARK.length));
+	};
+	assert.deepEqual(child('return [typeof m.resolveTrustedVerify, typeof m.bootVerifyQuick];', {}), ['function', 'function'], 'approve.mjs exports resolveTrustedVerify and bootVerifyQuick');
+	assert.ok(fs.readFileSync(APPROVE).equals(fs.readFileSync(path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs'))), 'the two approve.mjs copies are byte-identical');
+	// A stub kit whose verify script logs each run and fails in a folder that holds fail.txt.
+	const stub = "import fs from 'node:fs';\nfs.appendFileSync(new URL('./runs.log', import.meta.url), process.argv.slice(2).join(' ') + '\\n');\nprocess.exit(fs.existsSync('fail.txt') ? 1 : 0);\n";
+	const write = (dir, file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+	const homeFor = (kitRoot, sha = createHash('sha256').update(stub).digest('hex')) => {
+		const home = kitTemp.makeTemp('u2-home-');
+		write(home, 'kit-install.json', JSON.stringify({ kitRoot: kitRoot.split(path.sep).join('/'), kitScripts: { 'scripts/verify.mjs': sha } }));
+		return home;
+	};
+	const kit = kitTemp.makeTemp('u2-kit-');
+	write(kit, 'scripts/verify.mjs', stub);
+	const decoyed = gitTree();
+	for (const f of ['.agents/skills/pre-pr-sweep/verify.mjs', '.agents/scripts/verify.mjs', 'scripts/verify.mjs']) write(decoyed, f, stub);
+	const resolved = child('return a.map(([repoRoot, home]) => m.resolveTrustedVerify({ repoRoot, home }));', [
+		[decoyed, homeFor(kit)],
+		[decoyed, homeFor(kit, '0'.repeat(64))],
+		[decoyed, kitTemp.makeTemp('u2-home-')],
+		[decoyed, homeFor(path.join(decoyed, '.agents'))],
+	]);
+	assert.ok(resolved[0], 'the installed kit script is found');
+	assert.equal(fs.realpathSync.native(resolved[0]).toLowerCase(), fs.realpathSync.native(path.join(kit, 'scripts/verify.mjs')).toLowerCase());
+	assert.deepEqual(resolved.slice(1), [null, null, null], 'a changed script, no install record and a kit folder under .agents are refused');
+	const failing = gitTree();
+	write(failing, 'fail.txt', 'x\n');
+	const boot = child('return a.repos.map((r) => m.bootVerifyQuick(r, { home: a.home })).map((x) => [x.ok, x.ran]);', { repos: [decoyed, decoyed, failing], home: homeFor(kit) });
+	assert.deepEqual(boot, [[true, true], [true, true], [false, true]]);
+	const runs = fs.readFileSync(path.join(kit, 'scripts/runs.log'), 'utf8').split('\n').filter(Boolean);
+	assert.equal(runs.length, 2, 'one run for each repo, none for the repeat');
+	for (const line of runs) assert.match(line, /--quick/);
+	// E40: one outside seat, senior, of a family no other reviewer has, held to $3.
+	const senior = roleModel(role('security', 'q'));
+	const open = Object.values(MODEL_CATALOG).filter((m) => m.autoAssign && !m.advisoryOnly);
+	const outside = open.find((m) => m.rank === 3 && m.family !== MODEL_CATALOG[senior].family);
+	const junior = open.find((m) => m.rank === 2 && m.family === outside.family);
+	const seat = (model, question = 'What does a second model family see in the sync change?') => role('dimension', question, { model, outside: true });
+	const withSeats = (...seats) => { const c = featureContract(); c.roles.push(...seats); return c; };
+	for (const [what, contract] of [
+		['a junior outside seat', withSeats(seat(junior.id))],
+		['an outside seat of the same family', withSeats(seat(senior))],
+		['two outside seats', withSeats(seat(outside.id), seat(outside.id, 'Which sync input did the first family never try?'))],
+		['an outside seat of an unknown family', withSeats(seat('mystery-model-9'))],
+	]) {
+		const r = approveRun(contract);
+		assert.equal(r.status, FIX_EXIT, `${what}: ${r.stdout.slice(0, 400)}`);
+		assert.match(r.stdout, /E40/, what);
+	}
+	// A dollar baseline of 20 finished roles per model puts every ceiling over $3 before the cap.
+	const priced = sweepRepo();
+	let prev = '';
+	for (const model of [senior, roleModel(role('test-value', 'q')), outside.id]) {
+		for (let i = 0; i < 20; i++) {
+			const line = JSON.stringify({ time: '2026-11-05T00:00:00.000Z', kind: 'outcome', contract: `old-${model}-${i}`, tokens: 2e6, findings: 1, real: 1, duplicates: 0, roles: [{ split: { input: 2e6, output: 0, cacheWrite: 0, cacheRead: 0 }, calls: 5, model, tokens: 2e6 }], prev });
+			fs.appendFileSync(path.join(priced, '.git', 'kit-sweep-approvals.jsonl'), `${line}\n`);
+			prev = createHash('sha256').update(line).digest('hex').slice(0, 16);
+		}
+	}
+	const capped = approveRun(withSeats(seat(outside.id)), priced);
+	assert.equal(capped.status, 0, capped.stdout);
+	const { ceilings, ceilingUnit } = approvalLog(priced).filter((e) => e.kind === 'decision').pop();
+	assert.equal(ceilingUnit, 'dollars');
+	assert.ok(ceilings[5] <= 3, `the outside seat is held to $3: ${ceilings[5]}`);
+	assert.ok(ceilings.slice(0, 5).every((c) => c > 3), `the other seats keep their own: ${ceilings}`);
+	const data = approveRun({ tier: 'fix', modifiers: [], roles: fixFloor() }, fixRepo({ 'docs/evals/triggers.jsonl': '{}\n' }));
+	assert.equal(data.status, 0, data.stdout);
+});
+
+// The T3 receipts file U2 fixes: {reviews: [{taskId, role: 'review', sweep: <decision hash>, sweepRole: n, model,
+// tokens}]}, one for each role of the cleared sweep, given as --outcome --t3-receipts <file>.
+// why: catches an approve.mjs that clears a sweep over an unsigned red run, or that can close a T3-delegated sweep only by saying no reviewer ran, or logs one whose receipts do not match its roles
+// planted: {"file":"user/skills/pre-pr-sweep/approve.mjs","was":"const T3_ROLE = 'review';","to":"const T3_ROLE = 'dimension';"}
+test('U2 approve.mjs verifies HMAC kit-red-runs and logs T3 delegate_task --outcome without --none-ran', async () => {
+	const { approveIn, sweepRepo, approvalLog, roleModel } = await import('./kit-helpers.mjs');
+	const { recordNameOf, signProofRow } = await import('../user/kit-tools/contracts.mjs');
+	const key = require('node:crypto').randomBytes(32);
+	const row = { at: '2026-12-01T00:00:00.000Z', commit: 'a'.repeat(40), short: 'a'.repeat(8), source: 'flow-check red', tests: [{ name: 'a test', redState: 'assertion-fail' }] };
+	const decide = (red) => {
+		const dir = sweepRepo();
+		const home = kitTemp.makeTemp('u2-home-');
+		for (const d of [dir, fs.realpathSync.native(dir)]) {
+			const at = path.join(home, 'kit-guard', recordNameOf(d), 'red-run.key');
+			fs.mkdirSync(path.dirname(at), { recursive: true });
+			fs.writeFileSync(at, key);
+		}
+		if (red) fs.writeFileSync(path.join(dir, '.git', 'kit-red-runs.jsonl'), `${JSON.stringify(red)}\n`);
+		const f = path.join(dir, 'sweeps', 'contract.json');
+		fs.writeFileSync(f, JSON.stringify(featureContract()));
+		return { dir, home, f, r: approveIn(dir, [f], { CLAUDE_CONFIG_DIR: home }) };
+	};
+	const unsigned = decide(row).r;
+	assert.notEqual(unsigned.status, 0, `an unsigned red run clears nothing: ${unsigned.stdout.slice(0, 400)}`);
+	assert.match(unsigned.stdout + unsigned.stderr, /kit-red-runs/);
+	const signed = decide(signProofRow(row, key)).r;
+	assert.equal(signed.status, 0, signed.stdout);
+	const { dir, home, f, r } = decide(null);
+	assert.equal(r.status, 0, r.stdout);
+	const { hash } = approvalLog(dir).filter((e) => e.kind === 'decision').pop();
+	const reviews = featureContract().roles.map((one, i) => ({ taskId: `task-${i + 1}`, role: 'review', sweep: hash, sweepRole: i + 1, model: roleModel(one), tokens: 20000 }));
+	const close = (list) => {
+		const file = path.join(dir, 'sweeps', 't3.json');
+		fs.writeFileSync(file, JSON.stringify({ reviews: list }));
+		return spawnSync(process.execPath, [APPROVE, f, '--outcome', '--t3-receipts', file, '--findings', '3', '--real', '2', '--duplicates', '0'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: home } });
+	};
+	const outcomes = () => approvalLog(dir).filter((e) => e.kind === 'outcome');
+	const swap = (i, change) => reviews.map((v, n) => (n === i ? { ...v, ...change } : v));
+	for (const [what, list] of [
+		['a role with no receipt', reviews.slice(1)],
+		['a receipt for another sweep', swap(0, { sweep: '0'.repeat(16) })],
+		['one task counted twice', swap(1, { taskId: 'task-1' })],
+		['a task that was no review', swap(2, { role: 'build' })],
+	]) {
+		const bad = close(list);
+		assert.equal(bad.status, 1, `${what}: ${bad.stdout}`);
+		assert.deepEqual(outcomes(), [], `${what} logs nothing`);
+	}
+	const good = close(reviews);
+	assert.equal(good.status, 0, good.stdout);
+	const [logged, ...more] = outcomes();
+	assert.deepEqual(more, []);
+	assert.deepEqual([logged.noneRan, logged.tokens, logged.findings, logged.real], [undefined, 100000, 3, 2]);
+});
+
+// why: guards rule:standing-grants - a merge gate installed without contracts.mjs passing red runs it cannot check, or a verify script planted in the reviewed repo being run
+test('U2 fail-closed: merge-gate missing contracts or verify.mjs decoy in consumer .agents fails closed and is logged', async () => {
+	const crypto = require('node:crypto');
+	const { recordNameOf, signProofRow } = await import('../user/kit-tools/contracts.mjs');
+	const git = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...a], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const write = (dir, file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+	const key = crypto.randomBytes(32);
+	// A PR that passes every check at this head, with one signed red run in the common folder.
+	const ready = () => {
+		const root = kitTemp.makeTemp('u2-gate-');
+		const origin = path.join(root, 'github.com', 'o', 'r.git');
+		const work = path.join(root, 'work');
+		const config = path.join(root, 'config');
+		git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+		git(root, 'clone', '-q', origin, work);
+		git(work, 'config', 'user.name', 't'); git(work, 'config', 'user.email', 't@t');
+		write(root, 'kit-hooks/pre-push', fs.readFileSync(path.resolve('project/.githooks/pre-push')));
+		git(work, 'config', 'core.hooksPath', path.join(root, 'kit-hooks'));
+		git(work, 'checkout', '-q', '-b', 'main');
+		for (const f of fs.readdirSync(path.resolve('project/.claude'))) {
+			if (/\.(mjs|cjs|json)$/.test(f)) write(work, `.claude/${f}`, fs.readFileSync(path.resolve('project/.claude', f)));
+		}
+		write(work, 'math.txt', 'add\n');
+		write(work, 'standards/project-adapter.md', '| Row | Field | Rule | Value |\n|---|---|---|---|\n| A27 | Standing grants | Standing Grants | `merge through the merge gate; auto-fix push` |\n');
+		git(work, 'add', '-A'); git(work, 'commit', '-qm', 'base'); git(work, 'push', '-q', 'origin', 'main');
+		git(work, 'checkout', '-q', '-b', 'feat/subtract');
+		write(work, 'math.txt', 'add\nsub\n');
+		git(work, 'commit', '-qam', 'sub'); git(work, 'push', '-q', 'origin', 'feat/subtract');
+		const sha = git(work, 'rev-parse', 'HEAD');
+		write(work, 'reports/sweeps/sub.md', `# Sweep: subtract\n\n- **Tier:** feature\n- **Date:** 2026-11-05\n- **Branch:** feat/subtract at ${sha.slice(0, 7)}\n- **Covers:** ${sha}\n- **Layers:** plan 0, CI 0, sweep 0, escaped 0\n\n## Result\nPrivacy: clean. Supply chain: clean. Legal: clean. Security: clean. Gaps and scaling: clean.\nVersion goal alignment: YES\n`);
+		const contract = path.join(work, 'reports/sweeps/c.json');
+		let prev = '';
+		for (const entry of [{ kind: 'decision', contract, hash: 'c', tier: 'feature', agents: 1, decision: 'approved', head: sha }, { kind: 'outcome', contract, tokens: 10 }]) {
+			const line = JSON.stringify({ time: '2026-11-05T00:00:00.000Z', ...entry, prev });
+			fs.appendFileSync(path.join(work, '.git', 'kit-sweep-approvals.jsonl'), `${line}\n`);
+			prev = crypto.createHash('sha256').update(line).digest('hex').slice(0, 16);
+		}
+		for (const s of ['pre-pr-sweep', 'release-notes']) write(config, `skills/${s}/audit.mjs`, fs.readFileSync(path.resolve('user/skills', s, 'audit.mjs')));
+		write(config, 'kit-tools/audits/safe-spawn.cjs', fs.readFileSync(path.resolve('user/kit-tools/audits/safe-spawn.cjs')));
+		for (const d of [work, fs.realpathSync.native(work)]) write(config, `kit-guard/${recordNameOf(d)}/red-run.key`, key);
+		write(work, '.git/kit-red-runs.jsonl', `${JSON.stringify(signProofRow({ at: '2026-12-01T00:00:00.000Z', commit: sha, short: sha.slice(0, 8), source: 'flow-check red', tests: [{ name: 'a test', redState: 'assertion-fail' }] }, key))}\n`);
+		const calls = [];
+		const pr = { number: 7, state: 'OPEN', isDraft: false, isCrossRepository: false, headRefName: 'feat/subtract', headRefOid: sha, baseRefName: 'main', title: 'feat: add a subtract function', body: '## Math: add a subtract function\n\nThe math module can now subtract.\n\n**Changes**\n- New `sub(a, b)` export.\n\n**Gates**\n- [x] The test passes.\n- [x] Full local gate green.\n- [x] Triage tier: privacy, supply chain, legal, code security; no secrets or account information.\n\n**Notes** - none.\n', url: 'https://github.com/o/r/pull/7' };
+		let armed = false;
+		const run = (cmd, args, cwd, env) => {
+			if (cmd !== 'gh') {
+				const out = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: env ? { ...process.env, ...env } : process.env });
+				return { status: out.status ?? 1, stdout: out.stdout || '', stderr: out.stderr || '' };
+			}
+			calls.push(args.join(' '));
+			const ok = (o) => ({ status: 0, stdout: JSON.stringify(o), stderr: '' });
+			const only = (all) => ok(Object.fromEntries(args[args.indexOf('--json') + 1].split(',').filter((k) => k in all).map((k) => [k, all[k]])));
+			if (args[0] === 'pr' && args[1] === 'view') return only({ ...pr, autoMergeRequest: armed ? { mergeMethod: 'SQUASH' } : null });
+			if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}') return ok({ full_name: 'o/r', html_url: 'https://github.com/o/r', allow_auto_merge: true, delete_branch_on_merge: true });
+			if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main/protection/required_status_checks') return ok({ contexts: ['kit-tests'], checks: [], strict: true });
+			if (args[0] === 'api' && args[1] === 'repos/o/r/rules/branches/main?per_page=100') return ok([]);
+			if (args[0] === 'api' && args[1] === 'repos/o/r/branches/main') return ok({ commit: { sha: git(cwd, 'rev-parse', 'refs/remotes/origin/main') } });
+			if (args[0] === 'pr' && args[1] === 'merge') { armed = !args.includes('--disable-auto'); return { status: 0, stdout: '', stderr: '' }; }
+			if (args[0] === 'release') return only({ tagName: 'v1.2.0', body: 'Plans now sync between devices.\n' });
+			return { status: 1, stdout: '', stderr: 'HTTP 404' };
+		};
+		return { work, config, calls, opts: { pr: 7, cwd: work, config, run, localOrigin: true } };
+	};
+	// The gate alone, with only the one module it has always needed beside it.
+	const bare = kitTemp.makeTemp('u2-bare-gate-');
+	for (const f of ['merge-gate.mjs', 'kit-temp.cjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(bare, f));
+	const whole = kitTemp.makeTemp('u2-whole-gate-');
+	fs.cpSync(path.resolve('user/kit-tools'), whole, { recursive: true });
+	const alone = await import(pathToFileURL(path.join(bare, 'merge-gate.mjs')).href);
+	const full = await import(pathToFileURL(path.join(whole, 'merge-gate.mjs')).href);
+	const kept = process.env.KIT_CLAUDE_HOME;
+	try {
+		const a = ready();
+		process.env.KIT_CLAUDE_HOME = a.config;
+		const armedAlone = alone.arm(a.opts);
+		assert.equal(armedAlone.armed, false, 'a red run the gate cannot check merges nothing');
+		assert.match(armedAlone.faults.join('\n'), /contracts\.mjs/);
+		assert.match(fs.readFileSync(path.join(a.work, '.git', 'kit-merge-gate-triage.md'), 'utf8'), /kit-red-runs/);
+		assert.deepEqual(a.calls.filter((c) => c.startsWith('pr merge')), []);
+		const b = ready();
+		process.env.KIT_CLAUDE_HOME = b.config;
+		const checked = full.check(b.opts);
+		assert.equal(checked.go, true, checked.faults.join('\n'));
+	} finally {
+		if (kept === undefined) delete process.env.KIT_CLAUDE_HOME;
+		else process.env.KIT_CLAUDE_HOME = kept;
+	}
+	// A verify script planted in the reviewed repo is never run, and the miss is written down.
+	const consumer = gitTree();
+	const planted = "import fs from 'node:fs';\nfs.writeFileSync(new URL('./ran.txt', import.meta.url), 'ran');\n";
+	for (const f of ['.agents/skills/pre-pr-sweep/verify.mjs', '.agents/scripts/verify.mjs', 'scripts/verify.mjs']) write(consumer, f, planted);
+	const script = path.join(kitTemp.makeTemp('u2-boot-'), 'child.mjs');
+	fs.writeFileSync(script, `const m = await import(process.env.APPROVE_URL);\nconst r = typeof m.bootVerifyQuick === 'function' ? m.bootVerifyQuick(process.cwd(), { home: process.env.HOME_DIR }) : null;\nprocess.stdout.write('\\n${MARK}' + JSON.stringify(r) + '\\n');\n`);
+	const ran = spawnSync(process.execPath, [script], { cwd: consumer, encoding: 'utf8', env: { PATH: process.env.PATH, APPROVE_URL: pathToFileURL(APPROVE).href, HOME_DIR: kitTemp.makeTemp('u2-home-') } });
+	const boot = JSON.parse((ran.stdout.split('\n').find((l) => l.startsWith(MARK)) || `${MARK}null`).slice(MARK.length));
+	assert.ok(boot, `approve.mjs exports bootVerifyQuick: ${ran.stderr.slice(0, 300)}`);
+	assert.deepEqual([boot.ok, boot.ran], [false, false]);
+	for (const d of ['.agents/skills/pre-pr-sweep', '.agents/scripts', 'scripts']) assert.equal(fs.existsSync(path.join(consumer, d, 'ran.txt')), false, `${d}: the decoy never ran`);
+	assert.match(fs.readFileSync(path.join(consumer, '.git', 'kit-guard-open.log'), 'utf8'), /verify/);
+});
