@@ -9,6 +9,7 @@
 //   node .claude/name-check.mjs title <text>     a PR title: the squash commit's subject on main, same rule
 //   node .claude/name-check.mjs repo <name>      a repo name: plain words in kebab case, no internal code
 //   node .claude/name-check.mjs ident            the commit git is making: its author and committer are not an AI tool
+//   node .claude/name-check.mjs range <base> <head>   no commit in base..head is titled "Merge ..." (a PR's history)
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -124,12 +125,24 @@ function repo(name) {
 	return [];
 }
 
-const [mode, arg] = process.argv.slice(2);
+// K272: `message` passes git's own merge subject, which the hook needs; a PR's commits are held to more. A range that
+// cannot be read is a fault, never a pass.
+function range(base, head) {
+	if (![base, head].every((r) => r && !r.startsWith('-'))) return ['range takes two refs: <base> <head>'];
+	let r = null;
+	try { r = createRequire(import.meta.url)('./safe-spawn.cjs').gitRead(process.cwd(), ['log', '--format=%h%x00%s', '--end-of-options', `${base}..${head}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }); } catch { /* the fault below */ }
+	if (!r || r.status !== 0) return [`the commits of ${base}..${head} cannot be read`];
+	return String(r.stdout).split('\n').filter(Boolean).map((l) => l.split('\0'))
+		.filter(([, subject = '']) => subject.startsWith('Merge '))
+		.map(([sha, subject]) => `commit ${sha} is titled "${subject}": rebase the branch, or reword the merge as "type: subject"`);
+}
+
+const [mode, arg, arg2] = process.argv.slice(2);
 // A PR title is the squash subject that lands on main: a retest commit is judged in CI and listed for the owner's merge yes, so never a title.
 const titleFaults = (text) => [...message(text), ...(/^retest\b/.test(text) ? ['a PR title is the squash subject on main: use feat, fix or test, never retest'] : [])];
-const faults = mode === 'ident' ? ident() : mode === 'message' ? message(fs.readFileSync(arg, 'utf8')) : mode === 'branch' ? branch(arg || '') : mode === 'title' ? titleFaults(arg || '') : mode === 'repo' ? repo(arg || '') : null;
+const faults = mode === 'ident' ? ident() : mode === 'message' ? message(fs.readFileSync(arg, 'utf8')) : mode === 'branch' ? branch(arg || '') : mode === 'title' ? titleFaults(arg || '') : mode === 'repo' ? repo(arg || '') : mode === 'range' ? range(arg, arg2) : null;
 if (!faults) {
-	console.error('Usage: node .claude/name-check.mjs message <file> | branch <name> | title <text> | repo <name> | ident');
+	console.error('Usage: node .claude/name-check.mjs message <file> | branch <name> | title <text> | repo <name> | ident | range <base> <head>');
 	process.exitCode = 2;
 } else if (faults.length) {
 	for (const f of faults) console.error(`name-check: ${f}`);

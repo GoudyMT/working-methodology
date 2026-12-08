@@ -367,3 +367,86 @@ export function readRedRunKey(dirs) {
 	}
 	return null;
 }
+
+const RED_STATE = 'assertion-fail';
+const SHORT_SHA = /^[0-9a-f]{7,40}$/;
+const named = (v) => typeof v === 'string' && v.trim() !== '';
+
+/**
+ * One kit-red-runs.jsonl row as flow-check red signs it: an ISO time, a 40-hex commit and its short form, a source, at least
+ * one test that failed on an assertion, and the hmac-sha256 fields. The shape only: verifyProofRow checks the signature.
+ *
+ * Args:
+ *     row: the row object
+ *
+ * Returns:
+ *     { ok, errors }
+ */
+export function validateRedLogRow(row) {
+	if (!isObject(row)) return result(['the red-run row is not an object']);
+	const errors = [];
+	if (!isoOk(row.at)) errors.push('at is not an ISO time');
+	if (typeof row.commit !== 'string' || !SHA40.test(row.commit)) errors.push('commit is not 40 hex');
+	else if (typeof row.short !== 'string' || !SHORT_SHA.test(row.short) || !row.commit.startsWith(row.short)) errors.push('short is not the start of commit');
+	if (!named(row.source)) errors.push('source is not a name');
+	if (!Array.isArray(row.tests) || row.tests.length === 0) errors.push('tests lists no red test');
+	else if (!row.tests.every((t) => isObject(t) && named(t.name) && t.redState === RED_STATE)) errors.push(`a test is not named, or its redState is not ${RED_STATE}`);
+	if (row.alg !== PROOF_ALG) errors.push(`alg is not ${PROOF_ALG}`);
+	if (typeof row.hmac !== 'string' || !HMAC64.test(row.hmac)) errors.push('hmac is not 64 hex');
+	return result(errors);
+}
+
+/**
+ * The record of one seat. seatHash is one-way and covers the seat alone (provider, model, effort), so the same seat keeps
+ * its hash across commits and times, and a report may carry the hash without naming the model.
+ *
+ * Args:
+ *     seat: { provider, model, reasoningOption, commitSha, timestamp }
+ *
+ * Returns:
+ *     { provider, model, modelFamily, reasoningOption, commitSha, timestamp, seatHash }
+ */
+export function buildSeatTuple({ provider, model, reasoningOption, commitSha, timestamp = new Date().toISOString() } = {}) {
+	const [from, id, effort] = [provider, model, reasoningOption].map((v) => String(v ?? ''));
+	return {
+		provider: from,
+		model: id,
+		modelFamily: modelFamilyOf(id),
+		reasoningOption: effort,
+		commitSha: String(commitSha ?? ''),
+		timestamp: String(timestamp),
+		seatHash: sha256Hex(JSON.stringify([from, id, effort])).slice(0, 16),
+	};
+}
+
+/**
+ * The git common folder of a checkout, read from its .git entry alone, so it works with no git program: .git is the folder
+ * itself, or (a linked worktree) a "gitdir:" file whose folder names the common one in its commondir file.
+ *
+ * Args:
+ *     dir: the checkout's top folder
+ *
+ * Returns:
+ *     { ok, errors, commonDir } where commonDir is '' on a refusal
+ */
+export function checkCommonDir(dir) {
+	const refuse = (why) => ({ ok: false, errors: [why], commonDir: '' });
+	try {
+		const dot = path.join(path.resolve(dir), '.git');
+		const st = fs.statSync(dot, { throwIfNoEntry: false });
+		if (st === undefined) return refuse('there is no .git entry');
+		let gitDir = dot;
+		if (!st.isDirectory()) {
+			const m = /^gitdir: *(.+?)\s*$/m.exec(fs.readFileSync(dot, 'utf8'));
+			if (!m) return refuse('.git is a file with no gitdir line');
+			gitDir = path.resolve(path.dirname(dot), m[1]);
+		}
+		let commonDir = gitDir;
+		const pointer = path.join(gitDir, 'commondir');
+		if (fs.existsSync(pointer)) commonDir = path.resolve(gitDir, fs.readFileSync(pointer, 'utf8').trim());
+		if (!fs.existsSync(path.join(gitDir, 'HEAD')) || !fs.existsSync(path.join(commonDir, 'HEAD'))) return refuse('the git folder it points to has no HEAD');
+		return { ok: true, errors: [], commonDir };
+	} catch (e) {
+		return refuse(`.git cannot be read (${e.code || e.message})`);
+	}
+}

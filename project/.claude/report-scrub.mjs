@@ -85,6 +85,26 @@ export function knownWords(projectDir, home) {
 }
 
 /**
+ * What a committed or consumer report may carry of a model seat: the one-way hash, with the time and the commit at
+ * most. The provider, model, family and effort never leave; scrub() refuses a report that holds the raw tuple.
+ *
+ * Args:
+ *     tuple: a seat tuple (contracts.mjs buildSeatTuple); it is not changed
+ *
+ * Returns:
+ *     { seatHash, timestamp?, commitSha? }, or null when seatHash is not a hash
+ */
+export function scrubSeatTuple(tuple) {
+	if (!tuple || typeof tuple !== 'object' || Array.isArray(tuple)) return null;
+	const { seatHash, timestamp, commitSha } = tuple;
+	if (typeof seatHash !== 'string' || !/^[0-9a-f]{12,64}$/.test(seatHash)) return null;
+	const out = { seatHash };
+	if (typeof timestamp === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(timestamp) && !Number.isNaN(Date.parse(timestamp))) out.timestamp = timestamp;
+	if (typeof commitSha === 'string' && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commitSha)) out.commitSha = commitSha;
+	return out;
+}
+
+/**
  * Check one report record.
  *
  * Args:

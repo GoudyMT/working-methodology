@@ -16,6 +16,10 @@
 //      report holds no owner acceptance; and the installed sweep audit passes it
 //   7. the live PR body passes the PR-body audit of the base branch, else of the installed user layer (never the
 //      project's own folder), with no audit setting the base does not hold
+//   8. no report on the branch leaves a finding OPEN on a file the PR changes; the branch merges nothing but its base;
+//      every row of kit-red-runs.jsonl in the common git folder is signed with the project's proof key; and where the
+//      base has scripts/test-integrity.mjs, the base's own copy passes the branch
+// A sweep record a draft still lacks is returned as owed, not as a fault; either one is a NO GO.
 // A check stops only what is true when it runs: a check that fails later, or a kill switch set later, does not reach an
 // armed PR. `disarm` does, and it needs no check.
 //
@@ -50,11 +54,15 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import kitTemp from './kit-temp.cjs';
 
+// Loaded when it is there: a gate copied without it still runs, and refuses any red run it cannot check.
+let contracts = null;
+try { contracts = await import('./contracts.mjs'); } catch { /* redRunFaults names the gap */ }
+
 // A change here is live the moment it merges, in this repo: workflows, the installed kit and its rules, the
 // project's grant and gate settings, git hooks, and the loaded rule files.
 // Case-blind: Windows folds case, so .GitHooks lands in the real folder.
 // The folder's own name counts too: a link named .githooks lands git's hooks somewhere else.
-export const PROTECTED = [/^\.github(\/|$)/i, /^\.kit(\/|$)/i, /^\.githooks(\/|$)/i, /^\.claude(\/|$)/i, /^project\/\.claude(\/|$)/i, /^(AGENTS|CLAUDE|CLAUDE\.local)\.md$/i, /^standards\/project-adapter\.md$/i];
+export const PROTECTED = [/^\.github(\/|$)/i, /^\.kit(\/|$)/i, /^\.githooks(\/|$)/i, /(^|\/)\.claude(\/|$)/i, /^project\/\.claude(\/|$)/i,/^(AGENTS|CLAUDE|CLAUDE\.local)\.md$/i, /^standards\/project-adapter\.md$/i];
 // In the kit's own source the same things live here, and install carries them to every project: the owner's merge.
 export const KIT_SOURCE_PROTECTED = [/^user\//i, /^project\//i, /^rules\//i, /^scripts\//i, /^tests\//i, /^kit\.config\.json$/i];
 // git runs a repo's hooks on its own commands, and a branch can ship one under core.hooksPath. Replace refs and diff
@@ -119,9 +127,13 @@ const json = (r) => { try { return r.status === 0 ? JSON.parse(r.stdout) : null;
  *     run: (cmd, args, cwd) => { status, stdout, stderr }; gh and git go through it
  *
  * Returns:
- *     { go, faults: [...], facts: { url, sha, base, head } }
+ *     { go, faults: [...], owed: [...], facts: { url, sha, base, head } }
  */
-export function check({ pr, cwd, config = configDir(), run = realRun }) {
+export function check(opts) {
+	return { owed: [], ...judge(opts) };
+}
+
+function judge({ pr, cwd, config = configDir(), run = realRun }) {
 	const faults = [];
 	const facts = {};
 	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
@@ -152,9 +164,7 @@ export function check({ pr, cwd, config = configDir(), run = realRun }) {
 	if (!SHA.test(p.headRefOid || '')) return { go: false, faults: [...faults, 'the PR has no head commit'], facts };
 	const local = git('rev-parse', 'HEAD').stdout.trim();
 	if (local !== p.headRefOid) faults.push(`the working copy is at ${local.slice(0, 12) || 'nothing'}, not the PR's head ${p.headRefOid.slice(0, 12)}: check out the branch and pull`);
-	// The audits read the working copy: an edit not in the head would be judged in its place.
-	const dirty = git('status', '--porcelain', '--untracked-files=no');
-	if (dirty.status !== 0 || dirty.stdout.trim()) faults.push(`the working copy has uncommitted changes the audits would read: ${dirty.stdout.trim().split('\n').map((l) => l.slice(3)).join(', ') || 'git status failed'}`);
+	faults.push(...worktreeDirtyFaults({ cwd, run }));
 	// assume-unchanged (a lower-case tag) and skip-worktree (S) hide an edit from git status (the 1.22.0 sweep).
 	const flagged = git('ls-files', '-v').stdout.split('\n').filter((l) => /^([a-z]|S) /.test(l)).map((l) => l.slice(2));
 	if (flagged.length) faults.push(`an index flag hides ${flagged.join(', ')} from git status, so an edit there would be judged unseen: clear it with git update-index --no-assume-unchanged --no-skip-worktree`);
@@ -229,13 +239,132 @@ export function check({ pr, cwd, config = configDir(), run = realRun }) {
 	if (hold) faults.push(hold);
 
 	// 6. The sweep.
-	faults.push(...sweepFaults({ cwd, config, branch: p.headRefName, head: p.headRefOid, git, run, baseRef }));
+	const sweep = sweepFaults({ cwd, config, branch: p.headRefName, head: p.headRefOid, git, run, baseRef, files });
+	const records = recordOwedState({ isDraft: p.isDraft, missing: sweep.missing });
+	faults.push(...records.faults, ...sweep.faults);
+	const { owed } = records;
 
 	// 7. The live body, by the base branch's own audit.
 	faults.push(...settingFaults({ cwd, baseRef, git }));
 	faults.push(...bodyFaults({ cwd, config, body: p.body || '', title: p.title || '', number: String(pr), baseRef, git, run }));
 
-	return { go: faults.length === 0, faults, facts };
+	// 8. The branch's history, its red runs and its tests' strength.
+	faults.push(...linearHistoryFaults({ cwd, base: baseRef, head: p.headRefOid, run }));
+	faults.push(...redRunFaults({ cwd, git }));
+	faults.push(...strengthFaults({ cwd, baseRef, git, run }));
+
+	return { go: faults.length === 0 && owed.length === 0, faults, owed, facts };
+}
+
+/**
+ * A record a PR still lacks is owed while it is a draft, and a fault once it is not. Only a plain true is a draft.
+ *
+ * Args:
+ *     isDraft: what GitHub says of the PR
+ *     missing: the records it lacks
+ *
+ * Returns:
+ *     { owed, faults }
+ */
+export function recordOwedState({ isDraft, missing = [] }) {
+	return isDraft === true ? { owed: [...missing], faults: [] } : { owed: [], faults: [...missing] };
+}
+
+/**
+ * The tracked files that differ from the head: the audits read the working copy, so an edit not in the head would be
+ * judged in its place. Untracked files are not counted.
+ *
+ * Args:
+ *     cwd: the repo folder
+ *     run: (cmd, args, cwd) => { status, stdout, stderr }
+ *
+ * Returns:
+ *     the faults
+ */
+export function worktreeDirtyFaults({ cwd, run = realRun }) {
+	const dirty = run('git', [...NO_HOOKS, 'status', '--porcelain', '--untracked-files=no'], cwd);
+	// Each line is cut after its two state letters; trimming the whole output would eat the first line's leading blank.
+	const names = dirty.stdout.split('\n').filter((l) => l.trim()).map((l) => l.slice(3).trim());
+	if (dirty.status === 0 && !names.length) return [];
+	return [`the working copy has uncommitted changes the audits would read: ${names.join(', ') || 'git status failed'}`];
+}
+
+/**
+ * A branch comes up to date by merging its base, and nothing else: a merge that brings in a side branch hides where
+ * each change came from.
+ *
+ * Args:
+ *     cwd: the repo folder
+ *     base: the base branch's tip
+ *     head: the branch's head
+ *     run: (cmd, args, cwd) => { status, stdout, stderr }
+ *
+ * Returns:
+ *     the faults
+ */
+export function linearHistoryFaults({ cwd, base, head, run = realRun }) {
+	const git = (...a) => run('git', [...NO_HOOKS, ...a], cwd);
+	const merges = git('rev-list', '--merges', '--parents', `${base}..${head}`);
+	if (merges.status !== 0) return [`git could not read the merges of ${base}..${head}, so a linear history is not shown`];
+	return merges.stdout.split('\n').filter(Boolean).flatMap((line) => {
+		const [commit, , ...brought] = line.trim().split(' ');
+		const side = brought.filter((parent) => git('merge-base', '--is-ancestor', parent, base).status !== 0);
+		return side.length ? [`no linear history: merge ${commit.slice(0, 12)} brings in ${side.map((s) => s.slice(0, 12)).join(', ')}, which is not on the base. Only a merge of the base is allowed: rebase the branch`] : [];
+	});
+}
+
+// <common git folder>/kit-red-runs.jsonl records each test seen failing before its code. A line typed by a session
+// carries no signature, so each must verify under a proof key of this repo's checkouts. No file is no red run.
+function redRunFaults({ cwd, git }) {
+	const common = git('rev-parse', '--path-format=absolute', '--git-common-dir').stdout.trim();
+	if (!common) return ['kit-red-runs.jsonl: git names no common folder to read it from'];
+	const file = path.join(common, 'kit-red-runs.jsonl');
+	let text = '';
+	try {
+		if (!fs.lstatSync(file).isFile()) return [`kit-red-runs.jsonl at ${file} is not a plain file`];
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) {
+		return e.code === 'ENOENT' ? [] : [`kit-red-runs.jsonl cannot be read: ${e.code || e.message}`];
+	}
+	if (!contracts || typeof contracts.validateRedLogRow !== 'function') return ['kit-red-runs.jsonl cannot be verified: contracts.mjs is not beside the merge gate (run install user)'];
+	const listed = git('worktree', 'list', '--porcelain').stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim());
+	const dirs = [...new Set([git('rev-parse', '--show-toplevel').stdout.trim() || cwd, cwd, path.dirname(path.resolve(common)), ...listed])];
+	const keys = dirs.map((d) => contracts.readRedRunKey([d])).filter(Boolean);
+	if (!keys.length) return ['kit-red-runs.jsonl cannot be verified: no proof key of this project can be read'];
+	return text.split('\n').flatMap((line, i) => {
+		if (!line.trim()) return [];
+		let row = null;
+		try { row = JSON.parse(line); } catch { /* not a signed row */ }
+		const good = contracts.validateRedLogRow(row).ok && keys.some((k) => contracts.verifyProofRow(row, k));
+		return good ? [] : [`kit-red-runs.jsonl line ${i + 1} is not a red run signed with this project's proof key`];
+	});
+}
+
+// The base's own copy of the test-integrity check judges the branch, so a branch that softens its copy gains nothing.
+function strengthFaults({ cwd, baseRef, git, run }) {
+	if (git('cat-file', '-e', `${baseRef}:scripts/test-integrity.mjs`).status !== 0) return [];
+	const cannot = (why) => [`test-integrity could not run: ${why}`];
+	const tmp = kitTemp.makeTemp('kit-strength-');
+	try {
+		const listed = git('ls-tree', '-r', '-z', '--name-only', `${baseRef}:scripts`);
+		if (listed.status !== 0) return cannot('the base scripts cannot be listed');
+		for (const f of listed.stdout.split('\0').filter((n) => /\.(mjs|cjs|json)$/.test(n))) {
+			const shown = git('show', `${baseRef}:scripts/${f}`);
+			if (shown.status !== 0) return cannot(`the base copy of scripts/${f} cannot be read`);
+			fs.mkdirSync(path.dirname(path.join(tmp, 'scripts', f)), { recursive: true });
+			fs.writeFileSync(path.join(tmp, 'scripts', f), shown.stdout);
+		}
+		const receipt = path.join(tmp, 'retests.json');
+		const r = run(process.execPath, [path.join(tmp, 'scripts', 'test-integrity.mjs'), baseRef, '--retests', receipt], cwd, { GITHUB_STEP_SUMMARY: '', GIT_NO_REPLACE_OBJECTS: '1' });
+		const said = `${r.stdout}\n${r.stderr}`.split('\n').map((l) => l.trim()).filter(Boolean);
+		if (r.status === 1) return [`test-integrity fails against the base: ${said.filter((l) => l.startsWith('FAIL')).slice(0, 5).join('; ') || said.slice(0, 3).join('; ')}`];
+		if (r.status !== 0) return cannot(said.slice(0, 3).join('; ') || `exit ${r.status}`);
+		let retests = null;
+		try { retests = JSON.parse(fs.readFileSync(receipt, 'utf8')); } catch { /* no receipt */ }
+		return Array.isArray(retests) ? [] : cannot('it passed but wrote no retest receipt');
+	} finally {
+		kitTemp.removeTemp(tmp);
+	}
 }
 
 // Adapter row A27 on the base must name the merge gate; the kit's default is none.
@@ -347,11 +476,68 @@ function openHighs(r, head, git) {
 	return faults;
 }
 
-function sweepFaults({ cwd, config, branch, head, git, run, baseRef }) {
+// The paths a finding names: file names with an ending, and in its own Where cell any word with a slash.
+function namedPaths(text, inWhere) {
+	return String(text).replace(/\\/g, '/').split(/[\s,;()<>|"'`*]+/)
+		.map((t) => t.replace(/(:\d|#L\d).*$/, '').replace(/^\.\//, '').replace(/[.:]+$/, ''))
+		.filter((t) => (/[\w-]\.[A-Za-z]\w{0,7}$/.test(t) && !/^(e\.g|i\.e)$/i.test(t)) || (inWhere && t.includes('/')))
+		.map((t) => t.replace(/\/+$/, '').toLowerCase());
+}
+
+// No finding of any severity stays OPEN on a file the PR changes. A finding passes only when it names a path and none
+// of those it names is changed; one that names no readable path could be about any of them.
+function openFindings(r, files) {
+	const SEVERITY = /\b(critical|high|medium|low)\b(?!-)/i;
+	const changed = files && files.map((f) => f.toLowerCase());
+	// The text is searched for each changed path whole too, so a name with spaces is not lost to the word split.
+	const touches = (text, inWhere) => {
+		const paths = namedPaths(text, inWhere);
+		const said = text.replace(/\\/g, '/').toLowerCase();
+		return !changed || !paths.length || changed.some((f) => said.includes(f) || paths.some((p) => f === p || f.endsWith(`/${p}`) || f.startsWith(`${p}/`)));
+	};
+	const lines = r.text.split('\n');
+	const faults = [];
+	let cols = null;
+	lines.forEach((raw, i) => {
+		const line = raw.trim();
+		let sev = '';
+		let where = line;
+		let inWhere = false;
+		if (line.startsWith('|')) {
+			// Underscores stay: __init__.py is a file name, not emphasis.
+			const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((c) => c.trim().replace(/^[*`]+|[*`]+$/g, ''));
+			if (/^\|[\s|:-]+\|$/.test((lines[i + 1] || '').trim())) {
+				const at = (re) => cells.findIndex((c) => re.test(c));
+				cols = { sev: at(/^severity$/i), where: at(/^(where|file|files|location)$/i), state: at(/^(disposition|state|status)$/i) };
+				return;
+			}
+			if (/^\|[\s|:-]+\|$/.test(line)) return;
+			sev = cols && cols.sev >= 0 ? ((cells[cols.sev] || '').match(SEVERITY) || [''])[0] : cells.find((c) => /^(critical|high|medium|low)$/i.test(c)) || '';
+			const open = cols && cols.state >= 0 ? /^(open\b|$)/i.test(cells[cols.state] || '') : cells.some((c) => /^OPEN\b/.test(c));
+			if (!sev || !open) return;
+			if (cols && cols.where >= 0) {
+				where = cells[cols.where] || '';
+				inWhere = true;
+			}
+		} else {
+			cols = null;
+			const bullet = line.match(/^[-*] \*\*[^*]*\((critical|high|medium|low)\b[^*]*\*\*/i);
+			if (!bullet || !/\bOPEN\b/.test(line)) return;
+			sev = bullet[1];
+		}
+		if (touches(where, inWhere)) faults.push(`${r.f}: an open ${sev.toLowerCase()} finding on a file this PR changes: ${line.slice(0, 100)}`);
+	});
+	return faults;
+}
+
+// The records the sweep still lacks come back as missing; what is wrong with the ones there come back as faults.
+function sweepFaults({ cwd, config, branch, head, git, run, baseRef, files }) {
+	const wrong = (...faults) => ({ missing: [], faults });
+	const lacks = (...missing) => ({ missing, faults: [] });
 	const audit = path.join(config, 'skills', 'pre-pr-sweep', 'audit.mjs');
-	if (!fs.existsSync(audit)) return [`no sweep audit at ${audit}: install the kit's user layer`];
+	if (!fs.existsSync(audit)) return wrong(`no sweep audit at ${audit}: install the kit's user layer`);
 	const { broken, clearings } = approvals(git);
-	if (broken) return [`the approval log was changed by hand at line ${broken}: this merge is the owner's`];
+	if (broken) return wrong(`the approval log was changed by hand at line ${broken}: this merge is the owner's`);
 	// The sweep folder is the project's (adapter A22), so the log's contracts name it.
 	const dirs = [...new Set([path.join(cwd, 'reports', 'sweeps'), ...clearings.map((c) => path.dirname(c.contract))])];
 	const onBranch = new RegExp(`(^|[\\s\`(])${branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s\`,;:)])`);
@@ -361,7 +547,7 @@ function sweepFaults({ cwd, config, branch, head, git, run, baseRef }) {
 		const tier = (text.match(/\*\*Tier:\*\*\s*([a-z ]+)/i) || [])[1];
 		return { f, file: path.join(dir, f), text, covers, tier: tier?.trim().toLowerCase(), named: text.split('\n').slice(0, 20).some((l) => onBranch.test(l)) };
 	})).filter((r) => r.named);
-	if (!named.length) return [`no sweep report names the branch ${branch}, in ${dirs.join(' or ')}`];
+	if (!named.length) return lacks(`no sweep report names the branch ${branch}, in ${dirs.join(' or ')}`);
 	// The nearest covered commit at or before the head is the one that counts, and every report on it must pass, so a
 	// clean file cannot stand in front of one with an open finding.
 	const covered = named.flatMap((r) => {
@@ -370,17 +556,18 @@ function sweepFaults({ cwd, config, branch, head, git, run, baseRef }) {
 		if (!sha || git('merge-base', '--is-ancestor', sha, head).status !== 0) return [];
 		return [{ ...r, sha, ahead: Number(git('rev-list', '--count', `${sha}..${head}`).stdout.trim()) }];
 	});
-	if (!covered.length) return [`no sweep report for ${branch} names a Covers commit at or before the head (a line "**Covers:** <sha>")`];
+	if (!covered.length) return lacks(`no sweep report for ${branch} names a Covers commit at or before the head (a line "**Covers:** <sha>")`);
 	const nearest = Math.min(...covered.map((r) => r.ahead));
 	const reports = covered.filter((r) => r.ahead === nearest);
 	const best = reports[0];
 	// Every report on this branch, not only the nearest: a later clean one does not close an earlier high.
-	const faults = covered.flatMap((r) => openHighs(r, head, git));
+	const faults = covered.flatMap((r) => [...openHighs(r, head, git), ...openFindings(r, files)]);
+	const missing = [];
 	// A report is typed by the session, so what it claims is held to the log.
 	// The whole commit, never a short prefix: seven hex digits are few enough to match a commit made to match.
 	const clearing = clearings.filter((c) => c.head === best.sha).pop();
-	if (!clearing) faults.push(`the sweep at ${best.sha.slice(0, 12)} was never cleared: no approval in the log names that commit`);
-	else if (!clearing.ran) faults.push(`the sweep at ${best.sha.slice(0, 12)} has no reviewer outcome in the log: none ran, or it was cut short`);
+	if (!clearing) missing.push(`the sweep at ${best.sha.slice(0, 12)} was never cleared: no approval in the log names that commit`);
+	else if (!clearing.ran) missing.push(`the sweep at ${best.sha.slice(0, 12)} has no reviewer outcome in the log: none ran, or it was cut short`);
 	for (const r of reports) {
 		if (clearing && r.tier !== clearing.tier) faults.push(`${r.f} names tier ${r.tier || 'none'}; the sweep was cleared as ${clearing.tier}`);
 		if (/ACCEPTED owner/.test(r.text)) faults.push(`${r.f} carries an owner acceptance: a session can type one, so this merge is the owner's`);
@@ -394,7 +581,7 @@ function sweepFaults({ cwd, config, branch, head, git, run, baseRef }) {
 		const a = run(process.execPath, [audit, r.file], cwd);
 		if (a.status !== 0) faults.push(`sweep report ${r.f} fails its audit: ${a.stdout.trim().split('\n').join('; ')}`);
 	}
-	return faults;
+	return { missing, faults };
 }
 
 // The PR-body audit and the files it imports, copied to a temp folder: from the base tree (.claude/, or project/.claude/
@@ -564,7 +751,7 @@ const gateLog = (cwd, run) => path.join(path.resolve(cwd, run('git', [...NO_HOOK
  * Check, and on GO arm auto-merge pinned to the checked head, read it back and log it.
  *
  * Returns:
- *     { armed, faults, facts }
+ *     { armed, faults, facts }, and owed on a NO GO
  */
 export function arm({ pr, cwd, config = configDir(), run = realRun, now = () => new Date().toISOString() }) {
 	const res = check({ pr, cwd, config, run });
@@ -572,8 +759,9 @@ export function arm({ pr, cwd, config = configDir(), run = realRun, now = () => 
 	const triage = path.join(gitDir, 'kit-merge-gate-triage.md');
 	if (!res.go) {
 		fs.writeFileSync(triage, [`# Merge gate: NO GO for PR ${pr} (${now()})`, '', ...res.faults.map((f) => `- ${f}`), '',
+			...(res.owed.length ? ['## Owed by this draft', '', ...res.owed.map((f) => `- ${f}`), ''] : []),
 			'Nothing was armed. Fix what is the thread\'s to fix and run the gate again; anything else is the owner\'s merge.', ''].join('\n'));
-		return { armed: false, faults: res.faults, facts: res.facts };
+		return { armed: false, faults: res.faults, owed: res.owed, facts: res.facts };
 	}
 	const m = run('gh', ['pr', 'merge', String(pr), '--auto', '--squash', '--match-head-commit', res.facts.sha], cwd);
 	const back = json(run('gh', ['pr', 'view', String(pr), '--json', 'autoMergeRequest,state'], cwd));
@@ -667,11 +855,11 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
 	const cwd = process.cwd();
 	if (cmd === 'check' && a) {
 		const r = check({ pr: a, cwd });
-		console.log(r.go ? `GO: PR ${a} passes every check` : `NO GO:\n${r.faults.map((f) => `- ${f}`).join('\n')}`);
+		console.log(r.go ? `GO: PR ${a} passes every check` : `NO GO:\n${[...r.faults.map((f) => `- ${f}`), ...r.owed.map((f) => `- owed: ${f}`)].join('\n')}`);
 		process.exit(r.go ? 0 : 1);
 	} else if (cmd === 'arm' && a) {
 		const r = arm({ pr: a, cwd });
-		console.log(r.armed ? `ARMED: ${r.facts.url} merges on green at ${r.facts.sha}` : `NO GO (nothing armed):\n${r.faults.map((f) => `- ${f}`).join('\n')}`);
+		console.log(r.armed ? `ARMED: ${r.facts.url} merges on green at ${r.facts.sha}` : `NO GO (nothing armed):\n${[...r.faults.map((f) => `- ${f}`), ...(r.owed || []).map((f) => `- owed: ${f}`)].join('\n')}`);
 		process.exit(r.armed ? 0 : 1);
 	} else if (cmd === 'disarm' && a) {
 		const r = disarm({ pr: a, cwd });
