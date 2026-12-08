@@ -564,6 +564,7 @@ function shellCommands(cmd, psMode = false) {
 
 const SHELL_DIR = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
 const SHELL_READERS = new Set(['cat', 'head', 'tail', 'type', 'gc', 'get-content', 'grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'ls', 'dir', 'gci', 'get-childitem', 'get-item', 'gi', 'wc', 'stat', 'test-path', 'diff', 'less', 'more', 'echo', 'printf', 'write-output', 'write-host', 'get-filehash', 'file', 'jq']);
+const SHELL_PREFIX = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc', 'in']);
 const SHELL_ENV = new Set(['export', 'set', 'declare', 'typeset', 'local', 'unset', 'readonly']);
 const SHELL_RUNNERS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
 const WRAPPERS = new Set(['env', 'xargs', 'time', 'nice', 'nohup', 'sudo', 'doas', 'npx', 'command', 'exec', 'builtin', 'stdbuf', 'timeout', 'corepack']);
@@ -801,6 +802,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		for (;;) {
 			while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
 			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') : '';
+			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
 			if (!WRAPPERS.has(first)) break;
 			if (first === 'xargs') fromStdin = true;
 			words.shift();
@@ -834,6 +836,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			continue;
 		}
 		if (SHELL_READERS.has(name)) continue;
+		if (name === '[' || name === '[[' || name === 'test') continue;
 		if (SHELL_ENV.has(name)) continue;
 		if (EVALS.has(name)) {
 			nested(args.map(unquote).join(' '), true);
@@ -1389,7 +1392,6 @@ const SAFE_PKG_SUBS = {
 	pnpm: new Set(['list', 'ls', 'info', 'view', 'why', 'config', 'outdated', 'audit', 'licenses', 'root', 'bin']),
 	yarn: new Set(['list', 'info', 'why', 'versions', 'config', 'cache', 'bin', 'global', 'outdated', 'audit', 'licenses']),
 };
-const SHELL_PREFIX = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc', 'in']);
 
 // Strip a leading shell `case` pattern ending in an unquoted `)`, returning the remainder of the word or null.
 function stripCasePattern(word, psMode = false) {
