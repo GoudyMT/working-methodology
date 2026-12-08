@@ -117,3 +117,14 @@ test('U1 design-audit blocks missing checklist and >100-line contracts with CRLF
 		assert.notEqual(long.status, 0, `${how}: a 120-line contract is blocked`);
 	}
 });
+
+// why: catches edit-on-main missing from holds.json or left in log mode or wrong tier
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"edit-on-main\", \"hook\": \"edit-on-main.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"edit-on-main\", \"hook\": \"edit-on-main.cjs\", \"mode\": \"log\", \"tier\": \"high\" }"}
+test('U1 holds.json lists edit-on-main as an enforcing high-tier hold', () => {
+	const { holds } = JSON.parse(fs.readFileSync(path.join(HOOKS, 'holds.json'), 'utf8'));
+	const found = holds.filter((h) => h.id === 'edit-on-main');
+	assert.equal(found.length, 1, 'holds.json needs exactly one edit-on-main row');
+	assert.equal(found[0].hook, 'edit-on-main.cjs', 'edit-on-main hook');
+	assert.equal(found[0].mode, 'enforce', 'edit-on-main mode');
+	assert.equal(found[0].tier, 'high', 'edit-on-main tier');
+});
