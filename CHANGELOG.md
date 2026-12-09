@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.57.0 - 2026-12-09
+
+Promotes Kit 2.0 enforcers, verify/merge gates, ledgers, and v13 recall.
+
+### Added
+- Promotes `holds.json`, `edit-on-main.cjs`, `edit-fence.cjs`, `design-audit.mjs`, `handoff.mjs`, `kit-gate.cjs`, launchers, `worker.mjs`, and `why-rule.cjs` (NEW-10, NEW-11, K400).
+- Adds `verify.mjs` (24 twins), `reliability-check.mjs`, `merge-gate.mjs`, `name-check.mjs`, and `approve.mjs --outcome` receipt checks (NEW-14, E40).
+- Adds `ledger.mjs`, `plan-drift.mjs`, `build-totals.mjs`, gated `board.mjs`, receipt socket and value-card checks in `build-record.mjs`, and `closeout.mjs` (K125, K389, K390b, K391, K392, K396).
+
+### Changed
+- Retires `PINNED_U0A_ALLOWLIST` and hardens `test-integrity.mjs`, `round-zero.mjs`, `test-check.mjs`, `pre-grade-check.mjs`, `.githooks/pre-push`, and CI (K272, K281, K260, K285).
+- Cuts over to recall v13 (29/29, control 0) and behaviour v3 (17/17, control 3), and adds `coherence-audit.mjs` and `eval-incidents.mjs` (K287).
+
+### Fixed
+- Syncs 25 standalone retest suites with promoted enforcer modes, 24 twins, and v13/v3 caps without weakening assertions.
+
 ## 1.56.1 - 2026-12-07
 
 Calibrates the brace-group timing check, blocks relative parent container bind mounts, and hardens mirrored skill helper resolution.

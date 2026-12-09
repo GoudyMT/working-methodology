@@ -1,0 +1,469 @@
+{
+  "version": "1.57.0",
+  "date": "2026-12-09",
+  "level": "minor",
+  "area": "Kit tooling",
+  "title": "feat: unlock gates and release Methodology Kit v1.57.0",
+  "headline": "Promotes Kit 2.0 enforcers, verify/merge gates, ledgers, and v13 recall.",
+  "alignment": "v1.57.0 completes Build 6 atop v1.56.1 with zero rule-prose changes.",
+  "valueCard": true,
+  "schema_version": "2.0",
+  "requested_artifacts": [
+    "diff_summary",
+    "test_proof",
+    "release_summary"
+  ],
+  "artifacts": {
+    "diff_summary": "122 locked files across enforcers, gates, integrity, ledgers, ruler v13/v3, retests, and release records.",
+    "test_proof": "3188 declared tests, 68 signed planted tests, 14/14 coherence checks, v13 recall 29/29, v3 behaviour 17/17.",
+    "release_summary": "Kit 2.0 Build 6 cutover v1.57.0 with 16 high findings closed."
+  },
+  "extensions": {
+    "ledger": {
+      "version": "1.57.0",
+      "ruler": "v13-v3"
+    }
+  },
+  "mustCoverIds": [
+    "NEW-10",
+    "NEW-11",
+    "NEW-14",
+    "E40",
+    "K391",
+    "K392",
+    "K396",
+    "K125",
+    "K400",
+    "K272",
+    "K281",
+    "K260",
+    "K285",
+    "K389",
+    "K390b",
+    "K287"
+  ],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "added",
+      "reach": "projects",
+      "text": "Promotes `holds.json`, `edit-on-main.cjs`, `edit-fence.cjs`, `design-audit.mjs`, `handoff.mjs`, `kit-gate.cjs`, launchers, `worker.mjs`, and `why-rule.cjs` (NEW-10, NEW-11, K400).",
+      "evidence": "user/kit-hooks/holds.json, user/kit-hooks/edit-on-main.cjs, user/kit-hooks/why-rule.cjs, user/kit-tools/worker.mjs",
+      "where": "Enforcer hooks and launchers",
+      "before": "Advisory U0a holds",
+      "after": "Enforcing holds and hardened launchers",
+      "tests": [
+        "tests/edit-on-main.test.mjs::U1 edit-on-main blocks tracked edits on main worktrees across all worktree types",
+        "tests/worker.test.mjs::U1 sweep: worker.mjs verifies branch kit-hook.cjs hash, tightens hook shape, and pins dangerous env vars",
+        "tests/edit-on-main.test.mjs::U1 holds.json promotes agent-model and spend-breaker holds to enforce",
+        "tests/edit-on-main.test.mjs::U1 design-audit blocks missing checklist and >100-line contracts with CRLF safety",
+        "tests/edit-on-main.test.mjs::U1 holds.json lists edit-on-main as an enforcing high-tier hold",
+        "tests/edit-on-main.test.mjs::U1 sweep: design-audit pins 99 pass / 100 block boundary and enforces level-1 Format contract",
+        "tests/handoff.test.mjs::U1 K324 K476 K512 edit-fence blocks out-of-worktree writes and keeps Lead scratch allowlist",
+        "tests/handoff.test.mjs::U1 K287 edit-fence hydrateIsolatedUnitList probes raw sha256 before CRLF-trim for Claude and AGY crossSession",
+        "tests/handoff.test.mjs::U1 edit-fence rejects closed-unit bad-HMAC symlinked or post-mutated Turn-0 hydration tickets",
+        "tests/handoff.test.mjs::U1 edit-fence emits <=128 B deny Springboard and typo hint without bypass hints",
+        "tests/handoff.test.mjs::U1 loop.mjs records design audit before done checks --evidence and verifies kit-unit-close HMAC",
+        "tests/handoff.test.mjs::U1 handoff.mjs defaults phase-ack to enforce and verifies signed kit-unit-close HMAC rows",
+        "tests/handoff.test.mjs::U1 bypass: edit-fence blocks post-Bash self-forge while why-rule blocks joined split-path inline writes",
+        "tests/handoff.test.mjs::U1 repeat: edit-fence hydration one-time claim and why-rule contractCheck repeated runs return consistent verdicts",
+        "tests/handoff.test.mjs::U1 sweep: edit-fence blocks listed-role ln from outside worktree and edits to nlink > 1 files",
+        "tests/launcher-verify.test.mjs::the settings line runs pinned node with kit-start.cjs, and a bare node or kit-start.sh line is not wired",
+        "tests/launcher-verify.test.mjs::U1 K285 K526 kit-launch runs kit-start.cjs enforces settingsProblem launcherWired kitScripts and #103",
+        "tests/launcher-verify.test.mjs::U1 kit-launch selfHostingKitRepo handles release-clone kitDir and preserves ENV_KEYS and test-scope",
+        "tests/launcher-verify.test.mjs::U1 plugin-launch blocks manifest tamper denies subagent Agent/REPL and skips poll_event spawns",
+        "tests/launcher-verify.test.mjs::U1 fail-closed: kit-launch missing kit-start.cjs and why-rule corrupt kit-gate-lock fail closed and are logged",
+        "tests/launcher-verify.test.mjs::U1 checker: plugin-launch skips setupGate in self-hosting kit repo and hash-checks setupGate guards",
+        "tests/launcher-verify.test.mjs::U1 sweep: worker and remote env do not bypass self-hosting setupGate in kit-launch or plugin-launch",
+        "tests/launcher-verify.test.mjs::U1 EVT-0192 K1: kit-gate.cjs emits dynamic hookEventName for UserPromptExpansion and UserPromptSubmit",
+        "tests/worker.test.mjs::U1 worker.mjs enforces Weekly #3/#4/#7/#9/#12/#13/#17/#18/#20 and Intake #8/#10",
+        "tests/worker.test.mjs::U1 worker.mjs supports Intake #48 opt-in --telemetry-json keeping default stdout identical",
+        "tests/worker.test.mjs::U1 checker: worker.mjs refuses arbitrary settings.json PreToolUse hooks while keeping kit hooks and true",
+        "tests/worker.test.mjs::worker.mjs refuses kit-hook on PreToolUse and PermissionRequest while keeping lifecycle events and true"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "added",
+      "reach": "projects",
+      "text": "Adds `verify.mjs` (24 twins), `reliability-check.mjs`, `merge-gate.mjs`, `name-check.mjs`, and `approve.mjs --outcome` receipt checks (NEW-14, E40).",
+      "evidence": "scripts/verify.mjs, scripts/reliability-check.mjs, user/kit-tools/merge-gate.mjs, user/skills/pre-pr-sweep/approve.mjs",
+      "where": "Verify and merge gates",
+      "before": "Manual twin checks",
+      "after": "Automated verify, reliability, and merge gates",
+      "tests": [
+        "tests/merge-gate-server.test.mjs::U2 merge-gate checks test-integrity strength-delta receipts and nested .claude/ paths keeping docs/AGENTS.md free",
+        "tests/merge-gate-server.test.mjs::U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed",
+        "tests/aligned-2r-sweep.test.mjs::U2 approve.mjs twins stay byte-identical and enforce E40 outside-family $3 cap and resolveTrustedVerify",
+        "tests/aligned-2r-sweep.test.mjs::U2 approve.mjs verifies HMAC kit-red-runs and logs T3 delegate_task --outcome without --none-ran",
+        "tests/aligned-2r-sweep.test.mjs::U2 fail-closed: merge-gate missing contracts or verify.mjs decoy in consumer .agents fails closed and is logged",
+        "tests/aligned-2r-sweep.test.mjs::U2 regression: approve.mjs allows removed-worktree historical red-run rows while rejecting bad branch rows",
+        "tests/aligned-2r-sweep.test.mjs::U2 sweep hardening: approve.mjs enforces RECORD taxonomy fields and ref-checked degradedDeliberation with identical twin",
+        "tests/merge-gate-server.test.mjs::U2 scripts/verify.mjs runs quick mode --seat-tuple --json 15 TWINS and --base-parity",
+        "tests/merge-gate-server.test.mjs::U2 NEW-14 scripts/reliability-check.mjs checks PR and post-merge reliability triggers from reliability-triggers.json",
+        "tests/merge-gate-server.test.mjs::U2 contracts.mjs adds validateRedLogRow buildSeatTuple checkCommonDir preserving 17 exports and 6 consts",
+        "tests/merge-gate-server.test.mjs::U2 NEW-10 K400 merge-gate verifies server PRs signed red-runs linear history and draft owed",
+        "tests/merge-gate-server.test.mjs::U2 repeat: verify.mjs --quick and approve.mjs resolveTrustedVerify run twice return identical verdicts",
+        "tests/merge-gate-server.test.mjs::U2 bypass: merge-gate rejects unsigned red-runs and nested services/x/.claude/approvals.yml without owner approval",
+        "tests/merge-gate-server.test.mjs::all kit gh --json callers ask only for fields that exist in the real gh",
+        "tests/merge-gate-server.test.mjs::U2 regression: merge-gate allows removed-worktree historical red-run rows and holds t3 sweeps for owner"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "changed",
+      "reach": "projects",
+      "text": "Retires `PINNED_U0A_ALLOWLIST` and hardens `test-integrity.mjs`, `round-zero.mjs`, `test-check.mjs`, `pre-grade-check.mjs`, `.githooks/pre-push`, and CI (K272, K281, K260, K285).",
+      "evidence": "scripts/test-integrity.mjs, scripts/round-zero.mjs, scripts/test-check.mjs, .githooks/pre-push",
+      "where": "Integrity and CI gates",
+      "before": "Pinned U0a allowlist",
+      "after": "Empty allowlist and AST integrity checks",
+      "tests": [
+        "tests/test-integrity.test.mjs::R2-F1 test-integrity reads template ${...} code: a nested-template fake assert and a hidden process.exit are findings",
+        "tests/round-zero.test.mjs::B6 R2-F2 round-zero hookGate flags $( and backticks in double-quoted single quotes, a quote-split shell wrapper and a PS nested sub-expression",
+        "tests/ci-budget.test.mjs::U3a ci-budget adds 90s/75s test timing envelope preserving --jobs --self and --skip flags -> U3a-S4",
+        "tests/ci-workflows.test.mjs::U3a ci-install-check D2 covers 21/21 known-bad guard matrix and unrecorded skill-less repo probe -> U3a-S6",
+        "tests/ci-workflows.test.mjs::U3a K487 K505 ci.yml and workflow-guard.yml enforce protected .claude/approvals and ci-budget envelopes -> U3a-S6",
+        "tests/git-hooks.test.mjs::U3a K306 K525 K529 EVT-0070 hooks check fresh-clone video magic bytes workflow-presence KIT_OWNER_PUSH -> U3a-S5",
+        "tests/git-hooks.test.mjs::marker set, no grant, blocked",
+        "tests/git-hooks.test.mjs::R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and spends an owner yes once via a fail-closed kit-push.log",
+        "tests/git-hooks.test.mjs::R2-Note2 project pre-push runsCopy ignores block scalars of other keys, step-level if: false and multiline job if: | false",
+        "tests/pre-grade.test.mjs::U3a pre-grade-check retires PINNED_U0A_ALLOWLIST to empty frozen object and verifies K537 retired anchors -> U3a-S1",
+        "tests/pre-grade.test.mjs::R2-F7 fail-closed: a deleted rules/ or a size baseline deleted from the tree but kept at HEAD or the base fails",
+        "tests/release-check.test.mjs::U3a K260 K523 K534 release-check requires --workbench full 5-step args and matching main CI tree -> U3a-S4",
+        "tests/release-check.test.mjs::U3a fail-closed: release-check missing --workbench or pre-grade-check missing #anchor fails closed and is logged -> U3a-S4",
+        "tests/round-zero.test.mjs::U3a K500 Intake #3 round-zero lexJs closes all 10 escape families and hookGate audits channels -> U3a-S3",
+        "tests/round-zero.test.mjs::U3a EVT-0041 round-zero duplicateGate allows tracked .agents/skills mirrors without hiding accidental duplicates -> U3a-S3",
+        "tests/round-zero.test.mjs::U3a repeat: round-zero lexJs and test-integrity run twice emit deterministic byte-identical diagnostics -> U3a-S3",
+        "tests/round-zero.test.mjs::B6 R2-F6 round-zero jsGate flags { Date: D } = globalThis, globalThis[`Date`], process[`hrtime`] and an escaped key, and passes { Date: 1 }",
+        "tests/test-check.test.mjs::U3a K281 Intake #38/#46/#47 test-check masks with whyRule.codeLines adds --static-only and Springboard -> U3a-S4",
+        "tests/test-integrity.test.mjs::U3a K480 K481 K442 K467 test-integrity AST catches weakened retests clean merge --cc and assert redef -> U3a-S2",
+        "tests/test-integrity.test.mjs::U3a L5 scripts/test-value.mjs succeeds legacy user/kit-tools/test-value.mjs preserving sortTests and exit 2 -> U3a-S2",
+        "tests/test-integrity.test.mjs::U3a bypass: test-integrity blocks cross-file retest deletions and hookGate rejects exit-0 stdout on PostToolUse -> U3a-S2",
+        "tests/test-integrity.test.mjs::U3a R1-F1 test-integrity runs retest weakening and whole-branch named audit without --retests -> U3a-S2",
+        "tests/test-integrity.test.mjs::R2-F1 test-integrity flags a retest with return 0 above the assertion or a finally return, and not a nested helper return",
+        "tests/value-gate.test.mjs::scripts/test-value.mjs runs the named mutation tool and prints its report",
+        "tests/value-gate.test.mjs::scripts/test-value.mjs starts the mutation command with no shell, so a chained second program never runs"
+      ]
+    },
+    {
+      "id": "U4",
+      "kind": "added",
+      "reach": "projects",
+      "text": "Adds `ledger.mjs`, `plan-drift.mjs`, `build-totals.mjs`, gated `board.mjs`, receipt socket and value-card checks in `build-record.mjs`, and `closeout.mjs` (K125, K389, K390b, K391, K392, K396).",
+      "evidence": "user/kit-tools/ledger.mjs, user/kit-tools/build-totals.mjs, user/kit-tools/board.mjs, user/kit-tools/closeout.mjs, scripts/build-record.mjs",
+      "where": "Ledgers, board, and records",
+      "before": "No rollup ledger or value card",
+      "after": "Rollup ledgers, gated board, and value cards",
+      "tests": [
+        "tests/ledger.test.mjs::R6-F1 rollupLedger separates prior gz lacking trailing LF and keeps archive hash check fail-closed",
+        "tests/board.test.mjs::EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body",
+        "tests/board-ledger.test.mjs::U4 kit.config.json consolidates O4b const-list enforcers ledger caps and mine-rules preserving caps.skill 14000 -> U4-S1",
+        "tests/board-ledger.test.mjs::U4 hold-check.mjs --calibrate evaluates retirementCandidate while exempting security and high-risk holds -> U4-S3",
+        "tests/board.test.mjs::U4 K389 K390b board.mjs renders VISUAL-LOCK CSV/HTML with realpath containment excluding shadow telemetry files -> U4-S6",
+        "tests/board.test.mjs::U4 bypass: board.mjs neutralizes formula CSV cells and plan-drift rejects dash-prefixed baseRef arguments -> U4-S6",
+        "tests/board.test.mjs::U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejects non-numeric port config",
+        "tests/build-record.test.mjs::U4 K125 Intake #24 build-record validates additive USB-C socket preserving base check and body -> U4-S4",
+        "tests/build-record.test.mjs::U4 Intake #46/#50 build-record executingNamesOf matches whyRule.codeLines and emits opt-in Stage 1 Value Card -> U4-S4",
+        "tests/build-record.test.mjs::U4 K392 Intake #17 closeout.mjs checks asks.jsonl rootCause and expands first-parent --reverse side-branches -> U4-S5",
+        "tests/build-record.test.mjs::U4 R1-F4 R1-F5 build-record enforces valueCard Proof <=110 chars Verification 1-4 bullets and D:/ /tmp/ host paths",
+        "tests/build-record.test.mjs::R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not throw on undefined artifact values",
+        "tests/build-totals.test.mjs::U4 K392 K396 build-totals tracks cleanRun stepEvents>0&&driftClean plus Weekly #10/#12/#13/#17 inside <=512 B rows -> U4-S2",
+        "tests/build-totals.test.mjs::U4 fail-closed: ledger rollup missing prior .gz archive or build-totals corrupt event fails closed and is logged -> U4-S2",
+        "tests/build-totals.test.mjs::U4 R1-F3 build-totals and plan-drift scope fence-expand per evRef and count untagged runtime step events",
+        "tests/closeout.test.mjs::R6-F5 askProblems validates every asks.jsonl row with ledger rules including secrets host paths and raw 512B cap",
+        "tests/hold-check-project.test.mjs::R6-F6 evaluateCalibration rejects non-plain-object observations and non-plain-object per-hold entries",
+        "tests/ledger.test.mjs::U4 ledger.mjs validates <=512 B ledger rows and rolls up safely with .gz archive rollback -> U4-S2",
+        "tests/ledger.test.mjs::U4 repeat: ledger rollupLedger and build-totals run twice produce identical archive and row aggregates -> U4-S2",
+        "tests/ledger.test.mjs::U4 R1-F6 ledger.mjs rollupLedger refuses an orphan .gz archive without state hash and corrupt state JSON",
+        "tests/ledger.test.mjs::R6-F8 readLedger and rollupLedger reject unknown kind on empty files and check enforces caps.ledgerMaxBytes",
+        "tests/plan-drift.test.mjs::U4 K391 Weekly #10 plan-drift reads single git diff --numstat and fence-expand rows with CLI guard -> U4-S2"
+      ]
+    },
+    {
+      "id": "U5",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "Cuts over to recall v13 (29/29, control 0) and behaviour v3 (17/17, control 3), and adds `coherence-audit.mjs` and `eval-incidents.mjs` (K287).",
+      "evidence": "docs/evals/recall-questions.md, docs/evals/behaviour-scenarios.json, scripts/coherence-audit.mjs, scripts/eval-incidents.mjs",
+      "where": "Ruler v13/v3 and coherence",
+      "before": "Recall v12 and behaviour v2",
+      "after": "Recall v13, behaviour v3, and 14 coherence checks",
+      "tests": [
+        "tests/coherence-audit.test.mjs::U5 tests/coherence-audit.test.mjs uses shared fixture under ./harness.mjs asserting elapsedMs < 2000 -> U5-S4",
+        "tests/coherence-audit.test.mjs::R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enforces ledgerMaxBytes/LF, audits kit.mjs/agent hooks, and pins all 14 checks",
+        "tests/coherence-audit.test.mjs::U5 NEW-11 coherence-audit.mjs passes 6 base + Weekly #6/#11/#14/#19 + Intake #2/#12/#15/#16 checks in <2s -> U5-S4",
+        "tests/coherence-audit.test.mjs::U5 bypass: recall.mjs caps empirical behaviour control at <= 25% (max 4/17) and coherence-audit catches dead exports and broken skill links -> U5-S2",
+        "tests/coherence-audit.test.mjs::U5 repeat: coherence-audit.mjs and mine-rules.mjs run twice emit deterministic findings and counts -> U5-S4",
+        "tests/coherence-audit.test.mjs::coherence-audit exports frozen DEAD_SINCE_LEGACY and checks hook-output-channels per event entry",
+        "tests/kit-recall.test.mjs::setupProbe strips BASH_MAX_OUTPUT_LENGTH when running kit install project so use-check passes under recall-arms",
+        "tests/kit-recall.test.mjs::askAll uses --max-turns 12 and retries once ONLY on Reached max turns, keeping auth and other errors fail-fast",
+        "tests/mine-rules.test.mjs::U5 NEW-11 RULER v13/v3 cutover updates recall-questions 29 digit rows and Intake #16 recall-scorer-brief v3 binary rule -> U5-S1",
+        "tests/mine-rules.test.mjs::U5 behaviour-scenarios v3 embeds 17 scenarios incl. H1-H3 deferring S1-S4 to V2.1 -> U5-S1",
+        "tests/mine-rules.test.mjs::U5 recall.mjs and recall-gate.mjs enforce zero-control gate O4b Option 1A static rank-3 GATE_MODELS cue delta --ruler-unlock and Weekly #7/#17 -> U5-S2",
+        "tests/mine-rules.test.mjs::U5 scripts/eval-incidents.mjs and scripts/mine-rules.mjs mine incidents and rule proposals fail-closed -> U5-S3",
+        "tests/mine-rules.test.mjs::U5 fail-closed: recall.mjs given corrupt cues.json or non-zero control fails closed and error is logged -> U5-S2",
+        "tests/mine-rules.test.mjs::behaviour suite accepts Windows backslash paths, merge-gate for clean-worktrees, and tightened control rules",
+        "tests/mine-rules.test.mjs::recall gate fails closed on empty or removed cues, ignores pre-gate behaviour lines, and notes ruler unlock in plain text",
+        "tests/mine-rules.test.mjs::U5 tightened pilot behaviour checks (2, 11, 12) and W-A v13 rows (11, 12, 16, 18, 20, 26, 28) stay strict",
+        "tests/mine-rules.test.mjs::R7-F5 eval-incidents faults on zero-recall populated stage, stray FP, colliding control ID, bad git HEAD, and unknown model",
+        "tests/mine-rules.test.mjs::R3-F4 recall.mjs gate fails closed when base had cues and head empties rules/cues.json"
+      ]
+    },
+    {
+      "id": "U6",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "Syncs 25 standalone retest suites with promoted enforcer modes, 24 twins, and v13/v3 caps without weakening assertions.",
+      "evidence": "tests/kit-recall.test.mjs, tests/hold-modes.test.mjs, tests/kit-install.test.mjs, tests/kit-rules.test.mjs",
+      "where": "Standalone retests",
+      "before": "Advisory U0a and v12 pins",
+      "after": "Promoted mode and v13/v3 pins",
+      "tests": [
+        "tests/kit-recall.test.mjs::recall-score (K231): the user layer is called measured only when every candidate and release run carried its own",
+        "tests/ci-commit-names.test.mjs::U2 K272 name-check rejects Merge commits preserving base compat",
+        "tests/guard-hook-error.test.mjs::guard-on-Stop pin: guard.cjs given a Stop retry (stop_hook_active) runs no hook, exit 0 with empty stdout",
+        "tests/hold-modes.test.mjs::holds.json lists agent-model in log mode and spend-breaker and handoff-gate in enforce mode",
+        "tests/kit-report.test.mjs::U2 report-scrub scrubs seatTuple safely",
+        "tests/model-table-enforcers.test.mjs::the shipped agent model hook refuses a mismatched call and returns null for a matching one",
+        "tests/model-table.test.mjs::the real steps table names the twenty-one steps",
+        "tests/own-hook-error.test.mjs::a crash in the real kit-gate and the real sweep-guard run as their own processes denies with a row on the real holds.json",
+        "tests/test-contract.test.mjs::U1 K518 K519 why-rule holds M3 unrecorded scripts interior quotes sort -o and shell test writes",
+        "tests/test-contract.test.mjs::U1 why-rule exports in-process contractCheck loads rule index and preserves kit-planted-runs fence",
+        "tests/test-contract.test.mjs::U1 checker: why-rule M3 holds preloads, exported NODE_OPTIONS, npx/tsx, and npm run",
+        "tests/test-contract.test.mjs::why-rule holds env-file, package runners, and indirect env exports",
+        "tests/test-contract.test.mjs::why-rule holds package flags, indirect and PowerShell env writes, runtime configs, and node flags",
+        "tests/test-contract.test.mjs::why-rule holds npm abbreviations, subexpressions, PowerShell env expressions, and node equals flags",
+        "tests/test-contract.test.mjs::why-rule holds escapes, heredocs, here-strings, braces, dynamic PowerShell calls, PSDrive, splats, and npm config",
+        "tests/test-contract.test.mjs::why-rule holds heredoc delimiters, unclosed heredocs, program escapes and expansions, case arms, and process launchers",
+        "tests/test-contract.test.mjs::why-rule holds shortened flags, input redirects, parenthesized invocations, quoted case arms, and COM/WMI launchers",
+        "tests/test-contract.test.mjs::why-rule holds assign-redirect chains, PowerShell call and dot-source operators, return/throw, and custom wmic formats",
+        "tests/test-contract.test.mjs::U1 sweep: shellWriteTargets catches archive sync patch awk mklink fs.link and link sources without blinding readers",
+        "tests/visuals.test.mjs::U3a pr-body-audit* and visuals* twins enforce Stage 2 ratchet with identical base behavior -> U3a-S4"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep `visualLockApproved` false",
+      "why": "Gates board UI until V2.1 writeup."
+    },
+    {
+      "decision": "Carry Behaviour v3 (`37c9f0c5`)",
+      "why": "Only `recall-questions.md` changed."
+    }
+  ],
+  "verification": [
+    "`verify`, `coherence-audit`, `test-integrity`, `pre-grade-check`, `round-zero`, `kit build` pass.",
+    "`recall.mjs gate`, `build-record check`, `closeout check`, `flow-check planted` pass."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to activate the promoted v1.57.0 hooks and tools.",
+  "limits": "Board UI stays gated until V2.1; twelve low-risk follow-ups ride to V2.1.",
+  "tests": {
+    "before": 3066,
+    "after": 3188,
+    "flips": "declared tests; CI runs full suite"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "d0b87fbcffb9f65fee93463e2c80a34ac7d76346",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Hardened `asks.jsonl` validation, UNC host-path blocking, and static 500 errors."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; LF SHA-256 hook check, 24 twins, `url.insteadOf` guard."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose; no new third-party code or licenses."
+      },
+      {
+        "name": "Code security",
+        "result": "All 16 high findings closed across enforcers, gates, integrity, ledgers, audits."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Closed atomic `.gz` rollup, merge lineage, row cap, and coverage gaps."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 16,
+      "medium": 20,
+      "low": 8
+    },
+    "accepted": [],
+    "deferred": [
+      "V2.1: `why-rule`, `contracts`, `test-integrity`, `release-check`, `pre-push`, `evRef`, `LOCK-WRITEUP`, `recall-score`, `coherence-audit`, `kit-install`."
+    ],
+    "fixes": [
+      {
+        "id": "fix-R1-F1",
+        "finding": "R1-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`edit-on-main.cjs` UNC paths",
+        "commit": "da4f0579",
+        "test": "tests/edit-on-main.test.mjs::U1 sweep: edit-on-main blocks UNC/long/admin paths, shell writes, broken input/HEAD, tracked-ignored, NotebookEdit, and junctions"
+      },
+      {
+        "id": "fix-R1-F2",
+        "finding": "R1-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`why-rule.cjs` shell writers",
+        "commit": "da4f0579",
+        "test": "tests/edit-on-main.test.mjs::U1 sweep: edit-on-main blocks UNC/long/admin paths, shell writes, broken input/HEAD, tracked-ignored, NotebookEdit, and junctions"
+      },
+      {
+        "id": "fix-R1-F3",
+        "finding": "R1-F3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`worker.mjs` hook hash",
+        "commit": "416f1602",
+        "test": "tests/worker.test.mjs::U1 sweep: worker.mjs verifies branch kit-hook.cjs hash, tightens hook shape, and pins dangerous env vars"
+      },
+      {
+        "id": "fix-R2-F1",
+        "finding": "R2-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`test-integrity.mjs` template/`finally`",
+        "commit": "a4b05edc",
+        "test": "tests/test-integrity.test.mjs::R2-F1 test-integrity reads template ${...} code: a nested-template fake assert and a hidden process.exit are findings"
+      },
+      {
+        "id": "fix-R2-F2",
+        "finding": "R2-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`round-zero.mjs` shell/PS tokens",
+        "commit": "a4b05edc",
+        "test": "tests/round-zero.test.mjs::B6 R2-F2 round-zero hookGate flags $( and backticks in double-quoted single quotes, a quote-split shell wrapper and a PS nested sub-expression"
+      },
+      {
+        "id": "fix-R2-F3",
+        "finding": "R2-F3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`merge-gate.mjs` retest receipts",
+        "commit": "5bda32b7",
+        "test": "tests/merge-gate-server.test.mjs::U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed"
+      },
+      {
+        "id": "fix-R2-F4",
+        "finding": "R2-F4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`test-check.mjs` planted containment",
+        "commit": "a4b05edc",
+        "test": "tests/test-check.test.mjs::R2-F4 a planted tag naming a path outside the checkout, an absolute path, a symlink or a test file is refused"
+      },
+      {
+        "id": "fix-R3-F1",
+        "finding": "R3-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit.config.json` visual lock",
+        "commit": "bbf9fd05",
+        "test": "tests/board.test.mjs::EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body"
+      },
+      {
+        "id": "fix-R6-F1",
+        "finding": "R6-F1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`ledger.mjs` atomic `.gz` rollup",
+        "commit": "bbf9fd05",
+        "test": "tests/ledger.test.mjs::R6-F1 rollupLedger separates prior gz lacking trailing LF and keeps archive hash check fail-closed"
+      },
+      {
+        "id": "fix-R6-F2",
+        "finding": "R6-F2",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`closeout.mjs` merge lineage",
+        "commit": "bbf9fd05",
+        "test": "tests/closeout.test.mjs::R6-F2 pairProblems seeds side branches from fork lineage and preserves main newest diagnosis across merge"
+      },
+      {
+        "id": "fix-R6-F3",
+        "finding": "R6-F3",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`build-totals.mjs` row cap",
+        "commit": "bbf9fd05",
+        "test": "tests/build-totals.test.mjs::R6-F3 computeTotals trims null optional metrics when a realistic runs row would exceed 512 bytes"
+      },
+      {
+        "id": "fix-R7-F1",
+        "finding": "R7-F1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`contracts.mjs` `checkCommonDir`",
+        "commit": "5bda32b7",
+        "test": "tests/merge-gate-server.test.mjs::U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed"
+      },
+      {
+        "id": "fix-R7-F2",
+        "finding": "R7-F2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`verify.mjs` `coherence-audit`",
+        "commit": "5bda32b7",
+        "test": "tests/merge-gate-server.test.mjs::U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed"
+      },
+      {
+        "id": "fix-R7-F3",
+        "finding": "R7-F3",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`reliability-check.mjs` `baseSha`",
+        "commit": "5bda32b7",
+        "test": "tests/merge-gate-server.test.mjs::U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed"
+      },
+      {
+        "id": "fix-R7-F4",
+        "finding": "R7-F4",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "`kit-gate.cjs` hook channels",
+        "commit": "a268a657",
+        "test": "tests/coherence-audit.test.mjs::R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enforces ledgerMaxBytes/LF, audits kit.mjs/agent hooks, and pins all 14 checks"
+      },
+      {
+        "id": "fix-R7-F5",
+        "finding": "R7-F5",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`eval-incidents.mjs` strict faults",
+        "commit": "a268a657",
+        "test": "tests/coherence-audit.test.mjs::R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enforces ledgerMaxBytes/LF, audits kit.mjs/agent hooks, and pins all 14 checks"
+      }
+    ]
+  }
+}
