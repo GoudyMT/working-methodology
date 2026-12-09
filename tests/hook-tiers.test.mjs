@@ -95,7 +95,7 @@ test('tier(id) reads security, high or small from holds.json', () => {
 	assert.equal(real.tier('owner-proof'), 'security');
 	assert.equal(real.tier('grounding'), 'process');
 	const { mode } = createRequire(path.join(HOOK_DIR, 'x.cjs'))('./hold-mode.cjs');
-	assert.equal(mode('agent-model'), 'enforce', 'agent-model reads its enforce mode');
+	assert.equal(mode('agent-model'), 'log', 'agent-model reads its log mode');
 	assert.equal(mode('grounding'), 'enforce', 'a hook listed only for its tier reads as enforce');
 });
 
@@ -129,9 +129,9 @@ test("every hook the kit installs (kit-hooks/*.cjs and guard.cjs's PROJECT and U
 	for (const [id, tier] of Object.entries(EXPECTED)) {
 		const tiers = holds.filter((h) => h && h.id === id).map((h) => h.tier);
 		assert.deepEqual(tiers, [tier], `${id} is ${tier}`);
-		// A new tier entry must not switch a hook to log mode; since build 6 U1 every hold enforces.
+		// A new tier entry must not switch a hook to log mode; agent-model stays in log mode per Owner #113 C4.
 		const modes = holds.filter((h) => h && h.id === id).map((h) => h.mode);
-		assert.deepEqual(modes, ['enforce'], `${id} mode`);
+		assert.deepEqual(modes, [id === 'agent-model' ? 'log' : 'enforce'], `${id} mode`);
 	}
 });
 
