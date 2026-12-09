@@ -1152,7 +1152,7 @@ test('U1 sweep: worker and remote env do not bypass self-hosting setupGate in ki
 	const kitClone = path.join(temp, 'kit-clone');
 	fs.mkdirSync(path.join(kitClone, 'scripts'), { recursive: true });
 	fs.mkdirSync(path.join(kitClone, 'rules'), { recursive: true });
-	git(kitClone, 'init', '-q', '-b', 'feat/x');
+	git(kitClone, 'init', '-q', '-b', 'main');
 	fs.writeFileSync(path.join(kitClone, 'scripts', 'kit.mjs'), '// kit\n');
 	fs.writeFileSync(path.join(kitClone, 'rules', 'core.md'), '# rule\n');
 	fs.writeFileSync(path.join(kitClone, 'kit.config.json'), '{}\n');
@@ -1173,18 +1173,20 @@ test('U1 sweep: worker and remote env do not bypass self-hosting setupGate in ki
 		finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; }
 	}
 
-	// plugin-launch.cjs setupGate denies npm install in self-hosting kitClone when running as a worker or remote.
+	// plugin-launch.cjs setupGate denies npm test in self-hosting kitClone when running as a worker or remote.
 	const run = (command, env = {}) => {
 		const r = spawnSync(process.execPath, [path.join(built, 'launch.cjs'), 'pre-tool'], {
 			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitClone, session_id: 's1' }),
 			encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: built, CLAUDE_PROJECT_DIR: kitClone, ...env },
 		});
 		const out = r.stdout.trim();
-		return out ? JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass' : 'pass';
+		const decision = out ? JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass' : 'pass';
+		return { decision, out };
 	};
-	assert.equal(run('npm install'), 'pass', 'desktop self-hosting kit repo skips setupGate');
-	assert.equal(run('npm install', { KIT_WORKER_JOB: 'tests' }), 'deny', 'KIT_WORKER_JOB does not bypass setupGate');
-	assert.equal(run('npm install', { CLAUDE_CODE_REMOTE: 'true' }), 'deny', 'CLAUDE_CODE_REMOTE does not bypass setupGate');
+	const desktop = run('npm test');
+	assert.equal(desktop.decision, 'pass', `desktop self-hosting kit repo skips setupGate: ${desktop.out}`);
+	assert.equal(run('npm test', { KIT_WORKER_JOB: 'tests' }).decision, 'deny', 'KIT_WORKER_JOB does not bypass setupGate');
+	assert.equal(run('npm test', { CLAUDE_CODE_REMOTE: 'true' }).decision, 'deny', 'CLAUDE_CODE_REMOTE does not bypass setupGate');
 });
 
 // why: catches kit-gate.cjs hardcoding UserPromptSubmit instead of echoing input.hook_event_name on UserPromptExpansion (EVT-0192 K1)
