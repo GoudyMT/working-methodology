@@ -215,8 +215,8 @@ test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enf
 	const outside = kitTemp.makeTemp('u5-outside-');
 	const outDoc = path.join(outside, 'escape.md');
 	fs.writeFileSync(outDoc, '# outside\n');
-	const relOut = path.relative(fixture(), outDoc).replace(/\\/g, '/');
-	await caught('doc-code-drift', { 'README.md': (t) => `${t}\nSee \`${relOut}\`.\n` });
+	const relOut = path.relative(path.join(fixture(), 'user', 'skills', 'adr'), outDoc).replace(/\\/g, '/');
+	await caught('skill-disclosure-graph', { 'user/skills/adr/SKILL.md': (t) => `${t}\n- [escape](${relOut})\n` });
 	// R6-F8: CRLF 512B ledger row passes (LF-normalized), while >caps.ledgerMaxBytes faults.
 	const crlfRow = JSON.stringify({ id: 'F-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', stage: 'sweep', severity: 'low', verdict: 'confirmed', rootId: 'R-1', note: 'x'.repeat(350) });
 	const pad512 = `${crlfRow.slice(0, -2)}${'y'.repeat(512 - Buffer.byteLength(crlfRow))}"}`;
@@ -226,7 +226,7 @@ test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enf
 	await caught('ledger-honesty', { 'docs/ledger/findings.jsonl': () => `${Array.from({ length: 200 }, () => pad512).join('\n')}\n` });
 	// EVT-0192 Opt K1 Rule 1-4: kit.mjs wireGate hookEventName mismatch, agent frontmatter hook, and variable bare { systemMessage } fault; real tree stays clean.
 	await caught('hook-output-channels', {
-		'user/kit-hooks/kit-gate.cjs': (t) => t.replace("hookEventName: (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit'", "hookEventName: 'UserPromptSubmit'"),
+		'user/kit-hooks/kit-gate.cjs': (t) => t.replace('hookEventName, additionalContext:', "hookEventName: 'UserPromptSubmit', additionalContext:"),
 	});
 	await caught('hook-output-channels', {
 		'user/kit-hooks/zz-agent-hook.cjs': () => "const payload = { systemMessage: 'only' };\nprocess.stdout.write(JSON.stringify(payload));\n",
@@ -254,7 +254,7 @@ test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enf
 		},
 	});
 	// R4-F5: ci-and-orphans faults on dropped kit-tests needs and continue-on-error: true.
-	await caught('ci-and-orphans', { '.github/workflows/ci.yml': (t) => t.replace(/(\bneeds:\s*\[[^\]]*?),\s*[\w-]+(\])/, '$1$2') });
+	await caught('ci-and-orphans', { '.github/workflows/ci.yml': (t) => t.replace(/(kit-tests:[\s\S]*?needs:\s*\[[^\]]*?),\s*static(\])/, '$1$2') });
 	await caught('ci-and-orphans', { '.github/workflows/ci.yml': (t) => t.replace(/^(\s+runs-on:.*)$/m, '$1\n    continue-on-error: true') });
 	// R4-F6: measure runAudit independently with performance.now() so pre-clock delays cannot hide behind elapsedMs.
 	const t0 = performance.now();
