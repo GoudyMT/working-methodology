@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
@@ -84,14 +85,31 @@ export function checkVisualLock(root, opts = {}) {
 	const data = at === null ? null : jsonAt(at);
 	const board = (kit ? data?.board : data) || {};
 	if (board.visualLockApproved !== true) return { ok: false, reason: 'the visual lock is not approved' };
+	const expectedSha = board.visualSpecSha256;
+	const verifySha = (specPath) => {
+		if (typeof expectedSha === 'string' && expectedSha !== '') {
+			if (!specPath || !fs.statSync(specPath).isFile()) return { ok: false, reason: 'the visual lock spec file is missing for sha256 check' };
+			const actual = crypto.createHash('sha256').update(fs.readFileSync(specPath)).digest('hex');
+			if (actual !== expectedSha.toLowerCase()) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };
+		}
+		return null;
+	};
 	if (!kit) {
 		if (boardConfig(root).visualLockApproved === false) return { ok: false, reason: 'the visual lock is turned off in repo config' };
+		if (typeof expectedSha === 'string' && expectedSha !== '') {
+			const cRef = board.visualSpecRef || boardConfig(root).visualSpecRef;
+			const cSpec = typeof cRef === 'string' && cRef !== '' && !path.isAbsolute(cRef) && !cRef.split(/[\\/]/).includes('..') ? containedPath(root, cRef) : null;
+			const bad = verifySha(cSpec);
+			if (bad) return bad;
+		}
 		return { ok: true };
 	}
 	const ref = board.visualSpecRef;
 	if (typeof ref !== 'string' || ref === '' || path.isAbsolute(ref) || ref.split(/[\\/]/).includes('..')) return { ok: false, reason: 'the visual lock names no spec file inside the project' };
 	const spec = containedPath(root, ref);
 	if (spec === null || !fs.statSync(spec).isFile()) return { ok: false, reason: 'the visual lock spec file is missing or outside the project' };
+	const bad = verifySha(spec);
+	if (bad) return bad;
 	return { ok: true };
 }
 
@@ -199,12 +217,14 @@ export function renderHtml(summary, opts = {}) {
 		? `<ol>${summary.needsYou.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>`
 		: '<p class="quiet">&#10003; Nothing is waiting on you</p>';
 	const files = summary.drift.expandedFiles.map((f) => `<li>${esc(f)}</li>`).join('');
+	const inlineScript = "\nfor (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });\n";
+	const scriptHash = crypto.createHash('sha256').update(inlineScript, 'utf8').digest('base64');
 	return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash}'">
 <title>${DASHBOARD_TITLE}</title>
 <style>
 :root { color-scheme: dark; --bg: #0f1216; --panel: #181d24; --text: #e6e9ee; --muted: #9aa4b2; --line: #2a313b; }
@@ -239,9 +259,7 @@ ${pill('Asks the rules required', summary.counts.asks)}
 </ul>
 <section class="box"><h2>Planned against expanded files</h2><p>planned: ${esc(summary.drift.plannedCount || 'not recorded')} | expanded: ${esc(summary.drift.expandedCount)}</p><ul>${files}</ul></section>
 <p class="note">from kit-events.jsonl and docs/ledger; confirmed findings and moves on record: ${esc(summary.counts.findings)} and ${esc(summary.counts.listMoves)}</p>
-<script>
-for (const b of document.querySelectorAll('button[data-set]')) b.addEventListener('click', () => { document.body.dataset.view = b.dataset.set; });
-</script>
+<script>${inlineScript}</script>
 </body>
 </html>
 `;
@@ -286,7 +304,8 @@ function serve(root, port, common) {
 			if (req.url === '/report.csv') return send(200, 'text/csv', renderCsv(buildSummary(root)));
 			return send(404, 'text/plain', 'not found\n');
 		} catch (e) {
-			return send(500, 'text/plain', `${e.message}\n`);
+			process.stderr.write(`board: ${e.message}\n`);
+			return send(500, 'text/plain', 'internal error\n');
 		}
 	});
 	server.on('error', (e) => {

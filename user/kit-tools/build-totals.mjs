@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateLedgerRow } from './ledger.mjs';
+import { ROW_MAX_BYTES, validateLedgerRow } from './ledger.mjs';
 
 const SOURCE = 'kit-events.jsonl';
 // The shadow telemetry files are refused by name: their numbers are not build facts.
@@ -103,6 +103,9 @@ export function computeTotals({ events, eventsFile, drift, build, ver, evRef, ts
 		subHitPct: mean(rows, 'subHitPct'), subCwTok: mean(rows, 'subCwTok'),
 		exp: drift ? drift.expandedCount : expanded.size, l4,
 	};
+	if (Buffer.byteLength(JSON.stringify(row)) > ROW_MAX_BYTES) {
+		for (const k of Object.keys(row)) if (row[k] === null) delete row[k];
+	}
 	const verdict = validateLedgerRow('runs', row);
 	if (!verdict.ok) throw new Error(`build-totals: the row is refused: ${verdict.errors.join('; ')}`);
 	return row;

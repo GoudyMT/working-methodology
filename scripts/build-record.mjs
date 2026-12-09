@@ -62,7 +62,7 @@ export const RECEIPT_ARTIFACTS = Object.freeze(['repro_trace', 'diff_summary', '
 export const RECEIPT_EXTENSIONS = Object.freeze(['roadmap', 'governor', 'role_relay', 'ledger', 'immune', 'blueprint', 'antibody', 'notary']);
 const RECEIPT_CAPS = { artifact: 2048, artifacts: 8192, extensions: 4096, depth: 4, list: 32 };
 const CONTROL = /[\u0000-\u001f\u007f\u061c\u200e-\u200f\u202a-\u202e\u2066-\u2069]/;
-const HOME_PATH = /(^|[^\w.-])[A-Za-z]:[\\/]|(^|[^\w.-])\/(home|Users|root|tmp|var|private|etc|opt|mnt)\//i;
+const HOME_PATH = /(^|[^\w.-])[A-Za-z]:[\\/]|(^|[^\w.-])\/(home|Users|root|tmp|var|private|etc|opt|mnt)\/|(^|[^\w.-])\\\\[^\\]+\\[^\\]+/i;
 const VENDOR = /\b(anthropic|claude|openai|chatgpt|gpt-\d|gemini|grok|codex)\b/i;
 const PROTO_KEYS = ['__proto__', 'constructor', 'prototype'];
 
@@ -73,7 +73,7 @@ export function receiptSocketProblems(rec) {
 	const out = [];
 	const need = (cond, what) => { if (!cond) out.push(`receipt: ${what}`); };
 	const plain = (v) => Boolean(v) && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-	const bytes = (v) => Buffer.byteLength(JSON.stringify(v));
+	const bytes = (v) => { const s = JSON.stringify(v); return s === undefined ? 0 : Buffer.byteLength(s); };
 	const textFaults = (value, where) => {
 		need(!CONTROL.test(value), `${where} holds a control character`);
 		need(!SECRET_VALUE.some(([, re]) => re.test(value)), `${where} holds a secret shape`);

@@ -108,6 +108,7 @@ function readLine(kind, line, no) {
 }
 
 function parseLedgerText(text, kind) {
+	if (!Object.hasOwn(LEDGER_FILES, kind)) return { ok: false, lines: [], rows: [], errors: [`unknown ledger kind: ${kind}`] };
 	const lines = linesOf(text);
 	const rows = [];
 	const errors = [];
@@ -199,20 +200,28 @@ export function rollupLedger({ file, kind, archiveDir, keepRecent = 10, openEvRe
 	const moved = lines.filter((_, i) => !stays[i]);
 	const kept = lines.filter((_, i) => stays[i]);
 	if (moved.length === 0) return { ok: true, archived: 0, kept: kept.length };
-	const packed = zlib.gzipSync(Buffer.concat([old, Buffer.from(moved.map((l) => `${l}\n`).join(''))]));
+	const sep = old.length && old[old.length - 1] !== 10 ? Buffer.from('\n') : Buffer.alloc(0);
+	const packed = zlib.gzipSync(Buffer.concat([old, sep, Buffer.from(moved.map((l) => `${l}\n`).join(''))]));
 	// The gzip header's system byte differs by platform; 255 (unknown) gives the same bytes everywhere.
 	packed[9] = 255;
+	const gzTmp = `${gz}.tmp`;
+	const stateTmp = `${state}.tmp`;
 	const tmp = `${file}.tmp`;
 	fs.mkdirSync(archiveDir, { recursive: true });
 	try {
-		fs.writeFileSync(gz, packed);
-		fs.writeFileSync(state, `${JSON.stringify({ sha256: sha256(packed) })}\n`);
+		fs.writeFileSync(gzTmp, packed);
+		fs.writeFileSync(stateTmp, `${JSON.stringify({ sha256: sha256(packed) })}\n`);
 		fs.writeFileSync(tmp, kept.map((l) => `${l}\n`).join(''));
+		fs.renameSync(gzTmp, gz);
 		fs.renameSync(tmp, file);
+		fs.renameSync(stateTmp, state);
 	} catch (e) {
-		putBack(gz, prevGz);
-		putBack(state, prevState);
-		fs.rmSync(tmp, { force: true });
+		for (const [f, b] of [[gz, prevGz], [state, prevState]]) {
+			try { putBack(f, b); } catch { /* best-effort rollback */ }
+		}
+		for (const t of [gzTmp, stateTmp, tmp]) {
+			try { fs.rmSync(t, { force: true }); } catch { /* ignore */ }
+		}
 		throw e;
 	}
 	return { ok: true, archived: moved.length, kept: kept.length };
@@ -224,11 +233,24 @@ function main(argv) {
 		return 2;
 	}
 	const dir = path.resolve(argv[2] ?? path.join('docs', 'ledger'));
+	let maxBytes = 65536;
+	try {
+		const cfg = JSON.parse(fs.readFileSync(path.join(path.resolve(dir, '..', '..'), 'kit.config.json'), 'utf8'));
+		if (Number.isInteger(cfg?.caps?.ledgerMaxBytes) && cfg.caps.ledgerMaxBytes > 0) maxBytes = cfg.caps.ledgerMaxBytes;
+	} catch { /* default 65536 */ }
 	let code = 0;
 	for (const [kind, name] of Object.entries(LEDGER_FILES)) {
-		const r = readLedger(path.join(dir, name), kind);
+		const file = path.join(dir, name);
+		const r = readLedger(file, kind);
 		for (const e of r.errors) process.stderr.write(`ledger: ${name}: ${e}\n`);
 		if (!r.ok) code = 1;
+		try {
+			const sz = fs.statSync(file).size;
+			if (sz > maxBytes) {
+				process.stderr.write(`ledger: ${name}: ${sz} bytes is over caps.ledgerMaxBytes (${maxBytes})\n`);
+				code = 1;
+			}
+		} catch { /* unreadable file already reported by readLedger */ }
 	}
 	if (code === 0) process.stdout.write('ledger: the four ledgers read clean\n');
 	return code;

@@ -107,7 +107,7 @@
   },
   "contextLimits": { "worker": 110000, "warm": 150000, "lead": 250000, "reviewerCloseout": 315000, "calibrated": false },
   "caps": { "module": 14000, "skill": 14000, "agentsMd": 22000, "sessionStart": 45500, "realLoad": 80000, "ledgerRowBytes": 512, "ledgerMaxBytes": 65536, "ledgerKeepRecent": 10 },
-  "board": { "visualLockApproved": true, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
+  "board": { "visualLockApproved": false, "visualSpecRef": "docs/plans/build-dashboard/LOCK-WRITEUP.md", "viewMode": "auto", "autoStart": true, "autoOpenBrowser": true, "port": 4718, "lanPort": 4719, "postCloseoutGraceMs": 1800000, "lanAllowed": false, "cleanRunStreakTarget": 10 },
   "vendor": {
     "dir": "../kit-vendor",
     "plugins": [

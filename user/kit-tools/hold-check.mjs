@@ -73,9 +73,13 @@ function hookExists(kit, hook) {
  *     one { id, tp, fp, tn, fn, exposures, fpRate, exempt, promoteReady, retirementCandidate } per hold id; a count
  *     that is not a number of 0 or more throws
  */
+const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
 export function evaluateCalibration(holds, observations) {
+  if (!isPlain(observations)) throw new Error('observations must be a plain object');
   return [...new Set(holds.map((h) => h.id))].map((id) => {
     const seen = Object.hasOwn(observations, id) ? observations[id] : {};
+    if (!isPlain(seen)) throw new Error(`${id} observations must be a plain object`);
     const count = (key) => {
       const n = seen[key] ?? 0;
       if (!Number.isFinite(n) || n < 0) throw new Error(`${id} ${key} is not a number of 0 or more`);
@@ -113,7 +117,7 @@ function calibrate(argv) {
     const holds = holdsOf(fs.readFileSync(path.join(path.resolve(kit ?? '.'), HOLDS), 'utf8'));
     if (holds === null) throw new Error(`${HOLDS} does not read as a holds list`);
     const observations = JSON.parse(fs.readFileSync(path.resolve(stats), 'utf8'));
-    if (!observations || typeof observations !== 'object') throw new Error('the stats file is not an object');
+    if (!isPlain(observations)) throw new Error('the stats file is not an object');
     const rows = evaluateCalibration(holds, observations);
     if (json) console.log(JSON.stringify(rows));
     else for (const r of rows) console.log(`${r.id}: ${r.exposures} exposures, fp rate ${r.fpRate.toFixed(2)}${r.exempt ? ', exempt' : ''}${r.promoteReady ? ', ready to enforce' : ''}${r.retirementCandidate ? ', retirement candidate' : ''}`);

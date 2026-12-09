@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
-import { validateLedgerRow } from './ledger.mjs';
+import { readLedger, validateLedgerRow } from './ledger.mjs';
 import { GATE_FILE, gateLine, loosened, popUpAnswer, popUpReadable, attempt2Acts } from './ci-digest.mjs';
 
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -565,22 +565,24 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 	// Ruling 2: a gate: line (an owner's yes) never starts or replaces the diagnosis group. It is kept apart: its files are
 	// allowed in the CI fix commits that follow it, but it is no diagnosis.
 	const isGate = (line) => String(line?.key).startsWith('gate:');
+	const cloneState = (s) => ({ group: s.group, gates: [...s.gates], seen: s.seen });
 	const line1 = { group: null, gates: [], seen: 0 };
-	// The state of the side commits of one merge: it starts as the first-parent line's and never writes back to it.
+	const stateBySha = new Map([[from, cloneState(line1)]]);
+	// The state of the side commits of one merge: seeded from its parent's lineage and never writes back to line1.
 	let branch = null;
-	let branchOf = null;
 	const range = [`${from}..${end}`, ...(main === null ? [] : [`^${main}`])];
 	for (const { sha, parents, subject, side } of judged(root, range)) {
-		if (side !== null && side !== branchOf) {
-			branch = { ...line1, gates: [...line1.gates] };
-			branchOf = side;
+		if (side !== null) {
+			const parentState = parents[0] && stateBySha.get(parents[0]);
+			const baseState = parentState && parentState.group !== null ? parentState : line1;
+			branch = cloneState(baseState);
 		}
 		const state = side === null ? line1 : branch;
 		const parsed = recordAt(root, sha, rel);
 		if (parsed !== null) {
-			// On the first-parent line the new lines are the ones past those seen; a side commit's are the ones its own
-			// parent does not hold.
-			const held = side === null ? null : new Set(recordAt(root, parents[0], rel) || []);
+			// On a merge or side commit, added lines are those absent from every parent; on a non-merge first-parent commit, those past seen.
+			const parentLines = new Set(parents.flatMap((p) => recordAt(root, p, rel) || []));
+			const held = side !== null || parents.length > 1 ? parentLines : null;
 			const added = [];
 			for (let k = held === null ? state.seen : 0; k < parsed.length; k++) {
 				if (held !== null && held.has(parsed[k])) continue;
@@ -598,6 +600,7 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 			if (state.group !== null) state.gates.push(...added.filter(({ line }) => isGate(line)));
 			state.seen = parsed.length;
 		}
+		stateBySha.set(sha, cloneState(state));
 		const { group, gates } = state;
 		if (group === null || verified.has(sha)) continue;
 		const named = new Map();
@@ -737,24 +740,9 @@ function logFail(root, cause) {
 // K392: in a repo that keeps an asks ledger, each correction or ruling row names its root cause and what now guards it.
 function askProblems(root) {
 	const rel = 'docs/ledger/asks.jsonl';
-	let text;
-	try {
-		text = fs.readFileSync(path.join(root, rel), 'utf8');
-	} catch (e) {
-		return e.code === 'ENOENT' ? [] : [`cannot read ${rel}: ${e.code || e.message}`];
-	}
-	return text.split('\n').flatMap((line, i) => {
-		if (!line.trim()) return [];
-		let row;
-		try {
-			row = JSON.parse(line);
-		} catch {
-			return [`${rel} line ${i + 1} is not readable JSON`];
-		}
-		if (typeof row?.kind !== 'string' || row.kind === '') return [`${rel} line ${i + 1} names no kind`];
-		if (!['correction', 'ruling'].includes(row.kind)) return [];
-		return validateLedgerRow('asks', row).errors.map((error) => `${rel} line ${i + 1}: ${error}`);
-	});
+	if (!fs.existsSync(path.join(root, rel))) return [];
+	const r = readLedger(path.join(root, rel), 'asks');
+	return r.ok ? [] : r.errors.map((error) => `${rel} ${error}`);
 }
 
 /**
