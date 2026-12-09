@@ -574,8 +574,14 @@ function gate([base, head]) {
   const baseSet = (() => { try { return baseKeys == null ? {} : { count: questionCount(onBase(QUESTIONS_REL), baseKeys), bar: passBar(onBase(QUESTIONS_REL), baseKeys) }; } catch { return {}; } })();
   const cueText = atBlob(head, CUES_REL);
   const baseCueText = atBlob(base, CUES_REL);
+  const baseCueList = baseCueText !== null ? parseCues(baseCueText) : null;
   // Empty or removed cues at head fail closed rather than dropping the cues-off requirement.
-  const cueList = cueText !== null ? parseCues(cueText) : (baseCueText !== null ? { ok: false, error: `${CUES_REL} was removed since base` } : null);
+  const headCueList = cueText !== null ? parseCues(cueText) : null;
+  const cueList = headCueList !== null
+    ? (headCueList.ok && headCueList.count === 0 && baseCueList?.ok && baseCueList.count > 0
+      ? { ok: false, error: `${CUES_REL} was emptied since base` }
+      : headCueList)
+    : (baseCueText !== null ? { ok: false, error: `${CUES_REL} was removed since base` } : null);
   const r = checkGate({
     floor: FLOOR,
     cues: cueList ? { count: cueList.ok ? cueList.count : 0, corrupt: !cueList.ok } : undefined,

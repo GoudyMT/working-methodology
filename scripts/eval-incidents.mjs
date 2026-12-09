@@ -70,7 +70,8 @@ export function evaluateIncidents(incidents, results) {
 	const ids = new Set(incidents.map((i) => i.id));
 	const caught = (list) => list.filter((i) => verdicts.get(i.id)?.flagged === true && verdicts.get(i.id).control !== true).length;
 	const hits = caught(incidents);
-	const controls = results.filter((r) => r.control === true);
+	const colliding = results.filter((r) => r.control === true && ids.has(r.id)).map((r) => r.id);
+	const controls = results.filter((r) => r.control === true && !ids.has(r.id));
 	const controlFp = controls.filter((r) => r.flagged).length;
 	// A flag on anything that is neither an incident nor a control is a false alarm too.
 	const stray = results.filter((r) => r.control !== true && r.flagged && !ids.has(r.id)).length;
@@ -78,13 +79,17 @@ export function evaluateIncidents(incidents, results) {
 		const list = incidents.filter((i) => i.stage === stage);
 		return [stage, { total: list.length, caught: caught(list), recall: share(caught(list), list.length) }];
 	}));
+	const zeroStages = STAGES.filter((s) => byStage[s].total > 0 && byStage[s].caught === 0);
 	const unjudged = incidents.filter((i) => !verdicts.has(i.id)).map((i) => i.id);
 	const faults = [
 		!incidents.length && 'there are no incidents to find',
 		unjudged.length && `no verdict for ${unjudged.join(', ')}`,
+		colliding.length && `control row(s) collide with incident id(s): ${colliding.join(', ')}`,
 		!controls.length && 'there is no clean PR as a control',
 		controlFp && `${controlFp} clean PR(s) flagged; the control is 0`,
+		stray && `${stray} stray false positive(s) outside incidents and controls`,
 		incidents.length && !hits && 'no incident was flagged',
+		zeroStages.length && `0% recall in stage(s): ${zeroStages.join(', ')}`,
 	].filter(Boolean);
 	return { ok: !faults.length, recall: share(hits, incidents.length), precision: share(hits, hits + controlFp + stray), controlFp, byStage, faults };
 }
@@ -101,7 +106,14 @@ export function evaluateIncidents(incidents, results) {
 export async function runCheck({ root = KIT, incidentsFile, resultsFile, seat }) {
 	const report = evaluateIncidents(parseIncidents(fs.readFileSync(incidentsFile, 'utf8')), parseResults(fs.readFileSync(resultsFile, 'utf8')));
 	const head = safeSpawn.gitRead(root, ['rev-parse', 'HEAD'], { encoding: 'utf8' });
-	return { ...report, seatTuple: buildSeatTuple({ ...seat, commitSha: head.status === 0 ? head.stdout.trim() : '' }) };
+	const commitSha = head.status === 0 ? head.stdout.trim() : '';
+	const seatTuple = buildSeatTuple({ ...seat, commitSha });
+	const extra = [
+		!commitSha && 'cannot read git HEAD commit SHA',
+		!seatTuple.modelFamily && `unknown model family for ${seat?.model || '(missing)'}`,
+	].filter(Boolean);
+	const faults = [...report.faults, ...extra];
+	return { ...report, ok: !faults.length, faults, seatTuple };
 }
 
 function parseArgs(argv) {

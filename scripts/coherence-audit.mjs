@@ -38,7 +38,7 @@ export const DEAD_SINCE_LEGACY = Object.freeze(['user/kit-hooks/call-cap.cjs#lea
 // or a copy is no caller, and no check judges these.
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.kit', 'reports', '.claude', 'results', 'docs/builds', 'docs/plans', 'docs/sweeps',
 	'docs/migrations', 'docs/visuals', 'project/.agents', 'vendor']);
-const SKIP_FILES = new Set(['CHANGELOG.md']);
+const SKIP_FILES = new Set(['CHANGELOG.md', '.git']);
 const TEXT_FILE = /(\.(md|mjs|cjs|js|json|jsonl|yml|yaml|sh|ps1|html|txt|ts)|(^|\/)(\.githooks\/[^/.]+))$/i;
 const JS_FILE = /\.(mjs|cjs|js)$/i;
 
@@ -72,8 +72,9 @@ async function preload(root, rels) {
 			const rel = rels[next++];
 			try {
 				const buf = await fs.promises.readFile(path.join(root, rel));
-				rawBytes.set(rel, buf.length);
-				cache.set(rel, buf.toString('utf8').replace(/\r\n/g, '\n'));
+				const text = buf.toString('utf8').replace(/\r\n/g, '\n');
+				rawBytes.set(rel, Buffer.byteLength(text, 'utf8'));
+				cache.set(rel, text);
 			} catch {
 				cache.set(rel, null);
 			}
@@ -137,14 +138,19 @@ async function scan(root) {
 		read,
 		code,
 		exists: (rel) => {
-			const norm = normRel(rel);
+			const raw = String(rel).replace(/\\/g, '/');
+			if (path.posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw) || raw.startsWith('//')) return false;
+			const norm = normRel(raw);
 			if (!norm || norm === '.') return fs.existsSync(root);
-			if (norm.startsWith('..') || path.posix.isAbsolute(norm) || isSkipped(norm)) return fs.existsSync(path.join(root, norm));
+			if (norm === '..' || norm.startsWith('../')) return false;
+			if (isSkipped(norm)) return fs.existsSync(path.join(root, norm));
 			return fileSet.has(norm) || dirSet.has(norm);
 		},
 		bytes: (rel) => {
 			const norm = normRel(rel);
-			return rawBytes.has(norm) ? rawBytes.get(norm) : fs.statSync(path.join(root, norm)).size;
+			if (rawBytes.has(norm)) return rawBytes.get(norm);
+			const text = read(norm);
+			return text !== null ? Buffer.byteLength(text, 'utf8') : fs.statSync(path.join(root, norm)).size;
 		},
 		json: (rel) => { const text = read(rel); if (text === null) throw new Error(`${rel} is missing`); return JSON.parse(text); },
 		under: (re) => files.filter((f) => re.test(f)),
@@ -174,9 +180,13 @@ function modeToDoc(t, fault) {
 
 // Check 2: every ledger row reads and fits its cap, the two body audits are one, and a cancelled run is not a pass.
 function ledgerHonesty(t, fault) {
-	const cap = t.json('kit.config.json').caps?.ledgerRowBytes;
+	const caps = t.json('kit.config.json').caps || {};
+	const cap = caps.ledgerRowBytes;
+	const maxBytes = caps.ledgerMaxBytes;
 	for (const file of t.under(/^docs\/ledger\/[^/]+\.jsonl$/)) {
-		t.read(file).split('\n').forEach((line, i) => {
+		if (maxBytes > 0 && t.bytes(file) > maxBytes) fault(file, `${t.bytes(file)} bytes, over caps.ledgerMaxBytes of ${maxBytes}`);
+		t.read(file).split('\n').forEach((rawLine, i) => {
+			const line = rawLine.replace(/\r$/, '');
 			if (!line.trim()) return;
 			try { JSON.parse(line); } catch { return fault(file, `line ${i + 1} is not JSON`); }
 			if (cap > 0 && Buffer.byteLength(line) > cap) fault(file, `line ${i + 1} is over ${cap} bytes`);
@@ -353,6 +363,7 @@ function agentsMdImportParity(t, fault) {
 }
 
 // Check 10: a hook's words go out on a channel somebody reads.
+const HOOK_SPECIFIC_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'UserPromptExpansion', 'SessionStart', 'SubagentStart', 'PermissionRequest']);
 function hookOutputChannels(t, fault) {
 	const settings = 'project/.claude/settings.json';
 	const entries = [];
@@ -363,15 +374,39 @@ function hookOutputChannels(t, fault) {
 			const arg = words.find((a) => JS_FILE.test(a));
 			if (!arg) continue;
 			const script = `project/${arg.replace(/^\{\{PROJECT_DIR\}\}\//, '')}`;
-			entries.push({ event, script, words });
+			entries.push({ event, script, words, source: settings });
+		}
+	}
+	const kitText = t.read('scripts/kit.mjs') ?? '';
+	const kitMap = { 'kit-gate.cjs': 'user/kit-hooks/kit-gate.cjs', 'kit-launch.cjs': 'user/kit-tools/kit-launch.cjs' };
+	for (const m of kitText.matchAll(/\[\s*['"]([A-Za-z]+)['"]\s*,\s*['"](kit-gate\.cjs|kit-launch\.cjs)['"]/g)) {
+		entries.push({ event: m[1], script: kitMap[m[2]], words: [m[2]], source: 'scripts/kit.mjs' });
+	}
+	for (const agentFile of t.under(/^user\/agents\/[^/]+\.md$/)) {
+		const fm = frontmatter(t.read(agentFile));
+		if (!fm) continue;
+		const hooksBlock = /^hooks:\s*\n((?:[ \t]+.*\n?)*)/m.exec(fm)?.[1];
+		if (!hooksBlock) continue;
+		let curEvent = null;
+		for (const line of hooksBlock.split('\n')) {
+			const ev = /^[ \t]{2}([A-Za-z]+):\s*$/.exec(line);
+			if (ev) { curEvent = ev[1]; continue; }
+			if (!curEvent) continue;
+			const hm = /\bkit-hooks\/([\w.-]+\.cjs)\b/.exec(line);
+			if (hm) entries.push({ event: curEvent, script: `user/kit-hooks/${hm[1]}`, words: [hm[1]], source: agentFile });
 		}
 	}
 	entries.sort((a, b) => a.script.localeCompare(b.script) || a.event.localeCompare(b.event));
-	for (const { event, script, words } of entries) {
+	const seen = new Set();
+	for (const { event, script, words, source } of entries) {
+		const key = `${event}|${script}|${words.join(' ')}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
 		const text = t.read(script);
-		if (text === null) { fault(settings, `wires ${script}, which is not there`); continue; }
-		// kit-hook.cjs's compact notice is for the owner alone, so a bare systemMessage is its right channel on PreCompact.
+		if (text === null) { fault(source, `wires ${script}, which is not there`); continue; }
+		// kit-hook.cjs's compact notice is for the owner alone, and kit-launch.cjs ConfigChange is an internal config guard.
 		if (script.endsWith('/kit-hook.cjs') && event === 'PreCompact' && words.includes('pre-compact')) continue;
+		if (script === 'user/kit-tools/kit-launch.cjs' && event === 'ConfigChange') continue;
 		if (MUTE_EVENTS.has(event)) {
 			const code = t.code(script);
 			for (const m of code.matchAll(/\b(?:console\s*\.\s*log|process\s*\.\s*stdout\s*\.\s*write)\s*\(/g)) {
@@ -379,8 +414,16 @@ function hookOutputChannels(t, fault) {
 			}
 		}
 		if (/JSON\.stringify\(\{\s*systemMessage\b[^,{}]*\}\)/.test(text)) fault(script, 'sends only a systemMessage, which the model never reads');
-		const names = [...text.matchAll(/\bhookEventName\s*:\s*['"]([A-Za-z]+)['"]/g)].map((m) => m[1]);
-		if (names.length && !names.includes(event)) fault(script, `names the event ${names[0]}, and is not wired to it`);
+		for (const vm of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\{\s*systemMessage\b[^,{}]*\}/g)) {
+			const id = vm[1];
+			const uses = new RegExp(`\\bJSON\\s*\\.\\s*stringify\\s*\\(\\s*${id}\\s*\\)`).test(text);
+			const enriched = new RegExp(`\\b${id}\\s*\\.\\s*(?:hookSpecificOutput|decision)\\b`).test(text);
+			if (uses && !enriched) fault(script, 'sends only a systemMessage, which the model never reads');
+		}
+		if (HOOK_SPECIFIC_EVENTS.has(event)) {
+			const names = [...text.matchAll(/\bhookEventName\s*:\s*['"]([A-Za-z]+)['"]/g)].map((m) => m[1]);
+			if (names.length && !names.includes(event)) fault(script, `names the event ${names[0]}, and is not wired to it`);
+		}
 	}
 }
 
