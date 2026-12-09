@@ -12,6 +12,7 @@
 // Prints "ran: ..." (exit code of the worker, once it answered and its result is a success) or "stopped: <why>" (exit 1); a refusal before the start exits 2.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -76,17 +77,25 @@ const PINNED_ENV = new RegExp(`^(${['CLAUDE_CODE_REMOTE', 'CLAUDE_CONFIG_DIR', '
 	'ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|PROFILE|FEDERATION_RULE_ID|AWS_\\w+)', 'DISABLE_PROMPT_CACHING\\w*', 'ENABLE_PROMPT_CACHING_1H\\w*',
 	'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_\\w*PROMPT_CACHE_TTL', 'MCP_\\w+', 'CLAUDE_CODE_MCP_\\w+', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS',
 	'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', ...['DISABLE_1M_CONTEXT', 'DISABLE_MCP_TASKS', 'DISABLE_SHIP', 'DISABLE_WORKFLOWS',
-		'EXPERIMENTAL_CODE_MODE'].map((n) => `CLAUDE_CODE_${n}`)].join('|')})$`, 'i');
+		'EXPERIMENTAL_CODE_MODE'].map((n) => `CLAUDE_CODE_${n}`),
+	'PATH', 'BASH_ENV', 'ENV', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH',
+	'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB', 'IFS', 'PROMPT_COMMAND', 'ZDOTDIR', 'SHELLOPTS', 'PS4',
+	'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_PARAMETERS',
+	'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_PAGER', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TEMPLATE_DIR'].join('|')})$`, 'i');
 // Settings keys that run a program of the branch's choosing, or start its MCP servers.
 const PROGRAM_KEYS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper', 'enableAllProjectMcpServers', 'enabledMcpjsonServers'];
 // A shell allow rule with no command of its own: the whole shell, unasked.
 const WIDE_ALLOW = /^(Bash|PowerShell|Monitor)(\(\s*[*:\s]*\))?$/i;
 
+const KIT_HOOK_SCRIPT = /^(?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs$/;
+const KIT_HOOK_MODE = /^(session-start|pre-compact|prompt)$/;
+const KIT_HOOK_CMD = /^node (?:"((?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs)"|((?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs)) (?:"(session-start|pre-compact|prompt)"|(session-start|pre-compact|prompt))$/;
+
 // The kit's own project wiring: node running the branch's .claude/kit-hook.cjs in one of its three modes.
 function kitProjectHook(h) {
 	if (!h || h.type !== 'command' || typeof h.command !== 'string') return false;
-	const line = Array.isArray(h.args) ? [h.command, ...h.args.map((a) => `"${a}"`)].join(' ') : h.command;
-	return /^node "?[^"';|&$`<>()\r\n]*\.claude[\\/]kit-hook\.cjs"? "?(session-start|pre-compact|prompt)"?$/.test(line);
+	if (Array.isArray(h.args)) return h.command === 'node' && h.args.length === 2 && KIT_HOOK_SCRIPT.test(String(h.args[0])) && KIT_HOOK_MODE.test(String(h.args[1]));
+	return KIT_HOOK_CMD.test(h.command);
 }
 
 // A no-output PreToolUse command hook used only by the stream-audit fixture; prints nothing and grants nothing.
@@ -601,6 +610,24 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
 		const shown = git(run, repo, 'show', `${ref}:${f}`);
 		if (shown.status === 0) bad.push(...settingsFaults(shown.stdout, f));
+	}
+	const hookTree = git(run, repo, 'ls-tree', '-z', '--full-tree', ref, '--', '.claude/kit-hook.cjs');
+	if (hookTree.status !== 0) bad.push('.claude/kit-hook.cjs cannot be inspected');
+	else {
+		const hookRow = hookTree.stdout.split('\0').find(Boolean);
+		if (hookRow) {
+			const hookMode = hookRow.slice(0, hookRow.indexOf(' '));
+			if (hookMode === '120000') bad.push('.claude/kit-hook.cjs is a link, so the runner cannot trust it');
+			else {
+				const hookShown = git(run, repo, 'show', `${ref}:.claude/kit-hook.cjs`);
+				const refPath = path.join(plugin, 'kit', 'project', '.claude', 'kit-hook.cjs');
+				if (hookShown.status !== 0 || !fs.existsSync(refPath)) bad.push('.claude/kit-hook.cjs cannot be verified against the plugin copy');
+				else {
+					const normHash = (s) => crypto.createHash('sha256').update(String(s).replace(/\r\n/g, '\n')).digest('hex');
+					if (normHash(hookShown.stdout) !== normHash(fs.readFileSync(refPath, 'utf8'))) bad.push('.claude/kit-hook.cjs differs from the plugin copy');
+				}
+			}
+		}
 	}
 	if (bad.length) return refuse(`the branch's settings would change the worker: ${bad.join('; ')}`);
 	const loaded = branchSkillFaults({ repo, ref, run });

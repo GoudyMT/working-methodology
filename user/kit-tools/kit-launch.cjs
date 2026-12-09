@@ -1675,6 +1675,7 @@ function sameUpstream(a, b) {
 
 function selfHostingKitRepo(cwd) {
 	if (!cwd) return null;
+	if (process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE || process.env.CLAUDE_CODE_REMOTE === 'true') return null;
 	const installRec = readInstallRecord();
 	const recKitDir = installRec.kitDir ? path.resolve(String(installRec.kitDir)) : null;
 	if (!recKitDir) return null;

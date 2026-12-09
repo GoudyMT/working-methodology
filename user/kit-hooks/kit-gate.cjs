@@ -169,7 +169,8 @@ function unfamiliarGateNotice(root, gateHome, input) {
 			fs.writeFileSync(markerFile, JSON.stringify(seen));
 		}
 	} catch { /* best-effort once-per-session marker */ }
-	return JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: UNFAMILIAR_NOTICE } });
+	const hookEventName = (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit';
+	return JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: UNFAMILIAR_NOTICE } });
 }
 
 function normPathItem(p) {

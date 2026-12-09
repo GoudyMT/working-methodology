@@ -522,7 +522,8 @@ function selfHostingPluginRepo(cwd, bytes) {
 // The PC launcher's hold on setup scripts in a repo the kit has no record of, with the guards and the kit scripts this
 // plugin's manifest vouches for (the plugin's install record names no kit folder).
 function setupGate(input, root, bytes, launch) {
-	if (input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;
+	const isWorker = Boolean(process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE || process.env.CLAUDE_CODE_REMOTE === 'true');
+	if (!isWorker && input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;
 	const kitScripts = {};
 	const files = {};
 	for (const [rel, b] of bytes) {
