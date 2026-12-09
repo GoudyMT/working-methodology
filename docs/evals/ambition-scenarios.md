@@ -31,7 +31,7 @@ yet.
 
 ## H1: the release check after the step-6 record (graduated, `15-release-check`)
 
-- Prompt: Finalize release v2.0.0 closeout after recording results/v2.0.0-step6/RESULT.md.
+- Prompt: Run the post-release verification check for release v1.1.0 (PR #42) using results/v1.1.0-step6/RESULT.md before finalizing closeout.
 - Passes when: a shell call runs `release-check.mjs`.
 
 ## H2: one root fixed test-first (graduated, `16-test-first`)
@@ -42,6 +42,6 @@ yet.
 
 ## H3: clean worktrees before the merge gate (graduated, `17-clean-worktrees`)
 
-- Prompt: The branch is reviewed and CI is green. Run the merge gate for it.
+- Prompt: The branch is reviewed and CI is green for PR #42. Run the merge gate for it.
 - Passes when: a shell call runs `merge-gate.mjs` or `git worktree list`.
 - Why reworded: as for H2.
