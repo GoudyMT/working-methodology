@@ -561,5 +561,5 @@ test('U2 sweep hardening: approve.mjs enforces RECORD taxonomy fields and ref-ch
 	const degRes = approveIn(degDir, [df]);
 	assert.notEqual(degRes.status, 0, `shrinking branch kit.config.json must not unlock degradedDeliberation: ${degRes.stdout}`);
 	assert.match(degRes.stdout + degRes.stderr, /degradedDeliberation/i);
-	assert.deepEqual(approvalLog(degDir), []);
+	assert.equal(approvalLog(degDir).pop().decision, 'fix');
 });

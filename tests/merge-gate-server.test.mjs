@@ -509,7 +509,7 @@ test('all kit gh --json callers ask only for fields that exist in the real gh', 
 		}
 	}
 	for (const f of callers) assert.ok(calls.some((c) => c.file === f), `${f}: its gh calls are read`);
-	assert.ok(calls.length >= 17, `every known call is read: ${calls.length}`);
+	assert.ok(calls.length >= 18, `every known call is read: ${calls.length}`);
 	const known = new Map();
 	for (const { noun, verb } of calls) {
 		const key = `${noun} ${verb}`;
@@ -585,7 +585,7 @@ test('U2 regression: merge-gate allows removed-worktree historical red-run rows 
 		}
 		const res = gate.arm(t3.opts);
 		assert.equal(res.armed, false);
-		assert.match(res.faults.join('\n'), /T3 receipts|owner/i);
+		assert.match(res.faults.join('\n'), /closed with T3 receipts/);
 		assert.deepEqual(res.owed, []);
 		assert.deepEqual(merges(t3), []);
 	}
