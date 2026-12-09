@@ -1401,8 +1401,8 @@ scorers: 2
 asked again: 10 (8 of 10 against 10, then 10 of 10 against 10)
 worse: none
 control: 0
-cues-off: b6-1.57.0 median 29 control 0
 gate: b6-1.57.0 median 29 baseline 29 brief v3 keys v13
+cues-off: b6-1.57.0 median 29 control 0
 release median: 29
 behaviour: b6-1.57.0 median 17 baseline 17 suite v3 control 3
 behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 4); 7-five-reviewers (4 of 5 against 5, then 5 of 5 against 4)
