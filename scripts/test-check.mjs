@@ -180,7 +180,10 @@ export function executingNames(dir) {
 	return out;
 }
 
+let cliStaticOnly = false;
+
 export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false } = {}) {
+	staticOnly = staticOnly || cliStaticOnly;
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
 	const left = () => Math.max(0, deadline - Date.now());
@@ -600,11 +603,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 			if (!Array.isArray(record)) bad = `test check: cannot read the fix ledger (sweep.fixes) in "${args[rt + 1] || ''}"`;
 			else if (mustCoverIds === null) bad = `test check: mustCoverIds in "${args[rt + 1] || ''}" must be a list of ids`;
 		}
-		const r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
+		let r;
+		cliStaticOnly = args.includes('--static-only');
+		try {
+			r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
-							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds, staticOnly: args.includes('--static-only') });
+							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
+		} finally {
+			cliStaticOnly = false;
+		}
 		process.stdout.write(r.text + '\n');
 		process.exitCode = r.code;
 	}
