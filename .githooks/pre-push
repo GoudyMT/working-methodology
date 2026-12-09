@@ -25,6 +25,35 @@ while read -r lref lsha rref rsha extra; do
 done <<EOF
 $refs
 EOF
+# R2-F8: as project/.githooks/pre-push. A url.insteadOf rewrite of the push URL would send every ls-remote to a decoy:
+# refused, whoever runs it. Keys and values are read NUL-split, so a value with spaces counts whole.
+if git config -z --get-regexp '^url\..*\.insteadof$' 2>/dev/null | KIT_URL="$2" node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{process.exit(s.split("\0").some((r)=>{const n=r.indexOf("\n");const v=r.slice(n+1);return n>=0&&process.env.KIT_URL.startsWith(v);})?0:1);})'; then
+  echo "Push blocked: a url.insteadOf setting rewrites $2, so the hook cannot ask the real remote what it holds. Push to the remote's own URL with that setting out of the way." >&2
+  exit 1
+fi
+# Two pushes on one yes would race: the lock holds from the yes check to the log line that spends it. A lock over 10
+# minutes old, whose owner (pid and nonce) is gone, is taken over; only its owner removes it.
+lock_me="$$ $(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+take_lock() {
+  l="$common/kit-push.lock"
+  if mkdir "$l" 2>/dev/null; then printf '%s\n' "$lock_me" > "$l/owner"; return 0; fi
+  if [ -n "$(find "$l" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+    pid=$(cut -d' ' -f1 "$l/owner" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+      if mv "$l" "$l.stale.$$" 2>/dev/null && mkdir "$l" 2>/dev/null; then
+        rm -rf "$l.stale.$$"
+        printf '%s\n' "$lock_me" > "$l/owner"
+        return 0
+      fi
+    fi
+  fi
+  echo "Push blocked: another push on the owner's yes is running ($common/kit-push.lock). Wait for it; a stale lock is taken over." >&2
+  return 1
+}
+drop_lock() {
+  [ "$(cat "$common/kit-push.lock/owner" 2>/dev/null)" = "$lock_me" ] && rm -rf "$common/kit-push.lock"
+}
 # KIT_OWNER_PUSH is the owner's own marker (project/.githooks/pre-push holds it the same way): in a shell with an AI
 # marker it is refused, and with no session the owner types the ref's name at their own terminal; no terminal, no push.
 if [ "$KIT_OWNER_PUSH" = "1" ] && [ -n "$AI_AGENT$CLAUDECODE" ]; then
@@ -113,6 +142,11 @@ fi
 owner_terminal=0
 if [ "$KIT_OWNER_PUSH" = "1" ] && [ -z "$AI_AGENT$CLAUDECODE$CLAUDE_CODE_SESSION_ID$ANTIGRAVITY_CONVERSATION_ID$GROK_SESSION_ID" ]; then
   owner_terminal=1
+fi
+common=$(git rev-parse --git-common-dir) || { echo "Push blocked: the git folder cannot be read, so the owner's yes cannot be spent." >&2; exit 1; }
+if [ "$KIT_PUSH_APPROVED" = "1" ] || [ "$KIT_OWNER_PUSH" = "1" ] || [ -n "$grant_ids" ]; then
+  take_lock || exit 1
+  trap drop_lock EXIT
 fi
 if [ -n "$retests" ] && [ -z "$grant_ids" ] && [ "$owner_terminal" != 1 ]; then
   # F4 (owner ruling): the owner's own push lifts the hold when the owner tapped Yes on a pop-up quoting the push. It is
@@ -232,6 +266,20 @@ if [ -f "$gatelog" ]; then
 $refs
 EOF
 fi
+# Logged last, as project/.githooks/pre-push logs it: owner-yes.cjs reads this log, so a logged owner push spends the
+# yes it went on. An owner push the log cannot record does not go.
+{
+  how=auto
+  [ "$KIT_PUSH_APPROVED" = "1" ] && how=owner
+  [ -n "$grant_ids" ] && how=owner
+  [ "$KIT_OWNER_PUSH" = "1" ] && how=owner-hand
+  if ! printf '%s\n' "$refs" | awk -v t="$(node -e 'console.log(new Date().toISOString())')" -v h="$how" 'NF { print t, h, $3, $2 }' >> "$common/kit-push.log" 2>/dev/null; then
+    if [ "$how" = owner ] || [ "$how" = owner-hand ]; then
+      echo "Push blocked: the push log ($common/kit-push.log) cannot be written, so the owner's yes cannot be spent." >&2
+      exit 1
+    fi
+  fi
+}
 # Spent once, now that nothing else holds the push: a grant another push spent first stops this one.
 # shellcheck disable=SC2086
 if [ -n "$grant_ids" ] && ! node "$yes" --push-spend $grant_ids; then

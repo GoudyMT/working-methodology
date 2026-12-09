@@ -126,6 +126,15 @@ const COND_HEAD = new Set(['if', 'while', 'for', 'with', 'catch']);
  *     { code, computed } where computed lists { key, at } for each 'Date'-style string used as a computed property, or
  *     { error } when the source ends inside a string, comment, template or regex, or closes a brace it never opened
  */
+// The value a string or template body's escapes spell (\x44, \u0044, \u{44}, \D), so an escaped key reads as its name.
+function unescapeJs(body) {
+	return body.replace(/\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f]+)\}|u([0-9A-Fa-f]{4})|\r?\n|([\s\S]))/g, (m, x, cp, u, ch) => {
+		const code = x || cp || u;
+		if (code) { const v = parseInt(code, 16); return v <= 0x10ffff ? String.fromCodePoint(v) : ''; }
+		return ch === undefined ? '' : ({ n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' })[ch] ?? ch;
+	});
+}
+
 export function lexJs(src) {
 	const n = src.length;
 	const out = Array.from({ length: n }, (_, k) => (src[k] === '\n' ? '\n' : ' '));
@@ -190,7 +199,7 @@ export function lexJs(src) {
 			}
 			let j = k + 1;
 			while (j < n && /[ \t]/.test(src[j])) j++;
-			if (last === '[' && src[j] === ']') computed.push({ key: src.slice(i + 1, k), at: i });
+			if (last === '[' && src[j] === ']') computed.push({ key: unescapeJs(src.slice(i + 1, k)), at: i });
 			i = k + 1;
 			regexOk = false;
 			last = c;
@@ -200,6 +209,12 @@ export function lexJs(src) {
 			const t = template(i + 1);
 			if (!t) return fail('unterminated template');
 			if (t.open) open('tpl');
+			else if (last === '[') {
+				// A static template key (obj[`Date`]) names the property as a quoted one does.
+				let j = t.next;
+				while (j < n && /[ \t]/.test(src[j])) j++;
+				if (src[j] === ']') computed.push({ key: unescapeJs(src.slice(i + 1, t.next - 1)), at: i });
+			}
 			i = t.next;
 			regexOk = t.open;
 			last = t.open ? '${' : '`';
@@ -323,6 +338,31 @@ function isTestOrGate(file) {
 	return GATE_FILES.has(file) || parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 }
 
+// Whether the object braces around `at` are a destructuring target: they, or an object holding them, follow const, let or
+// var, or close before a lone =. A key there (const { Date: D } = globalThis) pulls the global out, so it is a read.
+function inPattern(code, at) {
+	let from = at;
+	for (;;) {
+		let k = from - 1;
+		for (let depth = 0; k >= 0; k--) {
+			if (code[k] === '}') depth++;
+			else if (code[k] === '{') { if (!depth) break; depth--; }
+		}
+		if (k < 0) return false;
+		if (/\b(?:const|let|var)\s*$/.test(code.slice(Math.max(0, k - 12), k))) return true;
+		let e = k;
+		for (let depth = 0; e < code.length; e++) {
+			if (code[e] === '{') depth++;
+			else if (code[e] === '}' && !--depth) break;
+		}
+		const next = /^\s*(\S)(\S?)/.exec(code.slice(e + 1));
+		if (!next) return false;
+		if (next[1] === '=' && next[2] !== '=' && next[2] !== '>') return true;
+		if (next[1] !== '}' && next[1] !== ',') return false;
+		from = k;
+	}
+}
+
 // Every JS file read by the lexer, and the clock reads of the test and gate files among them.
 function jsGate(root) {
 	const found = [];
@@ -336,7 +376,7 @@ function jsGate(root) {
 		const named = new Set();
 		for (const [name, re] of CLOCKS) for (const m of lexed.code.matchAll(re)) { for (let k = 0; k < m[0].length; k++) named.add(m.index + k); found.push(`${file}:${lineAt(lexed.code, m.index)} clock read ${name}`); }
 		for (const m of lexed.code.matchAll(CLOCK_GLOBAL)) {
-			const key = !m[1] && /[{,]\s*$/.test(lexed.code.slice(0, m.index)) && /^\s*:/.test(lexed.code.slice(m.index + m[2].length));
+			const key = !m[1] && /[{,]\s*$/.test(lexed.code.slice(0, m.index)) && /^\s*:/.test(lexed.code.slice(m.index + m[2].length)) && !inPattern(lexed.code, m.index);
 			if (!key && !named.has(m.index + m[1].length)) found.push(`${file}:${lineAt(lexed.code, m.index)} clock read through the bare name ${m[2]}`);
 		}
 		for (const k of lexed.computed) if (COMPUTED_CLOCK.has(k.key)) found.push(`${file}:${lineAt(src, k.at)} clock read through a computed key ['${k.key}']`);
@@ -345,20 +385,43 @@ function jsGate(root) {
 }
 
 // The shell tokens of one hook command, quoted text left out (a quoted ; is text); $( and a backtick run even in "...".
+// The quotes are read left to right, so a ' inside "..." is plain text and never hides a $( after it; an unclosed quote
+// leaves the rest read as bare.
 function shellTokens(command) {
-	const bare = command.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+	let bare = '';
+	let subst = false;
+	let quote = '';
+	let start = 0;
+	for (let k = 0; k < command.length; k++) {
+		const c = command[k];
+		if (quote === "'") { if (c === "'") { quote = ''; bare += '""'; } continue; }
+		if (c === '`' || (c === '$' && command[k + 1] === '(')) subst = true;
+		if (quote === '"') {
+			if (c === '\\') k++;
+			else if (c === '"') { quote = ''; bare += '""'; }
+			continue;
+		}
+		if (c === '"' || c === "'") { quote = c; start = k; continue; }
+		bare += c;
+	}
+	if (quote) {
+		const rest = command.slice(start + 1);
+		bare += rest;
+		if (/\$\(|`/.test(rest)) subst = true;
+	}
 	const found = [...new Set(bare.match(/<\(|>\(|\|\||&&|\||;|&/g) || [])];
 	if (/[\r\n]/.test(bare)) found.push('a newline');
-	if (/\$\(|`/.test(command.replace(/'[^']*'/g, "''"))) found.push('$( or a backtick');
+	if (subst) found.push('$( or a backtick');
 	return found;
 }
 
 const PS_SCRIPT = [
 	'$cmds = @(ConvertFrom-Json $env:RZ_CMDS)',
+	'function Get-RzKinds($ts) { foreach ($x in $ts) { [string]$x.Kind; if ($x.NestedTokens) { Get-RzKinds $x.NestedTokens } } }',
 	'for ($i = 0; $i -lt $cmds.Count; $i++) {',
 	'  $t = $null; $e = $null',
 	'  [void][System.Management.Automation.Language.Parser]::ParseInput([string]$cmds[$i], [ref]$t, [ref]$e)',
-	'  $bad = @($t | Where-Object { @("Pipe","AndAnd","OrOr","Semi","Ampersand","DollarParen","NewLine") -contains [string]$_.Kind } | ForEach-Object { [string]$_.Kind })',
+	'  $bad = @(Get-RzKinds $t | Where-Object { @("Pipe","AndAnd","OrOr","Semi","Ampersand","DollarParen","NewLine") -contains $_ })',
 	'  if ($e.Count -gt 0) { Write-Output ([string]$i + ":parse error: " + $e[0].Message) }',
 	'  elseif ($bad.Count -gt 0) { Write-Output ([string]$i + ":" + ($bad -join ",")) }',
 	'}',
@@ -387,7 +450,8 @@ const baseName = (word) => word.split(/[\\/]/).pop().toLowerCase().replace(/\.ex
 // The shell a command runs through, or '' : the first shell word after any NAME=value and env words with their options
 // (-i, -u NAME, -C DIR, -S STRING, --, NAME=value), with the folder, the case and a .exe dropped.
 function shellWrapper(command) {
-	const words = [...String(command).matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+	// One word is every quoted or bare piece that touches the next (s''h is sh), with its quotes dropped.
+	const words = [...String(command).matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)].map((m) => m[0].replace(/"([^"]*)"|'([^']*)'/g, '$1$2'));
 	let i = 0;
 	while (i < words.length) {
 		const w = words[i];

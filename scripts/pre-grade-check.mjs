@@ -117,7 +117,11 @@ function mapFault(value) {
 function checkRules(root, map, baseRef, faults) {
 	const surviving = new Set(map.surviving);
 	const dir = path.join(root, 'rules');
-	if (fs.existsSync(dir)) {
+	let isDir = false;
+	try { isDir = fs.statSync(dir).isDirectory(); } catch { /* missing: a fault below */ }
+	// A deleted rules/ folder must not read as clean (R2-F7).
+	if (!isDir) faults.add('rules/ is missing or unreadable');
+	else {
 		const head = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.md')).flatMap((f) => anchorsIn(fs.readFileSync(path.join(dir, f), 'utf8'))));
 		const extra = [...head].filter((id) => !surviving.has(id)).sort();
 		const gone = [...surviving].filter((id) => !head.has(id)).sort();
@@ -280,8 +284,9 @@ function check(root, opts, faults) {
 		if (!(caps?.skill > 0) || size > caps.skill) faults.add(`${rel} is ${size} B against caps.skill ${caps && caps.skill !== undefined ? JSON.stringify(caps.skill) : 'missing'} in kit.config.json`);
 	}
 
-	// Step 7: the size baseline, where the tree has one
-	if (fs.existsSync(path.join(root, SIZE_BASELINE))) checkSizes(root, faults);
+	// Step 7: the size baseline, where the tree, HEAD or the base has one: deleting it from the tree must not skip it (R2-F7).
+	const committed = (ref) => isRepo && git(root, ['cat-file', '-e', `${ref}:${SIZE_BASELINE}`]).ok;
+	if (fs.existsSync(path.join(root, SIZE_BASELINE)) || committed('HEAD') || (baseOk && committed(baseRef))) checkSizes(root, faults);
 }
 
 // One format for stderr and the log, so what is printed is what is kept.

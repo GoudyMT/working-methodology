@@ -18,7 +18,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { mask } from './spawn-check.mjs';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test path as the pre-push scan and unit-lock count it: case-insensitive.
@@ -41,6 +40,78 @@ const WEAK_REMEDY = 'A retest: commit may rewrite a test, not weaken it: put the
 const REMEDY = 'If the change is meant: reword the commit to retest: (a retest: commit holds test files only), then force-push the feature branch after the owner\'s yes. CI lists every retest: commit for the owner\'s merge yes.';
 
 class CannotRun extends Error {}
+
+// R2-F1: spawn-check's mask blanks a template from one backtick to the next, so a ${...} expression (and a template
+// nested in one) reads as text: an assert in a nested template counted, and a process.exit inside ${...} hid. This
+// mask blanks template text only and keeps each ${...} as code, nested templates included.
+function maskJs(src) {
+	const out = src.split('');
+	const blank = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+	const n = src.length;
+	const open = [];
+	let i = 0;
+	let last = '';
+	const regexAllowed = () => !last || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /^(return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/.test(last);
+	// Template text from j to its closing backtick or its next ${, blanked; returns where code resumes.
+	const text = (j) => {
+		const from = j;
+		while (j < n && src[j] !== '`') {
+			if (src[j] === '\\') { j += 2; continue; }
+			if (src[j] === '$' && src[j + 1] === '{') { blank(from, j); open.push(0); last = '{'; return j + 2; }
+			j++;
+		}
+		blank(from, Math.min(j, n));
+		last = 'str';
+		return j + 1;
+	};
+	while (i < n) {
+		const c = src[i];
+		const d = src[i + 1];
+		if (c === '/' && d === '/') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+		if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; continue; }
+		if (c === '`') { i = text(i + 1); continue; }
+		if (c === '"' || c === "'") {
+			let j = i + 1;
+			while (j < n && src[j] !== c && src[j] !== '\n') { if (src[j] === '\\') j++; j++; }
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			last = 'str';
+			continue;
+		}
+		if (c === '{' && open.length) open[open.length - 1]++;
+		if (c === '}' && open.length) {
+			if (open[open.length - 1] === 0) { open.pop(); i = text(i + 1); continue; }
+			open[open.length - 1]--;
+		}
+		if (c === '/' && regexAllowed()) {
+			let j = i + 1;
+			let cls = false;
+			while (j < n && src[j] !== '\n') {
+				if (src[j] === '\\') { j += 2; continue; }
+				if (src[j] === '[') cls = true;
+				else if (src[j] === ']') cls = false;
+				else if (src[j] === '/' && !cls) break;
+				j++;
+			}
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			while (i < n && /[a-z]/i.test(src[i])) i++;
+			last = 're';
+			continue;
+		}
+		if (/\s/.test(c)) { i++; continue; }
+		if (/[\w$]/.test(c)) {
+			let j = i;
+			while (j < n && /[\w$]/.test(src[j])) j++;
+			last = src.slice(i, j);
+			i = j;
+			continue;
+		}
+		last = c;
+		i++;
+	}
+	return out.join('');
+}
 
 function findGit() {
 	const here = path.resolve(process.cwd());
@@ -209,7 +280,7 @@ function argsAt(code, masked, open) {
 const ENDS = /(?<![\w$.])process\s*\.\s*(?:exit|abort|reallyExit)\s*\(/g;
 const REDEFINES = /(?<![\w$.])assert(?:\s*\.\s*\w+)?\s*=(?![=>])(?!\s*(?:require|await\s+import)\b)|(?<![\w$.])process(?:\s*\.\s*(?:exit|abort|reallyExit|emit))?\s*=(?![=>])|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*(?:assert|process)\s*[,)]|mock\s*\.\s*method\s*\(\s*assert\b/g;
 function weakness(body) {
-	const masked = mask(body);
+	const masked = maskJs(body);
 	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
 	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
 	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
@@ -243,6 +314,8 @@ const CHECK_CALL = /(?<![\w$])(?:assert(?:\s*\.\s*(\w+))?|expect)\s*\(/g;
 const PINS = /^(?:equal|strictEqual|deepEqual|deepStrictEqual|throws|rejects)$/;
 const SHAPES = /^(?:match|doesNotMatch|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual)$/;
 const SKIPS = /\b(?:skip|todo)\s*:(?!\s*false\b)|\bonly\s*:\s*true\b|(?<![\w$])(?:test|it|describe|suite|t|ctx|context)\s*\.\s*(?:skip|todo|only)\s*\(/g;
+// A finally that returns, breaks or continues drops the failure its try threw (R2-F1).
+const ABRUPT = /(?<![\w$.])(?:return|break|continue)\b/;
 const DROPPED_REJECTION = /\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|null|undefined|0)\s*\)/g;
 // The index of the bracket that closes the one at open in masked code, or -1.
 function closer(code, open) {
@@ -278,7 +351,8 @@ function tableRows(whole, part) {
 	return rows;
 }
 // src and code are one part, its text and its masked text; whole is the file's masked text.
-function measure(whole, src, code) {
+// scoped: src is one test, so a value-returning return in its own body (not a nested function's) counts as early (R2-F1).
+function measure(whole, src, code, scoped = false) {
 	const checks = [...code.matchAll(CHECK_CALL)];
 	const tiers = checks.map((m) => {
 		const open = m.index + m[0].length - 1;
@@ -297,15 +371,32 @@ function measure(whole, src, code) {
 	let swallowed = (code.match(DROPPED_REJECTION) || []).length;
 	for (const m of code.matchAll(/(?<![\w$.])try\s*\{/g)) {
 		const end = closer(code, m.index + m[0].length - 1);
-		const caught = end < 0 ? null : /^\}\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(code.slice(end));
-		if (!caught || code.slice(m.index, end).search(CHECK_CALL) < 0) continue;
-		const open = end + caught[0].length - 1;
-		if (!/(?<![\w$])(?:assert|expect|throw)\b/.test(code.slice(open, closer(code, open)))) swallowed++;
+		if (end < 0 || code.slice(m.index, end).search(CHECK_CALL) < 0) continue;
+		let after = end;
+		const caught = /^\}\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(code.slice(end));
+		if (caught) {
+			const open = end + caught[0].length - 1;
+			after = closer(code, open);
+			if (!/(?<![\w$])(?:assert|expect|throw)\b/.test(code.slice(open, after))) swallowed++;
+			if (after < 0) continue;
+		}
+		const fin = /^\}\s*finally\s*\{/.exec(code.slice(after));
+		const at = fin ? after + fin[0].length - 1 : -1;
+		if (fin && ABRUPT.test(code.slice(at, closer(code, at)))) swallowed++;
+	}
+	let valued = 0;
+	if (scoped) {
+		let depth = 0;
+		for (let k = 0; k < last; k++) {
+			if (code[k] === '{') depth++;
+			else if (code[k] === '}') depth--;
+			else if (depth === 1 && /^return\b(?!\s*[;}\r\n])/.test(code.slice(k, k + 12)) && !/[\w$.]/.test(code[k - 1] || '')) valued++;
+		}
 	}
 	return {
 		tiers,
 		rows: tableRows(whole, code),
-		returns: [...code.matchAll(/(?<![\w$.])return\s*(?=[;}\r\n])/g)].filter((m) => m.index < last).length,
+		returns: [...code.matchAll(/(?<![\w$.])return\s*(?=[;}\r\n])/g)].filter((m) => m.index < last).length + valued,
 		swallowed,
 		skips: (code.match(SKIPS) || []).length,
 		ends: (code.match(ENDS) || []).length + (code.match(REDEFINES) || []).length,
@@ -314,7 +405,7 @@ function measure(whole, src, code) {
 // The tests of a file, and what the rest of it (helpers, tables) checks.
 function casesOf(source) {
 	const src = source.replace(/\r/g, '');
-	const code = mask(src);
+	const code = maskJs(src);
 	const cases = [];
 	let rest = '';
 	let restCode = '';
@@ -326,7 +417,7 @@ function casesOf(source) {
 		if (end < 0) continue;
 		const named = /^\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/.exec(src.slice(open + 1, end));
 		const part = src.slice(m.index, end + 1);
-		cases.push({ name: named ? named[2] : part.slice(0, 80), text: part, measure: measure(code, part, code.slice(m.index, end + 1)) });
+		cases.push({ name: named ? named[2] : part.slice(0, 80), text: part, measure: measure(code, part, code.slice(m.index, end + 1), true) });
 		rest += src.slice(from, m.index);
 		restCode += code.slice(from, m.index);
 		from = end + 1;

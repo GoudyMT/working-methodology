@@ -37,6 +37,23 @@ const { makeTemp, removeTemp } = kitTemp;
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const TEST_FILE = /^tests\/.*\.test\.mjs$/;
+// A planted bug goes only into a source file inside the temp checkout (R2-F4): a relative path with no `..`, no link,
+// that still resolves inside the checkout, and never a test file, which could plant its own bug and pass vacuously.
+// Returns the absolute path, or null when the tag is refused.
+function plantPath(at, file) {
+	const rel = typeof file === 'string' ? file.replace(/\\/g, '/') : '';
+	if (!rel || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..') || TEST_FILE.test(rel.replace(/^\.\//, ''))) return null;
+	const src = path.resolve(at, rel);
+	try {
+		if (fs.lstatSync(src).isSymbolicLink()) return null;
+		const top = fs.realpathSync.native(at);
+		const real = path.relative(top, fs.realpathSync.native(src));
+		if (!real || real.startsWith('..') || path.isAbsolute(real) || TEST_FILE.test(real.replace(/\\/g, '/'))) return null;
+	} catch {
+		// A file that is not there is named by the caller as planted text not found.
+	}
+	return src;
+}
 // What a large test needs (rule:test-lanes): another host, a browser, a live model.
 // An import that takes test itself (or it) from node:test; a hook such as after or before is no test.
 const OWN_TEST = /^import\s+(?:[A-Za-z_$][\w$]*\s*(?:,\s*)?|(?:[A-Za-z_$][\w$]*\s*,\s*)?\{(?:[^}]*,)?\s*(?:test|it)\b[^}]*\}\s*)from\s*(['"])node:test\1/;
@@ -351,7 +368,8 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 						let why = null;
 						for (const p of plants) {
 							if (!p) { why = ', and a planted tag is not JSON naming its file, was and to'; break; }
-							const src = path.join(at, p.file);
+							const src = plantPath(at, p.file);
+							if (!src) { why = `, and its planted file ${p.file} is not a source file inside the checkout`; break; }
 							const text = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : '';
 							if (text.split(p.was).length !== 2) { why = `, and its planted text is not found once in ${p.file}`; break; }
 							fs.writeFileSync(src, text.replace(p.was, () => p.to));
