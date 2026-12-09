@@ -48,7 +48,7 @@ test('U4 kit.config.json consolidates O4b const-list enforcers ledger caps and m
 	}
 	assert.deepEqual(config.steps['mine-rules'], { model: 'claude-haiku-5-5', effort: 'low', enforcer: 'script:scripts/mine-rules.mjs' });
 	assert.deepEqual(config.board, {
-		visualLockApproved: true,
+		visualLockApproved: false,
 		visualSpecRef: 'docs/plans/build-dashboard/LOCK-WRITEUP.md',
 		viewMode: 'auto',
 		autoStart: true,
