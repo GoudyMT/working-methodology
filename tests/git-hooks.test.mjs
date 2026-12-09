@@ -1342,7 +1342,7 @@ test('R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and 
 		'if (a[0] === "--push-check") process.exit(1);',
 		'if (a[0] !== "--push") process.exit(0);',
 		'let log = "";',
-		'try { log = fs.readFileSync(path.join(a[3], "kit-push.log"), "utf8"); } catch (e) { if (e.code !== "ENOENT") process.exit(1); }',
+		'try { log = fs.readFileSync(path.join(a[3], "kit-push.log"), "utf8"); } catch { log = ""; }',
 		'process.exit(log.split("\\n").some((l) => { const p = l.split(" "); return (p[1] === "owner" || p[1] === "owner-hand") && p[2] === a[1]; }) ? 1 : 0);',
 		'',
 	].join('\n');
@@ -1357,6 +1357,7 @@ test('R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and 
 	assert.match(locked.stderr, /kit-push\.lock/, `the refusal names the lock: ${locked.stderr}`);
 	fs.rmSync(path.join(common, 'kit-push.lock'), { recursive: true });
 	// A push log that cannot be written refuses the owner push: the yes cannot be spent.
+	fs.rmSync(path.join(common, 'kit-push.log'), { force: true });
 	fs.mkdirSync(path.join(common, 'kit-push.log'));
 	const unlogged = hook(tag, yes);
 	assert.notEqual(unlogged.status, 0, `an unwritable kit-push.log refuses an owner push: ${unlogged.stdout}${unlogged.stderr}`);
