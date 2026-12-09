@@ -928,3 +928,17 @@ test('U4 R1-F4 R1-F5 build-record enforces valueCard Proof <=110 chars Verificat
 		assert.match(mod.receiptSocketProblems(badDepth).join('\n'), /nests past 4 levels/, `accepted depth 5 in ${where}`);
 	}
 });
+
+// why: catches R6-F7 receiptSocketProblems missing Windows UNC host paths and throwing TypeError on undefined artifact values
+// planted: {"file":"scripts/build-record.mjs","was":"const bytes = (v) => { const s = JSON.stringify(v); return s === undefined ? 0 : Buffer.byteLength(s); };","to":"const bytes = (v) => Buffer.byteLength(JSON.stringify(v));"}
+test('R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not throw on undefined artifact values', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	const unc = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: { note: '\\\\server\\share\\leak.txt' } } };
+	assert.match(mod.receiptSocketProblems(unc).join('\n'), /host path/i, 'accepted Windows UNC path');
+	const undef = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: undefined } };
+	let probs;
+	let err;
+	try { probs = mod.receiptSocketProblems(undef); } catch (e) { err = e; }
+	assert.equal(err, undefined, `receiptSocketProblems threw on undefined artifact value: ${err?.message}`);
+	assert.ok(Array.isArray(probs));
+});

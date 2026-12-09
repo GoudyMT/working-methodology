@@ -210,3 +210,49 @@ test('U4 R1-F6 ledger.mjs rollupLedger refuses an orphan .gz archive without sta
 	assert.match(refusal(() => mod.rollupLedger(opts)), /rollup refused[\s\S]*state/i);
 	assert.equal(fs.readFileSync(file, 'utf8'), live);
 });
+
+// why: catches R6-F1 rollupLedger gluing rows when prior gz lacks a trailing LF and failing to preserve archive/state integrity on crash
+// planted: {"file":"user/kit-tools/ledger.mjs","was":"const sep = old.length && old[old.length - 1] !== 10 ? Buffer.from('\\n') : Buffer.alloc(0);","to":"const sep = Buffer.alloc(0);"}
+test('R6-F1 rollupLedger separates prior gz lacking trailing LF and keeps archive hash check fail-closed', async () => {
+	const mod = await load(LEDGER);
+	const dir = kitTemp.makeTemp('ledger-r6f1-');
+	const file = path.join(dir, 'findings.jsonl');
+	const archiveDir = path.join(dir, 'archive');
+	fs.mkdirSync(archiveDir, { recursive: true });
+	const priorGz = zlib.gzipSync(Buffer.from(JSON.stringify(finding(1))));
+	priorGz[9] = 255;
+	const gzPath = path.join(archiveDir, 'findings.jsonl.gz');
+	fs.writeFileSync(gzPath, priorGz);
+	fs.writeFileSync(`${file}.archive.json`, `${JSON.stringify({ sha256: crypto.createHash('sha256').update(priorGz).digest('hex') })}\n`);
+	mod.appendLedgerRow(file, 'findings', finding(2));
+	mod.appendLedgerRow(file, 'findings', finding(3));
+	const res = mod.rollupLedger({ file, kind: 'findings', archiveDir, keepRecent: 1 });
+	assert.equal(res.archived, 1);
+	const lines = zlib.gunzipSync(fs.readFileSync(gzPath)).toString('utf8').split('\n').filter(Boolean);
+	assert.equal(lines.length, 2, `prior gz without trailing LF glued rows: ${lines.join(' | ')}`);
+	assert.deepEqual(lines.map((l) => JSON.parse(l).id), ['F-1', 'F-2']);
+});
+
+// why: catches R6-F8 readLedger and rollupLedger accepting an unknown kind on an empty file and ledger check ignoring caps.ledgerMaxBytes
+// planted: {"file":"user/kit-tools/ledger.mjs","was":"if (!Object.hasOwn(LEDGER_FILES, kind)) return { ok: false, lines: [], rows: [], errors: [`unknown ledger kind: ${kind}`] };","to":"if (false) return { ok: false, lines: [], rows: [], errors: [] };"}
+test('R6-F8 readLedger and rollupLedger reject unknown kind on empty files and check enforces caps.ledgerMaxBytes', async () => {
+	const mod = await load(LEDGER);
+	const { spawnSync } = await import('node:child_process');
+	const dir = kitTemp.makeTemp('ledger-r6f8-');
+	const empty = path.join(dir, 'empty.jsonl');
+	fs.writeFileSync(empty, '');
+	const r = mod.readLedger(empty, 'bogus');
+	assert.equal(r.ok, false, 'readLedger accepted unknown kind on empty file');
+	assert.match(r.errors.join('\n'), /unknown ledger kind/i);
+	assert.match(refusal(() => mod.rollupLedger({ file: empty, kind: 'bogus', archiveDir: path.join(dir, 'arch') })), /unknown ledger kind/i);
+	const overDir = path.join(dir, 'over');
+	fs.mkdirSync(overDir, { recursive: true });
+	for (const name of Object.values(mod.LEDGER_FILES)) fs.writeFileSync(path.join(overDir, name), '');
+	const bigLines = [];
+	for (let i = 0; i < 400; i++) bigLines.push(JSON.stringify(finding(i)));
+	fs.writeFileSync(path.join(overDir, 'findings.jsonl'), `${bigLines.join('\n')}\n`);
+	assert.ok(fs.statSync(path.join(overDir, 'findings.jsonl')).size > 65536);
+	const chk = spawnSync(process.execPath, [LEDGER, 'check', '--dir', overDir], { encoding: 'utf8' });
+	assert.equal(chk.status, 1, `ledger check passed >65536B file: ${chk.stdout}${chk.stderr}`);
+	assert.match(chk.stderr, /65536|ledgerMaxBytes|over/i);
+});

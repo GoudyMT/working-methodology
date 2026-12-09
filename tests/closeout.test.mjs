@@ -1936,3 +1936,65 @@ test('repeat: ci-shape policyShapeOf and closeout checkResult run twice on one t
 	assert.ok(first.shape.gaps.length >= 2, `the pin and the swallow are both gaps: ${JSON.stringify(first.shape)}`);
 	assert.equal(first.closeout.problems.length, 1, `the corrupt closeout is one problem: ${JSON.stringify(first.closeout)}`);
 });
+
+// why: catches R6-F2 pairProblems rejecting a side-branch fix(ci) against post-divergence main and letting a merged side cifix overwrite main's newer diagnosis
+// planted: {"file":"user/kit-tools/closeout.mjs","was":"const parentLines = new Set(parents.flatMap((p) => recordAt(root, p, rel) || []));","to":"const parentLines = null;"}
+test('R6-F2 pairProblems seeds side branches from fork lineage and preserves main newest diagnosis across merge', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const dir = kitTemp.makeTemp('co-r6f2-');
+	const sh = (...a) => { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' }); assert.equal(r.status, 0, `${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+	sh('init', '-q', '-b', 'main');
+	sh('config', 'core.autocrlf', 'false');
+	const ciCommit = (msg) => sh('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', msg);
+	write(dir, 'VERSION', '1.2.0\n');
+	write(dir, 'a.mjs', 'export const a = 0;\n');
+	write(dir, 'b.mjs', 'export const b = 0;\n');
+	write(dir, 'c.mjs', 'export const c = 0;\n');
+	write(dir, 'docs/builds/1.2.0.json', JSON.stringify({ version: '1.2.0' }));
+	sh('add', '.'); ciCommit('base');
+	const swept = sh('rev-parse', 'HEAD');
+	const diag = (key, files) => JSON.stringify({ key, files, cause: 'code', fix: 'update the failing module logic to match contract', attempt: 1, at: '2026-12-08T00:00:00Z' });
+	const L1 = diag('ci:a', ['a.mjs']);
+	const L2 = diag('ci:b', ['b.mjs']);
+	const L3 = diag('ci:c', ['c.mjs']);
+	write(dir, 'docs/builds/1.2.0.json', JSON.stringify({ version: '1.2.0', sweep: { commit: swept, fixes: [] } }));
+	write(dir, 'docs/builds/1.2.0.closeout.json', JSON.stringify({ version: '1.2.0', head: swept, findings: [], tickets: [] }));
+	write(dir, 'docs/builds/1.2.0.cifix.jsonl', `${L1}\n`);
+	sh('add', '.'); ciCommit('chore: closeout and L1');
+	sh('checkout', '-qb', 'side');
+	write(dir, 'a.mjs', 'export const a = 1;\n');
+	sh('add', 'a.mjs'); ciCommit('fix(ci): fix a from fork L1');
+	write(dir, 'docs/builds/1.2.0.cifix.jsonl', `${L1}\n${L2}\n`);
+	sh('add', 'docs/builds/1.2.0.cifix.jsonl'); ciCommit('chore: side L2');
+	write(dir, 'b.mjs', 'export const b = 1;\n');
+	sh('add', 'b.mjs'); ciCommit('fix(ci): fix b from side L2');
+	sh('checkout', '-q', 'main');
+	write(dir, 'docs/builds/1.2.0.cifix.jsonl', `${L1}\n${L3}\n`);
+	sh('add', 'docs/builds/1.2.0.cifix.jsonl'); ciCommit('chore: main L3');
+	const m = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', 'side', '-m', 'merge side'], { cwd: dir, encoding: 'utf8' });
+	if (m.status !== 0) {
+		write(dir, 'docs/builds/1.2.0.cifix.jsonl', `${L1}\n${L3}\n${L2}\n`);
+		sh('add', 'docs/builds/1.2.0.cifix.jsonl');
+		ciCommit('merge side');
+	}
+	write(dir, 'c.mjs', 'export const c = 1;\n');
+	sh('add', 'c.mjs'); ciCommit('fix(ci): fix c from main L3');
+	const got = closeoutMod.checkResult(dir);
+	assert.deepEqual(got.problems, [], `unexpected closeout problems: ${got.problems.join(' | ')}`);
+});
+
+// why: catches R6-F5 askProblems skipping non-correction/ruling rows and raw >512-byte padded lines in docs/ledger/asks.jsonl
+// planted: {"file":"user/kit-tools/closeout.mjs","was":"const r = readLedger(path.join(root, rel), 'asks');","to":"const r = { ok: true, errors: [] };"}
+test('R6-F5 askProblems validates every asks.jsonl row with ledger rules including secrets host paths and raw 512B cap', async () => {
+	const closeoutMod = await import(pathToFileURL(CLOSEOUT).href);
+	const root = mk();
+	const sha = 'a'.repeat(64);
+	const fakeKey = `${'sk'}-${'ant'}-${'a'.repeat(24)}`;
+	const badKind = JSON.stringify({ id: 'A-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', kind: 'clarification', askSha256: sha, rootCause: `leaked C:/Users/alice/x ${fakeKey}` });
+	const padded = `${JSON.stringify({ id: 'A-2', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', kind: 'correction', askSha256: sha, rootCause: 'twenty plus characters explaining the root cause', guardTarget: 'user/kit-hooks/g.cjs' })}${' '.repeat(400)}`;
+	write(root, 'docs/ledger/asks.jsonl', `${badKind}\n${padded}\n`);
+	const got = closeoutMod.checkResult(root);
+	assert.ok(got.problems.length >= 2, `expected >=2 problems, got: ${JSON.stringify(got.problems)}`);
+	assert.match(got.problems.join('\n'), /secret|host path/i);
+	assert.match(got.problems.join('\n'), /512/);
+});

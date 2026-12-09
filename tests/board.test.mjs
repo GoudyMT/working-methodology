@@ -218,3 +218,38 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 	assert.equal(badFlag.status, 2, `bad --port 70000 exited ${badFlag.status}`);
 	assert.match(badFlag.stderr, /port/i);
 });
+
+// why: catches EVT-0192 Opt V1 board.checkVisualLock ignoring optional visualSpecSha256 and R3-F5/R3-F7 unsafe-inline CSP and 500 error leak
+// planted: {"file":"user/kit-tools/board.mjs","was":"if (typeof expectedSha === 'string' && expectedSha !== '') {","to":"if (false) {"}
+test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body', async () => {
+	const mod = await load(BOARD);
+	const crypto = await import('node:crypto');
+	const root = project('B6');
+	const specBytes = fs.readFileSync(path.join(root, SPEC));
+	const goodSha = crypto.createHash('sha256').update(specBytes).digest('hex');
+	write(root, 'kit.config.json', config({ visualSpecSha256: goodSha }));
+	assert.equal(mod.checkVisualLock(root, { isKitRepo: true }).ok, true, 'matching visualSpecSha256 refused');
+	write(root, 'kit.config.json', config({ visualSpecSha256: '0'.repeat(64) }));
+	const badKit = mod.checkVisualLock(root, { isKitRepo: true });
+	assert.equal(badKit.ok, false, 'mismatched visualSpecSha256 accepted in kit mode');
+	assert.match(badKit.reason, /sha256|hash|mismatch/i);
+
+	const homeDir = kitTemp.makeTemp('board-v1-home-');
+	const consumer = kitTemp.makeTemp('board-v1-consumer-');
+	write(consumer, 'README.md', '# consumer spec\n');
+	const cSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(consumer, 'README.md'))).digest('hex');
+	write(homeDir, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true, visualSpecRef: 'README.md', visualSpecSha256: '0'.repeat(64) }));
+	assert.equal(mod.checkVisualLock(consumer, { homeDir }).ok, false, 'mismatched visualSpecSha256 accepted in consumer mode');
+	write(homeDir, '.claude/kit-tools/visual-lock-approved.json', JSON.stringify({ visualLockApproved: true, visualSpecRef: 'README.md', visualSpecSha256: cSha }));
+	assert.equal(mod.checkVisualLock(consumer, { homeDir }).ok, true, 'matching consumer visualSpecSha256 refused');
+
+	const html = mod.renderHtml(mod.buildSummary(root));
+	assert.doesNotMatch(html, /script-src[^"]*unsafe-inline/, 'CSP allows unsafe-inline scripts');
+	const m = html.match(/script-src 'sha256-([A-Za-z0-9+/=]+)'/);
+	assert.ok(m, 'CSP does not pin the inline script by sha256 hash');
+	const scriptBody = html.match(/<script>([\s\S]*?)<\/script>/);
+	assert.ok(scriptBody, 'inline script block missing');
+	assert.equal(m[1], crypto.createHash('sha256').update(scriptBody[1], 'utf8').digest('base64'), 'CSP sha256 does not match inline script');
+	const boardSrc = fs.readFileSync(BOARD, 'utf8');
+	assert.doesNotMatch(boardSrc, /send\(500,\s*'text\/plain',\s*`\$\{e\.message\}/, 'HTTP 500 still echoes e.message');
+});

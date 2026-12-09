@@ -87,3 +87,17 @@ test('a hold whose hook file is in neither user/kit-hooks nor project/.claude st
 	assert.match(r.out, /user[\\/]kit-hooks/);
 	assert.match(r.out, /project[\\/]\.claude/);
 });
+
+// why: catches R6-F6 hold-check calibration accepting array observations or non-plain-object per-hold entries
+// planted: {"file":"user/kit-tools/hold-check.mjs","was":"const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);","to":"const isPlain = () => true;"}
+test('R6-F6 evaluateCalibration rejects non-plain-object observations and non-plain-object per-hold entries', async () => {
+	const { evaluateCalibration } = await import('../user/kit-tools/hold-check.mjs');
+	const holds = [{ id: 'h1', hook: 'h.cjs', mode: 'log', tier: 'high' }];
+	assert.throws(() => evaluateCalibration(holds, []), /observations.*object/i);
+	assert.throws(() => evaluateCalibration(holds, null), /observations.*object/i);
+	for (const bad of ['bad', 42, null, []]) {
+		assert.throws(() => evaluateCalibration(holds, { h1: bad }), /h1.*object/i, `accepted ${JSON.stringify(bad)}`);
+	}
+	const ok = evaluateCalibration(holds, { h1: { tp: 2, fp: 0, tn: 1, fn: 0 } });
+	assert.equal(ok[0].exposures, 3);
+});

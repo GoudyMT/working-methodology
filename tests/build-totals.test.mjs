@@ -169,3 +169,32 @@ test('U4 R1-F3 build-totals and plan-drift scope fence-expand per evRef and coun
 	assert.deepEqual(driftMod.fenceExpandSummary(dir, { evRef: 'EVT-0003' }), { plannedCount: 0, expandedCount: 0, expandedFiles: [], driftClean: true });
 	assert.deepEqual(driftMod.fenceExpandSummary(dir, { since: '2026-12-08T00:00:00Z' }), { plannedCount: 0, expandedCount: 1, expandedFiles: ['src/new.mjs'], driftClean: false });
 });
+
+// why: catches R6-F3 computeTotals exceeding the 512-byte runs.jsonl row cap on realistic build inputs
+// planted: {"file":"user/kit-tools/build-totals.mjs","was":"if (Buffer.byteLength(JSON.stringify(row)) > ROW_MAX_BYTES)","to":"if (false)"}
+test('R6-F3 computeTotals trims null optional metrics when a realistic runs row would exceed 512 bytes', async () => {
+	const mod = await load(TOTALS);
+	const ledger = await load(LEDGER);
+	const realisticEvents = [
+		{ kind: 'spawn', at: '2026-12-08T12:34:56.789Z', evRef: 'evt-20261208-0001', auth: 'subscription', apiUsd: 12.34, subEqUsd: 45.67, tokTurn: 12345, callTurn: 14, shChars: 256, subHitPct: 88.5, subCwTok: 120000 },
+		{ kind: 'unit-close', at: '2026-12-08T12:40:00.123Z', evRef: 'evt-20261208-0001', repN: 3, repUsd: 1.25 },
+	];
+	let row;
+	let err;
+	try {
+		row = mod.computeTotals({
+			events: realisticEvents,
+			drift: drift({ addedLines: 4500, deletedLines: 1200, codeAdded: 3000, testAdded: 1500 }),
+			build: 'build-26',
+			ver: '2.0.0',
+			evRef: 'evt-20261208-0001',
+			ts: '2026-12-08T12:40:00.123Z',
+			priorStreak: 12,
+		});
+	} catch (e) {
+		err = e;
+	}
+	assert.equal(err, undefined, `computeTotals threw on realistic input: ${err?.message}`);
+	assert.ok(Buffer.byteLength(JSON.stringify(row)) <= 512, `row exceeded 512 bytes: ${Buffer.byteLength(JSON.stringify(row))}`);
+	assert.deepEqual(ledger.validateLedgerRow('runs', row).errors, []);
+});
