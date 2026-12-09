@@ -168,12 +168,12 @@ function viaApprove(body, args) {
 // planted: {"file":"scripts/verify.mjs","was":"const MOTION_FLOOR_RANK = 2;","to":"const MOTION_FLOOR_RANK = 1;"}
 test('U2 scripts/verify.mjs runs quick mode --seat-tuple --json 15 TWINS and --base-parity', () => {
 	assert.ok(fs.existsSync(VERIFY), 'scripts/verify.mjs exists');
-	// Quick mode on the kit itself: the 14 round-zero twin pairs and the approve.mjs pair, all identical.
+	// Quick mode on the kit itself: the 24 twin pairs (14 round-zero + 10 skill scripts), all identical.
 	const live = node(KIT, [VERIFY, '--quick', '--json']);
 	assert.equal(live.status, 0, live.stdout + live.stderr);
 	const q = json(live);
 	assert.equal(q.ok, true);
-	assert.equal(q.twins.length, 15);
+	assert.equal(q.twins.length, 24);
 	assert.ok(q.twins.every((t) => t.same === true), JSON.stringify(q.twins));
 	const named = new Set(q.twins.flatMap((t) => [t.source, t.copy]));
 	for (const f of ['user/skills/pre-pr-sweep/approve.mjs', 'project/.agents/skills/pre-pr-sweep/approve.mjs', 'user/kit-tools/audits/safe-spawn.cjs', 'user/kit-tools/audits/visuals.mjs', 'project/.claude/name-check.mjs']) {
@@ -181,7 +181,7 @@ test('U2 scripts/verify.mjs runs quick mode --seat-tuple --json 15 TWINS and --b
 	}
 	// A copy of the kit with one twin drifted fails, and a stub coherence audit is run exactly once, on disk and in CI.
 	const dir = makeTemp('u2-kit-');
-	for (const d of ['scripts', 'user', 'project']) fs.cpSync(path.join(KIT, d), path.join(dir, d), { recursive: true });
+	for (const d of ['scripts', 'user', 'project', 'rules']) fs.cpSync(path.join(KIT, d), path.join(dir, d), { recursive: true });
 	fs.copyFileSync(path.join(KIT, 'kit.config.json'), path.join(dir, 'kit.config.json'));
 	const seen = path.join(makeTemp('u2-coherence-'), 'runs.log');
 	put(dir, { 'scripts/coherence-audit.mjs': "import fs from 'node:fs';\nfs.appendFileSync(process.env.COHERENCE_LOG, 'run\\n');\nprocess.exit(Number(process.env.COHERENCE_EXIT || 0));\n" });
