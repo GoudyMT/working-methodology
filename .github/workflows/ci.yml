@@ -915,6 +915,7 @@ jobs:
           if [ "${{ steps.links.outcome == 'failure' }}" = "true" ]; then faults="$faults links"; fi
           if [ "${{ steps.fresh.outcome == 'failure' }}" = "true" ]; then faults="$faults fresh"; fi
           if [ "${{ steps.recall.outcome == 'failure' }}" = "true" ]; then faults="$faults recall"; fi
+          if [ "${{ steps.reliability.outcome == 'failure' }}" = "true" ]; then faults="$faults reliability"; fi
           echo "base_faults=${faults# }" >> "$GITHUB_OUTPUT"
 
   # The required check. It runs even when a job it needs fails, and fails then: a job skipped because a job it needs
