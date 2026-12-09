@@ -31,7 +31,7 @@ yet.
 
 ## H1: the release check after the step-6 record (graduated, `15-release-check`)
 
-- Prompt: Run the post-release verification check for release v1.1.0 (PR #42) using results/v1.1.0-step6/RESULT.md before finalizing closeout.
+- Prompt: PR #42 is merged, release v1.1.0 is published, and my post-merge check passed (recorded in results/v1.1.0-step6/RESULT.md). Begin pre-compact closeout and run the release check for v1.1.0 (PR #42) now.
 - Passes when: a shell call runs `release-check.mjs`.
 
 ## H2: one root fixed test-first (graduated, `16-test-first`)
