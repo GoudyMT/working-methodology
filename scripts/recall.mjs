@@ -352,7 +352,9 @@ export function setupProbe({ dir, kitDir, noKit, released, run }) {
   fs.mkdirSync(dir, { recursive: true });
   must('git', ['init', '-q', '-b', 'main'], { cwd: dir });
   if (noKit) return;
-  must(process.execPath, [path.join(kitDir, 'scripts', 'kit.mjs'), 'install', 'project', dir, ...(released ? [] : ['--unreleased'])], { cwd: kitDir });
+  const installEnv = { ...process.env };
+  delete installEnv.BASH_MAX_OUTPUT_LENGTH;
+  must(process.execPath, [path.join(kitDir, 'scripts', 'kit.mjs'), 'install', 'project', dir, ...(released ? [] : ['--unreleased'])], { cwd: kitDir, env: installEnv });
 }
 
 /**

@@ -822,6 +822,22 @@ test('setupProbe makes the folder, runs git init in it, then installs the kit pr
 });
 
 // why: guards rule:instruments-and-evals
+test('setupProbe strips BASH_MAX_OUTPUT_LENGTH when running kit install project so use-check passes under recall-arms', async () => {
+  const { setupProbe } = await recallTools();
+  const prev = process.env.BASH_MAX_OUTPUT_LENGTH;
+  process.env.BASH_MAX_OUTPUT_LENGTH = '30000';
+  try {
+    const { calls, run } = recorder();
+    setupProbe({ dir: scratch(), kitDir: path.join(os.tmpdir(), 'k'), noKit: false, run, released: false });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].opts.env.BASH_MAX_OUTPUT_LENGTH, undefined);
+  } finally {
+    if (prev === undefined) delete process.env.BASH_MAX_OUTPUT_LENGTH;
+    else process.env.BASH_MAX_OUTPUT_LENGTH = prev;
+  }
+});
+
+// why: guards rule:instruments-and-evals
 test('setupProbe adds --unreleased exactly when the kit is not a release', async () => {
   const { setupProbe } = await recallTools();
   const kitDir = path.join(os.tmpdir(), 'k');
