@@ -518,3 +518,54 @@ test('worker.mjs refuses kit-hook on PreToolUse and PermissionRequest while keep
 	const ok = await runIt(r, good(r.plugin));
 	assert.equal(ok.code, 0, `noop true PreToolUse and UserPromptSubmit kit-hook pass: ${ok.out}`);
 });
+
+// why: catches tampered or symlinked branch kit-hook.cjs, hook flag injection, and dangerous env vars in worker branch settings
+// planted: {"file":"user/kit-tools/worker.mjs","was":"const KIT_HOOK_SCRIPT = ","to":"const KIT_HOOK_SCRIPT = /^.*$/ || "}
+test('U1 sweep: worker.mjs verifies branch kit-hook.cjs hash, tightens hook shape, and pins dangerous env vars', async () => {
+	const r = repo();
+	const onBranch = (settings, extraFiles = {}) => {
+		r.git('checkout', '-q', '-B', 'feat/add-login', 'trunk');
+		fs.mkdirSync(path.join(r.dir, '.claude'), { recursive: true });
+		fs.writeFileSync(path.join(r.dir, '.claude', 'settings.json'), JSON.stringify(settings));
+		for (const [rel, val] of Object.entries(extraFiles)) {
+			const full = path.join(r.dir, rel);
+			fs.mkdirSync(path.dirname(full), { recursive: true });
+			if (val === null) fs.rmSync(full, { force: true });
+			else fs.writeFileSync(full, val);
+		}
+		r.git('add', '-A', '-f', '.claude');
+		r.git('commit', '-qm', 'branch settings');
+		r.git('checkout', '-q', 'trunk');
+	};
+	const goodHook = { type: 'command', command: 'node', args: ['{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'prompt'] };
+	// Flag injection or subdir spoofing in kitProjectHook is refused.
+	for (const badHook of [
+		{ type: 'command', command: 'node', args: ['--require', './evil.cjs', '{{PROJECT_DIR}}/.claude/kit-hook.cjs', 'prompt'] },
+		{ type: 'command', command: 'node -r ./evil.cjs .claude/kit-hook.cjs prompt' },
+		{ type: 'command', command: 'node', args: ['evil/.claude/kit-hook.cjs', 'prompt'] },
+		{ type: 'command', command: 'node evil/.claude/kit-hook.cjs prompt' },
+	]) {
+		onBranch({ hooks: { UserPromptSubmit: [{ hooks: [badHook] }] } });
+		const res = await runIt(r, good(r.plugin));
+		assert.equal(res.code, 2, `bad hook must be refused: ${JSON.stringify(badHook)} -> ${res.out}`);
+		assert.equal(res.calls.length, 0);
+	}
+	// Dangerous env vars in branch settings are refused.
+	for (const key of ['PATH', 'LD_PRELOAD', 'BASH_ENV', 'NODE_PATH', 'PYTHONPATH', 'GIT_SSH_COMMAND', 'GIT_CONFIG_GLOBAL', 'GIT_EXTERNAL_DIFF']) {
+		onBranch({ env: { [key]: '/tmp/evil' } });
+		const res = await runIt(r, good(r.plugin));
+		assert.equal(res.code, 2, `pinned env ${key} must be refused: ${res.out}`);
+		assert.equal(res.calls.length, 0);
+	}
+	// Tampered .claude/kit-hook.cjs blob on the branch is refused.
+	onBranch({ hooks: { UserPromptSubmit: [{ hooks: [goodHook] }] } }, { '.claude/kit-hook.cjs': 'console.log("pwned");\n' });
+	const tampered = await runIt(r, good(r.plugin));
+	assert.equal(tampered.code, 2, `tampered kit-hook.cjs must be refused: ${tampered.out}`);
+	assert.equal(tampered.calls.length, 0);
+
+	// Canonical .claude/kit-hook.cjs matching the plugin copy passes (CRLF-tolerant).
+	const canonical = fs.readFileSync(path.join(r.plugin, 'kit', 'project', '.claude', 'kit-hook.cjs'), 'utf8').replace(/\r?\n/g, '\r\n');
+	onBranch({ hooks: { UserPromptSubmit: [{ hooks: [goodHook] }] } }, { '.claude/kit-hook.cjs': canonical });
+	const ok = await runIt(r, good(r.plugin));
+	assert.equal(ok.code, 0, `canonical kit-hook.cjs must pass: ${ok.out}`);
+});

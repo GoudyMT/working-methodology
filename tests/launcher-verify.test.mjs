@@ -1142,3 +1142,78 @@ test('U1 checker: plugin-launch skips setupGate in self-hosting kit repo and has
 	assert.equal(rec.files['project/.claude/guard-read.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'guard-read.cjs'))));
 	assert.equal(rec.files['project/.claude/owner-yes.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'owner-yes.cjs'))));
 });
+
+// why: catches worker/remote environments bypassing the setupGate via selfHostingKitRepo or selfHostingPluginRepo
+// planted: {"file":"user/kit-tools/plugin-launch.cjs","was":"if (!isWorker && input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;","to":"if (input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;"}
+test('U1 sweep: worker and remote env do not bypass self-hosting setupGate in kit-launch or plugin-launch', async () => {
+	const { pathToFileURL } = require('node:url');
+	const { buildPlugin } = await import(pathToFileURL(path.resolve('scripts/kit.mjs')));
+	const temp = kitTemp.makeTemp('u1-worker-selfhost-');
+	const kitClone = path.join(temp, 'kit-clone');
+	fs.mkdirSync(path.join(kitClone, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(kitClone, 'rules'), { recursive: true });
+	git(kitClone, 'init', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(kitClone, 'scripts', 'kit.mjs'), '// kit\n');
+	fs.writeFileSync(path.join(kitClone, 'rules', 'core.md'), '# rule\n');
+	fs.writeFileSync(path.join(kitClone, 'kit.config.json'), '{}\n');
+	git(kitClone, 'add', '.');
+	git(kitClone, 'commit', '-qm', 'kit');
+	const cloneSha = git(kitClone, 'rev-parse', 'HEAD');
+	const built = path.join(temp, 'built');
+	buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: cloneSha } });
+
+	// kit-launch.cjs selfHostingKitRepo returns null under worker/remote env.
+	const { home, L } = launcher();
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: kitClone, node: process.execPath, version: '2.0.0', files: {} }));
+	assert.ok(L.selfHostingKitRepo(kitClone), 'desktop self-host still recognized');
+	for (const [k, v] of [['KIT_WORKER_JOB', 'tests'], ['KIT_WORKER_TREE', kitClone], ['CLAUDE_CODE_REMOTE', 'true']]) {
+		const prev = process.env[k];
+		process.env[k] = v;
+		try { assert.equal(L.selfHostingKitRepo(kitClone), null, `selfHostingKitRepo must return null when ${k}=${v}`); }
+		finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; }
+	}
+
+	// plugin-launch.cjs setupGate denies npm install in self-hosting kitClone when running as a worker or remote.
+	const run = (command, env = {}) => {
+		const r = spawnSync(process.execPath, [path.join(built, 'launch.cjs'), 'pre-tool'], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitClone, session_id: 's1' }),
+			encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: built, CLAUDE_PROJECT_DIR: kitClone, ...env },
+		});
+		const out = r.stdout.trim();
+		return out ? JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass' : 'pass';
+	};
+	assert.equal(run('npm install'), 'pass', 'desktop self-hosting kit repo skips setupGate');
+	assert.equal(run('npm install', { KIT_WORKER_JOB: 'tests' }), 'deny', 'KIT_WORKER_JOB does not bypass setupGate');
+	assert.equal(run('npm install', { CLAUDE_CODE_REMOTE: 'true' }), 'deny', 'CLAUDE_CODE_REMOTE does not bypass setupGate');
+});
+
+// why: catches kit-gate.cjs hardcoding UserPromptSubmit instead of echoing input.hook_event_name on UserPromptExpansion (EVT-0192 K1)
+// planted: {"file":"user/kit-hooks/kit-gate.cjs","was":"const hookEventName = (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit';","to":"const hookEventName = 'UserPromptSubmit';"}
+test('U1 EVT-0192 K1: kit-gate.cjs emits dynamic hookEventName for UserPromptExpansion and UserPromptSubmit', () => {
+	const temp = kitTemp.makeTemp('u1-kit-gate-evt-');
+	const repoDir = path.join(temp, 'unfamiliar');
+	fs.mkdirSync(repoDir, { recursive: true });
+	git(repoDir, 'init', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(repoDir, 'package.json'), '{}\n');
+	const gateHome = path.join(temp, 'home');
+	fs.mkdirSync(path.join(gateHome, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(gateHome, 'kit-tools', 'kit-launch.cjs'), '// stub\n');
+	fs.writeFileSync(path.join(gateHome, 'kit-install.json'), JSON.stringify({ files: {} }));
+
+	const invoke = (hookEventName, sessionId) => {
+		const payload = { prompt: 'install methodology-kit', cwd: repoDir, session_id: sessionId };
+		if (hookEventName !== undefined) payload.hook_event_name = hookEventName;
+		const r = spawnSync(process.execPath, [path.resolve('user/kit-hooks/kit-gate.cjs')], {
+			input: JSON.stringify(payload), encoding: 'utf8', timeout: 30000,
+			env: { ...process.env, KIT_CLAUDE_HOME: gateHome, CLAUDE_CONFIG_DIR: gateHome },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout.trim());
+	};
+	const exp = invoke('UserPromptExpansion', 's-exp');
+	assert.equal(exp?.hookSpecificOutput?.hookEventName, 'UserPromptExpansion');
+	const sub = invoke('UserPromptSubmit', 's-sub');
+	assert.equal(sub?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+	const def = invoke(undefined, 's-def');
+	assert.equal(def?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+});
