@@ -1007,6 +1007,51 @@ test('every recall session runs in the probe folder with the question as its inp
 });
 
 // why: guards rule:instruments-and-evals
+test('askAll uses --max-turns 12 and retries once ONLY on Reached max turns, keeping auth and other errors fail-fast', async (t) => {
+  const { askAll, probePath } = await recallTools();
+  t.mock.method(console, 'log', () => {});
+  const dir = probePath(path.join(os.tmpdir(), 'osh'));
+  const qs = [{ n: 1, q: 'Q1?', key: 'k1' }];
+
+  // Single Reached max turns followed by a valid answer succeeds on the 1 bounded retry with --max-turns 12.
+  let n1 = 0;
+  const seenMaxTurns = [];
+  const lines = askAll({
+    qs,
+    projectDir: dir,
+    run: (_cmd, args) => {
+      n1++;
+      seenMaxTurns.push(args[args.indexOf('--max-turns') + 1]);
+      return n1 === 1 ? { status: 1, stdout: 'Error: Reached max turns (12)' } : { status: 0, stdout: 'good answer\n' };
+    },
+  });
+  assert.equal(n1, 2);
+  assert.deepEqual(seenMaxTurns, ['12', '12']);
+  assert.ok(lines.includes('> good answer'));
+
+  // Two consecutive Reached max turns exhaust the single retry and fail fast (exactly 2 calls, no 3rd).
+  let n2 = 0;
+  assert.throws(() => askAll({
+    qs,
+    projectDir: dir,
+    run: () => { n2++; return { status: 1, stderr: 'Error: Reached max turns (12)' }; },
+  }), /question 1: no answer \(exit 1\): Error: Reached max turns/);
+  assert.equal(n2, 2);
+
+  // Auth / OAuth and other errors NEVER retry (exactly 1 call).
+  for (const err of [
+    { status: 1, stdout: 'Not logged in - Please run /login' },
+    { status: 1, stdout: 'Failed to authenticate: OAuth session expired and could not be refreshed' },
+    { status: 1, stderr: 'network timeout' },
+    { status: 0, stdout: '   ' },
+  ]) {
+    let calls = 0;
+    assert.throws(() => askAll({ qs, projectDir: dir, run: () => { calls++; return err; } }));
+    assert.equal(calls, 1, `must not retry on ${JSON.stringify(err)}`);
+  }
+});
+
+// why: guards rule:instruments-and-evals
 test('a whole recall run asks in a neutral folder with the kit installed, saves the answers, and cleans up after itself', async () => {
   const { recallRun, currentVersion, questionCount } = await recallTools();
   const { kit, home } = makeKit();

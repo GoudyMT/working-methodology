@@ -41,7 +41,8 @@ const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUESTIONS = path.join(KIT, 'docs', 'evals', 'recall-questions.md');
 // Raw answers quote local paths, so they stay in the gitignored reports folder; only scores are committed.
 const OUT_DIR = path.join(KIT, 'reports', 'evals');
-const MAX_TURNS = '8';
+const MAX_TURNS = '12';
+const MAX_TURNS_RETRIES = 1;
 // MC2: each session names its model and effort, so neither a saved default nor a new release moves the ruler. Pinned to
 // what the owner's main sessions really run (Opus 5.5 at medium, read from the session records on 2026-11-14), never
 // to a setting they do not reach. A change here is a new ruler: it needs its own baseline.
@@ -628,17 +629,22 @@ export function askAll({ qs, projectDir, run, model = RECALL_MODEL, env = proces
   // Each question is one short session, so the five minute prompt cache is the cheaper one.
   const sessionEnv = { ...scrubRecallEnv(env, { noKit }).env, CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m' };
   for (const { n, q, key } of qs) {
-    const r = run('claude', ['-p', '--model', model, '--effort', RECALL_EFFORT, '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read,Grep,Glob',
-      '--disallowedTools', 'Edit,Write,Bash,PowerShell,WebFetch,WebSearch,Agent', '--max-turns', MAX_TURNS,
-      '--no-session-persistence'], { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
-    const answer = (r.stdout || '').trim();
-    // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
-    if (/Not logged in/i.test(answer)) {
-      const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
-      throw new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`);
-    }
-    if (r.status !== 0 || !answer) {
-      throw new Error(`question ${n}: no answer (exit ${r.status}): ${(answer || r.stderr || '').trim().slice(0, 200)}`);
+    let r;
+    let answer = '';
+    for (let attempt = 0; attempt <= MAX_TURNS_RETRIES; attempt++) {
+      r = run('claude', ['-p', '--model', model, '--effort', RECALL_EFFORT, '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read,Grep,Glob',
+        '--disallowedTools', 'Edit,Write,Bash,PowerShell,WebFetch,WebSearch,Agent', '--max-turns', MAX_TURNS,
+        '--no-session-persistence'], { cwd: projectDir, input: q, encoding: 'utf8', timeout: 600000, env: sessionEnv });
+      answer = (r.stdout || '').trim();
+      // A failed session is not an answer: stop rather than save a run that would score as a wrong answer.
+      if (/Not logged in/i.test(answer)) {
+        const folder = (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')).split(path.sep).join('/');
+        throw new Error(`question ${n}: no answer: Claude Code is not logged in for the config folder ${folder}. Run claude, then /login, with CLAUDE_CONFIG_DIR set to that folder, and run recall again.`);
+      }
+      if (r.status === 0 && answer) break;
+      const errText = (answer || r.stderr || '').trim();
+      if (attempt < MAX_TURNS_RETRIES && /Reached max turns/i.test(errText)) continue;
+      throw new Error(`question ${n}: no answer (exit ${r.status}): ${errText.slice(0, 200)}`);
     }
     lines.push(`## ${n}. ${q}`, '', `Key: ${key}`, '', 'Answer:', '', answer.split('\n').map((l) => '> ' + l).join('\n'), '', 'Score: _', '');
     // Counted, not numbered: a second look asks only some questions (--only).
