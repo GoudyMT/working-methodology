@@ -33,7 +33,7 @@ const TWINS = [
 	...['user/kit-hooks', 'user/kit-tools', 'user/kit-tools/audits'].map((d) => ['project/.claude/safe-spawn.cjs', `${d}/safe-spawn.cjs`]),
 	...['ci-digest.mjs', 'owner-yes.cjs', 'kit-temp.cjs', 'plan-graph.mjs'].map((f) => [`project/.claude/${f}`, `user/kit-tools/${f}`]),
 	...['pr-body-audit.mjs', 'pr-body-audit-lean.mjs', 'canary-phrase.mjs', 'name-check.mjs', 'no-attribution.mjs', 'version-bump-check.mjs', 'visuals.mjs'].map((f) => [`project/.claude/${f}`, `user/kit-tools/audits/${f}`]),
-	['user/skills/pre-pr-sweep/approve.mjs', 'project/.agents/skills/pre-pr-sweep/approve.mjs'],
+	...['adr/audit.mjs', 'brainstorm/compile-record.mjs', 'brainstorm/sheet.mjs', 'closeout/answers.mjs', 'closeout/audit.mjs', 'pre-pr-sweep/approve.mjs', 'pre-pr-sweep/audit.mjs', 'pre-pr-sweep/slots.mjs', 'preview-test/audit.mjs', 'release-notes/audit.mjs'].map((f) => [`user/skills/${f}`, `project/.agents/skills/${f}`]),
 ];
 
 // What counts as motion: declarations in style and markup files, animation calls and libraries in code.
@@ -42,7 +42,7 @@ const CODE_FILE = /\.(js|mjs|cjs|ts|jsx|tsx|vue|svelte|astro|html)$/i;
 const STYLE_MOTION = /\b(transition|animation)(-[a-z-]+)?\s*:|@keyframes|@starting-style/i;
 const CODE_MOTION = /\.animate\(|requestAnimationFrame\(|startViewTransition\(|view-transition|['"](framer-motion|motion\/react|gsap|animejs|@react-spring\/[a-z-]+)['"]|<motion\./;
 
-const read = (root, args) => safeSpawn.gitRead(root, args, { encoding: 'utf8', maxBuffer: MAX_BUFFER });
+const read = (root, args) => safeSpawn.gitRead(root, ['--no-replace-objects', ...args], { encoding: 'utf8', maxBuffer: MAX_BUFFER });
 
 class CannotRun extends Error {}
 
@@ -62,6 +62,8 @@ const sameTree = (a, b) => {
 	return norm(a) === norm(b);
 };
 
+const isKitTree = (root) => fs.existsSync(path.join(root, 'kit.config.json')) && fs.existsSync(path.join(root, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(root, 'rules'));
+
 /** The twin pairs, the common folder and the coherence audit; needs no git program. */
 function quick(root) {
 	const twins = [];
@@ -74,11 +76,17 @@ function quick(root) {
 	}
 	const common = checkCommonDir(root);
 	let coherent = true;
-	// Only the script's own tree: running a file out of a repo under review would execute what is being judged.
-	if (sameTree(root, SELF_ROOT) && fs.existsSync(path.join(root, COHERENCE))) {
-		const ran = spawnSync(process.execPath, [path.join(root, COHERENCE)], { cwd: root, encoding: 'utf8', timeout: 90000, maxBuffer: MAX_BUFFER, windowsHide: true });
-		coherent = ran.status === 0;
-		if (!coherent) process.stderr.write(`${COHERENCE} failed (exit ${ran.status}):\n${ran.stdout || ''}${ran.stderr || ''}`);
+	// Run the trusted script from SELF_ROOT against any kit tree (including linked worktrees), failing closed if missing.
+	if (isKitTree(root)) {
+		const auditScript = path.join(SELF_ROOT, COHERENCE);
+		if (!fs.existsSync(auditScript)) {
+			coherent = false;
+			process.stderr.write(`${COHERENCE} is missing from ${SELF_ROOT}\n`);
+		} else {
+			const ran = spawnSync(process.execPath, [auditScript, '--root', root], { cwd: root, encoding: 'utf8', timeout: 90000, maxBuffer: MAX_BUFFER, windowsHide: true });
+			coherent = ran.status === 0;
+			if (!coherent) process.stderr.write(`${COHERENCE} failed (exit ${ran.status}):\n${ran.stdout || ''}${ran.stderr || ''}`);
+		}
 	}
 	return { ok: common.ok && coherent && twins.every((t) => t.same), commonDir: common.commonDir, twins };
 }
@@ -91,7 +99,7 @@ function commitOf(root, ref) {
 
 /** Whether any line added or removed by base...HEAD is motion. */
 function motionIn(root, base) {
-	const got = read(root, ['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--text', `${commitOf(root, base)}...HEAD`]);
+	const got = read(root, ['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--text', '--src-prefix=a/', '--dst-prefix=b/', `${commitOf(root, base)}...HEAD`]);
 	if (got.status !== 0) throw new CannotRun(`the diff from ${base} cannot be read: ${String(got.stderr).trim()}`);
 	let file = '';
 	let inHunk = false;
@@ -115,10 +123,14 @@ function baseParity(root, base) {
 	const commit = commitOf(root, base);
 	const dir = fs.realpathSync.native(kitTemp.makeTemp('kit-parity-'));
 	try {
-		const shown = read(root, ['show', `${commit}:${MODEL_TABLE}`]);
+		const listed = read(root, ['ls-tree', '--name-only', commit, '--', MODEL_TABLE]);
+		if (listed.status !== 0) throw new CannotRun(`could not inspect ${commit}:${MODEL_TABLE}: ${String(listed.stderr).trim()}`);
 		let script = path.join(dir, 'model-table.mjs');
-		if (shown.status === 0) fs.writeFileSync(script, shown.stdout);
-		else {
+		if (listed.stdout.trim()) {
+			const shown = read(root, ['show', `${commit}:${MODEL_TABLE}`]);
+			if (shown.status !== 0) throw new CannotRun(`${commit}:${MODEL_TABLE} could not be read: ${String(shown.stderr).trim()}`);
+			fs.writeFileSync(script, shown.stdout);
+		} else {
 			script = path.join(root, MODEL_TABLE);
 			if (!fs.existsSync(script)) throw new CannotRun(`neither ${base} nor this tree has ${MODEL_TABLE}`);
 			console.log(`${base} has no ${MODEL_TABLE}: this tree's own copy runs`);
@@ -159,7 +171,7 @@ function main(args) {
 	}
 	if (args.includes('--motion')) {
 		const motion = motionIn(root, need('--motion'));
-		const model = opt('--model');
+		const model = args.includes('--model') ? need('--model') : undefined;
 		const low = motion && model !== undefined && rank(model, opt('--effort')) < MOTION_FLOOR_RANK;
 		if (asJson) console.log(JSON.stringify({ motion }));
 		else console.log(`motion: ${motion ? 'yes' : 'no'}`);

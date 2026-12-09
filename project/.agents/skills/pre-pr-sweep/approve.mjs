@@ -1020,27 +1020,32 @@ const FAMILIES_FULL = 3;
 function degradedFaults(root, refs = ['HEAD']) {
 	if (!root) return [];
 	const file = path.join(root, 'kit.config.json');
-	let from = file;
-	const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+	const checkSource = (text, from) => {
+		const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+		let measured;
+		try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
+		if (!Array.isArray(measured)) return closed('has no models.measured list');
+		const models = measured.filter((m) => typeof m === 'string');
+		const pool = resolvePool({ providers: [{ models }] });
+		return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
+	};
 	let st = null;
-	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return closed(`cannot be read (${e.code || e.message})`); }
-	let text = null;
+	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
 	if (st) {
-		if (st.isSymbolicLink() || !st.isFile()) return closed('is a link or not a plain file');
-		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return closed(`cannot be read (${e.code || e.message})`); }
-	} else {
-		for (const ref of refs) {
-			const shown = git('show', `${ref}:kit.config.json`);
-			if (shown.status === 0) { text = shown.stdout; from = `${ref}:kit.config.json`; break; }
-		}
-		if (text === null) return [];
+		if (st.isSymbolicLink() || !st.isFile()) return [`E40: "degradedDeliberation": true is refused: ${file} is a link or not a plain file, so the active model families are unknown`];
+		let text;
+		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
+		const wtFaults = checkSource(text, file);
+		if (wtFaults.length) return wtFaults;
 	}
-	let measured;
-	try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
-	if (!Array.isArray(measured)) return closed('has no models.measured list');
-	const models = measured.filter((m) => typeof m === 'string');
-	const pool = resolvePool({ providers: [{ models }] });
-	return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
+	for (const ref of refs) {
+		const shown = git('show', `${ref}:kit.config.json`);
+		if (shown.status === 0) {
+			const refFaults = checkSource(shown.stdout, `${ref}:kit.config.json`);
+			if (refFaults.length) return refFaults;
+		}
+	}
+	return [];
 }
 
 // E40: the faults of the outside seat. It adds a view only when it is one seat, senior, and of a family no other
@@ -1460,7 +1465,7 @@ function reportRows(parsed, want = {}) {
 		const rows = [];
 		for (const f of rec.findings) {
 			if (!/^(confirmed|plausible)$/i.test(f.status)) return null;
-			rows.push({ severity: f.severity, verdict: f.status.toUpperCase(), claim: f.claim, where: f.where, evidence: f.proof });
+			rows.push({ ...f, severity: f.severity, verdict: f.status.toUpperCase(), claim: f.claim, where: f.where, evidence: f.proof });
 		}
 		return rows;
 	}

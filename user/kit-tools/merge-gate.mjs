@@ -369,7 +369,9 @@ function strengthFaults({ cwd, baseRef, git, run }) {
 		if (r.status !== 0) return cannot(said.slice(0, 3).join('; ') || `exit ${r.status}`);
 		let retests = null;
 		try { retests = JSON.parse(fs.readFileSync(receipt, 'utf8')); } catch { /* no receipt */ }
-		return Array.isArray(retests) ? [] : cannot('it passed but wrote no retest receipt');
+		if (!Array.isArray(retests)) return cannot('it passed but wrote no retest receipt');
+		if (retests.length > 0) return [`test-integrity recorded ${retests.length} retest/runner change(s): this merge is the owner's`];
+		return [];
 	} finally {
 		kitTemp.removeTemp(tmp);
 	}

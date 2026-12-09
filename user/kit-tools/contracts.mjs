@@ -431,20 +431,56 @@ export function buildSeatTuple({ provider, model, reasoningOption, commitSha, ti
  */
 export function checkCommonDir(dir) {
 	const refuse = (why) => ({ ok: false, errors: [why], commonDir: '' });
+	const isLink = (p) => {
+		try {
+			if (fs.lstatSync(p).isSymbolicLink()) return true;
+			fs.readlinkSync(p);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const plainDir = (p) => { try { return fs.lstatSync(p).isDirectory() && !isLink(p); } catch { return false; } };
+	const plainFile = (p) => { try { return fs.lstatSync(p).isFile() && !isLink(p); } catch { return false; } };
+	const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+	const sameNode = (a, b) => {
+		const x = fs.statSync(a, { bigint: true });
+		const y = fs.statSync(b, { bigint: true });
+		return x.dev === y.dev && x.ino === y.ino;
+	};
+	const readSmall = (p) => { const text = fs.readFileSync(p, 'utf8'); return text.length > 4096 ? '' : text; };
 	try {
 		const dot = path.join(path.resolve(dir), '.git');
-		const st = fs.statSync(dot, { throwIfNoEntry: false });
-		if (st === undefined) return refuse('there is no .git entry');
-		let gitDir = dot;
-		if (!st.isDirectory()) {
-			const m = /^gitdir: *(.+?)\s*$/m.exec(fs.readFileSync(dot, 'utf8'));
-			if (!m) return refuse('.git is a file with no gitdir line');
-			gitDir = path.resolve(path.dirname(dot), m[1]);
+		try { fs.lstatSync(dot); } catch { return refuse('there is no .git entry'); }
+		if (isLink(dot)) return refuse('.git is a link');
+		if (plainDir(dot)) {
+			return plainFile(path.join(dot, 'HEAD')) ? { ok: true, errors: [], commonDir: dot } : refuse('the git folder has no HEAD');
 		}
-		let commonDir = gitDir;
-		const pointer = path.join(gitDir, 'commondir');
-		if (fs.existsSync(pointer)) commonDir = path.resolve(gitDir, fs.readFileSync(pointer, 'utf8').trim());
-		if (!fs.existsSync(path.join(gitDir, 'HEAD')) || !fs.existsSync(path.join(commonDir, 'HEAD'))) return refuse('the git folder it points to has no HEAD');
+		if (!plainFile(dot)) return refuse('.git is not a plain folder or file');
+		const m = /^gitdir:\s*(.+)$/m.exec(readSmall(dot));
+		if (!m) return refuse('.git is a file with no gitdir line');
+		const gitDir = path.resolve(path.dirname(dot), m[1].trim());
+		if (!plainDir(gitDir)) return refuse('the gitdir target is not a plain folder');
+		const commondirFile = path.join(gitDir, 'commondir');
+		if (!plainFile(commondirFile)) return refuse('the worktree gitdir has no plain commondir file');
+		const named = readSmall(commondirFile).trim();
+		if (!named) return refuse('the worktree commondir file is empty');
+		const commonDir = path.resolve(gitDir, named);
+		if (!plainDir(commonDir) || !plainFile(path.join(commonDir, 'HEAD')) || !plainFile(path.join(gitDir, 'HEAD'))) {
+			return refuse('the git folder it points to has no HEAD');
+		}
+		if (fold(path.basename(commonDir)) !== '.git') return refuse('the common git folder is not named .git');
+		const backFile = path.join(gitDir, 'gitdir');
+		if (!plainFile(backFile)) return refuse('the worktree gitdir has no plain reverse gitdir file');
+		const back = readSmall(backFile).trim();
+		if (!back) return refuse('the worktree reverse gitdir file is empty');
+		if (fold(fs.realpathSync.native(path.resolve(gitDir, back))) !== fold(fs.realpathSync.native(dot))) {
+			return refuse('the worktree reverse gitdir does not point back to this .git file');
+		}
+		const holder = path.dirname(gitDir);
+		if (path.basename(holder) !== 'worktrees' || !sameNode(path.dirname(holder), commonDir)) {
+			return refuse('the worktree gitdir does not sit under <commonDir>/worktrees/<name>');
+		}
 		return { ok: true, errors: [], commonDir };
 	} catch (e) {
 		return refuse(`.git cannot be read (${e.code || e.message})`);
