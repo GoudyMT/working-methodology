@@ -540,3 +540,78 @@ test('U5 tightened pilot behaviour checks (2, 11, 12) and W-A v13 rows (11, 12, 
 	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);
 	assert.match(recall.checkGate(newSetFacts(5)).detail, /behaviour control 5 is over 25% of 17/);
 });
+
+// why: catches R7-F5 eval-incidents passing 0% stage recall, stray FPs, colliding control IDs, failed git HEAD, or unknown modelFamily
+// planted: {"file":"scripts/eval-incidents.mjs","was":"const zeroStages = STAGES.filter((s) => byStage[s].total > 0 && byStage[s].caught === 0);","to":"const zeroStages = [];"}
+test('R7-F5 eval-incidents faults on zero-recall populated stage, stray FP, colliding control ID, bad git HEAD, and unknown model', async () => {
+	const inc = await import(pathToFileURL(INCIDENTS).href);
+	const incidents = [
+		{ id: 'I1', stage: 'detection' },
+		{ id: 'I2', stage: 'diagnosis' },
+		{ id: 'I3', stage: 'prevention' },
+	];
+	// 0% recall in diagnosis + prevention while detection is 100% must fault.
+	const partial = inc.evaluateIncidents(incidents, [
+		{ id: 'I1', flagged: true },
+		{ id: 'I2', flagged: false },
+		{ id: 'I3', flagged: false },
+		{ id: 'clean-1', control: true, flagged: false },
+	]);
+	assert.equal(partial.ok, false, '0% recall in populated stages passed');
+	assert.match(partial.faults.join('\n'), /0% recall.*diagnosis/i);
+	// Stray false positive outside incidents and controls must fault.
+	const allCaught = incidents.map(({ id }) => ({ id, flagged: true }));
+	const strayRes = inc.evaluateIncidents(incidents, [...allCaught, { id: 'clean-1', control: true, flagged: false }, { id: 'stray-99', flagged: true }]);
+	assert.equal(strayRes.ok, false, 'stray FP passed');
+	assert.match(strayRes.faults.join('\n'), /stray/i);
+	// Control row colliding with an incident ID must fault.
+	const collideRes = inc.evaluateIncidents(incidents, [{ id: 'I1', control: true, flagged: false }, { id: 'I2', flagged: true }, { id: 'I3', flagged: true }]);
+	assert.equal(collideRes.ok, false, 'control colliding with incident ID passed');
+	assert.match(collideRes.faults.join('\n'), /collide/i);
+	// runCheck must fault on non-git root (failed rev-parse HEAD) and unknown modelFamily.
+	const dir = kitTemp.makeTemp('u5-r7f5-');
+	const incFile = put(dir, 'incidents.jsonl', jsonl(incidents));
+	const resFile = put(dir, 'results.jsonl', jsonl([...allCaught, { id: 'clean-1', control: true, flagged: false }]));
+	const badGit = await inc.runCheck({ root: dir, incidentsFile: incFile, resultsFile: resFile, seat: { provider: 'p', model: 'claude-haiku-5-5', reasoningOption: 'low' } });
+	assert.equal(badGit.ok, false, 'failed git rev-parse HEAD passed');
+	assert.match(badGit.faults.join('\n'), /HEAD/i);
+	const badModel = await inc.runCheck({ root: KIT, incidentsFile: incFile, resultsFile: resFile, seat: { provider: 'p', model: 'mystery-model-9000', reasoningOption: 'low' } });
+	assert.equal(badModel.ok, false, 'unknown model family passed');
+	assert.match(badModel.faults.join('\n'), /model family/i);
+});
+
+// why: catches R3-F4 recall.mjs gate letting an emptied rules/cues.json ({"cues":[]}) drop the cues-off requirement
+// planted: {"file":"scripts/recall.mjs","was":"? (headCueList.ok && headCueList.count === 0 && baseCueList?.ok && baseCueList.count > 0","to":"? (false"}
+test('R3-F4 recall.mjs gate fails closed when base had cues and head empties rules/cues.json', () => {
+	const dir = kitTemp.makeTemp('u5-r3f4-');
+	const git = (...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.none', ...a], { cwd: dir, encoding: 'utf8' });
+		assert.equal(r.status, 0, `${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	git('init', '-q', '-b', 'main');
+	for (const rel of ['docs/evals/recall-questions.md', 'docs/evals/recall-scorer-brief.md', 'docs/evals/behaviour-scenarios.json', 'docs/evals/results/recall-scores.md', 'rules/cues.json']) {
+		put(dir, rel, read(rel));
+	}
+	git('add', '.'); git('commit', '-qm', 'base');
+	const base = git('rev-parse', 'HEAD');
+	put(dir, 'rules/cues.json', '{"cues":[]}\n');
+	git('add', 'rules/cues.json'); git('commit', '-qm', 'chore: empty cues');
+	const head = git('rev-parse', 'HEAD');
+	const scoreLine = [
+		'gate: x median 29 baseline 29 brief v3 keys v13',
+		'control: 0',
+		'scorers: 2',
+		'worse: none',
+		'release median: 29',
+		`scored: ${head}`,
+		'behaviour: x median 17 baseline 17 suite v3 control 0',
+		'behaviour worse: none',
+	].join('\n');
+	put(dir, 'docs/evals/results/recall-scores.md', `${read('docs/evals/results/recall-scores.md')}\n${scoreLine}\n`);
+	git('add', 'docs/evals/results/recall-scores.md'); git('commit', '-qm', 'docs: score without cues-off');
+	const tip = git('rev-parse', 'HEAD');
+	const r = spawnSync(process.execPath, [path.join(KIT, 'scripts', 'recall.mjs'), 'gate', base, tip], { cwd: dir, encoding: 'utf8' });
+	assert.equal(r.status, 1, `emptied rules/cues.json passed recall gate: ${r.stdout}${r.stderr}`);
+	assert.match(`${r.stdout}${r.stderr}`, /cues/i);
+});

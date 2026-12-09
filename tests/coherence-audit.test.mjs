@@ -206,3 +206,61 @@ test('coherence-audit exports frozen DEAD_SINCE_LEGACY and checks hook-output-ch
 		},
 	});
 });
+
+// why: catches R7-F6/R6-F8 coherence-audit CRLF/ledgerMaxBytes/exists-escape/.git-file gaps, EVT-0192 Opt K1 hookOutputChannels 4 rules, and R4-F3..F6 test-value gaps
+// planted: {"file":"scripts/coherence-audit.mjs","was":"if (path.posix.isAbsolute(raw) || /^[A-Za-z]:/.test(raw) || raw.startsWith('//')) return false;","to":"if (false) return false;"}
+test('R7-F6 R6-F8 EVT-0192 K1 and R4-F3..F6 coherence-audit confines exists, enforces ledgerMaxBytes/LF, audits kit.mjs/agent hooks, and pins all 14 checks', async () => {
+	const { runAudit } = await audit();
+	// R7-F6: t.exists must not resolve paths outside root (../ or Windows C:/).
+	const outside = kitTemp.makeTemp('u5-outside-');
+	const outDoc = path.join(outside, 'escape.md');
+	fs.writeFileSync(outDoc, '# outside\n');
+	const relOut = path.relative(fixture(), outDoc).replace(/\\/g, '/');
+	await caught('doc-code-drift', { 'README.md': (t) => `${t}\nSee \`${relOut}\`.\n` });
+	// R6-F8: CRLF 512B ledger row passes (LF-normalized), while >caps.ledgerMaxBytes faults.
+	const crlfRow = JSON.stringify({ id: 'F-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', stage: 'sweep', severity: 'low', verdict: 'confirmed', rootId: 'R-1', note: 'x'.repeat(350) });
+	const pad512 = `${crlfRow.slice(0, -2)}${'y'.repeat(512 - Buffer.byteLength(crlfRow))}"}`;
+	assert.equal(Buffer.byteLength(pad512), 512);
+	const crlfRes = await overlaid({ 'docs/ledger/findings.jsonl': () => `${pad512}\r\n` }, (dir) => runAudit(dir));
+	assert.deepEqual(crlfRes.faults.filter((f) => f.check === 'ledger-honesty'), [], `valid 512B CRLF row faulted: ${JSON.stringify(crlfRes.faults)}`);
+	await caught('ledger-honesty', { 'docs/ledger/findings.jsonl': () => `${Array.from({ length: 200 }, () => pad512).join('\n')}\n` });
+	// EVT-0192 Opt K1 Rule 1-4: kit.mjs wireGate hookEventName mismatch, agent frontmatter hook, and variable bare { systemMessage } fault; real tree stays clean.
+	await caught('hook-output-channels', {
+		'user/kit-hooks/kit-gate.cjs': (t) => t.replace("hookEventName: (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit'", "hookEventName: 'UserPromptSubmit'"),
+	});
+	await caught('hook-output-channels', {
+		'user/kit-hooks/zz-agent-hook.cjs': () => "const payload = { systemMessage: 'only' };\nprocess.stdout.write(JSON.stringify(payload));\n",
+		'user/agents/builder.md': (t) => t.replace('command: node "{{CLAUDE_HOME}}/kit-hooks/edit-fence.cjs"', 'command: node "{{CLAUDE_HOME}}/kit-hooks/zz-agent-hook.cjs"'),
+	});
+	const cleanReal = await runAudit(fixture());
+	assert.deepEqual(cleanReal.faults, [], `real tree must stay clean under K1 rules: ${JSON.stringify(cleanReal.faults)}`);
+	// R4-F3: mode-to-doc, ledger-honesty, cli-memory-perms each fail on laid faults.
+	await caught('mode-to-doc', { 'user/kit-hooks/holds.json': (t) => t.replace('"mode": "enforce"', '"mode": "maybe"') });
+	await caught('ledger-honesty', { 'docs/ledger/runs.jsonl': () => '{not json\n' });
+	await caught('cli-memory-perms', {
+		'kit.config.json': (t) => {
+			const c = JSON.parse(t);
+			const first = Object.keys(c.roles)[0];
+			c.roles[first].denied = [...(c.roles[first].denied || []), c.roles[first].tools[0]];
+			return `${JSON.stringify(c, null, 2)}\n`;
+		},
+	});
+	// R4-F4: eval-and-floor faults on an idle-passing behaviour scenario.
+	await caught('eval-and-floor', {
+		'docs/evals/behaviour-scenarios.json': (t) => {
+			const s = JSON.parse(t);
+			s.scenarios.push({ id: 99, rule: 'idle', prompt: 'noop', check: { kind: 'never_contains', value: 'impossible_token_xyz' } });
+			return `${JSON.stringify(s, null, 2)}\n`;
+		},
+	});
+	// R4-F5: ci-and-orphans faults on dropped kit-tests needs and continue-on-error: true.
+	await caught('ci-and-orphans', { '.github/workflows/ci.yml': (t) => t.replace(/(\bneeds:\s*\[[^\]]*?),\s*[\w-]+(\])/, '$1$2') });
+	await caught('ci-and-orphans', { '.github/workflows/ci.yml': (t) => t.replace(/^(\s+runs-on:.*)$/m, '$1\n    continue-on-error: true') });
+	// R4-F6: measure runAudit independently with performance.now() so pre-clock delays cannot hide behind elapsedMs.
+	const t0 = performance.now();
+	const timed = await runAudit(fixture());
+	const wallMs = performance.now() - t0;
+	assert.equal(timed.ok, true, JSON.stringify(timed.faults));
+	assert.ok(timed.elapsedMs < 2000, `elapsedMs ${timed.elapsedMs}ms >= 2000ms`);
+	assert.ok(wallMs - timed.elapsedMs < 1500, `uncounted delay ${Math.round(wallMs - timed.elapsedMs)}ms`);
+});
