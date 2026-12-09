@@ -1307,6 +1307,7 @@ test('R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and 
 	const clone = path.join(dir, 'clone');
 	const remote = path.join(dir, 'remote.git');
 	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(clone, '.githooks/pre-push'));
 	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
 	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
 	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);

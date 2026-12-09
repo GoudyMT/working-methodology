@@ -220,7 +220,7 @@ test('U4 R1-F1 R1-F7 board.mjs enforces Trap 3 out-of-repo visual lock and rejec
 });
 
 // why: catches EVT-0192 Opt V1 board.checkVisualLock ignoring optional visualSpecSha256 and R3-F5/R3-F7 unsafe-inline CSP and 500 error leak
-// planted: {"file":"user/kit-tools/board.mjs","was":"if (typeof expectedSha === 'string' && expectedSha !== '') {","to":"if (false) {"}
+// planted: {"file":"user/kit-tools/board.mjs","was":"if (actual !== expectedSha.toLowerCase()) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };","to":"if (false) return { ok: false, reason: 'the visual lock spec sha256 mismatch' };"}
 test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and R3-F7 static 500 body', async () => {
 	const mod = await load(BOARD);
 	const crypto = await import('node:crypto');
