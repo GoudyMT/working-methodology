@@ -590,3 +590,92 @@ test('U2 regression: merge-gate allows removed-worktree historical red-run rows 
 		assert.deepEqual(merges(t3), []);
 	}
 });
+
+// why: guards rule:standing-grants - checkCommonDir rejects link/spoofed .git, verify --quick runs coherence-audit on linked kit trees and checks all skill twins/base-parity/motion flags, reliability-check validates base and unions tables case-insensitively and runs in CI, and merge-gate holds missing or non-empty retest receipts
+// planted: {"file":"user/kit-tools/merge-gate.mjs","was":"if (retests.length > 0)","to":"if (false && retests.length > 0)"}
+test('U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed', () => {
+	// R7-F1: checkCommonDir rejects junctions/symlinks, missing commondir, and non-.git commonDir.
+	const realRepo = repo();
+	const linkedGit = makeTemp('u2-link-git-');
+	fs.symlinkSync(path.join(realRepo, '.git'), path.join(linkedGit, '.git'), process.platform === 'win32' ? 'junction' : 'dir');
+	assert.equal(contracts.checkCommonDir(linkedGit).ok, false, 'junction/symlink .git must be refused');
+	const spoof = makeTemp('u2-spoof-git-');
+	put(spoof, {
+		'fake-common/HEAD': 'ref: refs/heads/main\n',
+		'fake-common/worktrees/w/HEAD': 'ref: refs/heads/wt\n',
+		'fake-common/worktrees/w/commondir': '../..\n',
+		'fake-common/worktrees/w/gitdir': `${path.join(spoof, '.git')}\n`,
+		'.git': `gitdir: ${path.join(spoof, 'fake-common', 'worktrees', 'w')}\n`,
+	});
+	assert.equal(contracts.checkCommonDir(spoof).ok, false, 'commonDir not named .git must be refused');
+	const noCommon = makeTemp('u2-nocommon-');
+	put(noCommon, { 'wt/HEAD': 'ref: refs/heads/main\n', '.git': `gitdir: ${path.join(noCommon, 'wt')}\n` });
+	assert.equal(contracts.checkCommonDir(noCommon).ok, false, 'missing commondir must be refused');
+
+	// R5-F1 & R2-F3: merge-gate strengthFaults refuses exit-0 with no receipt and non-empty retests.json.
+	const judgedWith = (scriptBody) => {
+		const s = setup();
+		sh(s.work, 'checkout', '-q', 'main');
+		put(s.work, { 'scripts/test-integrity.mjs': scriptBody });
+		sh(s.work, 'add', 'scripts/test-integrity.mjs'); sh(s.work, 'commit', '-qm', 'base integrity'); sh(s.work, 'push', '-q', 'origin', 'main');
+		sh(s.work, 'checkout', '-q', 'feat/subtract'); sh(s.work, 'merge', '-q', 'main', '-m', 'in');
+		s.state.pr.headRefOid = sh(s.work, 'rev-parse', 'HEAD');
+		cleared(s.work, s.state.pr.headRefOid);
+		writeReport(s, report(s.state.pr.headRefOid));
+		return gate.check(s.opts);
+	};
+	const noReceipt = judgedWith('process.exit(0);\n');
+	assert.equal(noReceipt.go, false, 'exit 0 with no retest receipt must fail closed');
+	assert.match(noReceipt.faults.join('\n'), /retest receipt/i);
+	const hasRetest = judgedWith("import fs from 'node:fs';\nconst at = process.argv.indexOf('--retests');\nif (at >= 0) fs.writeFileSync(process.argv[at + 1], JSON.stringify([{ kind: 'retest', file: 'tests/a.test.mjs' }]));\n");
+	assert.equal(hasRetest.go, false, 'non-empty retests.json must hold for owner');
+	assert.match(hasRetest.faults.join('\n'), /retest/i);
+
+	// R7-F2 & R7-F6: verify --quick runs coherence-audit on another kit tree, checks all 10 skill twins, --motion honors mnemonicPrefix and rejects bare --model.
+	const foreignKit = repo();
+	put(foreignKit, {
+		'kit.config.json': '{}',
+		'scripts/kit.mjs': '// stub\n',
+		'rules/bad.md': '# broken\n',
+		'user/skills/adr/audit.mjs': '// a\n',
+		'project/.agents/skills/adr/audit.mjs': '// b\n',
+	});
+	const q = spawnSync(process.execPath, [VERIFY, '--quick', '--json'], { cwd: foreignKit, encoding: 'utf8' });
+	assert.equal(q.status, 1, 'verify --quick on broken foreign kit tree must fail');
+	const qJson = JSON.parse(q.stdout);
+	assert.equal(qJson.ok, false);
+	assert.ok(qJson.twins.some((t) => t.source === 'user/skills/adr/audit.mjs' && t.same === false), 'adr/audit.mjs twin drift must be checked');
+
+	const motRepo = repo();
+	sh(motRepo, 'config', 'diff.mnemonicPrefix', 'true');
+	const motBase = sh(motRepo, 'rev-parse', 'HEAD');
+	commit(motRepo, { 'a.css': '.x { transition: opacity 150ms; }\n' }, 'add motion');
+	const mot = spawnSync(process.execPath, [VERIFY, '--motion', motBase, '--json'], { cwd: motRepo, encoding: 'utf8' });
+	assert.equal(mot.status, 0, mot.stderr);
+	assert.equal(JSON.parse(mot.stdout).motion, true, 'motion detected even with diff.mnemonicPrefix=true');
+	const bareModel = spawnSync(process.execPath, [VERIFY, '--motion', motBase, '--model'], { cwd: motRepo, encoding: 'utf8' });
+	assert.equal(bareModel.status, 2, 'bare trailing --model must exit 2');
+
+	// R7-F3: reliability-check verifies --base commit, unions base+HEAD trigger tables case-insensitively, expands paths, and is wired in ci.yml.
+	const relRepo = repo();
+	const tableText = fs.readFileSync(TRIGGERS, 'utf8');
+	commit(relRepo, { 'docs/evals/reliability-triggers.json': tableText }, 'add triggers');
+	const relBase = sh(relRepo, 'rev-parse', 'HEAD');
+	// PR narrows HEAD table to dummy only while touching project/.claude/cli.mjs, project/.agents/skills/pre-pr-sweep/approve.mjs, and scripts/round-zero.mjs.
+	commit(relRepo, {
+		'docs/evals/reliability-triggers.json': JSON.stringify({ triggers: [{ id: 'dummy', phase: 'pr', paths: ['^never$'] }] }),
+		'project/.claude/cli.mjs': '// edit\n',
+		'project/.agents/skills/pre-pr-sweep/approve.mjs': '// edit\n',
+		'scripts/round-zero.mjs': '// edit\n',
+	}, 'disarm and touch');
+	const badRange = spawnSync(process.execPath, [RELIABILITY, '--phase', 'pr', '--base', `${relBase}..HEAD`, '--json'], { cwd: relRepo, encoding: 'utf8' });
+	assert.equal(badRange.status, 2, 'range in --base must exit 2');
+	const relRun = spawnSync(process.execPath, [RELIABILITY, '--phase', 'pr', '--base', relBase, '--json'], { cwd: relRepo, encoding: 'utf8' });
+	assert.equal(relRun.status, 0, relRun.stderr);
+	const firedIds = JSON.parse(relRun.stdout).fired.map((x) => x.id);
+	assert.ok(firedIds.includes('hooks-pr'), `base hooks-pr must still fire: ${firedIds}`);
+	assert.ok(firedIds.includes('gate-tools-pr'), `base gate-tools-pr must still fire: ${firedIds}`);
+	assert.ok(firedIds.includes('trigger-table-pr'), `base trigger-table-pr must still fire: ${firedIds}`);
+	const ciText = fs.readFileSync(path.join(KIT, '.github/workflows/ci.yml'), 'utf8');
+	assert.match(ciText, /reliability-check\.mjs\s+--phase\s+pr\s+--base/, 'ci.yml must run reliability-check.mjs --phase pr');
+});

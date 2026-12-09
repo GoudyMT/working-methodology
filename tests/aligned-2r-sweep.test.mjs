@@ -499,3 +499,67 @@ test('U2 regression: approve.mjs allows removed-worktree historical red-run rows
 	assert.notEqual(bad.status, 0, bad.stdout);
 	assert.match(bad.stdout + bad.stderr, /kit-red-runs/);
 });
+
+// why: guards rule:pre-pr-deep-sweep - approve.mjs --outcome preserves RECORD taxonomy fields to refuse High-as-Nit and uncheckable Pre-existing findings, degradedDeliberation checks base/HEAD kit.config.json even when working tree shrinks it, and the approve twin matches
+// planted: {"file":"user/skills/pre-pr-sweep/approve.mjs","was":"rows.push({ ...f, severity: f.severity,","to":"rows.push({ severity: f.severity,"}
+test('U2 sweep hardening: approve.mjs enforces RECORD taxonomy fields and ref-checked degradedDeliberation with identical twin', async () => {
+	const { approveIn, sweepRepo, transcripts, roleModel, approvalLog } = await import('./kit-helpers.mjs');
+	const twin = path.resolve('project/.agents/skills/pre-pr-sweep/approve.mjs');
+	assert.equal(fs.readFileSync(APPROVE).equals(fs.readFileSync(twin)), true, 'approve.mjs twin must be byte-identical');
+
+	// R2-F5: --outcome refuses High-as-Nit and uncheckable Pre-existing findings in RECORD: blocks.
+	const runWithRecord = (findingObj) => {
+		const dir = sweepRepo({ 'a.txt': 'x\n' });
+		const head = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+		const c = featureContract();
+		const f = path.join(dir, 'sweeps', 'c.json');
+		fs.writeFileSync(f, JSON.stringify(c));
+		const dec = approveIn(dir, [f]);
+		assert.equal(dec.status, 0, dec.stdout);
+		const ids = c.roles.map((_, i) => `tax-${i + 1}`);
+		const hb = (i) => {
+			const roleName = c.roles[i].role;
+			const lines = ['Done.', 'RECORD:', JSON.stringify({ role: roleName, commit: head })];
+			if (i === 0) lines.push(JSON.stringify(findingObj));
+			else lines.push(JSON.stringify({ notChecked: 'none' }));
+			return lines.join('\n');
+		};
+		const spec = Object.fromEntries(ids.map((id, i) => [id, [
+			{ model: roleModel(c.roles[i]), u: [0, 5000, 0, 0] },
+			{ handback: hb(i) },
+		]]));
+		const cfg = transcripts(spec);
+		return approveIn(dir, [f, '--outcome', '--agents', ids.join(','), '--findings', '1', '--real', '1', '--duplicates', '0'], { CLAUDE_CONFIG_DIR: cfg });
+	};
+	const highNit = runWithRecord({ id: 'F1', severity: 'high', status: 'confirmed', class: 'Nit', where: 'a.txt:1', claim: 'bad', proof: 'p', fix: 'f' });
+	assert.equal(highNit.status, 1, `High-as-Nit must be refused: ${highNit.stdout}`);
+	assert.match(highNit.stdout, /taxonomy|Nit/i);
+	const badPre = runWithRecord({ id: 'F1', severity: 'low', status: 'confirmed', preExisting: true, where: 'a.txt:1', claim: 'old', proof: 'p', fix: 'f' });
+	assert.equal(badPre.status, 1, `uncheckable Pre-existing must be refused: ${badPre.stdout}`);
+	assert.match(badPre.stdout, /taxonomy|Pre-existing/i);
+
+	// R2-Note1: shrinking working-tree kit.config.json to 1 family while HEAD/base has >= 3 active families still refuses degradedDeliberation.
+	assert.ok(FAMILIES.length >= 3, 'model table has at least 3 families');
+	const fullModels = FAMILIES.slice(0, 3).map((fam) => idsOf(fam)[0]);
+	const shrunkModels = [idsOf(FAMILIES[0])[0]];
+	const degDir = sweepRepo({ 'a.txt': 'x\n' });
+	spawnSync('git', ['-C', degDir, 'checkout', '-q', 'main'], { encoding: 'utf8' });
+	fs.writeFileSync(path.join(degDir, 'kit.config.json'), JSON.stringify({ models: { measured: fullModels } }));
+	spawnSync('git', ['-C', degDir, 'add', 'kit.config.json'], { encoding: 'utf8' });
+	spawnSync('git', ['-C', degDir, 'commit', '-qm', 'base config'], { encoding: 'utf8' });
+	spawnSync('git', ['-C', degDir, 'checkout', '-q', 'feat/sync'], { encoding: 'utf8' });
+	spawnSync('git', ['-C', degDir, 'merge', '-q', 'main', '-m', 'merge base'], { encoding: 'utf8' });
+	// Now shrink working-tree kit.config.json (and commit on branch while main still has 3 families).
+	fs.writeFileSync(path.join(degDir, 'kit.config.json'), JSON.stringify({ models: { measured: shrunkModels } }));
+	spawnSync('git', ['-C', degDir, 'add', 'kit.config.json'], { encoding: 'utf8' });
+	spawnSync('git', ['-C', degDir, 'commit', '-qm', 'shrink config'], { encoding: 'utf8' });
+	const degContract = featureContract();
+	degContract.deliberator = { model: idsOf(FAMILIES[0])[0], effort: 'high' };
+	degContract.degradedDeliberation = true;
+	const df = path.join(degDir, 'sweeps', 'deg.json');
+	fs.writeFileSync(df, JSON.stringify(degContract));
+	const degRes = approveIn(degDir, [df]);
+	assert.notEqual(degRes.status, 0, `shrinking branch kit.config.json must not unlock degradedDeliberation: ${degRes.stdout}`);
+	assert.match(degRes.stdout + degRes.stderr, /degradedDeliberation/i);
+	assert.deepEqual(approvalLog(degDir), []);
+});
