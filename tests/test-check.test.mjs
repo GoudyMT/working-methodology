@@ -638,3 +638,30 @@ test('U3a K281 Intake #38/#46/#47 test-check masks with whyRule.codeLines adds -
 	assert.match(full.stdout, /\/\/ planted:/, 'and the exact fix');
 	assert.doesNotMatch(full.stdout, /no-verify|KIT_LOAD_GUARD_OFF/, 'and no way around the check');
 });
+
+// why: catches a planted tag that edits a file outside the temp checkout or plants its bug in a test file itself (R2-F4)
+// planted: {"file":"scripts/test-check.mjs","was":"if (!src) { why","to":"if (false) { why"}
+test('R2-F4 a planted tag naming a path outside the checkout, an absolute path, a symlink or a test file is refused', () => {
+	const dir = repo();
+	const plant = (file, was = 'x > 0', to = 'x < 0') => `// planted: ${JSON.stringify({ file, was, to }).replace(/assert/g, '\\u0061ssert')}`;
+	const links = process.platform !== 'win32';
+	if (links) fs.symlinkSync('a.cjs', path.join(dir, 'src', 'link.cjs'));
+	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), [
+		'// why: guards rule:outward-acts', plant('src/a.cjs'),
+		"test('inside plant', () => { assert.equal(a.isPos(2), true); });",
+		'// why: guards rule:outward-acts', plant('../src/a.cjs'),
+		"test('escape plant', () => { assert.equal(a.isPos(2), true); });",
+		'// why: guards rule:outward-acts', plant(path.join(dir, 'src', 'a.cjs').replace(/\\/g, '/')),
+		"test('absolute plant', () => { assert.equal(a.isPos(2), true); });",
+		...(links ? ['// why: guards rule:outward-acts', plant('src/link.cjs'), "test('link plant', () => { assert.equal(a.isPos(2), true); });"] : []),
+		'// why: guards rule:outward-acts', plant('tests/a.test.mjs', "assert.equal(Number('7'), 7);", "assert.equal(Number('7'), 8);"),
+		"test('self plant', () => { assert.equal(Number('7'), 7); });",
+		''].join('\n'));
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'planted');
+	const r = spawnSync(process.execPath, [CHECK, sh(dir, 'rev-parse', 'HEAD~2')], { cwd: dir, encoding: 'utf8' });
+	assert.match(r.stdout, /^ {4}planted tests\/a\.test\.mjs::inside plant: /m, `control: a plant in a source file inside the checkout is measured: ${r.stdout}`);
+	for (const name of ['escape plant', 'absolute plant', 'self plant', ...(links ? ['link plant'] : [])]) {
+		assert.match(r.stdout, new RegExp(`A1 tests/a\\.test\\.mjs::${name}: .*not a source file inside the checkout`), `${name}: ${r.stdout}`);
+	}
+});

@@ -530,3 +530,39 @@ test('U3a repeat: round-zero lexJs and test-integrity run twice emit determinist
 	assert.equal(judge().stdout, one.stdout);
 	assert.equal(fs.readFileSync(rows, 'utf8'), written);
 });
+
+// why: catches $( or a backtick hidden in single quotes inside double quotes, and a shell wrapper split by adjacent quotes, passing the hook gate (sweep R2-F2)
+// planted: {"file":"scripts/round-zero.mjs","was":".map((m) => m[0].replace(/\"([^\"]*)\"|'([^']*)'/g, '$1$2'));","to":".map((m) => m[0]);"}
+test('B6 R2-F2 round-zero hookGate flags $( and backticks in double-quoted single quotes, a quote-split shell wrapper and a PS nested sub-expression', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	const planted = { f2a: `node "'$(echo f2a)'"`, f2b: 'node "\'`echo f2b`\'"', f2c: `s''h -c "node f2c.cjs"`, f2d: `node "$(echo f2d)"` };
+	withTree((root) => {
+		for (const [name, command] of Object.entries(planted)) {
+			write(root, '.claude/settings.json', hookSettings([command]));
+			const r = roundZero(root);
+			assert.equal(r.code, 1, `${name} is a finding: ${r.out}`);
+		}
+		write(root, '.claude/settings.json', hookSettings([`node "a b.cjs" 'x $(y)'`, 'node s.cjs']));
+		const ok = roundZero(root);
+		assert.equal(ok.code, 0, `single-quoted text and a plain node hook pass: ${ok.out}`);
+	});
+});
+
+// why: catches a clock read through { Date: D } destructuring, a backtick computed key on globalThis or process, and an escaped key passing the clock gate (sweep R2-F6)
+// planted: {"file":"scripts/round-zero.mjs","was":" && !inPattern(lexed.code, m.index);","to":";"}
+test('B6 R2-F6 round-zero jsGate flags { Date: D } = globalThis, globalThis[`Date`], process[`hrtime`] and an escaped key, and passes { Date: 1 }', () => {
+	withTree((root) => {
+		const planted = {
+			'f6-destructure': 'const { Date: D } = globalThis;\nexport const a = D.now();\n',
+			'f6-global-tpl': 'export const b = globalThis[`Date`].now();\n',
+			'f6-hrtime-tpl': 'export const c = process[`hrtime`]();\n',
+			'f6-escaped': "export const d = globalThis['\\x44ate'].now();\n",
+		};
+		for (const [name, text] of Object.entries(planted)) write(root, `tests/${name}.test.mjs`, text);
+		write(root, 'tests/f6-literal.test.mjs', 'export const e = { Date: 1, performance: 2 };\nconst f = (x) => ({ Date: x });\nexport const g = f(1);\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const name of Object.keys(planted)) assert.match(r.out, new RegExp(`tests/${name}\\.test\\.mjs:\\d+ clock read`), `${name} is named: ${r.out}`);
+		assert.doesNotMatch(r.out, /f6-literal\.test\.mjs/, 'an object literal key is no clock read');
+	});
+});

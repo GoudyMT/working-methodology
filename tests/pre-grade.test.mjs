@@ -508,3 +508,22 @@ test('U3a pre-grade-check retires PINNED_U0A_ALLOWLIST to empty frozen object an
 	const fenced = '# Code\n\n## Code Standards {#code-standards}\n\n```\n## Fenced {#fenced}\n```\n';
 	assert.match(moved('rules/code.md#fenced', fenced), /retired anchor missing: rules\/code\.md#fenced/, 'a heading inside a code fence is no anchor');
 });
+
+// why: catches pre-grade-check passing clean when rules/ or project/.kit/size-baseline.json is deleted (R2-F7)
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"faults.add('rules/ is missing or unreadable');","to":"void 0;"}
+test('R2-F7 fail-closed: a deleted rules/ or a size baseline deleted from the tree but kept at HEAD or the base fails', async () => {
+	const { preGradeCheck } = await grader();
+	const BASE = 'project/.kit/size-baseline.json';
+	const verdict = (root, baseRef = 'HEAD') => faultsOf(preGradeCheck(root, { baseRef })).join('\n');
+	assert.match(verdict(fixture({ 'rules/code.md': null })), /rules\/ is missing or unreadable/, 'no rules/ folder');
+	assert.match(verdict(fixture({ 'rules/code.md': null, rules: 'not a folder\n' })), /rules\/ is missing or unreadable/, 'rules is a file, not a folder');
+	const held = JSON.stringify({ capBytes: 22000, files: { 'project/AGENTS.md': 1 } });
+	const atHead = fixture({ [BASE]: held, 'project/AGENTS.md': 'x' });
+	fs.rmSync(path.join(atHead, BASE));
+	assert.match(verdict(atHead), /size baseline/, 'a baseline deleted from the tree but still at HEAD');
+	const atBase = fixture({ [BASE]: held, 'project/AGENTS.md': 'x' });
+	gitIn(atBase, 'rm', '-q', BASE);
+	gitIn(atBase, 'commit', '-q', '-m', 'drop the baseline');
+	assert.match(verdict(atBase, 'HEAD~1'), /size baseline/, 'a baseline deleted on the branch but present at the base');
+	assert.equal(verdict(fixture()), '', 'control: a full tree with no baseline anywhere is clean');
+});

@@ -1167,3 +1167,48 @@ test('U3a R1-F1 test-integrity runs retest weakening and whole-branch named audi
 	const port = spawnSync(process.execPath, [path.resolve('project/.claude/ci-test-integrity.mjs'), eq.base], { cwd: eq.dir, env: isolatedEnv({ GITHUB_STEP_SUMMARY: '' }), encoding: 'utf8' });
 	assert.equal(kit.out, `${port.stdout}${port.stderr}`, 'equal-tier output stays byte-identical to ci-test-integrity.mjs');
 });
+
+// why: catches a fake assertion inside a nested template literal passing as a real check, and a process.exit hidden in a template ${...} (B6 R2-F1)
+// planted: {"file":"scripts/test-integrity.mjs","was":"const masked = maskJs(body);","to":"const masked = mask(body);"}
+test('R2-F1 test-integrity reads template ${...} code: a nested-template fake assert and a hidden process.exit are findings', () => {
+	const added = (extra) => {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': T0 + extra });
+		commit(dir, 'test: add a case');
+		return integrity(dir, base);
+	};
+	const fake = added("\ntest('fake template check', () => {\n\tconst x = `${`assert.strictEqual(a, b);`}`;\n});\n");
+	assert.equal(fake.code, 1, `an assert inside a nested template is no assertion: ${fake.out}`);
+	assert.match(fake.out, /fake template check" asserts nothing/);
+	const quits = added("\ntest('hidden quit', () => {\n\tconst s = `${process.exit(0)}`;\n\tassert.equal(Number('5'), 5);\n});\n");
+	assert.equal(quits.code, 1, `a process.exit in a template expression is a finding: ${quits.out}`);
+	assert.match(quits.out, /hidden quit" ends the process/);
+	// Control: a template with a plain ${...} value and a real assertion passes.
+	const plain = added("\ntest('plain template', () => {\n\tassert.equal(`${Number('6')}`, '6');\n});\n");
+	assert.equal(plain.code, 0, `a real test with a template passes: ${plain.out}`);
+});
+
+// why: catches a retest that puts a value-returning return above the assertion, or a finally that returns over a failed assertion, passing as equal strength (B6 R2-F1)
+// planted: {"file":"scripts/test-integrity.mjs","was":"if (fin && ABRUPT.test(code.slice(","to":"if (false && ABRUPT.test(code.slice("}
+test('R2-F1 test-integrity flags a retest with return 0 above the assertion or a finally return, and not a nested helper return', () => {
+	const line = '  assert.equal(1 + 1, 2);';
+	const retest = (body) => {
+		const { dir, base } = prRepo();
+		put(dir, { 'tests/add.test.mjs': body });
+		commit(dir, 'retest: rewrite the add case');
+		return integrity(dir, base);
+	};
+	for (const [what, body] of [
+		['a value-returning return above the assertion', T0.replace(line, `  return 0;\n${line}`)],
+		['a finally that returns', T0.replace(line, `  try {\n  ${line}\n  } finally {\n    return;\n  }`)],
+		['a finally that breaks a loop', T0.replace(line, `  for (;;) {\n    try {\n    ${line}\n    } finally {\n      break;\n    }\n  }`)],
+		['a process.exit hidden in a template', T0.replace(line, `  const s = \`\${process.exit(0)}\`;\n${line}`)],
+	]) {
+		const r = retest(body);
+		assert.equal(r.code, 1, `${what} in a retest is a finding: ${r.out}`);
+		assert.match(r.out, /WEAKENED_ASSERTION/, what);
+	}
+	// Control: a helper's own return and a finally that only cleans up keep the test's strength.
+	const ok = retest(T0.replace(line, `  const one = () => { return 1; };\n  try {\n  ${line.replace('1 + 1', 'one() + 1')}\n  } finally {\n    String(one());\n  }`));
+	assert.equal(ok.code, 0, `a nested helper return and a cleanup finally pass: ${ok.out}`);
+});
