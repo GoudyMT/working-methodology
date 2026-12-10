@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.57.1 - 2026-12-09
+
+Disables Git background auto-maintenance inside test runs, calibrates ten tight wall-clock test assertions, and accepts undotted Step 6 workbench folders.
+
+### Fixed
+- Disables Git background auto-maintenance inside `scripts/test-run.mjs` child runs and `tests/gate-set.test.mjs` fixture repos without modifying user or repository git config.
+- Calibrates ten tight wall-clock timing assertions across five test suites to use CPU scaling or baseline-calibrated ceilings, preventing slow CI runner flakes.
+- Accepts both undotted (`results/v1570-step6/RESULT.md`) and dotted (`results/v1.57.0-step6/RESULT.md`) committed workbench Step 6 folders in `project/.claude/release-check.mjs`.
+
 ## 1.57.0 - 2026-12-09
 
 Promotes Kit 2.0 enforcers, verify/merge gates, ledgers, and v13 recall.
