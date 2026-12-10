@@ -86,6 +86,7 @@ test('KIT_TEST_FAST_MS overrides the cap', () => {
 // why: catches test-run child processes leaving Git auto-maintenance enabled or clobbering GIT_CONFIG_COUNT
 test('test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT', async () => {
 	const { withGitNoMaintenance } = await import('../scripts/test-run.mjs');
+	assert.equal(typeof withGitNoMaintenance, 'function', 'test-run.mjs must export withGitNoMaintenance');
 	const empty = {};
 	const added = withGitNoMaintenance(empty);
 	assert.deepEqual(empty, {}, 'must not mutate input env');

@@ -88,7 +88,8 @@ test('a why that is a bare spec id ("S1: ...") is refused the same way', () => {
 	assert.ok(short.err.includes('too short to name the failure it catches'), 'stderr quotes the too-short reason: ' + short.err); // pin: 1 (the writer acts on this refusal)
 });
 
-// why: catches H4 why-less tests written indented, with a variable name, through an alias or in a forEach saving unrefused
+// why: guards rule:test-value (catches H4 why-less tests written indented, with a variable name, through an alias or in a forEach saving unrefused)
+// planted: {"file":"user/kit-hooks/why-rule.cjs","was":"for (const m of l.matchAll(/\\b(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*test\\s*(?:;|$)/g)) names.add(m[1]);","to":"for (const m of l.matchAll(/\\b(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*test\\s*(?:;|$)/g)) void m;"}
 test('H4: a why-less test written indented, with a variable name, through an alias or in a forEach is refused naming its line', () => {
 	const dir = unitRepo();
 	const head = "import { test } from './harness.mjs';\n\n";

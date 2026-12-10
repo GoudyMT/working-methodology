@@ -843,7 +843,9 @@ test('release-check accepts committed undotted and dotted workbench step 6 folde
 	const uncommitted = runFlat();
 	assert.equal(uncommitted.ok, false, 'an uncommitted undotted result fails closed');
 	assert.equal(fs.existsSync(logFlat), false, 'nothing is logged while undotted result is uncommitted');
-	assert.match(tFlat.lines.join('\n'), /results\/v110-step6\/RESULT\.md or results\/v1\.1\.0-step6\/RESULT\.md/, 'failure names both expected paths');
+	const uncommittedOut = tFlat.lines.join('\n');
+	assert.match(uncommittedOut, /results\/v110-step6\/RESULT\.md/, 'failure names undotted path');
+	assert.match(uncommittedOut, /results\/v1\.1\.0-step6\/RESULT\.md/, 'failure names dotted path');
 	sh(wbFlat, 'add', '.');
 	sh(wbFlat, 'commit', '-qm', 'undotted result');
 	assert.equal(runFlat().ok, true, tFlat.lines.join('\n'));

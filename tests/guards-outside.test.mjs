@@ -1601,6 +1601,7 @@ function calibratedBase(runBase) {
 // why: guards rule:outward-acts. Seen live 2026-11-15: a session started in another folder worked in a kit project
 // through cd, and none of that project's guards ran, because the launcher found the project by the session's folder
 // alone. A command that first moves into a kit project (cd, Set-Location, pushd, git -C) runs that project's guards.
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"const NAMES_MAX = 4096;","to":"const NAMES_MAX = 2048;"}
 test('a command that names a kit project runs that project\'s guards', () => {
 	const { home, proj } = setup();
 	const outside = kitTemp.makeTemp('cd-out-');
@@ -1755,6 +1756,7 @@ test('a zero-padded or stepped brace range names the project bash builds', () =>
 // (a{p,{z}}p builds app) and a range with a plus sign ({+7..7}), and the launcher read neither, so a write into a
 // kit project named that way from outside it ran none of the project's guards.
 // why: guards rule:outward-acts
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"const RANGE = /^(?:([-+]?\\d+)\\.\\.([-+]?\\d+)|([A-Za-z])\\.\\.([A-Za-z]))(?:\\.\\.([-+]?\\d+))?$/;","to":"const RANGE = /^(?:(-?\\d+)\\.\\.(-?\\d+)|([A-Za-z])\\.\\.([A-Za-z]))(?:\\.\\.(-?\\d+))?$/;"}
 test('a nested brace list or a range with a plus sign names the project bash builds', () => {
 	const { home, proj } = setup({ projName: 'v07' });
 	const outside = kitTemp.makeTemp('cd-out-');
@@ -1790,6 +1792,7 @@ test('a nested brace list or a range with a plus sign names the project bash bui
 // its guards. And ordinary commands were held: a wildcard over many files, many folders named, and a long list of
 // bare names that took about 9 s against the hook's 10 s.
 // why: guards rule:outward-acts
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"(globMatch(pat, fold(e.name)) || globMatch(pat, e.name))","to":"(globMatch(pat, fold(e.name)))"}
 test('a capital class, a bracket set with a comma and a chain of cd .. name the project; big ordinary commands run', () => {
 	const { home, proj } = setup({ projName: 'App' });
 	const outside = kitTemp.makeTemp('k120-out-');
@@ -1825,7 +1828,8 @@ test('a capital class, a bracket set with a comma and a chain of cd .. name the 
 // K242 (build 23a): a wildcard that matched more than 64 folders (du -sh node_modules/*) was held as "more than 64
 // folders to read its wildcards from", though no later wildcard reads from them. The cap now holds only while a
 // wildcard after it would read from those folders; a project among the matches is still named.
-// why: catches du -sh node_modules/* held when the folder holds over 64 packages
+// why: guards rule:outward-acts (catches du -sh node_modules/* held when the folder holds over 64 packages)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"else if (capOn) unreadable = `more than ${DIRS_MAX} folders to read its wildcards from`;","to":"else unreadable = `more than ${DIRS_MAX} folders to read its wildcards from`;"}
 test('one wildcard over many folders runs; a project among them, or a later wildcard read from them, still holds', () => {
 	const { home, proj } = setup({ projName: 'App' });
 	const call = (command, cwd) => {
@@ -1861,6 +1865,7 @@ test('one wildcard over many folders runs; a project among them, or a later wild
 // later capital in the name (A) could not both match; and a dotted name beside many folders was looked up in each,
 // 28 s against the hook's 10.
 // why: guards rule:outward-acts
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"(globMatch(pat, fold(e.name)) || globMatch(pat, e.name))","to":"(globMatch(pat, fold(e.name)))"}
 test('a class with a capital later in the name names the project; dotted names beside 250 folders read in time', () => {
 	const { home, proj } = setup({ projName: 'MyApp' });
 	const outside = kitTemp.makeTemp('k120b-out-');

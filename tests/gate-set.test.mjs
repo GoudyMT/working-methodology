@@ -665,9 +665,13 @@ test('each gate entry in docs/evals/gate-map.json read', () => {
 	assert.ok(map.gates.some((gate) => gate.script === 'scripts/recall-gate.mjs'), 'recall-gate.mjs is not listed');
 });
 
-// why: catches fixture repos leaving Git background auto-maintenance enabled during snapshot checks
-test('fixture repo disables Git auto-maintenance locally', () => {
+// why: guards rule:ci-gate by keeping fixture repos and test-run child envs free of Git auto-maintenance
+test('fixture repo disables Git auto-maintenance locally', async () => {
 	const ctx = fixture();
 	assert.equal(git(ctx, ['config', '--local', '--get', 'gc.auto']), '0');
 	assert.equal(git(ctx, ['config', '--local', '--get', 'maintenance.auto']), 'false');
+	const { withGitNoMaintenance } = await import('../scripts/test-run.mjs');
+	assert.equal(typeof withGitNoMaintenance, 'function', 'test-run.mjs must export withGitNoMaintenance');
+	const env = withGitNoMaintenance({});
+	assert.equal(env.GIT_CONFIG_COUNT, '2');
 });
