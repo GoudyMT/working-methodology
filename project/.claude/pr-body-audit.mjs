@@ -4,7 +4,7 @@ import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
-import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, repoOf } from './visuals.mjs';
+import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, repoOf } from './visuals.mjs';
 
 // The large-PR body audit: a feature or large PR body that is detailed but not a text wall. The
 // changes read as a before / after table; decisions and the review stay on screen. T13 (the owner, 2026-11-10): what
@@ -183,10 +183,10 @@ function visibleText(s) {
 	return out;
 }
 const section = (name) => {
-	const start = body.indexOf(`### ${name}`);
+	const start = shape.indexOf(`### ${name}`);
 	if (start < 0) return '';
-	const next = body.indexOf('\n### ', start + 4);
-	return body.slice(start, next < 0 ? body.length : next);
+	const next = shape.indexOf('\n### ', start + 4);
+	return shape.slice(start, next < 0 ? shape.length : next);
 };
 const wordCount = (s) => s.split(/\s+/).filter(Boolean).length;
 
@@ -201,7 +201,7 @@ const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
 row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
 
 // The Visuals chart image line is a link, not prose (K125); any other line, an image or not, keeps the limit.
-const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
+const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
 row('every prose line <= 110 (tables exempt)', long.length === 0, long.length ? `over: ${JSON.stringify(long)}` : 'none over');
 
 const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
@@ -222,11 +222,17 @@ const vault = /docs\/sweeps|docs\/superpowers|docs\/decisions|_Master|_Working|_
 const vaultHits = lines.flatMap((l, i) => (vault.test(l) ? [i + 1] : []));
 row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultHits}` : 'none');
 
-const sections = lines.filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
+// 1.58.0 (BASE_COMPAT): a Value Card body tucks Design decisions, Verification and Review into folds whose summary
+// is the section's name; the body is read as the same four sections, so the unfolded Standard body and the folded one
+// both pass, and every check below (fix span, Secrets line, review receipt, tier, dimensions) reads the same text.
+const FOLDED = /(^|\n)<details>\n<summary>(Design decisions|Verification|Review)<\/summary>\n\n([\s\S]*?)\n<\/details>(?=\n|$)/g;
+const shape = body.replace(FOLDED, (m, lead, name, inner) => `${lead}### ${name}\n\n${inner}`);
+const shapeLines = shape.split('\n');
+const sections = shapeLines.filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
 const wanted = ['Summary', 'Design decisions', 'Verification', 'Review'];
 // K125: Visuals is the one optional fifth section, after Review, and its numbers are checked by the script that writes
-// it (rule:post-merge-check).
-row('the four ### sections, in order', [wanted, [...wanted, 'Visuals']].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
+// it (rule:post-merge-check). 1.58.0: a Value Card body shows its lead Visuals right under Summary instead.
+row('the four ### sections, in order', [wanted, [...wanted, 'Visuals'], ['Summary', 'Visuals', ...wanted.slice(1)]].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
 // The chart image must come from this repo: origin's owner and name.
 const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
 // Record traceability: the version's build record, when there is one, binds the visual to its items.

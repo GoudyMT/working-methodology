@@ -155,6 +155,8 @@ export function problems(rec) {
 		const label = `item ${i + 1} (${typeof it.id === 'string' ? it.id : '?'})`;
 		need(it.test === undefined || itemKey(it.test), `${label} test is not an exact test key`);
 		need(it.tests === undefined || (Array.isArray(it.tests) && it.tests.every(itemKey)), `${label} tests is not a list of exact test keys`);
+		// 1.58.0 (Intake #50 choice B): optional marks, written up as the Ops ledger on the PR and the Operations check in the notes.
+		for (const flag of ['rollback', 'humanCheck']) need(it[flag] === undefined || typeof it[flag] === 'boolean', `${label} ${flag} is not true or false`);
 		// K109: a missing reach read as projects and filed a kit-only item under projects; from 1.41.0 each item says it.
 		if (it.reach === undefined && from141) out.push(`item ${i + 1} (${it.id}) names no reach: projects or kit`);
 		else need(it.reach === undefined || ['projects', 'kit'].includes(it.reach), `item ${i + 1} (${it.id}) reach "${it.reach}" is not projects or kit`);
@@ -233,7 +235,8 @@ export function problems(rec) {
 		need(v && text(v.body) && typeof v.fold === 'boolean', 'visuals needs a body (the section visuals.mjs writes, with or without its heading) and fold true or false');
 		// One line, no markup: a line break or a tag in the summary would hide the fold from every check (the Visuals sweep).
 		need(!v || !v.fold || /^Visuals: [^\n<>]+$/.test(v.summary || ''), 'visuals summary is one line starting "Visuals: ", with no < or >');
-		if (v && text(v.body)) out.push(...checkSection(visualsBlock(rec, 'pr'), '###', { require: true }));
+		// The record binds each Screenshot to an item (alt text "<id>: ..."); the itemIds line below names an unknown id once.
+		if (v && text(v.body)) out.push(...checkSection(visualsBlock(rec, 'pr'), '###', { require: true, record: rec }).filter((f) => !/^Visuals: the record's visuals\.itemIds names/.test(f)));
 		// Intake #50: a visual names the items it shows, so no picture claims a change the record does not hold.
 		if (v && v.itemIds !== undefined) {
 			const ids = new Set((rec.items || []).map((it) => it && it.id));
@@ -241,22 +244,38 @@ export function problems(rec) {
 			need(!unknown.length, `visuals itemIds names ${unknown.join(', ')}, which is no item of the record`);
 		}
 	}
-	if (rec.valueCard !== undefined) {
-		need(typeof rec.valueCard === 'boolean', 'valueCard is not true or false');
-		if (rec.valueCard === true) {
-			if (s && text(s.tier) && text(s.commit) && rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after)) {
-				need(valueCardProof(rec).length <= 110, 'valueCard Proof line is over 110 characters');
-			}
-			if (Array.isArray(rec.verification)) {
-				const bullets = rec.verification.flatMap((line) => `- ${String(line)}`.split('\n')).filter((l) => l.startsWith('- ')).length + 1;
-				need(bullets >= 1 && bullets <= 4, 'valueCard verification must render 1 to 4 bullets');
-			}
+	if (rec.valueCard !== undefined) need(typeof rec.valueCard === 'boolean', 'valueCard is not true or false');
+	if (rec.foldDetails !== undefined) need(typeof rec.foldDetails === 'boolean', 'foldDetails is not true or false');
+	if (cardOn(rec)) {
+		if (s && text(s.tier) && text(s.commit) && rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after)) {
+			need(valueCardProof(rec).length <= 110, 'valueCard Proof line is over 110 characters');
 		}
+		if (Array.isArray(rec.verification)) {
+			const bullets = rec.verification.flatMap((line) => `- ${String(line)}`.split('\n')).filter((l) => l.startsWith('- ')).length + 1;
+			need(bullets >= 1 && bullets <= 4, 'valueCard verification must render 1 to 4 bullets');
+		}
+		// 1.58.0: the card is read in one glance, so it shows at most 3 Before and After rows.
+		const shownRows = (rec.items || []).filter((it) => it && it.where).length;
+		need(!atLeast(rec, 1, 58) || shownRows <= 3, `valueCard shows ${shownRows} Before and After rows, over 3`);
 	}
 	return out;
 }
 
-const valueCardProof = (rec) => `Proof: ${rec.sweep.tier.replace(/ \(.*\)$/, '')} review of ${rec.sweep.commit.slice(0, 12)}; tests ${rec.tests.before} before, ${rec.tests.after} after.`;
+// 1.58.0 (Intake #50 choice C, NG #64): the single-source Value Card is the default from this version: a Proof line, at most
+// 3 Before and After rows, the lead Visuals under Summary, and Design decisions, Verification and Review in folds, unless
+// the record says valueCard false or foldDetails false. A record of an earlier version renders as it always has.
+const atLeast = (rec, major, minor) => { const [a, b] = String(rec && rec.version).split('.').map(Number); return a > major || (a === major && b >= minor); };
+const cardOn = (rec) => rec.valueCard === true || (rec.valueCard === undefined && atLeast(rec, 1, 58));
+const folded = (rec) => cardOn(rec) && rec.foldDetails !== false && atLeast(rec, 1, 58);
+// The Ops ledger: the items marked rollback or humanCheck, as the PR table and the notes lines say them. A record that marks
+// none writes nothing.
+const marked = (rec) => (rec.items || []).some((it) => it && (it.rollback !== undefined || it.humanCheck !== undefined));
+const opsLine = (rec, flag) => {
+	const ids = rec.items.filter((it) => it[flag] === true).map((it) => it.id);
+	return `${ids.length} of ${rec.items.length} items${ids.length ? `: ${ids.join(', ')}` : ''}`;
+};
+
+const valueCardProof =(rec) => `Proof: ${rec.sweep.tier.replace(/ \(.*\)$/, '')} review of ${rec.sweep.commit.slice(0, 12)}; tests ${rec.tests.before} before, ${rec.tests.after} after.`;
 
 // The PR body audit's mechanism words (project/.claude/pr-body-audit.mjs), so a record cannot write a body it fails.
 const BANNED = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
@@ -316,11 +335,16 @@ export function prBody(rec) {
 	const s = rec.sweep;
 	const count = (list) => (list && list.length ? list.map((x) => `  - ${x}`).join('\n') : null);
 	// Intake #50: a record with valueCard true says its proof in one line under the outcome, at most 110 characters.
-	const proof = rec.valueCard === true ? [valueCardProof(rec), ''] : [];
+	const proof = cardOn(rec) ? [valueCardProof(rec), ''] : [];
 	const out = [`## ${rec.area}: ${subject}`, '', `${rec.headline.trim()} Releases as v${rec.version}.`, '', ...proof, '### Summary', '',
 		'| Where | Before | After |', '|---|---|---|', ...rows.map((it) => `| ${it.where} | ${it.before} | ${it.after} |`), ''];
+	const atDecisions = out.length;
 	if ((rec.decisions || []).length) out.push('### Design decisions', '', ...rec.decisions.map((d) => `- **${d.decision}:** ${d.why}`), '');
+	const atVerification = out.length;
 	out.push('### Verification', '', ...rec.verification.map((v) => `- ${v}`), `- Tests: ${rec.tests.before} before, ${rec.tests.after} after${rec.tests.flips ? `; ${rec.tests.flips}` : ''}.`, '');
+	// 1.58.0: the Ops ledger, a table (no bullet, so the Verification bullet count stays what it was) under the bullets.
+	if (marked(rec)) out.push('| Ops ledger | Items |', '|---|---|', `| Rollback path | ${opsLine(rec, 'rollback')} |`, `| Human check | ${opsLine(rec, 'humanCheck')} |`, '');
+	const atReview = out.length;
 	out.push('### Review', '', `${s.tier} review of \`${s.commit}\`.`, '', '| Dimension | Result |', '|---|---|', ...s.dimensions.map((d) => `| ${d.name} | ${d.result} |`), '');
 	const hc = (s.findings.critical || 0) + (s.findings.high || 0);
 	const fixes = s.fixes || [];
@@ -333,8 +357,16 @@ export function prBody(rec) {
 	out.push(`- **Deferred:** ${count(s.deferred) ? `\n${count(s.deferred)}` : 'none.'}`);
 	out.push(`- **Accepted risks:** ${count(s.accepted) ? `\n${count(s.accepted)}` : 'none.'}`);
 	out.push('- **Secrets:** no secrets or account information in the diff.', '', `Version alignment: YES. ${rec.alignment || `v${rec.version} is the ${rec.level} release this build plans.`}`, '');
-	const text = out.map((l) => (l.startsWith('|') ? l : l.split('\n').map((x) => wrap(x)).join('\n'))).join('\n');
-	return rec.visuals ? `${text}\n${visualsBlock(rec, 'pr')}` : text;
+	const render = (lines) => lines.map((l) => (l.startsWith('|') ? l : l.split('\n').map((x) => wrap(x)).join('\n'))).join('\n');
+	if (!folded(rec)) {
+		const text = render(out);
+		return rec.visuals ? `${text}\n${visualsBlock(rec, 'pr')}` : text;
+	}
+	// The Value Card: the outcome, Proof and Summary, then the lead Visuals, with the three long sections in folds that name
+	// them. The body audit reads each fold as its own ### section; the fix span and the Secrets line sit in the Review fold.
+	const fold = (name, part) => (part.length ? ['<details>', `<summary>${name}</summary>`, '', ...part.slice(2), '</details>', ''] : []);
+	const lead = rec.visuals ? `${visualsBlock(rec, 'pr')}\n` : '';
+	return `${render(out.slice(0, atDecisions))}\n${lead}${lead ? '\n' : ''}${render([...fold('Design decisions', out.slice(atDecisions, atVerification)), ...fold('Verification', out.slice(atVerification, atReview)), ...fold('Review', out.slice(atReview))])}`;
 }
 
 /**
@@ -349,10 +381,12 @@ export function notes(rec) {
 	const kit = rec.items.filter((it) => it.reach === 'kit');
 	const out = [`# ${releaseTitle(rec)}`, '', clean(rec.headline).trim(), '', `A ${rec.level} release.${rec.alignment ? ` ${clean(rec.alignment).trim()}` : ''}`, ''];
 	// Intake #50: the value card's before and after lines, from the same strings the PR body's Summary table holds.
-	const moved = rec.valueCard === true ? rec.items.filter((it) => it.where) : [];
+	const moved = cardOn(rec) ? rec.items.filter((it) => it.where) : [];
 	if (moved.length) out.push(...moved.map((it) => `- ${clean(it.where).trim()}: ${clean(it.before).trim()} -> ${clean(it.after).trim()}`), '');
 	if (projects.length) out.push('## What changed for projects', '', ...projects.map(bullet), '');
 	if (kit.length) out.push('## What changed in the kit itself', '', 'These stay in the kit and are not installed into projects.', '', ...kit.map(bullet), '');
+	// 1.58.0: the Ops ledger in plain lines, for a record that marks any item rollback or humanCheck.
+	if (marked(rec)) out.push('## Operations check', '', `- Rollback path: ${clean(opsLine(rec, 'rollback'))}.`, `- Human check: ${clean(opsLine(rec, 'humanCheck'))}.`, '');
 	out.push('## Upgrading', '', clean(rec.upgrading || 'Run `install user` first, then `install project` in each project.').trim(), '');
 	if (rec.limits) out.push(`Known limits: ${clean(rec.limits).trim()}`, '');
 	// E1 (build 21): the kit reports this release closes, so a project that sent one hears back.
@@ -830,7 +864,7 @@ if (RUN_DIRECTLY && process.argv[2] === '--from-plan') {
 	if (cmd === 'body') {
 		// The build 14 sweep: the published body's fix lines, from "High and critical findings" to "Deferred", must be the
 		// ones the record writes; a hand edit after the record wrote them is named.
-		const visualsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.search(/<details>\n<summary>Visuals:|\n### Visuals\n/); return a < 0 ? null : s.slice(a).replace(/\s+/g, ' ').trim(); };
+		const visualsOf = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.search(/<details>\n<summary>Visuals:|\n### Visuals\n/); if (a < 0) return null; const rest = s.slice(a); const cut = rest.search(/\n<details>\n<summary>(?:Design decisions|Verification|Review)<\/summary>/); return (cut < 0 ? rest : rest.slice(0, cut)).replace(/\s+/g, ' ').trim(); };
 		const secretsOf = (t) => { let s = String(t).replace(/\r\n/g, '\n'); for (let o = s.indexOf('<!--'); o >= 0; o = s.indexOf('<!--')) { const e = s.indexOf('-->', o + 4); s = e < 0 ? s.slice(0, o) : s.slice(0, o) + s.slice(e + 3); } const a = s.lastIndexOf('- **Secrets:**'); if (a < 0) return null; const b = s.indexOf('\n', a); return s.slice(a, b < 0 ? undefined : b).replace(/\s+/g, ' ').trim(); };
 		const span = (t) => { const s = String(t).replace(/\r\n/g, '\n'); const a = s.indexOf('- **High and critical findings:**'); const b = s.indexOf('- **Deferred:**', a); return a < 0 || b < 0 ? null : s.slice(a, b).replace(/\s+/g, ' ').trim(); };
 		let body = null;

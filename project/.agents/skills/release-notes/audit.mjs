@@ -250,10 +250,23 @@ const uncommented = (text) => { let t = String(text), was; do { was = t; t = t.r
 
 // K125: a Visuals section is checked by the script that writes it, kept beside the PR audits in the Claude folder.
 // Any heading named Visuals, or a Visuals fold, is checked, so a wrong level or form is named, never skipped.
-if (/^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text)) {
-  const { checkSection, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
-  const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-  faults.push(...checkSection(text.replace(/\r\n/g, '\n'), '##', { repo: repoOf(origin.stdout) }));
+// 1.58.0 (EVT-0238): a section of commit-pinned screenshots passes with no paired Before image and no metrics table (the
+// shared check reads it); a Screenshot image outside the section is never left unchecked.
+const hasVisuals = /^#{1,6}[ \t]*Visuals[ \t]*$|<summary>\s*Visuals:/im.test(text);
+const hasShots = /!\[Screenshot: /i.test(text);
+if (hasVisuals || hasShots) {
+  const { checkSection, locateAll, repoOf } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);
+  const flat = text.replace(/\r\n/g, '\n');
+  if (hasVisuals) {
+    const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
+    faults.push(...checkSection(flat, '##', { repo: repoOf(origin.stdout) }));
+  }
+  const inside = locateAll(flat);
+  let at = 0;
+  flat.split('\n').forEach((l, i) => {
+    if (/!\[Screenshot: /i.test(l) && !inside.some((s) => at >= s.start && at < s.end)) faults.push(`line ${i + 1}: a screenshot belongs inside the Visuals section`);
+    at += l.length + 1;
+  });
 } else if (/->|\||\bto\b/.test(text)) {
   // K149: notes that claim a measured number moved carry the section too.
   const { claimedMoves } = await import(pathToFileURL(kitPath('kit-tools', 'audits', 'visuals.mjs')).href);

@@ -943,3 +943,172 @@ test('R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not thr
 	assert.equal(err, undefined, `receiptSocketProblems threw on undefined artifact value: ${err?.message}`);
 	assert.ok(Array.isArray(probs));
 });
+
+// why: guards NG #64 and BASE_COMPAT (a 1.58.0 record folds three sections by default, foldDetails false and every earlier record
+// keep the flat body, changelog() never moves, and CI's body check still reads the fix span and Secrets line inside a fold)
+test('U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails false and earlier records stay flat, the changelog never moves', () => {
+	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
+	const cardDir = (rec) => {
+		const dir = kitTemp.makeTemp('record-158-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		return dir;
+	};
+	const bodyAudit = (dir, rec, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), path.join(dir, 'body.md'), rec.title, '31'], { encoding: 'utf8', cwd: dir });
+	};
+	const bodyCheck = (dir, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', path.join(dir, 'body.md')], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+	};
+	const failed = (r) => r.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('\n');
+	const rec = CARD();
+	assert.deepEqual(problems(rec), []);
+	const body = prBody(rec);
+	for (const name of ['Design decisions', 'Verification', 'Review']) assert.ok(body.includes(`<details>\n<summary>${name}</summary>\n\n`), `${name} is not folded`);
+	assert.doesNotMatch(body, /^### (Design decisions|Verification|Review)$/m);
+	const shown = body.replace(/<details>[\s\S]*?<\/details>/g, '');
+	assert.match(shown, /^Proof: \S/m, 'the Proof line is on screen');
+	assert.ok(shown.includes('Every test names what it guards.') && shown.includes('| tests | no reason | a why line |'), 'the outcome and Summary are on screen');
+	assert.ok(!shown.includes('Every test passed in CI.') && !shown.includes('review of `abc1234`'), 'the long sections are folded away');
+	assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.') && body.includes('Version alignment: YES.'), 'the fold keeps the Secrets line and the alignment line');
+	// Default: a 1.58.0 record that says nothing about the card is the card; valueCard false opts out of it.
+	assert.equal(prBody({ ...rec, valueCard: undefined }), body);
+	const off = prBody({ ...rec, valueCard: false });
+	assert.doesNotMatch(off, /<details>|^Proof: /m);
+	// foldDetails false is the flat body, Proof line kept; an earlier version never folds, with or without the flag.
+	const flat = prBody({ ...rec, foldDetails: false });
+	assert.doesNotMatch(flat, /<details>/);
+	assert.match(flat, /^Proof: \S/m);
+	for (const name of ['Design decisions', 'Verification', 'Review']) assert.match(flat, new RegExp(`^### ${name}$`, 'm'));
+	const old = { ...rec, version: '1.57.0' };
+	assert.equal(prBody(old), prBody({ ...old, foldDetails: false }), 'a 1.57.0 record is flat whatever the flag says');
+	assert.doesNotMatch(prBody(record()), /<details>/);
+	assert.equal(changelog({ ...rec, foldDetails: false }), changelog(rec), 'changelog() does not read the fold flag');
+	assert.equal(changelog({ ...rec, valueCard: undefined }), changelog(rec));
+	// The flag is a boolean, and the card shows at most 3 Before and After rows (an earlier card is not held to it).
+	assert.match(problems({ ...rec, foldDetails: 'no' }).join('\n'), /foldDetails is not true or false/);
+	const wide = { ...rec, items: ['a', 'b', 'c', 'd'].map((x) => ({ id: x, kind: 'changed', reach: 'projects', text: `Change ${x}.`, evidence: 'tests/x.test.mjs', where: `place ${x}`, before: 'old', after: 'new' })) };
+	assert.match(problems(wide).join('\n'), /valueCard shows 4 Before and After rows, over 3/);
+	assert.deepEqual(problems({ ...wide, version: '1.57.0' }), [], 'a 1.57.0 card keeps its four rows');
+	assert.deepEqual(problems({ ...wide, valueCard: false }), []);
+	// CI: the folded body and the flat body both pass the body audit, and the record's own body check reads inside the fold.
+	const dir = cardDir(rec);
+	for (const [what, text] of [['folded', body], ['flat', flat]]) {
+		assert.equal(bodyAudit(dir, rec, text).status, 0, `${what}: ${failed(bodyAudit(dir, rec, text))}`);
+		assert.equal(bodyCheck(dir, text).status, 0, `${what}: ${bodyCheck(dir, text).stderr}`);
+	}
+	assert.equal(bodyCheck(dir, body.replace('one high, fixed here', 'one high, edited by hand')).status, 1, 'a fix line edited inside the fold is named');
+	assert.match(bodyCheck(dir, body.replace('- **Secrets:** no secrets or account information in the diff.', '- **Secrets:** none.')).stderr, /Secrets line differs/);
+	assert.match(failed(bodyAudit(dir, rec, body.replace('- **Secrets:** no secrets or account information in the diff.\n', ''))), /Review names secrets and the project lines/);
+	const text = notes(rec);
+	assert.ok(text.split('\n').includes('- tests: no reason -> a why line'), 'the notes reuse the card lines word for word');
+	assert.ok(text.includes(rec.headline) && changelog(rec).includes(rec.headline), 'the headline is one source for body, notes and changelog');
+});
+
+// why: guards Intake #50 choice B (rollback and humanCheck are optional booleans; a record that marks none renders as before,
+// and the Ops ledger never adds a Verification bullet)
+test('U1 Intake #50 choice B: rollback and humanCheck marks write the Ops ledger on the PR and the Operations check in the notes', () => {
+	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
+	const cardDir = (rec) => {
+		const dir = kitTemp.makeTemp('record-158-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		return dir;
+	};
+	const bodyAudit = (dir, rec, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), path.join(dir, 'body.md'), rec.title, '31'], { encoding: 'utf8', cwd: dir });
+	};
+	const failed = (r) => r.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('\n');
+	const marks = (rollback, humanCheck) => ({ ...CARD(), items: CARD().items.map((it, i) => ({ ...it, rollback: rollback(i), humanCheck: humanCheck(i) })) });
+	const rec = marks((i) => i < 2, (i) => i === 0);
+	assert.deepEqual(problems(rec), []);
+	const body = prBody(rec);
+	assert.ok(body.includes('| Ops ledger | Items |\n|---|---|\n| Rollback path | 2 of 3 items: T1, S1 |\n| Human check | 1 of 3 items: T1 |'), body);
+	const fold = body.split('<summary>Verification</summary>')[1].split('<summary>Review</summary>')[0];
+	assert.ok(fold.includes('| Rollback path |'), 'the ledger sits in the Verification fold');
+	const flat = prBody({ ...rec, foldDetails: false });
+	assert.ok(flat.split('### Verification')[1].split('### Review')[0].includes('| Human check | 1 of 3 items: T1 |'));
+	const text = notes(rec);
+	assert.ok(text.includes('## Operations check\n\n- Rollback path: 2 of 3 items: T1, S1.\n- Human check: 1 of 3 items: T1.\n\n## Upgrading'), text);
+	assert.ok(prBody(marks(() => false, () => false)).includes('| Rollback path | 0 of 3 items |'), 'a mark set to false is counted and names no item');
+	// A record with no mark writes nothing new, and a mark that is not a boolean is refused by name.
+	assert.doesNotMatch(prBody(CARD()) + notes(CARD()), /Ops ledger|Operations check/);
+	assert.match(problems({ ...CARD(), items: [{ ...CARD().items[0], rollback: 'yes' }, ...CARD().items.slice(1)] }).join('\n'), /item 1 \(T1\) rollback is not true or false/);
+	assert.match(problems({ ...CARD(), items: [{ ...CARD().items[0], humanCheck: 1 }, ...CARD().items.slice(1)] }).join('\n'), /item 1 \(T1\) humanCheck is not true or false/);
+	const dir = cardDir(rec);
+	for (const text of [body, flat]) assert.equal(bodyAudit(dir, rec, text).status, 0, failed(bodyAudit(dir, rec, text)));
+	const file = path.join(kitTemp.makeTemp('record-158-notes-'), 'notes.md');
+	fs.writeFileSync(file, notes(rec));
+	const release = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), file, '1.58.0'], { encoding: 'utf8', cwd: path.dirname(file) });
+	assert.equal(release.status, 0, release.stdout);
+});
+
+// why: guards EVT-0238 and Intake #50 (a gallery is a fold of pinned screenshots, each bound by its alt text to an item named
+// in visuals.itemIds; a single picture is the lead on screen under Summary; CI holds the body's copy to the record)
+test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gallery to items, and a lead screenshot sits under Summary', () => {
+	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
+	const cardDir = (rec) => {
+		const dir = kitTemp.makeTemp('record-158-');
+		fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'VERSION'), `${rec.version}\n`);
+		fs.writeFileSync(path.join(dir, 'docs', 'builds', `${rec.version}.json`), JSON.stringify(rec));
+		fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(rec)}`);
+		return dir;
+	};
+	const bodyAudit = (dir, rec, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), path.join(dir, 'body.md'), rec.title, '31'], { encoding: 'utf8', cwd: dir });
+	};
+	const bodyCheck = (dir, text) => {
+		fs.writeFileSync(path.join(dir, 'body.md'), text);
+		return spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', path.join(dir, 'body.md')], { encoding: 'utf8', cwd: dir, env: { ...process.env, KIT_RECORD_ROOT: dir } });
+	};
+	const failed = (r) => r.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('\n');
+	const SHA = 'a'.repeat(40);
+	const shot = (alt, file) => `![Screenshot: ${alt}](https://github.com/o/r/raw/${SHA}/docs/visuals/feat/x/${file})`;
+	const gallery = (over = {}) => ({ ...CARD(), visuals: { fold: true, summary: 'Visuals: the setup flow in two screens', itemIds: ['T1', 'T2'],
+		body: ['The setup flow now shows what changed on each step.', '', shot('T1: step one lists the new line', 'one.png'), '', shot('T2: step two confirms it', 'two.png')].join('\n'), ...over } });
+	const rec = gallery();
+	assert.deepEqual(problems(rec), []);
+	const body = prBody(rec);
+	const at = (s) => body.indexOf(s);
+	assert.ok(at('| tests | no reason | a why line |') < at('<summary>Visuals: the setup flow in two screens</summary>') && at('<summary>Visuals:') < at('<summary>Design decisions</summary>'), 'the gallery fold sits between Summary and the other folds');
+	const dir = cardDir(rec);
+	assert.equal(bodyAudit(dir, rec, body).status, 0, failed(bodyAudit(dir, rec, body)));
+	assert.equal(bodyCheck(dir, body).status, 0, bodyCheck(dir, body).stderr);
+	assert.equal(bodyCheck(dir, body.replace('step two confirms it', 'step two confirms the change')).status, 1, 'a hand edit of an image line is named');
+	assert.match(bodyCheck(dir, body.replace('step two confirms it', 'step two confirms the change')).stderr, /Visuals section differs/);
+	// The notes carry the same gallery under ## Visuals, and the release audit passes it.
+	const text = notes(rec);
+	assert.ok(text.includes('## Visuals\n\nThe setup flow now shows what changed on each step.\n\n![Screenshot: T1:'), text);
+	const file = path.join(kitTemp.makeTemp('record-158-gallery-'), 'notes.md');
+	fs.writeFileSync(file, text);
+	const release = spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), file, '1.58.0'], { encoding: 'utf8', cwd: path.dirname(file) });
+	assert.equal(release.status, 0, release.stdout);
+	// Faults: an id no item has (named once), a picture bound to an id itemIds omits, an unfolded gallery, an unpinned image.
+	const ghost = problems(gallery({ itemIds: ['T1', 'GHOST'] })).filter((p) => /itemIds names GHOST/.test(p));
+	assert.equal(ghost.length, 1, ghost.join('\n'));
+	assert.match(problems(gallery({ itemIds: ['T1'] })).join('\n'), /alt text starts with the id of an item the record's visuals\.itemIds names \(T1\)/);
+	assert.match(problems(gallery({ fold: false })).join('\n'), /2 screenshots are a gallery, folded/);
+	assert.match(problems(gallery({ body: gallery().visuals.body.replace(SHA, 'main') })).join('\n'), /a link or image other than/);
+	assert.match(problems(gallery({ body: gallery().visuals.body.replace('T1: step one', 'step one') })).join('\n'), /alt text starts with the id/);
+	// One picture is the lead on screen: a ### Visuals section under Summary, ahead of the folds, and the body still passes.
+	const lead = { ...CARD(), visuals: { fold: false, itemIds: ['T1'], body: `The setup screen now shows the new line.\n\n${shot('T1: the setup screen', 'one.png')}` } };
+	assert.deepEqual(problems(lead), []);
+	const flatLead = prBody(lead);
+	assert.ok(flatLead.indexOf('| tests | no reason | a why line |') < flatLead.indexOf('### Visuals\n\nThe setup screen') && flatLead.indexOf('### Visuals') < flatLead.indexOf('<summary>Design decisions</summary>'), flatLead);
+	const leadDir = cardDir(lead);
+	assert.equal(bodyAudit(leadDir, lead, flatLead).status, 0, failed(bodyAudit(leadDir, lead, flatLead)));
+	assert.equal(bodyCheck(leadDir, flatLead).status, 0, bodyCheck(leadDir, flatLead).stderr);
+	assert.equal(bodyCheck(leadDir, flatLead.replace('the setup screen', 'a different screen')).status, 1);
+	// foldDetails false keeps the legacy place for the section: after Review.
+	const legacy = prBody({ ...lead, foldDetails: false });
+	assert.ok(legacy.indexOf('Version alignment: YES.') < legacy.indexOf('### Visuals'), 'flat bodies keep Visuals after Review');
+});
