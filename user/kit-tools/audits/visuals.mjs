@@ -212,8 +212,8 @@ export function locateAll(text) {
 		// A Value Card PR body (1.58.0) puts the lead Visuals under Summary and tucks Design decisions, Verification and
 		// Review into folds: a ### section ends where the first of those COMPLETE folds opens (the shape the PR audit reads,
 		// closed by an exact </details>), never at a fold of its own. A ## release section ends at a heading only.
-		const fold = m[2].length === 3 ? '|\\n<details>\\n<summary>(?:Design decisions|Verification|Review)</summary>\\n\\n[\\s\\S]*?\\n</details>(?=\\n|$)' : '';
-		const next = new RegExp(`\\n#{1,${m[2].length}} ${fold}`).exec(text.slice(from));
+		const HEADING_ENDS = [null, /\n# /, /\n#{1,2} /, /\n#{1,3} |\n<details>\n<summary>(?:Design decisions|Verification|Review)<\/summary>\n\n[\s\S]*?\n<\/details>(?=\n|$)/, /\n#{1,4} /, /\n#{1,5} /, /\n#{1,6} /];
+		const next = HEADING_ENDS[m[2].length].exec(text.slice(from));
 		const end = next ? from + next.index : text.length;
 		found.push({ start: at, end, body: text.slice(from, end), level: m[2] });
 	}

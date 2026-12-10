@@ -21,8 +21,12 @@
       "after": "Commit-pinned UI screenshots pass standalone, 1.58.0+ records default to folded Value Cards with dual-accept audits, and skills match",
       "tests": [
         "tests/visuals.test.mjs::U1 EVT-0238 a commit-pinned screenshot section passes with no Before image and no metrics table, and the bans stay fail-closed",
+        "tests/visuals.test.mjs::U1 Intake #50 a screenshot is bound to a record item named in visuals.itemIds",
         "tests/visuals.test.mjs::U1 BASE_COMPAT pr-body-audit dual-accepts the unfolded Standard body and the folded Value Card body",
-        "tests/build-record.test.mjs::U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails false and earlier records stay flat, the changelog never moves"
+        "tests/visuals.test.mjs::U1 EVT-0238 the release audit passes screenshots alone in ## Visuals and refuses one outside it or unpinned",
+        "tests/build-record.test.mjs::U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails false and earlier records stay flat, the changelog never moves",
+        "tests/build-record.test.mjs::U1 Intake #50 choice B: rollback and humanCheck marks write the Ops ledger on the PR and the Operations check in the notes",
+        "tests/build-record.test.mjs::U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gallery to items, and a lead screenshot sits under Summary"
       ]
     },
     {
@@ -35,9 +39,13 @@
       "before": "Extended JS/TS and non-JS skip forms bypassed write-time linting, and dynamic shell targets or Step-6 closeout files had guard gaps",
       "after": "Extended JS/TS and Python/Go/Rust skips log in shadow mode, K547 blocks dynamic and unrecorded shell writes, and K543 scopes main exemptions",
       "tests": [
+        "tests/test-contract.test.mjs::#116 C3: jsSkipFaults flags the extended JS skip forms and passes reasoned, switched-off and clean code",
+        "tests/test-contract.test.mjs::#116 C3: lintNonJs holds py, go and rs skips with no reason, passes platform-only skips, and leaves ordinary code at 0 false holds",
+        "tests/test-contract.test.mjs::#116 C3: test-contract.mjs re-exports the why-rule skip guards and unrecordedRun, one implementation",
         "tests/test-contract.test.mjs::#116 C3: a write adding an extended skip is let through and logged in shadow mode, held when enforced, and silent once rolled back",
         "tests/edit-on-main.test.mjs::K543: edit-on-main allows the closeout tracking files and a Step-6 result on main and holds code, guard, config and look-alike paths",
-        "tests/why-at-write.test.mjs::K547: a tester shell call with a dynamic write target or an unrecorded script run is refused, a plain listed write and a read pass"
+        "tests/why-at-write.test.mjs::K547: a tester shell call with a dynamic write target or an unrecorded script run is refused, a plain listed write and a read pass",
+        "tests/why-at-write.test.mjs::NG #109: edit-fence.cjs holds no #116 C3 skip-guard code"
       ]
     },
     {
@@ -51,7 +59,9 @@
       "after": "Four model families enforce floor and cap with canonical dedupe and short ASCII caps while keeping holds.json in log, and OpenAI rows price cleanly",
       "tests": [
         "tests/model-table.test.mjs::U4 prices.cjs prices gpt-5.4, gpt-5.4-mini and codex-mini at their own rows and keeps every unknown model at the unchanged dearest row",
-        "tests/guard-dispatch.test.mjs::U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes"
+        "tests/model-table.test.mjs::U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Bedrock and Vertex marks, and the 19-model fallback matches the catalog",
+        "tests/guard-dispatch.test.mjs::U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes",
+        "tests/guard-dispatch.test.mjs::U4 agent-model stays in log mode in holds.json, logs a conflicting model without refusing it, and refuses with a short ASCII hook error when the model table cannot load"
       ]
     }
   ],

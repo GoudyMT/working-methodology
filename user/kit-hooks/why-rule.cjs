@@ -1486,7 +1486,7 @@ function jsSkipFaults(src, opts = {}) {
 			if (alias && bases.has(alias[2])) bases.add(alias[1]);
 		});
 	}
-	const B = [...bases].map((n) => n.replace(/[$]/g, '\\$')).join('|');
+	const B = [...bases].map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|');
 	// Each call of a test function with its argument spans, read once: the option objects and the callback's own parameter.
 	const callRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*\\s*\\(`, 'g');
 	const calls = [];
@@ -1513,7 +1513,7 @@ function jsSkipFaults(src, opts = {}) {
 			if (name && !/^(?:async|function)$/.test(name)) runtimeNames.add(name);
 		}
 	}
-	const RT = [...runtimeNames].map((n) => n.replace(/[$]/g, '\\$')).join('|');
+	const RT = [...runtimeNames].map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|');
 	const dotRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*?\\s*\\??\\.\\s*(${SKIP_MODS})\\b(?=\\s*(?:[(\`;,)]|\\.each\\b|$))`, 'g');
 	const runtimeRe = new RegExp(`(?<![\\w$.])(?:${RT})\\s*\\??\\.\\s*(?:skip|todo)\\s*\\(`);
 	const brRe = /\[\s*(['"`])(?:skip|only|todo|fails|skipIf|runIf)\1\s*\]/g;
@@ -1759,7 +1759,7 @@ function nonJsSkipFaults(kind, src) {
 		for (const m of joinedCode.matchAll(callRe)) hit(lineOf(m.index), 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
 		// unittest: @unittest.skip, @unittest.skipIf(cond, why), self.skipTest(), raise unittest.SkipTest.
 		const plain = [...plainFrom].map((e) => e.split(':')[1]);
-		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map((n) => n.replace(/[$]/g, '\\$')).join('|')})\\b(\\s*\\()?` : ''}`, 'g');
+		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('|')})\\b(\\s*\\()?` : ''}`, 'g');
 		for (const m of joinedCode.matchAll(unitRe)) {
 			let kindName = m[1];
 			let paren = m[2];
