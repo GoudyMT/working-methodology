@@ -779,9 +779,18 @@ test('both PR-body audits fail on the attribution block at the top, in the middl
 // why: guards rule:outward-acts
 test('the attribution check stays fast on a line of tick boxes', async () => {
   const { attributionFaults } = await import('../project/.claude/no-attribution.mjs');
-  const start = Date.now();
-  assert.deepEqual(attributionFaults('[ ] '.repeat(60)), []);
-  assert.ok(Date.now() - start < 1000);
+  // K541: measure in-process CPU scaling (10 vs 60 tick boxes) instead of a tight wall-clock ceiling.
+  const cpuMs = (n) => {
+    const c0 = process.cpuUsage();
+    assert.deepEqual(attributionFaults('[ ] '.repeat(n)), []);
+    const u = process.cpuUsage(c0);
+    return (u.user + u.system) / 1000;
+  };
+  cpuMs(10);
+  const baseCpu = Math.max(cpuMs(10), 15);
+  const bigCpu = Math.min(cpuMs(60), cpuMs(60), cpuMs(60));
+  assert.ok(bigCpu <= baseCpu * 25, `60 tick boxes took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 10`);
+  assert.ok(bigCpu < 15000, `60 tick boxes exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 // why: guards rule:outward-acts

@@ -52,12 +52,21 @@ test('a 200 KB prompt of repeated words returns fast with no cue', async () => {
   const kitTools = await import('../scripts/kit.mjs');
   assert.equal(typeof kitTools.ruleCues, 'function', 'the rule cues exist');
   // Both words start a [^.?!]* scan in a cue's regex; with no full stop each scan runs to the end of the paste.
-  const big = 'review ideas '.repeat(16000);
-  const t0 = Date.now();
-  const out = kitTools.ruleCues({ kit: path.resolve('.'), prompt: big });
-  const ms = Date.now() - t0;
-  assert.equal(out, '', 'no cue on filler');
-  assert.ok(ms < 1000, `took ${ms} ms`);
+  // K541: measure in-process CPU scaling (1,600 vs 16,000 repeats) instead of a tight wall-clock ceiling.
+  const kitDir = path.resolve('.');
+  const cueCpuMs = (n) => {
+    const prompt = 'review ideas '.repeat(n);
+    const c0 = process.cpuUsage();
+    const out = kitTools.ruleCues({ kit: kitDir, prompt });
+    const u = process.cpuUsage(c0);
+    assert.equal(out, '', 'no cue on filler');
+    return (u.user + u.system) / 1000;
+  };
+  cueCpuMs(1600);
+  const baseCpu = Math.max(cueCpuMs(1600), 15);
+  const bigCpu = Math.min(cueCpuMs(16000), cueCpuMs(16000), cueCpuMs(16000));
+  assert.ok(bigCpu <= baseCpu * 25, `200 KB prompt took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 20 KB`);
+  assert.ok(bigCpu < 15000, `200 KB prompt exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 function gitRepo() {

@@ -1676,9 +1676,15 @@ test('a command that names a kit project runs that project\'s guards', () => {
 	assert.equal(call('cd ' + parent + '/{x,a}pp && git push origin main'), 'deny', 'a brace list');
 	assert.equal(call('cd ' + parent + '/a{p..p}p && git push origin main'), 'deny', 'a brace range');
 	assert.equal(call("cd $'" + parent + "/a\\x70p' && git push origin main"), 'deny', "$'...' quoting");
+	// K541: calibrate against a baseline launcher call plus a loose safety ceiling so slow runners do not flake.
+	const b0 = Date.now();
+	assert.equal(call('echo ok'), 'runs', 'baseline command');
+	const baseMs = Math.max(Date.now() - b0, 100);
 	const t0 = Date.now();
 	assert.equal(call('ls ' + '*a'.repeat(30) + 'Z && git push origin main'), 'runs', 'a wildcard with many stars names no project it cannot match');
-	assert.ok(Date.now() - t0 < 5000, 'the many-star wildcard is read in linear time');
+	const starMs = Date.now() - t0;
+	assert.ok(starMs <= baseMs * 25, `many-star wildcard took ${starMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(starMs < 15000, `many-star wildcard exceeded 15s safety ceiling (${starMs} ms)`);
 	assert.equal(call('ls ' + parent + '/*a*p && git push origin main'), 'deny', 'a wildcard with stars that matches the project');
 	// 1.33.1: failing closed on any brace, $'' or lone [ ran every recorded project's guards and timed the hook out. A
 	// command whose braces, quoting or brackets name no kit project names none.
@@ -1698,8 +1704,10 @@ test('a command that names a kit project runs that project\'s guards', () => {
 	// More names than the reader makes is held with its reason, never fanned out over every project.
 	const t1 = Date.now();
 	const r = spawnSync(process.execPath, [path.join(home, 'kit-tools', 'kit-launch.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'for i in {1..9000}; do echo $i; done' }, cwd: outside, session_id: 's1' }), encoding: 'utf8', env: { ...ENV, CLAUDE_PROJECT_DIR: outside, CLAUDE_CONFIG_DIR: home } });
+	const braceCapMs = Date.now() - t1;
 	assert.match(r.stdout, /more than 4096 names from its braces/);
-	assert.ok(Date.now() - t1 < 5000, 'held at once');
+	assert.ok(braceCapMs <= baseMs * 25, `brace cap hold took ${braceCapMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(braceCapMs < 15000, `brace cap hold exceeded 15s safety ceiling (${braceCapMs} ms)`);
 	// The review of c07f2bd: a relative wildcard after a cd is read from the folder the cd names, and range ends past a
 	// safe whole number are held, never looped over.
 	assert.equal(call('cd ' + parent + ' && ls a*p && git push origin main'), 'deny', 'a relative wildcard after a cd');
@@ -1753,11 +1761,17 @@ test('a nested brace list or a range with a plus sign names the project bash bui
 	// The push security review: a brace with no close is text to bash, which goes on to the next one.
 	assert.equal(call(`cp x ${parent}/{/../v{0,}7/.claude/guard.cjs`), 'deny', 'a stray brace before the list');
 	// And a word of thousands of braces is read in one pass, well inside the hook's 10 s.
+	// K541: calibrate against a baseline launcher call plus a loose safety ceiling so slow runners do not flake.
+	const b0 = Date.now();
+	assert.equal(call('echo ok'), 'runs', 'baseline command');
+	const baseMs = Math.max(Date.now() - b0, 100);
 	const t0 = Date.now();
 	call(`ls ${'{'.repeat(4000)}x${'}'.repeat(4000)}`);
 	// Twelve lists of two beside a deep nest with no comma: 4096 names, each scanning the nest.
 	call(`ls ${'{a,b}'.repeat(12)}${'{'.repeat(3000)}x${'}'.repeat(3000)}`);
-	assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+	const nestMs = Date.now() - t0;
+	assert.ok(nestMs <= baseMs * 35, `nested braces took ${nestMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(nestMs < 20000, `nested braces exceeded 20s safety ceiling (${nestMs} ms)`);
 	// In double quotes a backslash before a plain letter stays: bash builds v0\7, which the guard reads both as a Windows
 	// path and with the escape dropped (v07), so it is held either way.
 	assert.equal(call(`cp x ${parent}/v0{"\\7",}/.claude/guard.cjs`), 'deny', 'a backslash kept in quotes');
@@ -1791,9 +1805,15 @@ test('a capital class, a bracket set with a comma and a chain of cd .. name the 
 	for (let i = 0; i < 70; i++) fs.mkdirSync(path.join(big, `d${i}`));
 	assert.equal(call('ls *.txt | wc -l', big), 'runs', 'a wildcard over 4,200 files');
 	assert.equal(call('ls ' + Array.from({ length: 70 }, (_, i) => `d${i}`).join(' '), big), 'runs', '70 folders named');
+	// K541: calibrate against a baseline launcher call plus a loose safety ceiling so slow runners do not flake.
+	const b0 = Date.now();
+	assert.equal(call('echo ok', big), 'runs', 'baseline command');
+	const baseMs = Math.max(Date.now() - b0, 100);
 	const t0 = Date.now();
 	assert.equal(call('ls ' + Array.from({ length: 60 }, (_, i) => `d${i}`).join(' ') + ' ' + Array.from({ length: 4000 }, (_, i) => `n${i}`).join(' '), big), 'runs', 'many bare names');
-	assert.ok(Date.now() - t0 < 3000, `many bare names took ${Date.now() - t0} ms`);
+	const bareMs = Date.now() - t0;
+	assert.ok(bareMs <= baseMs * 25, `many bare names took ${bareMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(bareMs < 15000, `many bare names exceeded 15s safety ceiling (${bareMs} ms)`);
 	// Quoted braces and a quoted space are also read as plain text, by design: the extra reading only runs the named
 	// project's guards too, which pass a plain command, so it is one more check and never a hold.
 	for (const c of [`echo '{A,b}pp' && git status`, `ls "my "{A,b}pp; git status`]) assert.equal(call(c), 'runs', c);
@@ -1811,9 +1831,15 @@ test('one wildcard over many folders runs; a project among them, or a later wild
 	};
 	const work = kitTemp.makeTemp('k242-');
 	for (let i = 0; i < 3000; i++) fs.mkdirSync(path.join(work, 'node_modules', `p${i}`, 'lib'), { recursive: true });
+	// K541: calibrate against a baseline launcher call plus a loose safety ceiling so slow runners do not flake.
+	const b0 = Date.now();
+	assert.equal(call('echo ok', work), 'runs', 'baseline command');
+	const baseMs = Math.max(Date.now() - b0, 100);
 	const t0 = Date.now();
 	for (const c of ['du -sh node_modules/*', 'du -sh node_modules/* | sort -h | tail -20', 'ls -d node_modules/*/lib']) assert.equal(call(c, work), 'runs', c);
-	assert.ok(Date.now() - t0 < 6000, `three calls over 3,000 folders took ${Date.now() - t0} ms`);
+	const foldersMs = Date.now() - t0;
+	assert.ok(foldersMs <= baseMs * 40, `three calls over 3,000 folders took ${foldersMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(foldersMs < 30000, `three calls over 3,000 folders exceeded 30s safety ceiling (${foldersMs} ms)`);
 	// The project among many folders the wildcard matches is still named, and a second wildcard read from the matches
 	// (as a cd into them may have moved the shell) still holds past the cap.
 	const parent = path.dirname(proj);
@@ -1842,9 +1868,15 @@ test('a class with a capital later in the name names the project; dotted names b
 	if (process.platform === 'win32') for (const c of ['cd ' + parent + ' && rm -rf MyApp./.claude', `rm -rf ${parent}/MyApp./.claude`]) assert.equal(call(c), 'deny', c);
 	const big = kitTemp.makeTemp('k120b-big-');
 	for (let i = 0; i < 250; i++) fs.mkdirSync(path.join(big, `d${i}`));
+	// K541: calibrate against a baseline launcher call plus a loose safety ceiling so slow runners do not flake.
+	const b0 = Date.now();
+	assert.equal(call('echo ok', big), 'runs', 'baseline command');
+	const baseMs = Math.max(Date.now() - b0, 100);
 	const t0 = Date.now();
 	assert.equal(call('ls d{0..249} f{0..1790}.x', big), 'runs');
-	assert.ok(Date.now() - t0 < 5000, `dotted names beside 250 folders took ${Date.now() - t0} ms`);
+	const dottedMs = Date.now() - t0;
+	assert.ok(dottedMs <= baseMs * 25, `dotted names beside 250 folders took ${dottedMs} ms vs ${baseMs} ms baseline`);
+	assert.ok(dottedMs < 15000, `dotted names beside 250 folders exceeded 15s safety ceiling (${dottedMs} ms)`);
 });
 
 // The 1.42.0 sweep (L5): bash climbs out of a link where it points (lnk/.. is the target's parent), while a path

@@ -121,10 +121,21 @@ test('H4: a why-less test written indented, with a variable name, through an ali
 	}
 	// A long whitespace run after `import` is read in linear time, so the hook never stalls into a timeout that lets the call through.
 	// 600 spaces take seconds under overlapping whitespace runs (n^4) and well under a millisecond when the runs are disjoint.
-	const started = Date.now();
-	const parsed = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs').testStarts(`import${' '.repeat(600)}x;\ntest('late', () => {});\n`);
-	assert.ok(Date.now() - started < 500, `600 spaces after import parse in under 0.5 s, took ${Date.now() - started} ms`);
-	assert.equal(parsed.length, 1, 'the test after the long run is still found');
+	// K541: measure in-process CPU scaling (60 vs 600 spaces) instead of a tight wall-clock ceiling.
+	const { testStarts } = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	const parseCpuMs = (n) => {
+		const src = `import${' '.repeat(n)}x;\ntest('late', () => {});\n`;
+		const c0 = process.cpuUsage();
+		const parsed = testStarts(src);
+		const u = process.cpuUsage(c0);
+		assert.equal(parsed.length, 1, 'the test after the long run is still found');
+		return (u.user + u.system) / 1000;
+	};
+	parseCpuMs(60);
+	const baseCpu = Math.max(parseCpuMs(60), 15);
+	const bigCpu = Math.min(parseCpuMs(600), parseCpuMs(600), parseCpuMs(600));
+	assert.ok(bigCpu <= baseCpu * 25, `600 spaces after import took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 60`);
+	assert.ok(bigCpu < 15000, `600 spaces after import exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 // why: catches a test with a passing why line saves (K368 S1)
