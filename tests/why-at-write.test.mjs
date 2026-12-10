@@ -463,3 +463,34 @@ test('guard CONTRACT_SENSITIVE_RE blocks shell writes to unit-locks and planted-
 	assert.deepEqual(faults, []);
 	assert.equal(ask('Bash', { command: 'echo x > kit-planted-runs.jsonl' }).reason, ask('Bash', { command: 'echo x > kit-planted-runs.jsonl' }).reason, 'repeat: the same call gets the same words');
 });
+
+// why: guards rule:test-integrity (K547: a builder or tester shell call whose write target only the shell knows is refused, and an unrecorded script run is named)
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"targets.blind = [...targets.blind, ...targets.dynamic];","to":"void targets.dynamic;"}
+test('K547: a tester shell call with a dynamic write target or an unrecorded script run is refused, a plain listed write and a read pass', () => {
+	assert.equal(typeof createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs').unrecordedRun, 'function', 'why-rule.cjs does not export unrecordedRun');
+	const dir = unitRepo();
+	const shell = (agent, command) => {
+		const input = JSON.stringify({ cwd: dir, agent_type: agent, tool_name: 'Bash', tool_input: { command } });
+		const r = spawnSync(process.execPath, [FENCE], { cwd: dir, env: isolatedEnv(), input, encoding: 'utf8' });
+		return { code: r.status, err: String(r.stderr), out: String(r.stdout) };
+	};
+	const dynamic = shell('tester', 'echo x > $OUT');
+	assert.equal(dynamic.code, 2, 'a variable write target is refused: ' + dynamic.err);
+	assert.ok(dynamic.err.includes('cannot read'), 'the refusal says the fence cannot read the target: ' + dynamic.err);
+	const odd = shell('tester', 'git foo-bar');
+	assert.equal(odd.code, 2, 'a dynamic-only command (no blind target) is refused for a tester: ' + odd.err);
+	const unrecorded = shell('builder', 'node build.mjs > $OUT');
+	assert.equal(unrecorded.code, 2, 'an unrecorded script with a dynamic target is refused: ' + unrecorded.err);
+	assert.ok(unrecorded.err.includes('build.mjs') && unrecorded.err.includes('recorded'), 'the refusal names the script: ' + unrecorded.err);
+	assert.ok(Buffer.byteLength(unrecorded.err) <= 129 && /^[\x20-\x7e\n]*$/.test(unrecorded.err), 'the refusal is ASCII within 128 bytes: ' + unrecorded.err);
+	assert.equal(shell('tester', 'echo x > ' + TEST_REL).code, 0, 'control: a plain write to a listed file passes');
+	assert.equal(shell('tester', 'cat ' + TEST_REL).code, 0, 'control: a plain read passes');
+	assert.equal(shell('tester', 'echo x > ' + TEST_REL).out, '', 'control: a clean allow prints nothing');
+	assert.equal(shell('writer', 'git foo-bar').code, 0, 'control: a writer role keeps its old reading of a dynamic-only command');
+});
+
+// why: guards rule:test-integrity (NG #109: the fence carries no write-time test-skip code; #116 C3 lives only in why-rule.cjs)
+test('NG #109: edit-fence.cjs holds no #116 C3 skip-guard code', () => {
+	const fenceSrc = fs.readFileSync(FENCE, 'utf8');
+	for (const name of ['jsSkipFaults', 'couldBeNonJsTest', 'nonJsTestKind', 'lintNonJs', 'c3-test-skip', 'skip-reason']) assert.equal(fenceSrc.includes(name), false, `edit-fence.cjs mentions ${name}`);
+});

@@ -59,6 +59,7 @@ function failed(error) {
 // A plugin role is named kit:builder, so a role matches by its last name after a colon, as sweep-guard matches it.
 const LISTED_ROLE = /(^|:)(builder|tester|writer)$/i;
 const BUILDER_ROLE = /(^|:)builder$/i;
+const BUILDER_TESTER_ROLE = /(^|:)(builder|tester)$/i;
 const SHELL_TOOL = /^(Bash|PowerShell)$/;
 // U4 (build 24): the unit list's name. A builder edits neither a test file (why-rule.cjs's isTestFile) nor the list,
 // whatever list there is.
@@ -300,6 +301,13 @@ function shellCall(input, cwd) {
 	hydrateIsolatedUnitList(input, rootTop, listFile);
 	const command = input.tool_input && input.tool_input.command;
 	const targets = typeof command === 'string' ? whyRule.shellWriteTargets(command, cwd) : { writes: [], blind: [] };
+	// K547: for a builder or tester a target only the shell knows (a variable, a substitution) is as unreadable as a blind
+	// one, and a command that runs a script the installer did not record is refused, so a dynamic write cannot hide.
+	if (BUILDER_TESTER_ROLE.test(String(input.agent_type)) && Array.isArray(targets.dynamic) && targets.dynamic.length) {
+		const run = whyRule.unrecordedRun(command, cwd, rootTop);
+		if (run) return refuse('Blocked: ', run, ' is no script the installer recorded. Report it to the lead and stop.');
+		targets.blind = [...targets.blind, ...targets.dynamic];
+	}
 	if (targets.writes.length || targets.blind.length) return writingCall(input, rootTop, listFile, targets);
 	// A call that writes nothing needs only the list.
 	if (gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;

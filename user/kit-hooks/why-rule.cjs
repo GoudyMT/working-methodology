@@ -1326,21 +1326,344 @@ function assertHelpers(src) {
 	return found;
 }
 
+// #116 C3 (NG #109): write-time test-skip guards. jsSkipFaults is the one home of the JS/TS skip reading (R43); the
+// legacy dot and bracket forms always hold, the extended forms (option objects, runtime t.skip(), xit/fit, aliases,
+// namespaces, destructuring, var-spread, test.fails, optional chaining) run in shadow mode until the soak clears.
+const SKIP_CALLEES = 'describe|suite|it|test|specify';
+const SKIP_MODS = 'skip|only|todo|fails|skipIf';
+const SKIP_RUNTIME = 't|ctx|context|tc|this';
+const SKIP_MODULES = '(?:node:test|vitest|bun:test|@jest\\/globals|mocha)';
+// A skip condition that names only the platform runs the same on every CI machine of that platform and needs no reason.
+// A version, CI, environment or short-mode condition, or an always-false cfg, hides the test on CI and needs one.
+const PLATFORM_COND = /process\.platform|os\.platform\(\)|os\.type\(\)|sys\.platform|\bos\.name\b|platform\.system\(\)|runtime\.GOOS|runtime\.GOARCH|target_os|target_family|target_arch|\bwindows\b|\bunix\b/;
+const HIDING_COND = /version_info|\bCI\b|GITHUB|environ|getenv|Getenv|process\.env|\bany\s*\(\s*\)|Short\s*\(\)|\bnot\s*\(\s*all\s*\(\s*\)\s*\)/;
+const platformOnly = (text) => PLATFORM_COND.test(text) && !HIDING_COND.test(text);
+
+// A skip-reason line directly above line i (comment lines in a row) or, for the other languages, on the line itself.
+function skipReasoned(lines, i, mark, trailing) {
+	if (trailing && new RegExp(`${mark} skip-reason:`).test(lines[i])) return true;
+	const head = new RegExp(`^\\s*${mark}`);
+	for (let j = i - 1; j >= 0 && head.test(lines[j]); j--) if (new RegExp(`${mark} skip-reason:`).test(lines[j])) return true;
+	return false;
+}
+
+// The text of the object, call or array opened at code[open], through its closer; code has strings blanked.
+function spanEnd(code, open) {
+	let depth = 0;
+	for (let i = open; i < code.length; i++) {
+		if ('([{'.includes(code[i])) depth++;
+		else if (')]}'.includes(code[i]) && --depth === 0) return i + 1;
+	}
+	return code.length;
+}
+
+// The entries of an object literal (inner text) split at its own commas, read from the raw text.
+function objectEntries(code, raw, open, end) {
+	const out = [];
+	let depth = 0;
+	let from = open + 1;
+	for (let i = open + 1; i < end - 1; i++) {
+		if ('([{'.includes(code[i])) depth++;
+		else if (')]}'.includes(code[i])) depth--;
+		else if (code[i] === ',' && depth === 0) { out.push(raw.slice(from, i).trim()); from = i + 1; }
+	}
+	out.push(raw.slice(from, end - 1).trim());
+	return out.filter(Boolean);
+}
+
+// An option entry that skips, marks todo or focuses (skip: true, 'only': 1, ['todo']: 'x', a shorthand); false, 0, null
+// and undefined switch it off. varNames are objects named earlier that carry such an entry, so a spread of one counts.
+function skipEntry(entry, varNames) {
+	const spread = /^\.\.\.\s*([\w$]+)\s*$/.exec(entry);
+	if (spread) return varNames.has(spread[1]);
+	const m = /^(?:(['"`])(skip|todo|only)\1|\[\s*(['"`])(skip|todo|only)\3\s*\]|(skip|todo|only))\s*(?::\s*([\s\S]*))?$/.exec(entry);
+	if (!m) return false;
+	const value = m[6];
+	if (value === undefined) return true;
+	const v = value.trim();
+	return !/^(?:false|0|null|undefined)$/.test(v) && !(/^(?:process\.platform|os\.platform\(\))/.test(v) && platformOnly(v));
+}
+
+/**
+ * The skip faults of a JS or TS test file: a skipped, only or todo test with no skip-reason comment above it. The
+ * legacy forms (describe, suite, it or test with .skip, .only, .todo or a bracket name) always count; with
+ * opts.extended the wider forms (option objects, runtime t.skip(), xit, xtest, fit, aliases, namespaces, destructuring,
+ * skip.each, skipIf, var-spread, optional chaining, test.fails, chained modifiers) count too, as tier 'extended'.
+ *
+ * Args:
+ *     src: the file's text
+ *     opts: { extended: boolean, only: 'legacy' | 'extended' }
+ *
+ * Returns:
+ *     [key, message, tier] for each fault; the key names the line, so an edit is judged on the faults it adds
+ */
+function jsSkipFaults(src, opts = {}) {
+	const lines = String(src).split('\n');
+	const code = codeLines(lines);
+	const out = [];
+	const seen = new Set();
+	const add = (i, tier, what) => {
+		if (seen.has(i)) return;
+		seen.add(i);
+		if (skipReasoned(lines, i, '//', false)) return;
+		out.push([`skip:${lines[i].trim()}`, `line ${i + 1}: ${what}`, tier]);
+	};
+	code.forEach((l, i) => {
+		const dot = /(?<![\w$.])(?:describe|suite|it|test)\s*\.\s*(?:skip|only|todo)\s*\(/.test(l);
+		const bracket = /(?<![\w$.])(?:describe|suite|it|test)\s*\[/.test(l) && /(?<![\w$.])(?:describe|suite|it|test)\s*\[\s*(['"`])(?:skip|only|todo)\1\s*\]\s*\(/.test(lines[i]);
+		if (dot || bracket) add(i, 'legacy', 'a skipped, only or todo test with no skip-reason line');
+	});
+	if (!opts.extended) return out;
+	const joined = code.join('\n');
+	const raw = lines.join('\n');
+	const starts = [];
+	let at = 0;
+	for (const l of lines) { starts.push(at); at += l.length + 1; }
+	const lineOf = (off) => { let lo = 0; let hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
+	const what = 'a skipped, only, todo, focused or expected-fail test with no skip-reason line';
+	// Names the file binds to the test functions: const t2 = test, import * as nt from 'node:test', require('node:test').
+	const bases = new Set(SKIP_CALLEES.split('|'));
+	const bindRe = new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:(?:${SKIP_CALLEES})\\b\\s*;?\\s*$|require\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`]\\s*\\))`);
+	const nsRe = new RegExp(`import\\s*\\*\\s*as\\s+([\\w$]+)\\s+from\\s*['"\`]${SKIP_MODULES}['"\`]`);
+	for (let pass = 0; pass < 2; pass++) {
+		code.forEach((l, i) => {
+			const b = bindRe.exec(l) ? bindRe.exec(lines[i]) : null;
+			const n = /\bimport\b/.test(l) ? nsRe.exec(lines[i]) : null;
+			const alias = /(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*;?\s*$/.exec(l);
+			if (b) bases.add(b[1]);
+			if (n) bases.add(n[1]);
+			if (alias && bases.has(alias[2])) bases.add(alias[1]);
+		});
+	}
+	const B = [...bases].map((n) => n.replace(/[$]/g, '\\$')).join('|');
+	const dotRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*?\\s*\\??\\.\\s*(${SKIP_MODS})\\b(?=\\s*(?:[(\`;,)]|\\.each\\b|$))`);
+	const runtimeRe = new RegExp(`(?<![\\w$.])(?:${SKIP_RUNTIME})\\s*\\??\\.\\s*(?:skip|todo)\\s*\\(`);
+	const brRe = /\[\s*(['"`])(?:skip|only|todo|fails|skipIf)\1\s*\]/g;
+	const leftRe = new RegExp(`(?<![\\w$.])(?:${B}|${SKIP_RUNTIME})(?:\\s*\\??\\.\\s*[\\w$]+|\\s*\\??\\.?\\s*\\[\\s*(['"\`])[\\w$]+\\1\\s*\\])*\\s*\\??\\.?\\s*$`);
+	const markedRe = /(?<![\w$.])(?:xit|xtest|xdescribe|xspecify|fit|fdescribe)\s*\(/;
+	code.forEach((l, i) => {
+		const d = dotRe.exec(l);
+		if (d) {
+			// A skipIf given only a platform runs the same on every CI machine of that platform.
+			const arg = d[1] === 'skipIf' ? lines[i].slice(l.indexOf('skipIf') + 6).split(')')[0] : '';
+			if (!(d[1] === 'skipIf' && platformOnly(arg))) add(i, 'extended', what);
+			return;
+		}
+		if (runtimeRe.test(l)) { add(i, 'extended', what); return; }
+		for (const m of lines[i].matchAll(brRe)) if (l[m.index] === '[' && leftRe.test(lines[i].slice(0, m.index))) { add(i, 'extended', what); return; }
+		const x = markedRe.exec(l);
+		if (x && new RegExp(`${x[0].replace(/\(/, '\\(')}\\s*['"\`]`).test(lines[i].slice(x.index))) { add(i, 'extended', what); return; }
+		// A destructured or imported skip: const { skip } = test, import { only } from 'node:test'.
+		if (/^\s*(?:const|let|var|import)\b/.test(l)) {
+			const dm = new RegExp(`\\{([^}]*)\\}\\s*(?:=\\s*(?:(?:${B})\\b|require\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`])|from\\s*['"\`]${SKIP_MODULES}['"\`])`).exec(lines[i]);
+			if (dm && /\b(?:skip|only|todo|fails|skipIf)\b/.test(dm[1])) add(i, 'extended', what);
+		}
+	});
+	// Option objects: objects named earlier that skip, then each call's own object argument.
+	const varNames = new Set();
+	for (const m of joined.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
+		const open = m.index + m[0].length - 1;
+		const end = spanEnd(joined, open);
+		if (objectEntries(joined, raw, open, end).some((e) => skipEntry(e, varNames))) varNames.add(m[1]);
+	}
+	const callRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*\\s*\\(`, 'g');
+	for (const m of joined.matchAll(callRe)) {
+		const open = m.index + m[0].length - 1;
+		const end = spanEnd(joined, open);
+		let depth = 0;
+		let from = open + 1;
+		const args = [];
+		for (let i = open + 1; i < end - 1; i++) {
+			if ('([{'.includes(joined[i])) depth++;
+			else if (')]}'.includes(joined[i])) depth--;
+			else if (joined[i] === ',' && depth === 0) { args.push([from, i]); from = i + 1; }
+		}
+		args.push([from, end - 1]);
+		for (const [a, z] of args) {
+			const text = raw.slice(a, z).trim();
+			const lead = a + (raw.slice(a, z).length - raw.slice(a, z).trimStart().length);
+			const spreadVar = /^\.\.\.\s*([\w$]+)$/.exec(text);
+			const flagged = (joined[lead] === '{' && skipEntries(joined, raw, lead, varNames)) || (/^[\w$]+$/.test(text) && varNames.has(text) && a > open + 1) || (spreadVar && varNames.has(spreadVar[1]));
+			if (flagged) { add(lineOf(m.index), 'extended', what); break; }
+		}
+	}
+	return out;
+}
+
+const skipEntries = (joined, raw, open, varNames) => objectEntries(joined, raw, open, spanEnd(joined, open)).some((e) => skipEntry(e, varNames));
+
+// The folders and names that hold data, not tests, for the other languages.
+const DATA_DIRS = new Set(['fixtures', 'fixture', 'testdata', '__snapshots__', 'snapshots', 'vendor', 'node_modules']);
+
+// couldBeNonJsTest: a path whose language the write-time skip guard reads (.py, .go, .rs).
+const couldBeNonJsTest = (rel) => /\.(?:py|go|rs)$/i.test(String(rel || ''));
+
+/**
+ * The language of a non-JS test file, or null for a file the guard leaves alone (a fixture, a data folder, a source
+ * file that holds no tests).
+ *
+ * Args:
+ *     rel: the path from the repo root
+ *     text: the file's text, read for Rust unit tests that sit in a source file
+ *
+ * Returns:
+ *     'py', 'go', 'rs' or null
+ */
+function nonJsTestKind(rel, text = '') {
+	const parts = String(rel || '').toLowerCase().split(/[\\/]/);
+	const base = parts[parts.length - 1] || '';
+	const dirs = parts.slice(0, -1);
+	if (dirs.some((d) => DATA_DIRS.has(d))) return null;
+	const inTests = dirs.some((d) => TEST_DIRS.has(d));
+	if (/\.go$/.test(base)) return /_test\.go$/.test(base) ? 'go' : null;
+	if (/\.py$/.test(base)) return inTests || /^test_.*\.py$|_test\.py$|^conftest\.py$|^tests?\.py$/.test(base) ? 'py' : null;
+	if (/\.rs$/.test(base)) return inTests || /#\[\s*(?:test|ignore)\b|#\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b/.test(String(text)) ? 'rs' : null;
+	return null;
+}
+
+// Python code with its comments and string contents blanked to spaces (same length); triple quotes run over lines.
+function pyCodeLines(lines) {
+	let tri = '';
+	return lines.map((line) => {
+		let out = '';
+		let k = 0;
+		while (k < line.length) {
+			if (tri) {
+				const end = line.indexOf(tri, k);
+				if (end < 0) { out += ' '.repeat(line.length - k); k = line.length; } else { out += ' '.repeat(end + 3 - k); k = end + 3; tri = ''; }
+				continue;
+			}
+			const c = line[k];
+			if (c === '#') { out += ' '.repeat(line.length - k); break; }
+			if (c === '"' || c === "'") {
+				if (line.startsWith(c.repeat(3), k)) { tri = c.repeat(3); out += '   '; k += 3; continue; }
+				out += c; k++;
+				while (k < line.length && line[k] !== c) { if (line[k] === '\\') { out += ' '; k++; } out += ' '; k++; }
+				if (k < line.length) { out += c; k++; }
+				continue;
+			}
+			out += c; k++;
+		}
+		return out.slice(0, line.length).padEnd(line.length, ' ');
+	});
+}
+
+// Go and Rust code with comments and string contents blanked to spaces (same length); Go raw strings run over lines.
+function cCodeLines(lines, raws) {
+	let block = false;
+	let rawStr = false;
+	return lines.map((line) => {
+		let out = '';
+		let k = 0;
+		while (k < line.length) {
+			const c = line[k];
+			if (block) { if (c === '*' && line[k + 1] === '/') { block = false; out += '  '; k += 2; } else { out += ' '; k++; } continue; }
+			if (rawStr) { if (c === '`') { rawStr = false; out += '`'; } else out += ' '; k++; continue; }
+			if (c === '/' && line[k + 1] === '/') { out += ' '.repeat(line.length - k); break; }
+			if (c === '/' && line[k + 1] === '*') { block = true; out += '  '; k += 2; continue; }
+			if (raws && c === '`') { rawStr = true; out += '`'; k++; continue; }
+			if (c === '"') {
+				out += c; k++;
+				while (k < line.length && line[k] !== '"') { if (line[k] === '\\') { out += ' '; k++; } out += ' '; k++; }
+				if (k < line.length) { out += c; k++; }
+				continue;
+			}
+			out += c; k++;
+		}
+		return out.slice(0, line.length).padEnd(line.length, ' ');
+	});
+}
+
+// True when the line, or the if line right above it, makes the skip depend on the platform alone.
+function platformGuarded(lines, code, i) {
+	if (platformOnly(lines[i])) return true;
+	for (let j = i - 1; j >= 0 && j >= i - 2; j--) {
+		if (!code[j].trim()) continue;
+		return /^\s*(?:el)?if\b/.test(code[j]) && platformOnly(lines[j]);
+	}
+	return false;
+}
+
+// The skip faults of a Python, Go or Rust test file, as [key, message] with the key naming the line.
+function nonJsSkipFaults(kind, src) {
+	const lines = String(src).split('\n').map((l) => l.replace(/\r$/, ''));
+	const out = [];
+	const hit = (i, what, mark, platformExempt) => {
+		if (skipReasoned(lines, i, mark, true)) return;
+		if (platformExempt && platformGuarded(lines, kind === 'py' ? pyCodeLines(lines) : cCodeLines(lines, kind === 'go'), i)) return;
+		if (out.some((f) => f[0] === `skip:${lines[i].trim()}`)) return;
+		out.push([`skip:${lines[i].trim()}`, `line ${i + 1}: ${what} with no skip-reason line`]);
+	};
+	if (kind === 'py') {
+		const code = pyCodeLines(lines);
+		// Names imported from pytest: from pytest import skip, mark.
+		const imported = new Set();
+		for (const l of code) { const m = /^\s*from\s+pytest\s+import\s+(.+)$/.exec(l); if (m) for (const n of m[1].split(',')) imported.add(n.trim().split(/\s+as\s+/).pop()); }
+		const bare = [...imported].filter((n) => /^(?:skip|xfail|mark)$/.test(n));
+		const bareRe = bare.length ? new RegExp(`(?<![\\w$.])(?:${bare.join('|')})\\s*\\.\\s*(?:skip|skipif|xfail)\\b|(?<![\\w$.])(?:skip|xfail)\\s*\\(`) : null;
+		code.forEach((l, i) => {
+			const mark = /\.\s*mark\s*\.\s*(skip|skipif|xfail)\b/.exec(l);
+			const call = /(?<![\w$.])pytest\s*\.\s*(skip|xfail)\b/.test(l);
+			if (mark) {
+				// A skipif or xfail given only a platform runs the same on every CI machine of that platform.
+				const cond = mark[1] === 'skip' ? '' : lines[i].slice(mark.index + mark[0].length);
+				if (cond && platformOnly(cond)) return;
+				hit(i, `a skipped or expected-fail test (${mark[1]})`, '#', false);
+			} else if (call || (bareRe && bareRe.test(l))) hit(i, 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
+		});
+	} else if (kind === 'go') {
+		const code = cCodeLines(lines, true);
+		const names = new Set(['t', 'b', 'tb', 'f']);
+		for (const l of code) for (const m of l.matchAll(/\b([A-Za-z_]\w*)\s+\*?testing\.(?:T|B|F|TB)\b/g)) names.add(m[1]);
+		const re = new RegExp(`(?<![\\w$.])(?:${[...names].join('|')})\\s*\\.\\s*(?:Skip|Skipf|SkipNow)\\s*\\(`);
+		code.forEach((l, i) => { if (re.test(l)) hit(i, 'a skipped Go test (t.Skip, tb.Skip on testing.TB)', '//', true); });
+	} else if (kind === 'rs') {
+		const code = cCodeLines(lines, false);
+		code.forEach((l, i) => {
+			const ig = /#!?\[\s*ignore\b/.test(l);
+			const attr = /#!?\[\s*cfg_attr\s*\(([^\]]*)\bignore\b/.exec(l);
+			const never = /#!?\[\s*cfg\s*\([^\]]*(?:\bany\s*\(\s*\)|\bnot\s*\(\s*all\s*\(\s*\)\s*\))/.test(l);
+			if (ig) hit(i, 'an ignored Rust test (#[ignore])', '//', false);
+			else if (attr) { if (!platformOnly(attr[1])) hit(i, 'an ignored Rust test (cfg_attr ignore)', '//', false); } else if (never) hit(i, 'a Rust test compiled out by an always-false cfg (cfg(all(test, any())))', '//', false);
+		});
+	}
+	return out;
+}
+
+/**
+ * The write-time skip contract for a Python, Go or Rust test file: only the skips an edit adds are judged, so a skip
+ * already in the file never holds an unrelated edit. A platform-only skip passes; a version, CI or environment skip
+ * (sys.version_info < (3, 99)), an always-false cfg and every other skip needs a skip-reason comment.
+ *
+ * Args:
+ *     text: the file's text after the write
+ *     opts: { file, oldText }
+ *
+ * Returns:
+ *     { ok, faults, kind } where kind is 'py', 'go', 'rs' or null (a file the guard leaves alone)
+ */
+function lintNonJs(text, opts = {}) {
+	const src = String(text || '').replace(/\r\n/g, '\n');
+	const kind = nonJsTestKind(opts.file, src);
+	if (!kind) return { ok: true, faults: [], kind: null };
+	const had = new Map();
+	if (typeof opts.oldText === 'string') for (const [key] of nonJsSkipFaults(kind, opts.oldText.replace(/\r\n/g, '\n'))) had.set(key, (had.get(key) || 0) + 1);
+	const faults = [];
+	for (const [key, msg] of nonJsSkipFaults(kind, src)) {
+		const n = had.get(key) || 0;
+		if (n > 0) { had.set(key, n - 1); continue; }
+		faults.push(msg);
+	}
+	return { ok: faults.length === 0, faults, kind };
+}
+
 // File-level faults, each with a key so an edit is judged only on the faults it adds.
 function fileFaults(src) {
 	const lines = src.split('\n');
 	const code = codeLines(lines);
 	const faults = [];
 	if (lines.some((l) => /[^\t\x20-\x7e]/.test(l.replace(/\r$/, '')))) faults.push(['non-ascii', 'non-ASCII characters in a test file']);
-	code.forEach((l, i) => {
-		const dot = /(?<![\w$.])(?:describe|suite|it|test)\s*\.\s*(?:skip|only|todo)\s*\(/.test(l);
-		const bracket = /(?<![\w$.])(?:describe|suite|it|test)\s*\[/.test(l) && /(?<![\w$.])(?:describe|suite|it|test)\s*\[\s*(['"`])(?:skip|only|todo)\1\s*\]\s*\(/.test(lines[i]);
-		if (!dot && !bracket) return;
-		let j = i - 1;
-		let reason = false;
-		while (j >= 0 && /^\s*\/\//.test(lines[j])) { if (/\/\/ skip-reason:/.test(lines[j])) reason = true; j--; }
-		if (!reason) faults.push([`skip:${lines[i].trim()}`, `line ${i + 1}: a skipped, only or todo test with no skip-reason line`]);
-	});
+	for (const [key, msg] of jsSkipFaults(src)) faults.push([key, msg]);
 	// A raw temp folder outside comments (rule:test-integrity): tests make temp folders through kit-temp.cjs.
 	// A bracket call (fs['mkdtempSync']) is the same call: it counts when its "[" is code, not text in a string.
 	const bracketTemp = lines.some((l, i) => [...l.matchAll(/\[\s*(['"`])(?:mkdtempSync|mkdtemp|tmpdir)\1\s*\]\s*\(/g)].some((m) => code[i][m.index] === '['));
@@ -2469,6 +2792,58 @@ function judgeShell(command, cwd) {
 	return run ? { held: { file: run, reason: `Held: ${run.slice(0, 80)} is no script the kit's installer recorded, and a gate-lock file is in force; stop and ask the lead.` } } : null;
 }
 
+// #116 C3 soak (NG #109): the extended skip guards run in shadow mode. A fault the edit adds is logged as a row for
+// shadow-116-c3-test-skip-guards and the write goes through; KIT_C3_SKIP_GUARDS=enforce holds it, and a
+// c3-test-skip-rollback.json file in the git common dir switches the extended guards off (the kill switch).
+const SKIP_GUARD_ID = 'shadow-116-c3-test-skip-guards';
+
+function skipGuardMode(top) {
+	const common = gitDirs(top)[1];
+	if (common && fs.existsSync(path.join(common, 'c3-test-skip-rollback.json'))) return 'off';
+	return process.env.KIT_C3_SKIP_GUARDS === 'enforce' ? 'enforce' : 'shadow';
+}
+
+function logSkipRow(top, row) {
+	try {
+		const common = gitDirs(top)[1];
+		if (common) fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify({ ...row, at: new Date().toISOString() })}\n`);
+	} catch { /* the soak loses a row, never the write */ }
+}
+
+// The extended skip faults an edit adds to a JS or TS test file, or to a Python, Go or Rust one.
+function addedSkipFaults(rel, next, current) {
+	if (/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(rel)) {
+		const extra = (text) => jsSkipFaults(text, { extended: true }).filter((f) => f[2] === 'extended');
+		const had = new Map();
+		if (current !== null) for (const [key] of extra(current)) had.set(key, (had.get(key) || 0) + 1);
+		return extra(next).filter(([key]) => { const n = had.get(key) || 0; if (n > 0) { had.set(key, n - 1); return false; } return true; }).map((f) => f[1]);
+	}
+	return lintNonJs(next, { file: rel, ...(current !== null ? { oldText: current } : {}) }).faults;
+}
+
+function skipGuardAnswer(tool, given, rel, abs, where) {
+	const js = isTestFile(rel) && /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(rel);
+	if (!js && !couldBeNonJsTest(rel)) return null;
+	if (tool === 'NotebookEdit') return null;
+	const mode = skipGuardMode(where.top);
+	if (mode === 'off') return null;
+	const started = process.hrtime.bigint();
+	try {
+		let current = null;
+		try { current = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'); } catch { /* a new file */ }
+		const next = textAfter(tool, given, current);
+		if (next === null) return null;
+		const faults = addedSkipFaults(rel, next, current);
+		if (!faults.length) return null;
+		const ms = Number(process.hrtime.bigint() - started) / 1e6;
+		if (mode === 'enforce') return { held: { file: rel, reason: `Held: ${rel} adds a test skip with no skip-reason: ${faults.slice(0, 2).join('; ')}.` } };
+		logSkipRow(where.top, { kind: 'shadow', id: SKIP_GUARD_ID, hook: 'why-rule.cjs', file: rel, faults: faults.length, sample: faults[0].slice(0, 120), ms: Math.round(ms * 100) / 100 });
+	} catch (error) {
+		logSkipRow(where.top, { kind: 'hook-error', id: 'why-rule', hook: 'why-rule.cjs', tier: 'high', error: `${SKIP_GUARD_ID}: ${String((error && error.message) || error).slice(0, 80)}` });
+	}
+	return null;
+}
+
 function judgeCall(call) {
 	const tool = String((call && call.tool_name) || '');
 	const cwd = call && call.cwd;
@@ -2498,6 +2873,8 @@ function judgeCall(call) {
 			if (!res.ok) return { held: { file: rel, reason: `Held: this write breaks the test contract in ${rel}: ${res.faults.slice(0, 3).join('; ')}.` } };
 		}
 	}
+	const shadowHold = skipGuardAnswer(tool, given, rel, abs, where);
+	if (shadowHold) return shadowHold;
 	const twins = TWINS.filter((p) => p.includes(rel)).map((p) => (p[0] === rel ? p[1] : p[0]));
 	return twins.length ? { note: `Kit: ${rel} is a twin; keep ${twins.join(', ')} the same before the commit.` } : null;
 }
@@ -2506,4 +2883,5 @@ module.exports = {
 	NAMED, LOOP, headOf, isTestFile, whyFault, tests, testStarts, codeLines,
 	TWINS, GRADED_FILES, GATE_LOCK_RE, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold,
 	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck, loadRuleIndex,
+	couldBeNonJsTest, nonJsTestKind, lintNonJs, jsSkipFaults, unrecordedRun,
 };

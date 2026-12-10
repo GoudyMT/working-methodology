@@ -82,6 +82,12 @@ const deny = (reason) => ({
 	hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
 });
 
+// K543: the exact records a closeout and a Step-6 run write by hand on main, and nothing else: the session log and the
+// list at the project root or under project/, and a workbench result file results/v<version>-step6/RESULT.md. The match is
+// on the whole path from the worktree top, exact case, so a code, guard or config file, a template, a stream or dotted
+// spelling (_List.jsonl::$DATA, _List.jsonl.), a nested folder and a link that leads elsewhere all stay held.
+const TRACKING_RECORD = /^(?:project\/)?(?:_Session Log\.md|_List\.jsonl)$|^results\/v\d[\w.]*-step6\/RESULT\.md$/;
+
 function judge(file) {
 	let dir = path.dirname(file);
 	while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
@@ -96,6 +102,7 @@ function judge(file) {
 	// check-ignore answers 0 only for an untracked ignored path, so a tracked file under an ignore rule stays held.
 	const rel = path.relative(top, file).replace(/\\/g, '/');
 	if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+	if (TRACKING_RECORD.test(rel)) return null;
 	if (!/^\.git(\/|$)/i.test(rel) && git(top, ['check-ignore', '--quiet', '--', rel]).status === 0) return null;
 	return deny(`edit-on-main: ${rel.slice(-48)} is on main; first run: git switch -c feat/<name>`);
 }

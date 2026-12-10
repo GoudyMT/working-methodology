@@ -219,3 +219,39 @@ test('U1 sweep: design-audit pins 99 pass / 100 block boundary and enforces leve
 	assert.equal(runDesign('h1-99.md', '# Format contract', 99).status, 0, '99-line # Format contract passes');
 	assert.notEqual(runDesign('h1-100.md', '# Format contract', 100).status, 0, '100-line # Format contract blocks');
 });
+
+// why: guards rule:git-and-release (K543: the closeout records and a Step-6 result are written on main, code, guard and config files stay held)
+// planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (TRACKING_RECORD.test(rel)) return null;","to":"if (rel === '') return null;"}
+test('K543: edit-on-main allows the closeout tracking files and a Step-6 result on main and holds code, guard, config and look-alike paths', () => {
+	const dir = repo();
+	for (const rel of ['project/_Session Log.md', 'project/_List.jsonl', '_List.jsonl', '_Session Log.md', 'user/kit-hooks/guard.cjs', 'kit.config.json', 'project/_Templates/_Session Log Template.md', 'nested/_List.jsonl', 'results/v1581-step6/NOTES.md']) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), 'x\n');
+	}
+	git(dir, 'add', '.');
+	git(dir, 'commit', '-qm', 'tracking files');
+	for (const rel of ['project/_Session Log.md', 'project/_List.jsonl', '_List.jsonl', '_Session Log.md']) {
+		for (const tool of ['Edit', 'Write']) {
+			const r = edit(dir, path.join(dir, rel), tool);
+			assert.equal(r.denied, false, `${tool} ${rel} on main: ${r.out}`);
+			assert.equal(r.out, '', `a clean allow prints nothing for ${rel}`);
+		}
+	}
+	// A new Step-6 result file in a folder that does not exist yet.
+	const result = edit(dir, path.join(dir, 'results', 'v1582-step6', 'RESULT.md'), 'Write');
+	assert.equal(result.denied, false, `a new results/v*-step6/RESULT.md on main: ${result.out}`);
+	// A shell append to a tracking file passes the same way.
+	const shell = spawnSync(process.execPath, [HOOK], { cwd: dir, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo {} >> project/_List.jsonl' }, cwd: dir }), encoding: 'utf8', timeout: 30000 });
+	assert.equal(shell.stdout, '', `a shell append to project/_List.jsonl: ${shell.stdout}`);
+	// Everything else on main stays held, look-alikes included.
+	for (const rel of ['src/app.js', 'user/kit-hooks/guard.cjs', 'kit.config.json', 'project/_Templates/_Session Log Template.md', 'nested/_List.jsonl', 'project/nested/_Session Log.md', 'results/v1581-step6/NOTES.md', 'results/v1581/RESULT.md', 'results/vx-step6/RESULT.md', 'docs/results/v1581-step6/RESULT.md']) {
+		const r = edit(dir, path.join(dir, rel));
+		assert.equal(r.denied, true, `${rel} on main must stay held: ${r.out}`);
+	}
+	const shellCode = spawnSync(process.execPath, [HOOK], { cwd: dir, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo x >> src/app.js' }, cwd: dir }), encoding: 'utf8', timeout: 30000 });
+	assert.ok(shellCode.stdout.includes('"deny"'), `a shell write to code on main stays held: ${shellCode.stdout}`);
+	// A feature-branch tree is untouched by the exemption.
+	const featTree = path.join(path.dirname(dir), 'feat-k543');
+	git(dir, 'worktree', 'add', '-q', '-b', 'feat/k543', featTree);
+	assert.equal(edit(featTree, path.join(featTree, 'src', 'app.js')).denied, false, 'control: a feature branch edits code');
+});

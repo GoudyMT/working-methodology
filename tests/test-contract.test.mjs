@@ -1048,3 +1048,138 @@ test('U1 sweep: shellWriteTargets catches archive sync patch awk mklink fs.link 
 		assert.equal(t.blind.length, 0, `reader must have 0 blind: ${cmd}`);
 	}
 });
+
+// why: catches #116 C3 JS skips written as option objects, runtime t.skip(), xit, fit, aliases, namespaces, destructuring or var-spread passing with no reason
+// planted: {"file":"user/kit-hooks/why-rule.cjs","was":"if (runtimeRe.test(l)) { add(i, 'extended', what); return; }","to":"if (runtimeRe.test(l)) { return; }"}
+test('#116 C3: jsSkipFaults flags the extended JS skip forms and passes reasoned, switched-off and clean code', () => {
+	need('jsSkipFaults');
+	const extended = (text) => wr.jsSkipFaults(text, { extended: true }).length;
+	const forms = {
+		'option skip': "test('a', { skip: true }, () => {});",
+		'option todo over lines': "test('a', {\n  todo: 'later',\n}, () => {});",
+		'option quoted only': "it('a', { 'only': 1 }, () => {});",
+		'runtime t.skip': "test('a', (t) => {\n  t.skip();\n});",
+		'runtime t?.skip': "test('a', (t) => {\n  t?.skip();\n});",
+		'xit': "xit('a', () => {});",
+		'xtest': "xtest('a', () => {});",
+		'fit': "fit('a', () => {});",
+		'concurrent skip': "test.concurrent.skip('a', () => {});",
+		'test.fails': "test.fails('a', () => {});",
+		'bracket skip': "test['skip']('a', () => {});",
+		'optional bracket skip': "test?.['skip']('a', () => {});",
+		'skip.each': "test.skip.each([1])('a', () => {});",
+		'skipIf': "test.skipIf(true)('a', () => {});",
+		'alias': 'const sk = test.skip;',
+		'destructured': 'const { skip } = test;',
+		'named import': "import { it, skip } from 'node:test';",
+		'namespace': "import * as nt from 'node:test';\nnt.it.skip('a', () => {});",
+		'var-spread': "const o = { skip: true };\ntest('a', { ...o }, () => {});",
+		'var as options': "const o = { skip: true };\ntest('a', o, () => {});",
+	};
+	for (const [label, text] of Object.entries(forms)) assert.equal(extended(text), 1, `${label} is not read as one skip: ${JSON.stringify(wr.jsSkipFaults(text, { extended: true }))}`);
+	const quiet = {
+		'reason line': '// skip-reason: flaky upstream, tracked in the list\ntest.skip("a", () => {});',
+		'option false': "test('a', { skip: false }, () => {});",
+		'platform skipIf': "test.skipIf(process.platform === 'win32')('a', () => {});",
+		'object in a body': "test('a', { timeout: 5 }, () => { const x = { skip: true }; });",
+		'text in a string': "test('a', () => { const s = 'xit(\"a\"'; });",
+		'comment': "// test.skip('a') and t.skip()\ntest('a', () => {});",
+	};
+	for (const [label, text] of Object.entries(quiet)) assert.equal(wr.jsSkipFaults(text, { extended: true }).length, 0, `${label} was read as a skip`);
+	// The legacy forms count without the extended switch, and the shared lint keeps its old verdict on both.
+	assert.equal(wr.jsSkipFaults("test.skip('a', () => {});").length, 1, 'legacy dot skip');
+	assert.equal(wr.jsSkipFaults("xit('a', () => {});").length, 0, 'the extended forms stay off by default');
+	assert.equal(wr.lint("// why: catches a skipped test that hides a failure\ntest.skip('a', () => { assert.equal(f(), 2); });\n", { file: 'tests/a.test.mjs' }).ok, false, 'lint still holds a legacy skip with no reason');
+	assert.equal(wr.lint("// why: catches a skipped test that hides a failure\nxit('a', () => { assert.equal(f(), 2); });\n", { file: 'tests/a.test.mjs' }).faults.some((f) => /skip/.test(f)), false, 'lint does not enforce the shadowed forms');
+});
+
+// why: catches #116 C3 Python, Go and Rust skips (P1-A pytest.skip.Exception, testing.TB, cfg(all(test, any())); P1-B sys.version_info) passing, or ordinary tests getting a false hold
+// planted: {"file":"user/kit-hooks/why-rule.cjs","was":"const HIDING_COND = /version_info|","to":"const HIDING_COND = /version_infox|"}
+test('#116 C3: lintNonJs holds py, go and rs skips with no reason, passes platform-only skips, and leaves ordinary code at 0 false holds', () => {
+	need('lintNonJs');
+	need('nonJsTestKind');
+	need('couldBeNonJsTest');
+	const held = (file, text, old) => wr.lintNonJs(text, { file, ...(old === undefined ? {} : { oldText: old }) }).faults.length;
+	const bad = {
+		'pytest skip mark': ['tests/test_a.py', '@pytest.mark.skip\ndef test_a(): pass'],
+		'pytest xfail mark': ['tests/test_a.py', '@pytest.mark.xfail\ndef test_a(): pass'],
+		'pytest.skip call': ['tests/test_a.py', 'def test_a():\n    pytest.skip("later")'],
+		'pytest.skip.Exception': ['tests/test_a.py', 'def test_a():\n    raise pytest.skip.Exception("x")'],
+		'sys.version_info skipif (P1-B)': ['tests/test_a.py', '@pytest.mark.skipif(sys.version_info < (3, 99), reason="x")\ndef test_a(): pass'],
+		'go t.Skip': ['a_test.go', 'func TestA(t *testing.T) {\n\tt.Skip("x")\n}'],
+		'go testing.TB helper': ['a_test.go', 'func helper(tb testing.TB) {\n\ttb.Skip("x")\n}'],
+		'go testing.Short': ['a_test.go', 'func TestA(t *testing.T) {\n\tif testing.Short() {\n\t\tt.Skip("x")\n\t}\n}'],
+		'rust ignore': ['tests/a.rs', '#[test]\n#[ignore]\nfn a() {}'],
+		'rust cfg(all(test, any()))': ['src/lib.rs', '#[cfg(all(test, any()))]\nmod t { #[test] fn a() {} }'],
+	};
+	for (const [label, [file, text]] of Object.entries(bad)) assert.equal(held(file, text), 1, `${label} was not held once`);
+	const fine = {
+		'reason above': ['tests/test_a.py', '# skip-reason: upstream bug 1234\n@pytest.mark.skip\ndef test_a(): pass'],
+		'reason on the line': ['a_test.go', 'func TestA(t *testing.T) {\n\tt.Skip("x") // skip-reason: flaky\n}'],
+		'platform skipif': ['tests/test_a.py', '@pytest.mark.skipif(sys.platform == "win32", reason="x")\ndef test_a(): pass'],
+		'platform runtime skip': ['tests/test_a.py', 'def test_a():\n    if sys.platform == "win32":\n        pytest.skip("x")'],
+		'go GOOS skip': ['a_test.go', 'func TestA(t *testing.T) {\n\tif runtime.GOOS == "windows" {\n\t\tt.Skip("x")\n\t}\n}'],
+		'rust cfg_attr windows': ['tests/a.rs', '#[cfg_attr(windows, ignore)]\n#[test]\nfn a() {}'],
+		'skip in a string and a comment': ['tests/test_a.py', 'S = "@pytest.mark.skip"\n# pytest.skip()\ndef test_a(): pass'],
+		'go skip in a string': ['a_test.go', 'var s = "t.Skip()"'],
+		'a source file with no tests': ['src/a.py', '@pytest.mark.skip\ndef f(): pass'],
+		'a fixture': ['tests/fixtures/a.py', '@pytest.mark.skip\ndef f(): pass'],
+		'a rust source file with no tests': ['src/lib.rs', 'pub fn a() {}'],
+	};
+	for (const [label, [file, text]] of Object.entries(fine)) assert.equal(held(file, text), 0, `${label} was held`);
+	// Only the skips an edit adds are judged.
+	const old = '@pytest.mark.skip\ndef test_a(): pass\n';
+	assert.equal(held('tests/test_a.py', `${old}def test_b(): pass\n`, old), 0, 'a skip already in the file holds an unrelated edit');
+	assert.equal(held('tests/test_a.py', `${old}@pytest.mark.xfail\ndef test_b(): pass\n`, old), 1, 'a new skip beside an old one is held');
+	assert.equal(wr.nonJsTestKind('tests/fixtures/x.py'), null);
+	assert.equal(wr.nonJsTestKind('pkg/a_test.go'), 'go');
+	assert.equal(wr.couldBeNonJsTest('a.py'), true);
+	assert.equal(wr.couldBeNonJsTest('a.mjs'), false);
+});
+
+// why: catches the shared contract module dropping the #116 C3 exports or K547's unrecordedRun, or edit-fence taking C3 code (NG #109)
+test('#116 C3: test-contract.mjs re-exports the why-rule skip guards and unrecordedRun, one implementation', async () => {
+	const tc = await import(pathToFileURL(CONTRACT).href);
+	for (const name of ['couldBeNonJsTest', 'nonJsTestKind', 'lintNonJs', 'jsSkipFaults', 'unrecordedRun']) {
+		assert.equal(typeof wr[name], 'function', `why-rule.cjs does not export ${name}`);
+		assert.equal(tc[name], wr[name], `test-contract.mjs re-exports a different ${name}`);
+	}
+});
+
+// why: catches the #116 C3 write-time guard holding in shadow mode, missing its soak row, or ignoring its enforce switch and kill switch
+// planted: {"file":"user/kit-hooks/why-rule.cjs","was":"if (mode === 'enforce') return","to":"if (mode === 'never') return"}
+test('#116 C3: a write adding an extended skip is let through and logged in shadow mode, held when enforced, and silent once rolled back', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-c3-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const logFile = path.join(repo, '.git', 'kit-guard-open.log');
+	const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.id === 'shadow-116-c3-test-skip-guards') : []);
+	const write = (file, content) => wr.contractCheck({ tool_name: 'Write', tool_input: { file_path: path.join(repo, file), content }, cwd: repo });
+	const why = "// why: catches a skipped test that hides a failure\n";
+	const skipped = `${why}xit('a', () => { assert.equal(f(), 2); });\n`;
+	const clean = `${why}test('a', () => { assert.equal(f(), 2); });\n`;
+	const saved = process.env.KIT_C3_SKIP_GUARDS;
+	try {
+		delete process.env.KIT_C3_SKIP_GUARDS;
+		assert.equal(write('tests/a.test.mjs', clean), null, 'control: a clean test writes with 0 B of answer');
+		assert.equal(rows().length, 0, 'control: a clean write leaves no soak row');
+		assert.equal(write('tests/a.test.mjs', skipped), null, 'shadow mode lets the write through');
+		assert.equal(rows().length, 1, 'shadow mode logs one soak row');
+		assert.ok(typeof rows()[0].ms === 'number' && rows()[0].file === 'tests/a.test.mjs', JSON.stringify(rows()[0]));
+		assert.equal(write('tests/test_a.py', '@pytest.mark.skip\ndef test_a(): pass\n'), null, 'a py skip is shadowed the same way');
+		assert.equal(rows().length, 2, 'the py skip logs a soak row');
+		assert.equal(write('tests/b.test.mjs', "// why: catches a skipped test that hides a failure\ntest.skip('a', () => { assert.equal(f(), 2); });\n")?.held?.reason?.includes('skip'), true, 'the legacy skip stays enforced in shadow mode');
+		process.env.KIT_C3_SKIP_GUARDS = 'enforce';
+		const held = write('tests/a.test.mjs', skipped);
+		assert.ok(held && held.held && /skip/.test(held.held.reason) && held.held.reason.length <= 300, JSON.stringify(held));
+		assert.equal(write('tests/test_a.py', '# skip-reason: upstream bug\n@pytest.mark.skip\ndef test_a(): pass\n'), null, 'enforced: a reasoned skip passes');
+		fs.writeFileSync(path.join(repo, '.git', 'c3-test-skip-rollback.json'), '{}');
+		const before = rows().length;
+		assert.equal(write('tests/a.test.mjs', skipped), null, 'the kill switch turns the extended guard off even when enforced');
+		assert.equal(rows().length, before, 'the kill switch leaves no row');
+	} finally {
+		if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved;
+	}
+});
