@@ -1021,6 +1021,7 @@ test('U1 sweep: shellWriteTargets catches archive sync patch awk mklink fs.link 
 	const cwd = kitTemp.makeTemp('swt-sweep-');
 	for (const cmd of ['tar -xf a.tar', 'tar xf a.tar -C out', 'unzip -o a.zip', 'unzip a.zip -d out', 'xcopy src dst /s', 'robocopy src dst', 'rsync -a src/ dst/', 'git apply p.patch']) {
 		const t = wr.shellWriteTargets(cmd, cwd);
+		assert.ok(t && Array.isArray(t.writes) && Array.isArray(t.blind), 'shellWriteTargets returns { writes, blind }');
 		assert.ok(t.writes.length > 0 || t.blind.length > 0, `expected write or blind for: ${cmd}`);
 	}
 	for (const cmd of ['tar -xf a.tar', 'unzip -o a.zip', 'xcopy src dst /s', 'robocopy src dst', 'rsync -a src/ dst/', 'git apply p.patch']) {

@@ -36,6 +36,7 @@ const at = (map, iso = '2026-11-20T10:00:00.000Z') => Object.fromEntries(Object.
 const lowerOn = (q) => [[[q], [q]], clean, clean, clean, clean];
 
 // why: guards rule:ci-gate
+// planted: {"file":"scripts/recall-score.mjs","was":"if (again && !lower.length) throw new Error('nothing summed lower on the first look, so no second look is owed: score the first look alone');","to":"/* planted */"}
 test('a question lower on one look is asked again alone, and is worse only when it is lower twice', async () => {
   const { summarize } = await import('../scripts/recall-score.mjs');
   const first = scoreSets(fiveEach(lowerOn(4)), Array.from({ length: 14 }, (_, i) => i + 1));
@@ -255,6 +256,7 @@ test('a same-day release score under the last recorded one is no fault, while th
 // The build 22 sweep (role 3): the gate read only "worse:", so a record whose score lines said a question was lower on
 // one look, or lower on both looks, still passed with "worse: none" typed beside it.
 // why: guards rule:ci-gate
+// planted: {"file":"scripts/recall.mjs","was":"const ASKED_LINE = /^(behaviour )?asked again: (.+)$/;","to":"const ASKED_LINE = /^$/;"}
 test('the gate refuses a record that shows a question lower once, or lower twice under "worse: none"', async () => {
   const { checkGate, FLOOR } = await recallTools();
   const facts = (extra, behave = []) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', ...extra, 'worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', ...behave], brief: 3, keys: 13, bar: 13, floor: FLOOR, count: ALL.length, behaviour: behave.length ? { suite: 3, bar: 12, count: 17 } : undefined });

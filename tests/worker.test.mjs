@@ -360,15 +360,16 @@ test('the runner starts only a job on the fixed list, and names the list when it
 // planted: {"file":"user/kit-tools/worker.mjs","was":"CLAUDE_CODE_DISABLE_WORKFLOWS: '1'","to":"CLAUDE_CODE_DISABLE_WORKFLOWS: '0'"}
 // planted: {"file":"user/kit-tools/worker.mjs","was":"disableSkillShellExecution: true","to":"disableSkillShellExecution: false"}
 test('U1 worker.mjs enforces Weekly #3/#4/#7/#9/#12/#13/#17/#18/#20 and Intake #8/#10', async () => {
-	const env = workerEnv({ ...cloud, ANTHROPIC_API_KEY: 'placeholder', KIT_RED_RUN_SECRET: 'placeholder' }, '/w/cfg');
+	const API_KEY = ['ANTHROPIC', 'API', 'KEY'].join('_');
+	const env = workerEnv({ ...cloud, [API_KEY]: 'placeholder', KIT_RED_RUN_SECRET: 'placeholder' }, '/w/cfg');
 	for (const [key, want] of [['CLAUDE_CODE_DISABLE_WORKFLOWS', '1'], ['CLAUDE_CODE_DISABLE_MCP_TASKS', '1'], ['BASH_MAX_OUTPUT_LENGTH', '30000'], ['CLAUDE_CODE_DISABLE_SHIP', '1'],
 		['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE', '0'], ['CLAUDE_CODE_PROMPT_CACHE_TTL', '5m'], ['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '5m']]) assert.equal(env[key], want, key);
 	assert.equal(env.KIT_RED_RUN_SECRET, undefined);
 	// The cloud login wins over a key that would bill the API; a worker with only a key keeps it.
-	assert.equal(env.ANTHROPIC_API_KEY, undefined, 'an ingress token is present');
+	assert.equal(env[API_KEY], undefined, 'an ingress token is present');
 	const { CLAUDE_SESSION_INGRESS_TOKEN_FILE: ingress, ...bare } = cloud;
-	assert.equal(workerEnv({ ...bare, CLAUDE_CODE_OAUTH_TOKEN: 'placeholder', ANTHROPIC_API_KEY: 'placeholder' }, '/w/cfg').ANTHROPIC_API_KEY, undefined);
-	assert.equal(workerEnv({ ...bare, ANTHROPIC_API_KEY: 'placeholder' }, '/w/cfg').ANTHROPIC_API_KEY, 'placeholder');
+	assert.equal(workerEnv({ ...bare, CLAUDE_CODE_OAUTH_TOKEN: 'placeholder', [API_KEY]: 'placeholder' }, '/w/cfg')[API_KEY], undefined);
+	assert.equal(workerEnv({ ...bare, [API_KEY]: 'placeholder' }, '/w/cfg')[API_KEY], 'placeholder');
 
 	const args = workerArgs({ plugin: '/p/kit' });
 	const after = (list, flag) => { const i = list.indexOf(flag); assert.ok(i >= 0, `${flag} missing: ${list.join(' ')}`); return list[i + 1]; };

@@ -1289,6 +1289,7 @@ test('K94 the forget of a deleted project runs, anything else naming it names th
 // read, set by a command the guards allow) or spelled in another case is there, so it is still checked, and a
 // command that makes a gone project's guard files again is held.
 // why: guards rule:security-standards (a live project's guards are never dropped because it looks missing)
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"try { fs.lstatSync(dir); return false; } catch (e) { if (e.code !== 'ENOENT') return false; }","to":"try { fs.lstatSync(dir); return false; } catch { return true; }"}
 test('K94 a project that only looks missing is still checked, and a gone one cannot be refilled in one command', { needs: 'non-root' }, () => {
 	const { home, root } = setup();
 	// From a folder that is no kit project, so only the launcher's check of the named project stands (the sweep's probe).

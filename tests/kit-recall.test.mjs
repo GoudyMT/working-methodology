@@ -1087,7 +1087,8 @@ test('a whole recall run asks in a neutral folder with the kit installed, saves 
   assert.equal(fs.readdirSync(path.join(home, 'projects')).some((p) => /^p[0-9a-f]{6}$/.test(p)), false, 'its memory is gone');
   // K428: the run's record names the model its sessions ran on, and every session of the run is on that one model.
   calls.length = 0;
-  const fable = go({ label: 'recall-cand-12', env: { KIT_GATE_MODEL: 'claude-fable-5-2' } });
+  let fable;
+  assert.doesNotThrow(() => { fable = go({ label: 'recall-cand-12', env: { KIT_GATE_MODEL: 'claude-fable-5-2' } }); }, 'recallRun accepts claude-fable-5-2');
   assert.match(read(fable), /^CLI: .*; model claude-fable-5-2, effort medium$/m);
   const fableAsks = calls.filter((c) => c.cmd === 'claude' && c.args[0] === '-p');
   assert.deepEqual([...new Set(fableAsks.map((c) => c.args[c.args.indexOf('--model') + 1]))], ['claude-fable-5-2']);
@@ -1759,6 +1760,7 @@ test('a recall run refuses rule text over its size cap before any session starts
 // throwaway folder holds, checked against its install record and its own kit's source, as a parent folder's file of its
 // probe; a hand-edited one is still refused before any session starts.
 // why: catches a candidate's user/CLAUDE.md change that its recall sessions never read, so it was never scored
+// planted: {"file":"scripts/recall.mjs","was":"if (layer?.text != null) fs.writeFileSync(path.join(path.dirname(dir), 'CLAUDE.md'), layer.text);","to":"/* planted */"}
 test('recall (K231): an arm carries its own global CLAUDE.md into its probe, and a hand-edited one is refused', async () => {
   const { recallRun } = await recallTools();
   const { kit } = makeKit();

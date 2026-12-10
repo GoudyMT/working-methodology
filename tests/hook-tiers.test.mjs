@@ -95,7 +95,7 @@ test('tier(id) reads security, high or small from holds.json', () => {
 	assert.equal(real.tier('owner-proof'), 'security');
 	assert.equal(real.tier('grounding'), 'process');
 	const { mode } = createRequire(path.join(HOOK_DIR, 'x.cjs'))('./hold-mode.cjs');
-	assert.equal(mode('agent-model'), 'log', 'agent-model reads its log mode');
+	assert.equal(mode('agent-model'), 'log', 'agent-model keeps its log mode');
 	assert.equal(mode('grounding'), 'enforce', 'a hook listed only for its tier reads as enforce');
 });
 

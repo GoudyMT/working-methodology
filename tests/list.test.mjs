@@ -520,6 +520,7 @@ test('import moves only real boxes, carries a box\'s own lines into its note, an
 // out was a dead end and install exited 1.
 // K274: the failed rewrite below is made with a read-only file, which root writes anyway.
 // why: guards the owner's lock of K69, 2026-11-15: every kit project's roadmap moves into data, whatever it already holds
+// planted: {"file":"project/.claude/list-data.mjs","was":"export function parseMarkdown(text, { taken = [] } = {}) {","to":"export function parseMarkdown(text, { taken = [] } = {}) { return [];"}
 test('a checkbox roadmap moves into a list that already holds rows, with new ids and no step twice', { needs: 'non-root' }, () => {
 	const dir = project();
 	put(dir, 'list.md', LIST);

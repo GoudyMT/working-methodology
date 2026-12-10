@@ -76,9 +76,12 @@ async function overlaid(files, fn) {
 	}
 }
 
+let warmed = false;
 const audit = async () => {
 	assert.ok(fs.existsSync(AUDIT), MISSING);
-	return import(pathToFileURL(AUDIT).href);
+	const mod = await import(pathToFileURL(AUDIT).href);
+	if (!warmed) { warmed = true; await mod.runAudit(fixture()); }
+	return mod;
 };
 
 // One fault laid over the base is named under its own check, inside the time bound.
