@@ -385,3 +385,249 @@ test('U3a pr-body-audit* and visuals* twins enforce Stage 2 ratchet with identic
 	assert.deepEqual(bound(['cache']), [], 'a bound visual passes');
 	assert.match(bound(['ghost']).join('\n'), /itemIds[^\n]*ghost/, 'an id no record item has is a fault');
 });
+
+// why: guards rule:post-merge-check (EVT-0238: a standalone screenshot passes with no Before image and no table, and every
+// pin, origin and private-data ban stays shut)
+test('U1 EVT-0238 a commit-pinned screenshot section passes with no Before image and no metrics table, and the bans stay fail-closed', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = (alt = 'T1: the setup screen shows the new Proof line', repoName = 'o/r', rest = 'docs/visuals/feat/x/setup.png', sha = PIN) => `![Screenshot: ${alt}](https://github.com/${repoName}/raw/${sha}/${rest})`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const screens = (...shots) => `### Visuals\n\n${SENTENCE}\n\n${shots.join('\n\n')}\n`;
+	const folded = (summary, ...shots) => `<details>\n<summary>${summary}</summary>\n\n${SENTENCE}\n\n${shots.join('\n\n')}\n</details>\n`;
+	const two = () => [SHOT(), SHOT('T2: the second screen', 'o/r', 'docs/visuals/feat/x/two.png')];
+	assert.deepEqual(checkSection(screens(SHOT()), '###', { repo: 'o/r' }), [], 'one pinned screenshot passes');
+	assert.deepEqual(checkSection(screens(SHOT()).replace('### Visuals', '## Visuals'), '##', { repo: 'o/r' }), [], 'the same section passes in the notes');
+	assert.deepEqual(checkSection(folded('Visuals: the setup screen', SHOT()), '###', { repo: 'o/r' }), [], 'and as a fold');
+	const fault = (text, opts = { repo: 'o/r' }) => checkSection(text, '###', opts).join('\n');
+	// A short id, a branch name, another file type or a path that climbs is no pin under docs/visuals/.
+	for (const bad of [SHOT(undefined, 'o/r', undefined, 'abc1234'), SHOT(undefined, 'o/r', undefined, 'main'), SHOT(undefined, 'o/r', 'docs/visuals/../../README.png'), SHOT(undefined, 'o/r', 'docs/visuals/x/setup.gif'), SHOT(undefined, 'o/r', 'assets/setup.png')]) {
+		assert.match(fault(screens(bad)), /other than the chart image pinned/, bad);
+	}
+	assert.match(fault(screens(SHOT(undefined, 'attacker/x'))), /a screenshot comes from attacker\/x, not this repo \(o\/r\)/);
+	assert.match(fault(screens(`<img src="https://github.com/o/r/raw/${PIN}/docs/visuals/x.png">`)), /an HTML image/);
+	assert.match(fault(screens(SHOT('T1: opened from C:/' + 'Users/jdoe/shot'))), /holds a home folder, an email or a token/);
+	assert.match(fault(screens(SHOT('T1: sent to jdoe@example.com'))), /holds a home folder, an email or a token/);
+	assert.match(fault(`### Visuals\n\n${SHOT()}\n`), /opens with no outcome sentence/);
+	// Nothing measured hides in a section with no table to check it: no table, no code block, no figure, no claimed move.
+	assert.match(fault(`${screens(SHOT())}\n| Where | Before | After |\n|---|---|---|\n| Clone | 13 MB | 2 MB |\n`), /holds no table/);
+	assert.match(fault(`${screens(SHOT())}\n\`\`\`diff\nbefore\n\`\`\`\n`), /holds no code block/);
+	assert.match(fault(screens(SHOT()).replace(SENTENCE, 'The clone is 13 MB smaller.')), /names no measured figure/);
+	assert.match(fault(screens(SHOT()).replace(SENTENCE, `${SENTENCE}\n\nThe clone went from 13 MB to 2 MB.`)), /claims a measured move/);
+	assert.match(fault(`${screens(SHOT())}\n${IMG('o/r')}\n`), /chart image with no metrics table/);
+	assert.match(fault(screens(...Array.from({ length: 7 }, (_, i) => SHOT(`T1: screen ${i}`, 'o/r', `docs/visuals/x/s${i}.png`)))), /7 screenshots, over 6/);
+	// A gallery is folded in a PR body; one picture may sit on screen.
+	assert.match(fault(screens(...two())), /2 screenshots are a gallery, folded/);
+	assert.deepEqual(checkSection(folded('Visuals: two screens', ...two()), '###', { repo: 'o/r' }), []);
+	// The legacy pair still needs its table, and an unpaired Before still fails: nothing was loosened for it.
+	const legacy = good().replace('| Metric |', `![Before: the old setup screen](https://github.com/o/r/raw/${PIN}/docs/visuals/x/old.png)\n\n| Metric |`);
+	assert.match(fault(legacy), /one Before and one After/);
+	assert.match(fault(good().replace('```text', '```txt')), /no chart/, 'a metrics section keeps its chart');
+});
+
+// why: guards rule:post-merge-check (EVT-0238 + Intake #50: each picture of a gallery names the record item it shows)
+test('U1 Intake #50 a screenshot is bound to a record item named in visuals.itemIds', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = (alt = 'T1: the setup screen shows the new Proof line', repoName = 'o/r', rest = 'docs/visuals/feat/x/setup.png', sha = PIN) => `![Screenshot: ${alt}](https://github.com/${repoName}/raw/${sha}/${rest})`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const screens = (...shots) => `### Visuals\n\n${SENTENCE}\n\n${shots.join('\n\n')}\n`;
+	const record = (itemIds) => ({ items: [{ id: 'T1' }, { id: 'T2' }], visuals: itemIds === undefined ? {} : { itemIds } });
+	const fault = (text, rec) => checkSection(text, '###', { repo: 'o/r', record: rec }).join('\n');
+	assert.deepEqual(checkSection(screens(SHOT()), '###', { repo: 'o/r', record: record(['T1']) }), []);
+	assert.match(fault(screens(SHOT()), record(['T2'])), /visuals\.itemIds names \(T2\)/);
+	assert.match(fault(screens(SHOT()), record(undefined)), /none named/);
+	assert.match(fault(screens(SHOT('the setup screen with no id')), record(['T1'])), /alt text starts with the id/);
+	assert.match(fault(screens(SHOT()), record(['T1', 'NOPE'])), /itemIds names NOPE/);
+	assert.deepEqual(checkSection(screens(SHOT()), '###', { repo: 'o/r' }), [], 'with no record there is nothing to bind to');
+});
+
+// why: guards rule:post-merge-check (BASE_COMPAT with origin/main: the base copy of the audit judges the v1.58.0 PR itself, so the new audit must
+// read the unfolded Standard body and the folded Value Card body alike, and hold every check on both)
+test('U1 BASE_COMPAT pr-body-audit dual-accepts the unfolded Standard body and the folded Value Card body', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = (alt = 'T1: the setup screen shows the new Proof line', repoName = 'o/r', rest = 'docs/visuals/feat/x/setup.png', sha = PIN) => `![Screenshot: ${alt}](https://github.com/${repoName}/raw/${sha}/${rest})`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const folded = (summary, ...shots) => `<details>\n<summary>${summary}</summary>\n\n${SENTENCE}\n\n${shots.join('\n\n')}\n</details>\n`;
+	const two = () => [SHOT(), SHOT('T2: the second screen', 'o/r', 'docs/visuals/feat/x/two.png')];
+	const std = (text) => audit('project/.claude/pr-body-audit.mjs', text, TITLE);
+	const body = standard();
+	const fold = (text) => text.replace(/### (Design decisions|Verification|Review)\n\n([\s\S]*?)(?=\n### |$)/g, (m, name, inner) => `<details>\n<summary>${name}</summary>\n\n${inner.trimEnd()}\n\n</details>\n`);
+	const card = fold(body);
+	assert.match(card, /<details>\n<summary>Review<\/summary>\n\nFeature review of/, 'the fixture folds Review');
+	assert.equal(std(body).status, 0, std(body).stdout);
+	assert.equal(std(card).status, 0, std(card).stdout);
+	// The checks a fold must not hide: the Secrets line, the review receipt, the tier, the Summary table, the bullet cap.
+	const bullets = card.replace('- The live check', '- one\n- two\n- three\n- four\n- The live check');
+	for (const [what, text, want] of [
+		['the Secrets line', card.replace(/- \*\*Secrets:\*\*[^\n]*\n/, ''), /FAIL +Review names secrets and the project lines/],
+		['the review receipt', card.replace('Feature review of `9a1d6e20`.', 'Reviewed.'), /FAIL +Review parts in order/],
+		['the tier', card.replace('Feature review of', 'A review of'), /FAIL +Review names the sweep tier/],
+		['the Summary table', card.replace('| Where | Before | After |', '| Where | After |'), /FAIL +Summary is a before \/ after table/],
+		['the bullet cap', bullets, /FAIL +Verification: at most 4 bullets/],
+		['a section left out', card.replace(/<details>\n<summary>Design decisions<\/summary>[\s\S]*?<\/details>\n/, ''), /FAIL +the four ### sections, in order/],
+	]) assert.match(std(text).stdout, want, what);
+	// A fold that never closes is still a fold fault.
+	assert.match(std(card.replace('</details>\n', '')).stdout, /FAIL +every fold closes/);
+	// The lead Visuals sit under Summary in a Value Card, or after Review as before; between other sections they fail.
+	const lead = `### Visuals\n\n${SENTENCE}\n\n${SHOT()}\n\n`;
+	const under = card.replace('<details>\n<summary>Design decisions', `${lead}<details>\n<summary>Design decisions`);
+	assert.equal(std(under).status, 0, std(under).stdout);
+	assert.equal(std(`${body.trimEnd()}\n\n${lead}`).status, 0, 'and after Review, as before');
+	assert.match(std(card.replace('<details>\n<summary>Review', `${lead}<details>\n<summary>Review`)).stdout, /FAIL +the four ### sections, in order/);
+	// The pin ban reaches a body picture, folded or not.
+	assert.match(std(under.replace(PIN, 'main')).stdout, /FAIL +Visuals:.*other than/);
+	assert.match(std(`${body.trimEnd()}\n\n${lead.replace(PIN, 'main')}`).stdout, /FAIL +Visuals/);
+	// A folded gallery of two pictures passes in the Value Card position; unfolded, it does not.
+	assert.equal(std(card.replace('<details>\n<summary>Design decisions', `${folded('Visuals: two screens', ...two())}\n<details>\n<summary>Design decisions`)).status, 0);
+	assert.match(std(`${body.trimEnd()}\n\n### Visuals\n\n${SENTENCE}\n\n${two().join('\n\n')}\n`).stdout, /FAIL +Visuals[^\n]*gallery, folded/);
+	// The picture line is a link, not prose: a long one passes the 110-character rule.
+	assert.doesNotMatch(std(under.replace('docs/visuals/feat/x/setup.png', `docs/visuals/${'long-folder-name/'.repeat(8)}setup.png`)).stdout, /FAIL +every prose line/);
+});
+
+// why: guards rule:post-merge-check (the release audit reads a screenshot-only Visuals section, never leaves a picture outside
+// that section unchecked, and the three twin pairs stay byte-identical)
+test('U1 EVT-0238 the release audit passes screenshots alone in ## Visuals and refuses one outside it or unpinned', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = (alt = 'T1: the setup screen shows the new Proof line', repoName = 'o/r', rest = 'docs/visuals/feat/x/setup.png', sha = PIN) => `![Screenshot: ${alt}](https://github.com/${repoName}/raw/${sha}/${rest})`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const screens = (...shots) => `### Visuals\n\n${SENTENCE}\n\n${shots.join('\n\n')}\n`;
+	const two = () => [SHOT(), SHOT('T2: the second screen', 'o/r', 'docs/visuals/feat/x/two.png')];
+	const rel = (text) => audit('user/skills/release-notes/audit.mjs', text, '1.2.0');
+	const notes = (vis, line = 'The setup screen is clearer.') => `# v1.2.0\n\nOne line.\n\n## Changed\n\n- ${line}\n\n## Upgrading\n\nRun it.\n\nKnown limits: none.\n\n${vis}`;
+	const vis = screens(SHOT()).replace('### Visuals', '## Visuals');
+	assert.equal(rel(notes(vis)).status, 0, rel(notes(vis)).stdout);
+	const gallery = `## Visuals\n\n${SENTENCE}\n\n${two().join('\n\n')}\n`;
+	assert.equal(rel(notes(gallery)).status, 0, rel(notes(gallery)).stdout);
+	assert.match(rel(notes(vis.replace(PIN, 'main'))).stdout, /a link or image other than/);
+	assert.match(rel(notes(vis.replace(/!\[Screenshot[^\n]*/, SHOT('T1: sent to jdoe@example.com')))).stdout, /holds a home folder, an email or a token/);
+	assert.match(rel(notes('', SHOT())).stdout, /a screenshot belongs inside the Visuals section/);
+	assert.match(rel(notes(vis, SHOT())).stdout, /a screenshot belongs inside the Visuals section/);
+	assert.match(rel(notes(vis.replace(SENTENCE, 'The clone went from 13 MB to 2 MB.'))).stdout, /claims a measured move|names no measured figure/);
+	for (const [a, b] of [['project/.claude/visuals.mjs', 'user/kit-tools/audits/visuals.mjs'], ['project/.claude/pr-body-audit.mjs', 'user/kit-tools/audits/pr-body-audit.mjs'], ['user/skills/release-notes/audit.mjs', 'project/.agents/skills/release-notes/audit.mjs']]) {
+		assert.equal(fs.readFileSync(path.resolve(a), 'utf8'), fs.readFileSync(path.resolve(b), 'utf8'), `${a} and ${b} are byte-identical`);
+	}
+});
+
+// why: guards rule:post-merge-check (R1-F1: the fold terminator is a PR body's ### Visuals only and only a complete fold; a
+// release's ## section, or a fold that is not whole, never ends the section early, so no picture hides in it)
+test('U1 R1-F1 a ### Visuals ends only at a complete fold, and a ## release section never ends at one', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = `![Screenshot: T1: the setup screen shows the new Proof line](https://github.com/o/r/raw/${PIN}/docs/visuals/feat/x/setup.png)`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const PIXEL = '<img src="https://tracker.example/p.gif">';
+	const open = (heading, tail) => `${heading}\n\n${SENTENCE}\n\n${SHOT}\n\n${tail}`;
+	const fault = (text, level) => checkSection(text, level, { repo: 'o/r' }).join('\n');
+	const whole = (name) => `<details>\n<summary>${name}</summary>\n\n${PIXEL}\n</details>\n`;
+	// A Value Card ### section ends at the whole Review fold, so the fold's own text is not the section's.
+	assert.equal(fault(open('### Visuals', whole('Review')), '###'), '', 'the whole fold ends the ### section');
+	// The same fold under a ## release heading is part of the section, so the picture in it is read and refused.
+	assert.match(fault(open('## Visuals', whole('Review')), '##'), /an HTML image/, 'a ## section runs on through the fold');
+	// A fold that is not whole is no terminator: no blank line under its summary, a close with trailing text, a fold not named.
+	for (const [what, tail] of [['no blank line', `<details>\n<summary>Review</summary>\n${PIXEL}\n</details>\n`], ['a close with trailing text', `<details>\n<summary>Review</summary>\n\n${PIXEL}\n</details> x\n`],
+		['an unnamed fold', whole('Notes')], ['a fold never closed', `<details>\n<summary>Review</summary>\n\n${PIXEL}\n`]]) {
+		assert.match(fault(open('### Visuals', tail), '###'), /an HTML image/, what);
+	}
+});
+
+// why: guards rule:post-merge-check (R1-F2: the PR audit lets a Visuals section end at a fold only in the Value Card order, and
+// reads the whole body for private data and images, so nothing hides in a fold the section check never reaches)
+test('U1 R1-F2 pr-body-audit refuses private data or an image hidden in a fold, and a Visuals fold out of order', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = `![Screenshot: T1: the setup screen shows the new Proof line](https://github.com/o/r/raw/${PIN}/docs/visuals/feat/x/setup.png)`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const std = (text) => audit('project/.claude/pr-body-audit.mjs', text, TITLE);
+	const fold = (text) => text.replace(/### (Design decisions|Verification|Review)\n\n([\s\S]*?)(?=\n### |$)/g, (m, name, inner) => `<details>\n<summary>${name}</summary>\n\n${inner.trimEnd()}\n\n</details>\n`);
+	const lead = `### Visuals\n\n${SENTENCE}\n\n${SHOT}\n\n`;
+	const body = standard();
+	const card = fold(body);
+	const under = card.replace('<details>\n<summary>Design decisions', `${lead}<details>\n<summary>Design decisions`);
+	const hide = /FAIL +no private data or image outside the Visuals section/;
+	assert.equal(std(under).status, 0, std(under).stdout);
+	assert.doesNotMatch(std(under).stdout, hide);
+	// Each thing a trailing fold could carry, in a Value Card and in an unfolded body.
+	for (const [what, extra] of [['a home folder', 'Notes: see C:/' + 'Users/jdoe/x.'], ['an email', 'Ask jdoe@example.com.'], ['an HTML image', '<img src="https://tracker.example/p.gif">'],
+		['a tracking pixel', '![x](https://tracker.example/p.gif)'], ['a pinned picture outside the section', SHOT]]) {
+		const into = (text) => text.replace(/(<details>\n<summary>Verification<\/summary>\n\n|### Verification\n\n)/, `$1${extra}\n\n`);
+		assert.match(std(into(under)).stdout, hide, `${what} in a fold`);
+		assert.match(std(into(`${body.trimEnd()}\n\n${lead}`)).stdout, hide, `${what} in an unfolded body`);
+	}
+	// A fold ends the Visuals section only in the Value Card order: Visuals between two folds is out of order.
+	const between = card.replace('<details>\n<summary>Review', `${lead}<details>\n<summary>Review`);
+	assert.match(std(between).stdout, /FAIL +a Visuals section ends.*Value Card/);
+	assert.doesNotMatch(std(under).stdout, /FAIL +a Visuals section ends at a fold/);
+	assert.equal(std(`${body.trimEnd()}\n\n${lead}`).status, 0, 'the unfolded legacy body still passes');
+});
+
+// why: guards rule:post-merge-check (R1-F3 and R6-F2: a screenshot section holds no measured figure in ANY paragraph, so a
+// number in a later paragraph is not left unchecked)
+test('U1 R1-F3 a measured figure in a later paragraph of a screenshot section is refused', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = `![Screenshot: T1: the setup screen shows the new Proof line](https://github.com/o/r/raw/${PIN}/docs/visuals/feat/x/setup.png)`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const fault = (text) => checkSection(text, '###', { repo: 'o/r' }).join('\n');
+	assert.equal(fault(`### Visuals\n\n${SENTENCE}\n\n${SHOT}\n`), '', 'the plain section passes');
+	assert.match(fault(`### Visuals\n\n${SENTENCE}\n\nThe clone is 13 MB smaller.\n\n${SHOT}\n`), /names no measured figure/, 'a second paragraph before the picture');
+	assert.match(fault(`### Visuals\n\n${SENTENCE}\n\n${SHOT}\n\nIt saves about $4 a run.\n`), /names no measured figure/, 'a paragraph after the picture');
+	assert.match(fault(`### Visuals\n\n${SENTENCE}\n\n${SHOT}\n\n- It boots in 3 seconds.\n`), /names no measured figure/, 'a bullet after the picture');
+});
+
+// why: guards rule:post-merge-check (R1-F4: an origin that is read and is not on GitHub has no repo to pin an image to, so
+// any Visuals image is refused; an unset repo stays no check)
+test('U1 R1-F4 an origin that is not a GitHub repo refuses every Visuals image', () => {
+	const PIN = 'a'.repeat(40);
+	const url = (repoName, rest) => `https://github.com/${repoName}/raw/${PIN}/docs/visuals/${rest}`;
+	const SHOT = `![Screenshot: T1: the setup screen shows the new Proof line](${url('o/r', 'feat/x/setup.png')})`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const refusal = /origin is not a GitHub repo; no image may be linked/;
+	const screens = `### Visuals\n\n${SENTENCE}\n\n${SHOT}\n`;
+	assert.match(checkSection(screens, '###', { repo: null }).join('\n'), refusal, 'a screenshot');
+	assert.deepEqual(checkSection(screens, '###', {}), [], 'an unset repo is no check');
+	assert.deepEqual(checkSection(screens, '###', { repo: 'o/r' }), [], 'a matching repo passes');
+	const g = good();
+	assert.deepEqual(checkSection(g, '###', { repo: null }), [], 'a section with no image has nothing to refuse');
+	const chart = g.replace('| Metric |', `${IMG('o/r')}\n\n| Metric |`);
+	assert.match(checkSection(chart, '###', { repo: null }).join('\n'), refusal, 'a chart');
+	const pair = g.replace('| Metric |', `![Before: the old setup screen](${url('o/r', 'x/old.png')})\n\n![After: the new setup screen](${url('o/r', 'x/new.png')})\n\n| Metric |`);
+	assert.match(checkSection(pair, '###', { repo: null }).join('\n'), refusal, 'a Before and After pair');
+	assert.deepEqual(checkSection(pair, '###', { repo: 'o/r' }), [], 'and the pair passes with its repo');
+	// Both audits read origin: one that is not on GitHub refuses the picture; a missing one leaves the repo unset.
+	const here = (origin) => {
+		const dir = kitTemp.makeTemp('vorg-');
+		assert.equal(spawnSync('git', ['-C', dir, 'init', '-q', '-b', 'main'], { encoding: 'utf8' }).status, 0);
+		if (origin) assert.equal(spawnSync('git', ['-C', dir, 'remote', 'add', 'origin', origin], { encoding: 'utf8' }).status, 0);
+		return dir;
+	};
+	const run1 = (script, dir, text, ...args) => { fs.writeFileSync(path.join(dir, 'body.md'), text); return spawnSync(process.execPath, [path.resolve(script), path.join(dir, 'body.md'), ...args], { encoding: 'utf8', cwd: dir }); };
+	const fold = (text) => text.replace(/### (Design decisions|Verification|Review)\n\n([\s\S]*?)(?=\n### |$)/g, (m, name, inner) => `<details>\n<summary>${name}</summary>\n\n${inner.trimEnd()}\n\n</details>\n`);
+	const card = fold(standard());
+	const under = card.replace('<details>\n<summary>Design decisions', `${screens}\n<details>\n<summary>Design decisions`);
+	assert.match(run1('project/.claude/pr-body-audit.mjs', here('https://gitlab.com/o/r'), under, TITLE).stdout, /FAIL +Visuals[^\n]*origin is not a GitHub repo/);
+	assert.doesNotMatch(run1('project/.claude/pr-body-audit.mjs', here('https://github.com/o/r'), under, TITLE).stdout, /FAIL +Visuals/);
+	assert.doesNotMatch(run1('project/.claude/pr-body-audit.mjs', here(null), under, TITLE).stdout, /FAIL +Visuals/, 'no origin at all: the repo is unset');
+	const notes = `# v1.2.0\n\nOne line.\n\n## Changed\n\n- The setup screen is clearer.\n\n## Upgrading\n\nRun it.\n\nKnown limits: none.\n\n${screens.replace('### Visuals', '## Visuals')}`;
+	assert.match(run1('user/skills/release-notes/audit.mjs', here('https://gitlab.com/o/r'), notes, '1.2.0').stdout, refusal);
+	assert.equal(run1('user/skills/release-notes/audit.mjs', here('https://github.com/o/r'), notes, '1.2.0').status, 0);
+});
+
+// why: guards rule:post-merge-check (R1-F6 and R8-F3: the release audit binds each screenshot to the version's build record as
+// the PR audit does, and the release skill's two twins stay byte-identical)
+test('U1 R1-F6 the release audit reads docs/builds/<version>.json and binds each screenshot to a record item', () => {
+	const PIN = 'a'.repeat(40);
+	const SHOT = (id) => `![Screenshot: ${id}: the setup screen shows the new Proof line](https://github.com/o/r/raw/${PIN}/docs/visuals/feat/x/setup.png)`;
+	const SENTENCE = 'The setup screen now shows what changed in one picture.';
+	const notes = (id) => `# v1.2.0\n\nOne line.\n\n## Changed\n\n- The setup screen is clearer.\n\n## Upgrading\n\nRun it.\n\nKnown limits: none.\n\n## Visuals\n\n${SENTENCE}\n\n${SHOT(id)}\n`;
+	const rel = (text, record, version = '1.2.0') => {
+		const dir = kitTemp.makeTemp('vrel-');
+		fs.writeFileSync(path.join(dir, 'notes.md'), text);
+		if (record) { fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true }); fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(record)); }
+		return spawnSync(process.execPath, [path.resolve('user/skills/release-notes/audit.mjs'), path.join(dir, 'notes.md'), version], { encoding: 'utf8', cwd: dir });
+	};
+	const record = (itemIds, ids = ['T1', 'T2']) => ({ items: ids.map((id) => ({ id })), visuals: { itemIds } });
+	assert.equal(rel(notes('T1')).status, 0, 'with no record there is nothing to bind to');
+	const bound = rel(notes('T1'), record(['T1']));
+	assert.equal(bound.status, 0, bound.stdout);
+	assert.match(rel(notes('T1'), record(['T2'])).stdout, /visuals\.itemIds names \(T2\)/);
+	assert.match(rel(notes('T1'), record(['T1', 'NOPE'])).stdout, /itemIds names NOPE/);
+	assert.match(rel(notes('the setup screen with no id'), record(['T1'])).stdout, /alt text starts with the id/);
+	assert.equal(rel(notes('T1'), record(['T2']), 'v1.2.0').status, 1, 'a v-prefixed version reads the same record');
+	assert.equal(fs.readFileSync(path.resolve('user/skills/release-notes/SKILL.md'), 'utf8'), fs.readFileSync(path.resolve('project/.agents/skills/release-notes/SKILL.md'), 'utf8'), 'the SKILL.md twins are byte-identical');
+});

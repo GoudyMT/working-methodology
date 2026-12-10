@@ -793,9 +793,135 @@ function readLockJson(file) {
 }
 const posixPath = (p) => String(p).replace(/\\/g, '/');
 
-// The tier-4 models: for a plan verifier and the owner's advice only, never a loop seat.
-const TIER4 = ['claude-fable-5-2', 'gemini-pro-orchestrator', 'gemini-4-carbon'];
-const isTier4 = (model) => TIER4.includes(String(model).toLowerCase().split('/').pop());
+// Item F (#113 C4): the model gate reads the kit's model table (../kit-tools/model-table.mjs) so a role runs on any of the four
+// families. A copy of this file with no model-table.mjs beside it (the kit's tests copy this file alone) reads the 19-model
+// fallback below, the catalog's ids and ranks; any other load error (a table that is there but broken) is thrown, so the gate
+// answers as the agent-model hold (gate = 'agent-model').
+const FALLBACK_MODELS = {
+	'claude-fable-5-2': [4, 'anthropic'], 'gemini-pro-orchestrator': [4, 'google'], 'gemini-4-carbon': [4, 'google'],
+	'claude-opus-5-5': [3, 'anthropic'], 'gemini-4-neon': [3, 'google'], 'gemini-pro-orchestrator-neon': [3, 'google'],
+	'gemini-4-argon': [3, 'google'], 'gemini-pro-orchestrator-argon': [3, 'google'], 'grok-4.7': [3, 'xai'], 'gpt-5.4': [3, 'openai'],
+	'claude-sonnet-5-5': [2, 'anthropic'], 'gemini-4-hydrogen': [2, 'google'], 'grok-4.6': [2, 'xai'], 'gpt-5.4-mini': [2, 'openai'],
+	'claude-haiku-5-5': [1, 'anthropic'], 'gemini-3.8-flash': [1, 'google'], 'grok-4.5': [1, 'xai'], 'grok-4.7-build-fast': [1, 'xai'], 'codex-mini': [1, 'openai'],
+};
+// A bare family name is its current model; an older Claude id ranks under its family, as model-table.mjs reads it.
+const FAMILY_ID = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5' };
+const LEGACY_RANK = { fable: 4, opus: 3, sonnet: 2, haiku: 1 };
+const LEGACY_CLAUDE = /^(?:claude-)?(fable|opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)*)?$/;
+function fallbackTable() {
+	const MODEL_CATALOG = {};
+	for (const [id, [rank, fam]] of Object.entries(FALLBACK_MODELS)) MODEL_CATALOG[id] = { id, rank, family: fam };
+	const bare = (m) => String(m == null ? '' : m).trim().toLowerCase().replace(/^.*\//, '').replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	// normalizeEffort as model-table.mjs reads it: sentinels and unknown values are no effort, max and ultracode read as high.
+	const normalizeEffort = (effort) => {
+		if (effort === undefined || effort === null) return null;
+		const e = String(effort).trim().toLowerCase();
+		if (!e || e === 'fixed' || e === '-' || e === 'none') return null;
+		if (e === 'max' || e === 'ultracode') return 'high';
+		return ['low', 'medium', 'high', 'xhigh'].includes(e) ? e : null;
+	};
+	// grok-4.7 is senior only at xhigh and gemini-4-hydrogen a step-up from medium, as the table ranks them.
+	const rank = (model, effort) => {
+		const id = bare(model);
+		if (!id || id === 'none') return 0;
+		const eff = normalizeEffort(effort);
+		if (id === 'grok-4.7') return eff === 'xhigh' ? 3 : eff === 'medium' || eff === 'high' ? 2 : 1;
+		if (id === 'gemini-4-hydrogen') return eff === 'medium' || eff === 'high' || eff === 'xhigh' ? 2 : 1;
+		if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].rank;
+		const legacy = LEGACY_CLAUDE.exec(id);
+		return legacy ? LEGACY_RANK[legacy[1]] : 0;
+	};
+	const familyOf = (m) => { const id = bare(m); return Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id].family : LEGACY_CLAUDE.test(id) ? 'anthropic' : null; };
+	const generation = (m) => { const g = /-(\d+(?:[.-]\d+)*)$/.exec(bare(m)); return g ? g[1].split(/[.-]/).map(Number) : []; };
+	// A model meets a floor when it ranks higher, ranks equal across families, or is the same family at the same or a later generation.
+	const meetsFloor = (model, floor, effort) => {
+		// A floor is its catalog seat, as model-table.mjs reads it (grok-4.7 as a floor is rank 3, not its no-effort rank 1).
+		const floorId = bare(floor);
+		const b = Object.hasOwn(MODEL_CATALOG, floorId) ? MODEL_CATALOG[floorId].rank : rank(floor);
+		const a = rank(model, effort);
+		if (a === 0 || b === 0) return false;
+		if (a !== b) return a > b;
+		const fa = familyOf(model);
+		const fb = familyOf(floor);
+		if (fa && fb && fa !== fb) return true;
+		const x = generation(model);
+		const y = generation(floor);
+		for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+		return true;
+	};
+	return { MODEL_CATALOG, rank, meetsFloor, normalizeEffort };
+}
+let tableCache = null;
+function modelTable() {
+	if (tableCache) return tableCache;
+	try {
+		tableCache = require('../kit-tools/model-table.mjs');
+	} catch (err) {
+		// ERR_REQUIRE_ESM (a Node that cannot require() an ES module) reads as absent too: the 19-model fallback answers.
+		const absent = err && (err.code === 'MODULE_NOT_FOUND' || err.code === 'ERR_REQUIRE_ESM') && /model-table\.mjs/.test(String(err.message).split('\n')[0]);
+		// A table that is there but broken fails closed; the cause is cut to short ASCII so the refusal stays under 128 bytes.
+		if (!absent) throw new Error(`model-table.mjs load failed: ${asciiCap(String((err && err.message) || err).split('\n')[0], 60)}`);
+		tableCache = fallbackTable();
+	}
+	return tableCache;
+}
+
+// A model id read whole, so redundant spellings of one model compare equal: control and zero-width marks dropped, the lead path
+// (a Bedrock ARN, models/) cut, a [context] suffix, a Vertex @date, a Bedrock region prefix (us.anthropic.) and its -v1:0 and -date
+// suffixes dropped, and a bare family name read as its current model. A table key written without claude- reads with it.
+function normalizeTier4Id(model) {
+	let m = String(model == null ? '' : model).normalize('NFKC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '').trim().toLowerCase();
+	m = m.slice(m.lastIndexOf('/') + 1).replace(/\[[^\]]*\]$/, '').replace(/@[\w.-]*$/, '');
+	m = m.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, '').replace(/-v\d+(?::\d+)?$/, '').replace(/:\d+$/, '').replace(/-\d{8}$/, '');
+	if (Object.hasOwn(FAMILY_ID, m)) return FAMILY_ID[m];
+	const catalog = modelTable().MODEL_CATALOG;
+	return !Object.hasOwn(catalog, m) && Object.hasOwn(catalog, `claude-${m}`) ? `claude-${m}` : m;
+}
+// The tier-4 models (rank 4 in the table): for a plan verifier and the owner's advice only, never a loop seat. Bedrock and Vertex
+// spellings of one read as it does (K478).
+const isTier4 = (model) => modelTable().rank(normalizeTier4Id(model)) >= 4;
+// A deny reason as a PreToolUse answer may carry it: ASCII only and at most 128 bytes (NG #50), so a multibyte id or a long ARN cannot grow it.
+const asciiCap = (text, max = 128) => String(text).replace(/[^\x20-\x7e]/g, '?').slice(0, max);
+const modelDeny = (text) => deny(asciiCap(text));
+
+// Every model slot of a call: call.model, call.Model, target.model, modelSelection.model. An empty or null slot never hides a
+// non-empty one; the canonical ids are the distinct normalizeTier4Id readings. blank is true when a slot is a string with no
+// model in it (empty, spaces or only marks).
+const asObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+const slotValues = (call) => { const t = asObj(call.target); const ms = asObj(call.modelSelection); return [call.model, call.Model, t && t.model, ms && ms.model]; };
+// The non-empty model slots as written, read with no table, so the spawn fields (and lifted) never load it.
+const rawModels = (call) => slotValues(call).filter((v) => typeof v === 'string' && v.trim() !== '').map((v) => v.trim());
+function modelSlots(call) {
+	const ids = [];
+	let blank = false;
+	let malformed = false;
+	for (const v of slotValues(call)) {
+		// A slot that is no string (an array, an object, a number) is no model name: it fails closed, never skipped.
+		if (v !== undefined && v !== null && typeof v !== 'string') malformed = true;
+		if (typeof v !== 'string') continue;
+		const canon = v.trim() === '' ? '' : normalizeTier4Id(v);
+		if (canon === '') blank = true; else ids.push(canon);
+	}
+	return { canon: [...new Set(ids)], blank, malformed };
+}
+
+// Every effort alias of a call, across the call, target(.options), modelSelection(.options) and options. Two distinct values
+// conflict. The runtime effort a rank reads comes from target.options only when the call has a target or is a delegate_task
+// (H22), else from the one value there is; a role file's effort is never read, so no other family borrows it (H21).
+const EFFORT_KEYS = ['effort', 'reasoningEffort', 'reasoning_effort', 'thought_level', 'thoughtLevel'];
+const effortsIn = (o) => (o ? EFFORT_KEYS.map((k) => o[k]).filter((v) => typeof v === 'string' && v.trim() !== '').map((v) => v.trim().toLowerCase()) : []);
+function effortOf(tool, call) {
+	const t = asObj(call.target);
+	const ms = asObj(call.modelSelection);
+	const distinct = [...new Set([call, t, t && asObj(t.options), ms, ms && asObj(ms.options), asObj(call.options)].flatMap(effortsIn))];
+	const viaTarget = t !== null || /delegate_task$/.test(String(tool));
+	return { distinct, runtime: viaTarget ? effortsIn(t && asObj(t.options))[0] || null : distinct[0] || null };
+}
+
+// A role's seat above its role file's model: a builder or tester may run one rank up (rw+1); a reviewer, checker or orchestrator
+// may run on any rank up to 3; every other role stays at its role file's rank.
+const STEP_UP = new Set(['builder', 'tester']);
+const FLOOR = new Set(['reviewer', 'checker', 'orchestrator']);
 // A spawn that is a plan verifier: its type, or a general agent's Role: line. The call carries no flag of its own that lifts the
 // tier: the model catalog's advisoryOnly marks a model, and a caller cannot mark itself.
 const isVerifier = (type, prompt) => {
@@ -807,7 +933,59 @@ const isVerifier = (type, prompt) => {
 function tierWhy(type, prompt, call, model, want) {
 	const used = model || want;
 	if (!used || !isTier4(used) || isVerifier(type, prompt)) return null;
-	return `${used} is a tier-4 model, for plan verification and the owner's advice only: a ${String(type).split(':').pop() || 'general'} spawn runs on a lower tier`;
+	return `${asciiCap(used, 48)} is a tier-4 model, for plan verification and the owner's advice only: a ${asciiCap(String(type).split(':').pop() || 'general', 24)} spawn runs on a lower tier`;
+}
+
+// The model verdict of one call: the log reasons (whys) and the refusal text, a deny only under the agent-model hold's enforce
+// mode (the caller decides). It reads every model and effort slot, so a decoy slot never hides the real one. Conflicting model
+// slots, conflicting effort slots and a blank model fail closed; a tier-4 id, a model below the role file's floor and a model
+// over the role's cap are refused. A role file's model that the table cannot rank keeps the older family rule.
+function modelVerdict(tool, call, type, prompt, want) {
+	const slots = modelSlots(call);
+	const eff = effortOf(tool, call);
+	const whys = [];
+	let text = null;
+	const flag = (why, say) => { whys.push(asciiCap(why, 200)); text = text || say || why; };
+	if (slots.canon.length >= 2) flag(`conflicting model fields: ${slots.canon.join(' vs ')}`, `conflicting model fields: ${slots.canon.slice(0, 2).join(' vs ')}`);
+	if (slots.blank && slots.canon.length === 0) flag('blank model field', 'blank model field: name a model or leave it out');
+	if (slots.malformed) flag('malformed model field', 'malformed model field: a model is one string');
+	if (eff.distinct.length >= 2) flag(`conflicting effort fields: ${eff.distinct.join(' vs ')}`, `conflicting effort fields: ${eff.distinct.slice(0, 2).join(' vs ')}`);
+	const wanted = want === undefined ? null : want;
+	for (const id of slots.canon.length ? slots.canon : [null]) {
+		const tier = tierWhy(type, prompt, call, id, wanted);
+		if (tier) { flag(tier); break; }
+	}
+	if (want === undefined) whys.push(type ? `no role file for ${type}` : 'no subagent_type named');
+	else if (want !== null && slots.canon.length) {
+		const table = modelTable();
+		const role = String(type).split(':').pop().trim().toLowerCase();
+		// The role file's seat is its catalog seat, as meetsFloor reads a floor (grok-4.7 is 3, not its no-effort 1).
+		const wantId = normalizeTier4Id(want);
+		const rw = Object.hasOwn(table.MODEL_CATALOG, wantId) ? table.MODEL_CATALOG[wantId].rank : table.rank(want);
+		const cap = STEP_UP.has(role) ? rw + 1 : FLOOR.has(role) ? 3 : rw;
+		for (const id of slots.canon) {
+			const r = table.rank(id, eff.runtime);
+			if (r === 0 || rw === 0) {
+				// An id or a role file the table cannot rank keeps the older family rule.
+				if (family(id) !== family(want)) { flag(`the call names ${id}, the role file ${type} names ${want}`, `a role runs on its own model family: the call names ${asciiCap(id, 40)}, the role file names ${asciiCap(want, 24)}`); break; }
+			} else if (!table.meetsFloor(id, want, eff.runtime)) {
+				flag(`the call names ${id}, below the floor of role file ${type} (${want})`, `below the role floor: the call names ${asciiCap(id, 40)}, the role file names ${asciiCap(want, 24)}`);
+				break;
+			} else if (r > cap) {
+				flag(`the call names ${id} (rank ${r}), over the cap ${cap} of role ${type} (${want})`, `over the role cap: the call names ${asciiCap(id, 40)}, the role file names ${asciiCap(want, 24)}`);
+				break;
+			}
+		}
+	}
+	// An id the table cannot rank (a -latest or :thinking spelling of a tier-4 model, a preview or a numbered build) fails closed on
+	// every spawn: with no role file, or one with no model line, nothing above reads it, and a same-family spelling passes the family rule.
+	if (slots.canon.length) {
+		const known = modelTable();
+		for (const id of slots.canon) {
+			if (known.rank(id) === 0) { flag(`unranked model ${id}`, `unranked model: ${asciiCap(id, 60)} is no model the table ranks`); break; }
+		}
+	}
+	return { whys, text };
 }
 
 // The swarm action of a call, read one way for the depth rule and for swarmCheck so the two never disagree.
@@ -1004,7 +1182,7 @@ function fieldsOf(tool, call) {
 		if (role) type = ROLE_NAMES[role] || role;
 	}
 	if (!type && tool === 'swarm') type = text(call.name).replace(/-\d+$/, '').toLowerCase();
-	const model = text(call.model) || text(call.Model) || text(call.target && call.target.model) || null;
+	const model = rawModels(call)[0] || null;
 	const raw = call.prompt ?? call.Prompt ?? call.task ?? call.brief ?? (CROSS_SESSION_TOOLS.has(String(tool || '')) ? call.message : undefined);
 	return { type, model, prompt: raw == null ? '' : String(raw) };
 }
@@ -1024,10 +1202,8 @@ function swarmActOf(tool, call, prompt = '') {
 function swarmModel(f, call) {
 	const want = roleModel(f.type);
 	if (holdMode('agent-model').mode !== 'enforce') return null;
-	const tier = tierWhy(f.type, f.prompt, call, f.model, want === undefined ? null : want);
-	if (tier) return deny(tier);
-	if (want && f.model && family(f.model) !== family(want)) return deny(`the call names ${f.model}, the role file ${f.type} names ${want}: a role runs on its own model family. Call it with the role's model.`);
-	return null;
+	const verdict = modelVerdict('swarm', call, f.type, f.prompt, want);
+	return verdict.text ? modelDeny(verdict.text) : null;
 }
 
 // The hook's answer for one Agent call: a deny when the hold reads enforce and the model is of another family, else nothing.
@@ -1104,17 +1280,12 @@ function check(input) {
 				if (hold.mode === 'enforce') refuse = deny(`${why}: a checker is for a unit whose files hit a guard path, named by a Plan: line`);
 			}
 		}
-		const tier = tierWhy(type, prompt, call, model, want === undefined ? null : want);
-		if (tier) {
-			whys.push(tier);
-			if (hold.mode === 'enforce') refuse = refuse || deny(tier);
-		}
-		if (want === undefined) whys.push(type ? `no role file for ${type}` : 'no subagent_type named');
-		else if (want !== null && model && family(model) !== family(want)) {
-			const why = `the call names ${model}, the role file ${type} names ${want}`;
-			whys.push(why);
-			if (hold.mode === 'enforce') refuse = deny(`${why}: a role runs on its own model family. Call it with the role's model.`);
-		}
+		// Item F (#113 C4): every model and effort slot, the tier, the role floor and cap. A throw here (a model table that is there
+		// but broken) is answered as the agent-model hold.
+		gate = 'agent-model';
+		const verdict = modelVerdict(tool, call, type, prompt, want);
+		whys.push(...verdict.whys);
+		if (verdict.text && hold.mode === 'enforce') refuse = refuse || modelDeny(verdict.text);
 		for (const why of whys) logRow(cwd, { type, model, want: want === undefined ? null : want, why }, hold);
 		// The list gate: a tester, writer or builder spawn waits for kit-unit-files.txt in the worktree its brief names. Isolated
 		// spawns pass (their worktree does not exist until the spawn); a worktree git cannot read passes and is logged.
@@ -1382,4 +1553,4 @@ function stageIsolatedUnitLock(input) {
 	return prep.ready ? commitIsolatedUnitLock(prep) : prep;
 }
 
-module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock };
+module.exports = { check, lifted, GUARD_PATHS, idsOf, stageIsolatedUnitLock, normalizeTier4Id, isTier4, fallbackTable };

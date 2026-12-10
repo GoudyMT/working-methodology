@@ -1,0 +1,23 @@
+{
+  "version": "1.58.0",
+  "head": "b9ab1f746a18850e1eb13384f927bd22d22e6ee7",
+  "findings": [
+    { "id": "SF-1", "severity": "high", "security": true, "owner": false, "text": "visuals.mjs fold terminator applied to ## release sections and matched incomplete folds (R1-F1)" },
+    { "id": "SF-2", "severity": "high", "security": true, "owner": false, "text": "pr-body-audit.mjs allowed out-of-order Visuals folds and missed private data or images hidden outside Visuals (R1-F2)" },
+    { "id": "SF-3", "severity": "medium", "security": true, "owner": false, "text": "visuals.mjs standalone screenshot figure scan only checked the lead line instead of all prose lines (R1-F3, R6-F2)" },
+    { "id": "SF-4", "severity": "medium", "security": true, "owner": false, "text": "visuals.mjs allowed Visuals images when opts.repo was explicitly null for a non-GitHub origin (R1-F4)" },
+    { "id": "SF-5", "severity": "low", "security": true, "owner": false, "text": "release-notes audit skipped loading docs/builds/<version>.json and U2 docs needed PR vs release gallery and Lead Visual alignment (R1-F6, R8-F3, R8-F4)" },
+    { "id": "SF-6", "severity": "high", "security": true, "owner": false, "text": "edit-fence.cjs gated unrecordedRun on builder/tester and dynamic targets instead of running it for all listed roles including writer (R2-F1, R2-F7)" },
+    { "id": "SF-7", "severity": "medium", "security": true, "owner": false, "text": "NG #109 module boundary needed behavioural test proof that edit-fence.cjs carries no #116 C3 skip logic (R4-F4)" },
+    { "id": "SF-8", "severity": "medium", "security": true, "owner": false, "text": "edit-on-main.cjs missed blind and dynamic shell write targets on main worktrees (R2-F5)" },
+    { "id": "SF-9", "severity": "low", "security": true, "owner": false, "text": "edit-on-main.cjs missed hard-linked tracking record edits (nlink > 1) and needed path-traversal/compound-shell pins (R2-F8, R5-F1)" },
+    { "id": "SF-10", "severity": "high", "security": true, "owner": false, "text": "why-rule.cjs deduplicated nonJsSkipFaults by text and ran platformOnly on full lines instead of stripped Python conditions, missing aliased/unittest/multiline skips (R2-F2, R2-F3, R7-F1, R7-F2)" },
+    { "id": "SF-11", "severity": "medium", "security": true, "owner": false, "text": "why-rule.cjs missed Go rune literals, go:build ignore, Rust multiline cfg_attr/cfg(false), and boolean-OR/true/any() platform bypasses (R2-F6, R7-F4)" },
+    { "id": "SF-12", "severity": "high", "security": true, "owner": false, "text": "why-rule.cjs missed multiline JS skips, aliased/default imports, runIf, and renamed test callback context parameters (R2-F4)" },
+    { "id": "SF-13", "severity": "medium", "security": true, "owner": false, "text": "why-rule.cjs logged shadow skip-guard crashes under the generic why-rule id instead of shadow-116-c3-test-skip-guards (R7-F3)" },
+    { "id": "SF-14", "severity": "high", "security": true, "owner": false, "text": "agent-model.cjs allowed unranked model IDs without a role model line, skipped non-string malformed slots, and mis-seated grok-4.7/gemini-4-hydrogen role files (R3-F1, R3-F3, R3-F4, R4-F6)" },
+    { "id": "SF-15", "severity": "medium", "security": true, "owner": false, "text": "agent-model.cjs fallbackTable diverged from model-table.mjs on normalizeEffort and catalog-seat meetsFloor (R3-F5, R6-F1)" },
+    { "id": "SF-16", "severity": "low", "security": true, "owner": false, "text": "agent-model.cjs did not fall back to the 19-model table when require(model-table.mjs) threw ERR_REQUIRE_ESM (R6-F4)" }
+  ],
+  "tickets": ["SF-1", "SF-2", "SF-3", "SF-4", "SF-5", "SF-6", "SF-7", "SF-8", "SF-9", "SF-10", "SF-11", "SF-12", "SF-13", "SF-14", "SF-15", "SF-16"]
+}

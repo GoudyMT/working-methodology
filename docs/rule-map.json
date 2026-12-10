@@ -21,6 +21,7 @@
     "tests/kit-multi-install.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
+    "tests/model-table.test.mjs",
     "tests/overwatch.test.mjs",
     "tests/plan-check.test.mjs",
     "tests/plan-graph.test.mjs",
@@ -301,6 +302,7 @@
     "user/kit-tools/audits/name-check.mjs"
    ],
    "tests": [
+    "tests/edit-on-main.test.mjs",
     "tests/kit-helpers.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
@@ -632,9 +634,11 @@
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
     "tests/pre-grade.test.mjs",
+    "tests/test-contract.test.mjs",
     "tests/test-integrity.test.mjs",
     "tests/test-lock.test.mjs",
-    "tests/unit-check.test.mjs"
+    "tests/unit-check.test.mjs",
+    "tests/why-at-write.test.mjs"
    ],
    "workflows": []
   },

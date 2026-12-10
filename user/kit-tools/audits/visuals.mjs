@@ -24,6 +24,7 @@ import safeSpawn from './safe-spawn.cjs';
 
 export const IMPACTS = ['cost', 'time', 'room'];
 const MAX_ROWS = 6;
+const MAX_SCREENS = 6;
 const BAR = 40;
 const MAX_PROSE_WORDS = 400;
 export const HEADER = '| Metric | Before | After | Change | Limit | Source |';
@@ -33,8 +34,12 @@ const UNIT_WORD = { B: 'bytes', '': 'tokens', $: 'dollars', s: 'seconds', '%': '
 export const CHART_LINE = /^!\[Chart: ([^\]\n]*)\]\((https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:png|svg)))\)$/;
 // A UI change shows itself as a pair of screenshots, pinned and placed the way the chart is.
 export const SHOT_LINE = /^!\[(Before|After): [^\]\n]*\]\(https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.png\)$/;
+// A UI or feature change shown on its own (EVT-0238, 1.58.0): one screenshot of this repo's pinned file under
+// docs/visuals/, labelled Screenshot and led by the id of the record item it shows ("T1: ..."). It needs no paired Before
+// image and no metrics table: the section is then a sentence and its pictures, and holds no number it cannot show.
+export const SCREEN_LINE = /^!\[Screenshot: ([^\]\n]+)\]\(https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.png\)$/;
 // What must never reach public text: a home folder, an email, a token.
-const PRIVATE = /[A-Za-z]:[\\/]+Users[\\/]|\/Users\/[^/\s]+|\/home\/[^/\s]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b(ghp|gho|ghs|github_pat|sk|xox[abp])[-_][A-Za-z0-9_-]{10,}/;
+export const PRIVATE = /[A-Za-z]:[\\/]+Users[\\/]|\/Users\/[^/\s]+|\/home\/[^/\s]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b(ghp|gho|ghs|github_pat|sk|xox[abp])[-_][A-Za-z0-9_-]{10,}/;
 
 const plural = (per) => (per === 'session' ? 'sessions' : `${per}s`);
 // The owner's outcome rule (DESIGN 0a): every metric names the outcome it drives, so a size never appears alone. A
@@ -204,7 +209,11 @@ export function locateAll(text) {
 		const at = m.index + m[1].length;
 		if (found.some((f) => at >= f.start && at < f.end)) continue;
 		const from = m.index + m[0].length;
-		const next = new RegExp(`\\n#{1,${m[2].length}} `).exec(text.slice(from));
+		// A Value Card PR body (1.58.0) puts the lead Visuals under Summary and tucks Design decisions, Verification and
+		// Review into folds: a ### section ends where the first of those COMPLETE folds opens (the shape the PR audit reads,
+		// closed by an exact </details>), never at a fold of its own. A ## release section ends at a heading only.
+		const HEADING_ENDS = [null, /\n# /, /\n#{1,2} /, /\n#{1,3} |\n<details>\n<summary>(?:Design decisions|Verification|Review)<\/summary>\n\n[\s\S]*?\n<\/details>(?=\n|$)/, /\n#{1,4} /, /\n#{1,5} /, /\n#{1,6} /];
+		const next = HEADING_ENDS[m[2].length].exec(text.slice(from));
 		const end = next ? from + next.index : text.length;
 		found.push({ start: at, end, body: text.slice(from, end), level: m[2] });
 	}
@@ -300,7 +309,7 @@ export function claimedMoves(text) {
 // outcome sentence's numbers in the rows; every change and derived row recomputed; the chart bounded; every row given
 // its why; an image only as this repo's pinned chart; no link, no private data, the prose capped.
 // opts: { require: a section must be there; repo: "owner/name" the image must come from; record: the build record,
-// whose visuals.itemIds each name one of its items[].id }
+// whose visuals.itemIds each name one of its items[].id, and each Screenshot's alt text starts with one of those ids }
 export function checkSection(text, level = '###', opts = {}) {
 	const all = locateAll(String(text).replace(/\r\n/g, '\n'));
 	const ids = opts.record?.visuals?.itemIds;
@@ -318,17 +327,33 @@ export function checkSection(text, level = '###', opts = {}) {
 	else for (let i = firstAt; i < lines.length && lines[i].trim(); i++) lead.push(lines[i]);
 	if (found.body.includes('<why>')) faults.push('Visuals: a <why> line is still open');
 	if (PRIVATE.test(found.body)) faults.push('Visuals: holds a home folder, an email or a token');
+	// A section of screenshots alone (EVT-0238): at least one Screenshot image and neither the metrics header nor a chart. It
+	// is a sentence and its pictures; a table, a code block, a measured figure or a measured move in it is refused, so no
+	// number goes unchecked.
+	const screens = lines.filter((l) => SCREEN_LINE.test(l.trim())).length;
+	const standalone = screens > 0 && !lines.some((l) => l.trim() === HEADER) && !lines.includes('```text');
+	if (standalone) {
+		if (lines.some((l) => /^\s*\|/.test(l))) faults.push('Visuals: a screenshot section holds no table (numbers go in the metrics table, with its chart)');
+		if (lines.some((l) => /^\s*(```|~~~)/.test(l))) faults.push('Visuals: a screenshot section holds no code block');
+		// Every prose line is read, not only the opening paragraph: a figure in a later paragraph is as unchecked as the first.
+		const proseAll = lines.filter((l) => l.trim() && !SCREEN_LINE.test(l.trim()));
+		if (figures(proseAll.join(' ')).length) faults.push('Visuals: a screenshot section names no measured figure (a size, tokens, time or money belongs in the metrics table)');
+		const claimed = claimedMoves(found.body);
+		if (claimed.length) faults.push(`Visuals: a screenshot section claims a measured move ("${claimed[0]}"); numbers go in the metrics table`);
+		if (screens > MAX_SCREENS) faults.push(`Visuals: ${screens} screenshots, over ${MAX_SCREENS}`);
+		if (screens > 1 && level === '###' && !found.fold) faults.push(`Visuals: ${screens} screenshots are a gallery, folded (a fold whose summary starts "Visuals:")`);
+	}
 	// Every table line is read, indented or not, and only one table may sit in the section.
 	const headers = lines.filter((l) => l.trim() === HEADER).length;
-	if (!headers) faults.push(`Visuals: no table with the header ${HEADER}`);
+	if (!headers && !standalone) faults.push(`Visuals: no table with the header ${HEADER}`);
 	if (headers > 1) faults.push('Visuals: more than one table');
 	const rows = lines.filter((l) => /^\s*\|/.test(l) && l.trim() !== HEADER && !/^\s*\|[\s|:-]+\|\s*$/.test(l)).map((l) => l.trim().split('|').slice(1, -1).map((c) => c.trim()));
-	if (rows.length > MAX_ROWS) faults.push(`Visuals: ${rows.length} rows, over ${MAX_ROWS}`);
+	if (!standalone && rows.length > MAX_ROWS) faults.push(`Visuals: ${rows.length} rows, over ${MAX_ROWS}`);
 	const shown = new Set();
 	// A number ends at its last digit: "(650,000, then" names 650,000.
 	const NUM = /\$?\d(?:[\d,]*\d)?(?:\.\d+)?%?/g;
 	const add = (s) => { for (const n of String(s).match(NUM) || []) shown.add(n.replace(/^\$|%$/g, '')); };
-	rows.forEach(([metric, before, after, change, limit, source], i) => {
+	if (!standalone) rows.forEach(([metric, before, after, change, limit, source], i) => {
 		const b = parseValue(before);
 		const a = parseValue(after);
 		[metric, before, after, change, limit, source].forEach(add);
@@ -358,9 +383,10 @@ export function checkSection(text, level = '###', opts = {}) {
 	});
 	// The outcome sentence says only numbers the rows show (a value, a change, a limit, a price or a window).
 	const said = lead.join(' ').match(NUM) || [];
-	for (const s of said) if (!shown.has(s.replace(/^\$|%$/g, ''))) faults.push(`Visuals: the outcome sentence names ${s}, which no row shows`);
+	if (!standalone) for (const s of said) if (!shown.has(s.replace(/^\$|%$/g, ''))) faults.push(`Visuals: the outcome sentence names ${s}, which no row shows`);
 	const fenceAt = lines.indexOf('```text');
-	if (fenceAt < 0) faults.push('Visuals: no chart (a ```text block of bars)');
+	if (standalone) { /* no chart: the pictures are the evidence */ }
+	else if (fenceAt < 0) faults.push('Visuals: no chart (a ```text block of bars)');
 	else {
 		const chart = lines.slice(fenceAt + 1, lines.indexOf('```', fenceAt + 1));
 		if (chart.some((l) => (l.match(/#/g) || []).length > BAR)) faults.push(`Visuals: a chart bar runs past ${BAR} columns`);
@@ -368,12 +394,26 @@ export function checkSection(text, level = '###', opts = {}) {
 	}
 	// No image but the pinned chart, no HTML image, no link (a tracking pixel or an outside host).
 	let images = 0;
+	let linked = false;
 	const shots = { Before: 0, After: 0 };
 	for (const l of lines) {
 		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; the chart is a markdown image of this repo\'s pinned file');
 		if (!/!\[|\]\(|\]\[|https?:\/\//i.test(l)) continue;
+		const screen = SCREEN_LINE.exec(l.trim());
+		if (screen) {
+			linked = true;
+			if (opts.repo && `${screen[2]}/${screen[3]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a screenshot comes from ${screen[2]}/${screen[3]}, not this repo (${opts.repo})`);
+			// Bound to the record: each picture's alt text starts with the id of an item the record's visuals.itemIds names.
+			if (opts.record && typeof opts.record === 'object') {
+				const named = Array.isArray(opts.record.visuals?.itemIds) ? opts.record.visuals.itemIds : [];
+				const first = /^([\w.-]+): \S/.exec(screen[1]);
+				if (!first || !named.includes(first[1])) faults.push(`Visuals: a screenshot's alt text starts with the id of an item the record's visuals.itemIds names (${named.join(', ') || 'none named'}), then ": "`);
+			}
+			continue;
+		}
 		const shot = SHOT_LINE.exec(l.trim());
 		if (shot) {
+			linked = true;
 			shots[shot[1]]++;
 			if (opts.repo && `${shot[2]}/${shot[3]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a screenshot comes from ${shot[2]}/${shot[3]}, not this repo (${opts.repo})`);
 			continue;
@@ -381,13 +421,17 @@ export function checkSection(text, level = '###', opts = {}) {
 		const img = CHART_LINE.exec(l.trim());
 		if (!img) { faults.push('Visuals: a link or image other than the chart image pinned to a full commit under docs/visuals/'); continue; }
 		images++;
+		linked = true;
+		if (standalone) faults.push('Visuals: a chart image with no metrics table behind it');
 		if (opts.repo && `${img[3]}/${img[4]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: the chart image comes from ${img[3]}/${img[4]}, not this repo (${opts.repo})`);
 		rows.forEach(([, before, after], i) => { if (!img[1].includes(before) || !img[1].includes(after)) faults.push(`Visuals: the chart's alt text names no number of row ${i + 1}`); });
 	}
+	// An origin that is read and is not a GitHub repo (repoOf gave null) has no repo to pin an image to; an unset repo is no check.
+	if (linked && opts.repo === null) faults.push('Visuals: origin is not a GitHub repo; no image may be linked');
 	if (images > 1) faults.push('Visuals: more than one chart image');
 	if (shots.Before !== shots.After || shots.Before > 1) faults.push('Visuals: screenshots come as one Before and one After');
 	// The section is off the body's word ceilings, so its own prose is capped: the sentence and the why lines.
-	const prose = lines.filter((l, i) => !/^\s*\|/.test(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !(fenceAt >= 0 && i >= fenceAt && i <= lines.indexOf('```', fenceAt + 1)));
+	const prose = lines.filter((l, i) => !/^\s*\|/.test(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && !SCREEN_LINE.test(l.trim()) && !(fenceAt >= 0 && i >= fenceAt && i <= lines.indexOf('```', fenceAt + 1)));
 	const words = prose.join(' ').split(/\s+/).filter(Boolean).length;
 	if (words > MAX_PROSE_WORDS) faults.push(`Visuals: ${words} words of prose, over ${MAX_PROSE_WORDS}`);
 	return faults;

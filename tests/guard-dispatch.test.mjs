@@ -662,3 +662,225 @@ test('guard.cjs maps send_message Recipient to sweep-guard, reads nested content
 	assert.equal(scopedOutward.permissionDecision, 'deny', 'plugin-scoped t3-code outward tool is held');
 	assert.equal(call('send_message', { Recipient: 'builder_ok', Message: 'plain note' }).permissionDecision ?? 'allow', 'allow', 'non-reviewer send_message control passes');
 });
+
+// why: catches the agent-model gate reading one model or effort slot only (a decoy slot hides the real one), one model spelled two ways refused, a tier-4 id passing in a Bedrock or Vertex spelling, a role floor or cap not held across the four families, or a deny that is not ASCII and 128 bytes or less (H1..36, NG #50, NG #106)
+test('U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes', () => {
+	const repoDir = kitTemp.makeTemp('amodel-u4-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repoDir], { encoding: 'utf8' }).status, 0);
+	const cfg = kitTemp.makeTemp('amodel-u4-cfg-');
+	fs.mkdirSync(path.join(cfg, 'agents'));
+	// Every role file names effort xhigh: a call on another family must never borrow it (H21).
+	const ROLES = { writer: 'claude-haiku-5-5', builder: 'claude-haiku-5-5', tester: 'claude-haiku-5-5', reviewer: 'claude-sonnet-5-5', orchestrator: 'claude-opus-5-5' };
+	for (const [name, model] of Object.entries(ROLES)) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\nmodel: ${model}\neffort: xhigh\n---\nrole\n`);
+	const WIDE = String.fromCharCode(0xe9).repeat(200);
+	const EFFORT_ALIASES = ['effort', 'reasoningEffort', 'reasoning_effort', 'thought_level', 'thoughtLevel'];
+	const fable = ['claude-fable-5-2', 'fable', 'us.anthropic.claude-fable-5-2-v1:0', 'claude-fable-5-2@20261201', 'anthropic.claude-fable-5-2-20261201-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-fable-5-2-v1:0', 'gemini-pro-orchestrator', 'gemini-4-carbon', 'models/gemini-4-carbon'];
+	const as = (role, input = {}) => ({ subagent_type: role, isolation: 'worktree', ...input });
+	// [label, tool, input, expected]: 'allow' (check returns nothing, so 0 B) or a pattern the refusal must match.
+	const CASES = [
+		// Allowed: each role on its own model, a step-up, the four families, redundant spellings, decoy slots, no borrowed effort.
+		['own model', 'Agent', as('builder', { model: 'claude-haiku-5-5' }), 'allow'],
+		['builder step-up one rank', 'Agent', as('builder', { model: 'claude-sonnet-5-5' }), 'allow'],
+		['tester step-up by bare name', 'Agent', as('tester', { model: 'sonnet' }), 'allow'],
+		['writer on codex-mini', 'Agent', as('writer', { model: 'codex-mini' }), 'allow'],
+		['writer on grok-4.5', 'Agent', as('writer', { model: 'grok-4.5' }), 'allow'],
+		['writer on gemini-3.8-flash', 'Agent', as('writer', { model: 'gemini-3.8-flash' }), 'allow'],
+		['builder step-up on gpt-5.4-mini', 'Agent', as('builder', { model: 'gpt-5.4-mini' }), 'allow'],
+		['builder step-up on hydrogen at medium', 'Agent', as('builder', { model: 'gemini-4-hydrogen', effort: 'medium' }), 'allow'],
+		['reviewer on gpt-5.4', 'Agent', as('reviewer', { model: 'gpt-5.4' }), 'allow'],
+		['reviewer on gemini-4-neon', 'Agent', as('reviewer', { model: 'gemini-4-neon' }), 'allow'],
+		['reviewer on opus', 'Agent', as('reviewer', { model: 'claude-opus-5-5' }), 'allow'],
+		['reviewer on grok-4.7 at xhigh', 'Agent', as('reviewer', { model: 'grok-4.7', effort: 'xhigh' }), 'allow'],
+		['orchestrator on a Bedrock opus', 'Agent', as('orchestrator', { model: 'us.anthropic.claude-opus-5-5-v1:0' }), 'allow'],
+		['P2-2 one model in three spellings', 'Agent', as('orchestrator', { model: 'us.anthropic.claude-opus-5-5-v1:0', target: { model: 'claude-opus-5-5' }, modelSelection: { model: 'opus-5-5' } }), 'allow'],
+		['P2-2 one effort in two spellings', 'Agent', as('orchestrator', { model: 'opus', effort: 'high', target: { options: { reasoningEffort: 'HIGH' } } }), 'allow'],
+		['H17-19 empty and null decoys beside the real slot', 'Agent', as('writer', { model: '', Model: null, target: { model: 'claude-haiku-5-5' }, modelSelection: { model: '  ' } }), 'allow'],
+		['H21 no effort borrowed from the role file', 'Agent', as('builder', { model: 'grok-4.7' }), 'allow'],
+		['H22 effort outside target.options is not read on a target call', 'Agent', as('builder', { model: 'grok-4.7', effort: 'xhigh', target: { role: 'builder' } }), 'allow'],
+		['delegate_task low effort in target.options', 'mcp__t3-code__delegate_task', as('builder', { mode: 'wait', model: 'grok-4.7', target: { options: { effort: 'low' } } }), 'allow'],
+		['plan verifier on tier 4', 'Agent', { subagent_type: 'general-purpose', model: 'claude-fable-5-2', prompt: 'Role: plan-verifier' }, 'allow'],
+		// Refused: the cap, a decoy that hides the real slot, conflicts, blank, tier 4, the floor, an unknown id.
+		['writer over its cap', 'Agent', as('writer', { model: 'claude-sonnet-5-5' }), /over the role cap/],
+		['builder two ranks up', 'Agent', as('builder', { model: 'claude-opus-5-5' }), /over the role cap/],
+		['H17 empty model beside target.model', 'Agent', as('writer', { model: '', target: { model: 'claude-opus-5-5' } }), /over the role cap/],
+		['H18 null and blank beside modelSelection.model', 'Agent', as('writer', { model: null, Model: ' ', modelSelection: { model: 'opus' } }), /over the role cap/],
+		['H19 Model alone', 'Agent', as('writer', { Model: 'claude-opus-5-5' }), /over the role cap/],
+		['H30 modelSelection.model alone', 'Agent', as('writer', { modelSelection: { model: 'claude-opus-5-5' } }), /over the role cap/],
+		['target.model alone', 'Agent', as('writer', { target: { model: 'claude-opus-5-5' } }), /over the role cap/],
+		['H26 model against target.model', 'Agent', as('writer', { model: 'claude-haiku-5-5', target: { model: 'claude-opus-5-5' } }), /conflicting model fields/],
+		['H27 model against modelSelection.model', 'Agent', as('writer', { model: 'claude-haiku-5-5', modelSelection: { model: 'claude-sonnet-5-5' } }), /conflicting model fields/],
+		['H28 Model against model', 'Agent', as('writer', { Model: 'haiku', model: 'sonnet' }), /conflicting model fields/],
+		['H29 general-purpose with two models', 'Agent', { subagent_type: 'general-purpose', model: 'sonnet', modelSelection: { model: 'claude-opus-5-5' }, prompt: 'x' }, /conflicting model fields/],
+		['H31 thread launch with two models', 'mcp__t3-code__t3_thread_launch', { model: 'claude-haiku-5-5', target: { model: 'gpt-5.4' }, message: 'x' }, /conflicting model fields/],
+		['H20 effort against target.options effort', 'Agent', as('builder', { model: 'claude-sonnet-5-5', effort: 'low', target: { options: { effort: 'high' } } }), /conflicting effort fields/],
+		['H32 modelSelection effort against target.options effort', 'Agent', as('writer', { model: 'haiku', modelSelection: { options: { effort: 'low' } }, target: { options: { effort: 'xhigh' } } }), /conflicting effort fields/],
+		['H33 modelSelection against call effort', 'Agent', as('writer', { model: 'haiku', modelSelection: { effort: 'low' }, thought_level: 'high' }), /conflicting effort fields/],
+		['H34 target against modelSelection.options effort', 'Agent', as('writer', { model: 'haiku', target: { effort: 'medium' }, modelSelection: { options: { thoughtLevel: 'high' } } }), /conflicting effort fields/],
+		['blank model', 'Agent', as('writer', { model: '   ' }), /blank model/],
+		['blank model of marks only', 'Agent', as('writer', { model: String.fromCharCode(0x200b) }), /blank model/],
+		['reviewer below its floor', 'Agent', as('reviewer', { model: 'claude-haiku-5-5' }), /below the role floor/],
+		['orchestrator below its floor', 'Agent', as('orchestrator', { model: 'claude-sonnet-5-5' }), /below the role floor/],
+		['orchestrator on an older generation', 'Agent', as('orchestrator', { model: 'claude-opus-4-5' }), /below the role floor/],
+		['reviewer on grok-4.7 with no effort', 'Agent', as('reviewer', { model: 'grok-4.7' }), /below the role floor/],
+		['H22 reviewer on grok-4.7 with xhigh outside target.options', 'Agent', as('reviewer', { model: 'grok-4.7', effort: 'xhigh', target: { role: 'reviewer' } }), /below the role floor/],
+		['delegate_task builder at xhigh in target.options', 'mcp__t3-code__delegate_task', as('builder', { mode: 'wait', model: 'grok-4.7', target: { options: { effort: 'xhigh' } } }), /over the role cap/],
+		['an id the table cannot rank on a known role', 'Agent', as('writer', { model: 'totally-unknown-model' }), /own model family/],
+		['multibyte model id', 'Agent', as('writer', { model: `${WIDE}claude-opus-5-5` }), /own model family/],
+		['two multibyte model ids', 'Agent', as('writer', { model: `${WIDE}a`, target: { model: `${WIDE}b` } }), /conflicting model fields/],
+		['two long efforts', 'Agent', as('writer', { model: 'haiku', effort: 'x'.repeat(300), target: { options: { effort: 'y'.repeat(300) } } }), /conflicting effort fields/],
+		...fable.flatMap((id) => ['writer', 'builder', 'reviewer', 'orchestrator'].map((role) => [`H23-24,35-36 ${role} on tier-4 ${id}`, 'Agent', as(role, { model: id }), /tier-4 model/])),
+		...EFFORT_ALIASES.flatMap((a) => EFFORT_ALIASES.filter((b) => b !== a).map((b) => [`effort ${a} against ${b}`, 'Agent', as('writer', { model: 'haiku', [a]: 'low', modelSelection: { options: { [b]: 'high' } } }), /conflicting effort fields/])),
+	];
+	const root = kitTemp.makeTemp('amodel-u4-kit-');
+	const results = {};
+	// Two readings of the same canaries: the real model table beside the hook, and the 19-model fallback (the table absent).
+	for (const variant of ['table', 'fallback']) {
+		const hookDir = path.join(root, variant, 'kit-hooks');
+		fs.mkdirSync(hookDir, { recursive: true });
+		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		if (variant === 'table') {
+			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
+			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
+		}
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: c[0], tool_input: c[1], cwd: a.dir }))));";
+		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls: CASES.map((c) => [c[1], c[2]]) }) } });
+		assert.equal(r.status, 0, r.stderr);
+		results[variant] = JSON.parse(r.stdout);
+		assert.equal(results[variant].length, CASES.length, `${variant}: one answer per call`);
+		CASES.forEach(([label, , , expected], i) => {
+			const out = results[variant][i];
+			if (expected === 'allow') {
+				assert.equal(out, null, `${variant}: ${label} passes with no output, got ${JSON.stringify(out)}`);
+				return;
+			}
+			const hso = out && out.hookSpecificOutput;
+			assert.equal(hso && hso.permissionDecision, 'deny', `${variant}: ${label} is refused, got ${JSON.stringify(out)}`);
+			const reason = hso.permissionDecisionReason;
+			assert.match(reason, expected, `${variant}: ${label} says why`);
+			assert.match(reason, /^[\x20-\x7e]+$/, `${variant}: ${label} refusal is ASCII`);
+			assert.ok(Buffer.byteLength(reason) <= 128, `${variant}: ${label} refusal is ${Buffer.byteLength(reason)} bytes`);
+		});
+	}
+	assert.deepEqual(results.fallback, results.table, 'the fallback table answers every canary as the real table does');
+});
+
+// why: catches the agent-model hold flipped to enforce before its soak clears (NG #106), a would-refuse not logged in log mode, and a model-table.mjs that is there but broken letting a call through unchecked
+test('U4 agent-model stays in log mode in holds.json, logs a conflicting model without refusing it, and refuses with a short ASCII hook error when the model table cannot load', () => {
+	const holds = JSON.parse(fs.readFileSync(path.resolve('user/kit-hooks/holds.json'), 'utf8')).holds;
+	assert.equal(holds.find((h) => h.id === 'agent-model').mode, 'log', 'agent-model stays in log until its soak clears');
+	const repoDir = kitTemp.makeTemp('amodel-u4-log-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repoDir], { encoding: 'utf8' }).status, 0);
+	const cfg = kitTemp.makeTemp('amodel-u4-log-cfg-');
+	fs.mkdirSync(path.join(cfg, 'agents'));
+	fs.writeFileSync(path.join(cfg, 'agents', 'writer.md'), '---\nname: writer\nmodel: claude-haiku-5-5\n---\nrole\n');
+	const root = kitTemp.makeTemp('amodel-u4-log-kit-');
+	const hookDir = path.join(root, 'kit-hooks');
+	fs.mkdirSync(hookDir);
+	for (const f of ['agent-model.cjs', 'hold-mode.cjs', 'holds.json']) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(hookDir, f));
+	const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: 'Agent', tool_input: c, cwd: a.dir }))));";
+	const run = (calls) => {
+		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls }) } });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const conflict = { subagent_type: 'writer', isolation: 'worktree', model: 'claude-haiku-5-5', target: { model: 'claude-opus-5-5' } };
+	assert.deepEqual(run([conflict]), [null], 'log mode lets a conflicting call run');
+	const logPath = path.join(repoDir, '.git', 'kit-agent-model.log');
+	assert.equal(fs.existsSync(logPath), true, 'log mode writes kit-agent-model.log');
+	const rows = fs.readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	assert.ok(rows.length >= 1, 'a row for the would-refuse');
+	assert.equal(rows[0].mode, 'log');
+	assert.match(rows[0].why, /conflicting model fields/);
+	assert.match(JSON.stringify(rows[0]), /^[\x20-\x7e]+$/, 'the row is ASCII');
+	// A table that is there but broken: the call is refused with a short ASCII hook error, never passed unchecked.
+	fs.mkdirSync(path.join(root, 'kit-tools'));
+	fs.writeFileSync(path.join(root, 'kit-tools', 'model-table.mjs'), 'export const = ;\n');
+	const broken = run([{ subagent_type: 'writer', isolation: 'worktree', model: 'claude-haiku-5-5' }])[0];
+	assert.equal(broken && broken.hookSpecificOutput && broken.hookSpecificOutput.permissionDecision, 'deny', `a broken model table refuses: ${JSON.stringify(broken)}`);
+	const reason = broken.hookSpecificOutput.permissionDecisionReason;
+	assert.match(reason, /^hook error: lead review.*model-table\.mjs/);
+	assert.match(reason, /^[\x20-\x7e]+$/, 'the hook error is ASCII');
+	assert.ok(Buffer.byteLength(reason) <= 128, `the hook error is ${Buffer.byteLength(reason)} bytes`);
+});
+
+// why: catches an unranked model id (a -latest or :thinking spelling of a tier-4 model, a preview or numbered build) passing when the role has no file or no model line, a malformed (array or object) model slot skipped as if empty, an effort outside the runtime slot hiding a higher seat from the cap, and a grok-4.7 or gemini-4-hydrogen role file locking out its own model (R3-F1..F4); and a real guard.cjs run that prints bytes on an allow or a deny over 128 bytes or not ASCII (R4-F6)
+test('U4 agent-model fails closed on unranked ids and malformed model slots, caps at the highest effort, seats a role file by its catalog rank, and the real hook prints 0 B on allow and at most 128 B ASCII on deny', () => {
+	const repoDir = kitTemp.makeTemp('amodel-r3-repo-');
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', repoDir], { encoding: 'utf8' }).status, 0);
+	const cfg = kitTemp.makeTemp('amodel-r3-cfg-');
+	fs.mkdirSync(path.join(cfg, 'agents'));
+	const ROLES = { writer: 'claude-haiku-5-5', builder: 'claude-haiku-5-5', plain: null, grokrole: 'grok-4.7', hydrogenrole: 'gemini-4-hydrogen' };
+	for (const [name, model] of Object.entries(ROLES)) fs.writeFileSync(path.join(cfg, 'agents', `${name}.md`), `---\nname: ${name}\n${model ? `model: ${model}\n` : ''}---\nrole\n`);
+	const as = (role, input = {}) => ({ subagent_type: role, isolation: 'worktree', ...input });
+	const UNRANKED = ['claude-fable-5-2-latest', 'anthropic/claude-fable-5.2:thinking', 'gemini-pro-orchestrator-preview', 'gemini-4-carbon-001'];
+	const CASES = [
+		...UNRANKED.flatMap((id) => ['norolefile', 'plain', 'writer'].map((role) => [`R3-F1 ${role} on ${id}`, 'Agent', as(role, { model: id }), /unranked model|own model family/])),
+		['R3-F1 control: a ranked model on a role with no file', 'Agent', as('norolefile', { model: 'claude-haiku-5-5' }), 'allow'],
+		['R3-F1 control: a ranked model on a role with no model line', 'Agent', as('plain', { model: 'gpt-5.4' }), 'allow'],
+		['R3-F2 builder on grok-4.7 with xhigh on direct Agent call', 'Agent', as('builder', { model: 'grok-4.7', effort: 'xhigh' }), /over the role cap/],
+		['R3-F2 builder on grok-4.7 with xhigh in target.options', 'mcp__t3-code__delegate_task', as('builder', { mode: 'wait', model: 'grok-4.7', target: { options: { effort: 'xhigh' } } }), /over the role cap/],
+		['R3-F3 array model', 'Agent', as('writer', { model: ['claude-opus-5-5'] }), /malformed model/],
+		['R3-F3 object model', 'Agent', as('norolefile', { model: { id: 'claude-fable-5-2' } }), /malformed model/],
+		['R3-F3 array in target.model', 'Agent', as('plain', { target: { model: ['claude-fable-5-2'] } }), /malformed model/],
+		['R3-F3 object in modelSelection.model beside a real model', 'Agent', as('writer', { model: 'claude-haiku-5-5', modelSelection: { model: {} } }), /malformed model/],
+		['R3-F3 number model', 'Agent', as('writer', { Model: 5 }), /malformed model/],
+		['R3-F3 control: null and undefined slots', 'Agent', as('writer', { model: null, Model: undefined, target: { model: 'claude-haiku-5-5' } }), 'allow'],
+		['R3-F4 grok-4.7 role file runs grok-4.7 at xhigh', 'Agent', as('grokrole', { model: 'grok-4.7', effort: 'xhigh' }), 'allow'],
+		['R3-F4 gemini-4-hydrogen role file runs hydrogen at medium', 'Agent', as('hydrogenrole', { model: 'gemini-4-hydrogen', effort: 'medium' }), 'allow'],
+		['R3-F4 grok-4.7 role file still refuses a worker grok-4.7 with no effort', 'Agent', as('grokrole', { model: 'grok-4.7' }), /below the role floor/],
+	];
+	const root = kitTemp.makeTemp('amodel-r3-kit-');
+	const results = {};
+	for (const variant of ['table', 'fallback']) {
+		const hookDir = path.join(root, variant, 'kit-hooks');
+		fs.mkdirSync(hookDir, { recursive: true });
+		fs.copyFileSync(path.resolve('user/kit-hooks/agent-model.cjs'), path.join(hookDir, 'agent-model.cjs'));
+		fs.writeFileSync(path.join(hookDir, 'hold-mode.cjs'), "'use strict';\nmodule.exports = { mode() { return 'enforce'; } };\n");
+		if (variant === 'table') {
+			fs.mkdirSync(path.join(root, variant, 'kit-tools'));
+			fs.copyFileSync(path.resolve('user/kit-tools/model-table.mjs'), path.join(root, variant, 'kit-tools', 'model-table.mjs'));
+		}
+		const script = "const path = require('node:path'); const a = JSON.parse(process.env.KIT_TEST_ARGS); const m = require(path.join(a.hookDir, 'agent-model.cjs')); process.stdout.write(JSON.stringify(a.calls.map((c) => m.check({ tool_name: c[0], tool_input: c[1], cwd: a.dir }))));";
+		const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: cfg, CLAUDE_CONFIG_DIR: cfg, KIT_TEST_ARGS: JSON.stringify({ hookDir, dir: repoDir, calls: CASES.map((c) => [c[1], c[2]]) }) } });
+		assert.equal(r.status, 0, r.stderr);
+		results[variant] = JSON.parse(r.stdout);
+		CASES.forEach(([label, , , expected], i) => {
+			const out = results[variant][i];
+			if (expected === 'allow') {
+				assert.equal(out, null, `${variant}: ${label} passes with no output, got ${JSON.stringify(out)}`);
+				return;
+			}
+			const hso = out && out.hookSpecificOutput;
+			assert.equal(hso && hso.permissionDecision, 'deny', `${variant}: ${label} is refused, got ${JSON.stringify(out)}`);
+			assert.match(hso.permissionDecisionReason, expected, `${variant}: ${label} says why`);
+			assert.match(hso.permissionDecisionReason, /^[\x20-\x7e]+$/, `${variant}: ${label} refusal is ASCII`);
+			assert.ok(Buffer.byteLength(hso.permissionDecisionReason) <= 128, `${variant}: ${label} refusal is ${Buffer.byteLength(hso.permissionDecisionReason)} bytes`);
+		});
+	}
+	assert.deepEqual(results.fallback, results.table, 'the fallback answers every R3 case as the real table does');
+	// The real hook process: guard.cjs runs agent-model.cjs and prints its answer to stdout.
+	const dir = kitTemp.makeTemp('amodel-r3-guard-');
+	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main', dir], { encoding: 'utf8' }).status, 0);
+	const live = kitTemp.makeTemp('amodel-r3-live-cfg-');
+	fs.mkdirSync(path.join(live, 'kit-hooks'));
+	fs.cpSync(path.join(cfg, 'agents'), path.join(live, 'agents'), { recursive: true });
+	for (const f of ['call-cap.cjs', 'canary.cjs', 'sweep-guard.cjs', 'prices.cjs', 'safe-spawn.cjs', 'record-counts.cjs', 'hook-error.cjs', 'hold-mode.cjs', 'agent-model.cjs']) {
+		if (fs.existsSync(path.resolve('user/kit-hooks', f))) fs.copyFileSync(path.resolve('user/kit-hooks', f), path.join(live, 'kit-hooks', f));
+	}
+	const stamps = {};
+	for (const f of fs.readdirSync(path.join(live, 'kit-hooks'))) stamps[`kit-hooks/${f}`] = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(live, 'kit-hooks', f))).digest('hex');
+	fs.writeFileSync(path.join(live, 'kit-install.json'), JSON.stringify({ files: stamps }));
+	const spawnOnce = (input) => spawnSync(process.execPath, [path.join(dir, 'guard.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: input, cwd: dir }), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: live, KIT_CLAUDE_HOME: live } });
+	const allowed = spawnOnce(as('writer', { model: 'claude-haiku-5-5' }));
+	assert.equal(allowed.status, 0, allowed.stderr);
+	assert.equal(Buffer.byteLength(allowed.stdout), 0, `an allowed spawn prints 0 B, got ${JSON.stringify(allowed.stdout)}`);
+	for (const input of [as('norolefile', { model: 'claude-fable-5-2-latest' }), as('writer', { model: ['claude-opus-5-5'] }), as('writer', { model: `${String.fromCharCode(0xe9).repeat(200)}-latest` })]) {
+		const denied = spawnOnce(input);
+		assert.equal(denied.status, 0, denied.stderr);
+		const reason = JSON.parse(denied.stdout).hookSpecificOutput.permissionDecisionReason;
+		assert.match(reason, /^[\x20-\x7e]+$/, 'the real hook refusal is ASCII');
+		assert.ok(Buffer.byteLength(reason) <= 128, `the real hook refusal is ${Buffer.byteLength(reason)} bytes`);
+	}
+});

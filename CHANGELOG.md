@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.58.0 - 2026-12-10
+
+Standardizes PR visuals, adds polyglot skip guards, and extends model-gate portability.
+
+### Added
+- Adds polyglot write-time test-skip guards (JS/TS, Python, Go, Rust in shadow mode via `why-rule.cjs` and `test-contract.mjs`) and closes K543 (`edit-on-main.cjs`) and K547 (`edit-fence.cjs` + `unrecordedRun`).
+
+### Changed
+- Standardizes standalone commit-pinned UI screenshots, Value Card PR/release defaults with `foldDetails: false` compat, Ops ledger marks, `visuals.itemIds` galleries, and synced skills and templates.
+- Extends `agent-model.cjs` to 4-family portability with `normalizeTier4Id` dedupe, 5-alias effort conflict checks, Bedrock/Vertex tier stripping, and 128 B ASCII caps (keeping `holds.json` in `log`), plus OpenAI rows in `prices.cjs`.
+
 ## 1.57.1 - 2026-12-09
 
 Disables Git background auto-maintenance inside test runs, calibrates ten tight wall-clock timing checks, and accepts undotted Step 6 workbench folders.

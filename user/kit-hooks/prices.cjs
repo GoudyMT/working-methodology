@@ -22,6 +22,9 @@ const PRICE = {
 	'grok-4.7': [2, 6, 2.5, 0.5, 4],
 	'grok-4.6': [2, 6, 2.5, 0.5, 4],
 	'grok-4.5': [2, 6, 2.5, 0.3, 4],
+	'gpt-5.4': [2.5, 15, 3.125, 0.25, 5],
+	'gpt-5.4-mini': [0.75, 4.5, 0.9375, 0.08, 1.5],
+	'codex-mini': [1.5, 6, 1.875, 0.375, 3],
 };
 // An unknown model is priced at the dearest row of each column (no one row is dearest in all five), so a ceiling never
 // lets a run go on cheaper than it is. DEAREST is only the table key its past roles are grouped under.

@@ -12,5 +12,5 @@ export const KINDS = ['behavioral', 'pin', 'wiring', 'guard'];
 export const {
 	TWINS, GRADED_FILES, GATE_LOCK_RE, isTestFile, whyFault, tests, testStarts, codeLines, kindFor, hasWeakBody, assertHelpers,
 	lint, movedSame, normImports, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold, heldKind,
-	pathHold, contractCheck,
+	pathHold, contractCheck, couldBeNonJsTest, nonJsTestKind, lintNonJs, jsSkipFaults, unrecordedRun,
 } = wr;
