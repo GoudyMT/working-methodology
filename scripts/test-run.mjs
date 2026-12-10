@@ -260,16 +260,24 @@ const GIT_NO_MAINTENANCE = [
 ];
 
 // Disable Git background auto-maintenance in test child processes without touching repo or user git config.
+// safe-spawn.cjs strips GIT_CONFIG_*, so fixtures that run git through safe-spawn also set these keys locally.
 export function withGitNoMaintenance(env) {
 	const out = { ...env };
-	const raw = typeof out.GIT_CONFIG_COUNT === 'string' && /^\d+$/.test(out.GIT_CONFIG_COUNT.trim())
-		? Number(out.GIT_CONFIG_COUNT.trim())
-		: 0;
-	let count = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+	// Windows env names are case-insensitive: fold any case variant to uppercase so none is dropped.
+	for (const k of Object.keys(out)) {
+		if (/^git_config_(count|parameters|key_\d+|value_\d+)$/i.test(k) && k !== k.toUpperCase()) {
+			out[k.toUpperCase()] = out[k];
+			delete out[k];
+		}
+	}
+	const rawText = typeof out.GIT_CONFIG_COUNT === 'string' ? out.GIT_CONFIG_COUNT.trim() : '';
+	const parsed = /^\d+$/.test(rawText) ? Number(rawText) : 0;
+	const raw = parsed <= 2147483647 ? parsed : 0;
 	const lastVal = new Map();
-	for (let i = 0; i < count; i++) {
-		const k = out[`GIT_CONFIG_KEY_${i}`];
-		if (typeof k === 'string') lastVal.set(k.toLowerCase(), out[`GIT_CONFIG_VALUE_${i}`]);
+	let count = 0;
+	while (count < raw && typeof out[`GIT_CONFIG_KEY_${count}`] === 'string') {
+		lastVal.set(out[`GIT_CONFIG_KEY_${count}`].toLowerCase(), out[`GIT_CONFIG_VALUE_${count}`]);
+		count += 1;
 	}
 	for (const [key, value] of GIT_NO_MAINTENANCE) {
 		if (lastVal.get(key) === value) continue;
@@ -278,6 +286,10 @@ export function withGitNoMaintenance(env) {
 		count += 1;
 	}
 	if (count > 0) out.GIT_CONFIG_COUNT = String(count);
+	// Git reads GIT_CONFIG_PARAMETERS after COUNT/KEY, so its values would win over ours without this.
+	if (typeof out.GIT_CONFIG_PARAMETERS === 'string' && out.GIT_CONFIG_PARAMETERS.trim() && !out.GIT_CONFIG_PARAMETERS.trimEnd().endsWith("'gc.auto'='0' 'maintenance.auto'='false'")) {
+		out.GIT_CONFIG_PARAMETERS += " 'gc.auto'='0' 'maintenance.auto'='false'";
+	}
 	return out;
 }
 

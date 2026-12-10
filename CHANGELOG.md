@@ -5,7 +5,7 @@
 Disables Git background auto-maintenance inside test runs, calibrates ten tight wall-clock test assertions, and accepts undotted Step 6 workbench folders.
 
 ### Fixed
-- Disables Git background auto-maintenance inside `scripts/test-run.mjs` child runs and `tests/gate-set.test.mjs` fixture repos without modifying user or repository git config.
+- Disables Git background auto-maintenance inside `scripts/test-run.mjs` child runs (without touching user or project git config) and sets it locally in `tests/gate-set.test.mjs` fixture repos.
 - Calibrates ten tight wall-clock timing assertions across five test suites to use CPU scaling or baseline-calibrated ceilings, preventing slow CI runner flakes.
 - Accepts both undotted (`results/v1570-step6/RESULT.md`) and dotted (`results/v1.57.0-step6/RESULT.md`) committed workbench Step 6 folders in `project/.claude/release-check.mjs`.
 
