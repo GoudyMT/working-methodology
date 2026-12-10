@@ -812,12 +812,21 @@ function fallbackTable() {
 	const MODEL_CATALOG = {};
 	for (const [id, [rank, fam]] of Object.entries(FALLBACK_MODELS)) MODEL_CATALOG[id] = { id, rank, family: fam };
 	const bare = (m) => String(m == null ? '' : m).trim().toLowerCase().replace(/^.*\//, '').replace(/\[[^\]]*\]$/, '').replace(/-\d{8}$/, '');
+	// normalizeEffort as model-table.mjs reads it: sentinels and unknown values are no effort, max and ultracode read as high.
+	const normalizeEffort = (effort) => {
+		if (effort === undefined || effort === null) return null;
+		const e = String(effort).trim().toLowerCase();
+		if (!e || e === 'fixed' || e === '-' || e === 'none') return null;
+		if (e === 'max' || e === 'ultracode') return 'high';
+		return ['low', 'medium', 'high', 'xhigh'].includes(e) ? e : null;
+	};
 	// grok-4.7 is senior only at xhigh and gemini-4-hydrogen a step-up from medium, as the table ranks them.
 	const rank = (model, effort) => {
 		const id = bare(model);
-		const eff = String(effort == null ? '' : effort).trim().toLowerCase();
+		if (!id || id === 'none') return 0;
+		const eff = normalizeEffort(effort);
 		if (id === 'grok-4.7') return eff === 'xhigh' ? 3 : eff === 'medium' || eff === 'high' ? 2 : 1;
-		if (id === 'gemini-4-hydrogen') return ['medium', 'high', 'xhigh'].includes(eff) ? 2 : 1;
+		if (id === 'gemini-4-hydrogen') return eff === 'medium' || eff === 'high' || eff === 'xhigh' ? 2 : 1;
 		if (Object.hasOwn(MODEL_CATALOG, id)) return MODEL_CATALOG[id].rank;
 		const legacy = LEGACY_CLAUDE.exec(id);
 		return legacy ? LEGACY_RANK[legacy[1]] : 0;
@@ -826,8 +835,10 @@ function fallbackTable() {
 	const generation = (m) => { const g = /-(\d+(?:[.-]\d+)*)$/.exec(bare(m)); return g ? g[1].split(/[.-]/).map(Number) : []; };
 	// A model meets a floor when it ranks higher, ranks equal across families, or is the same family at the same or a later generation.
 	const meetsFloor = (model, floor, effort) => {
+		// A floor is its catalog seat, as model-table.mjs reads it (grok-4.7 as a floor is rank 3, not its no-effort rank 1).
+		const floorId = bare(floor);
+		const b = Object.hasOwn(MODEL_CATALOG, floorId) ? MODEL_CATALOG[floorId].rank : rank(floor);
 		const a = rank(model, effort);
-		const b = rank(floor);
 		if (a === 0 || b === 0) return false;
 		if (a !== b) return a > b;
 		const fa = familyOf(model);
@@ -838,7 +849,7 @@ function fallbackTable() {
 		for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
 		return true;
 	};
-	return { MODEL_CATALOG, rank, meetsFloor };
+	return { MODEL_CATALOG, rank, meetsFloor, normalizeEffort };
 }
 let tableCache = null;
 function modelTable() {
@@ -846,7 +857,8 @@ function modelTable() {
 	try {
 		tableCache = require('../kit-tools/model-table.mjs');
 	} catch (err) {
-		const absent = err && err.code === 'MODULE_NOT_FOUND' && /model-table\.mjs/.test(String(err.message).split('\n')[0]);
+		// ERR_REQUIRE_ESM (a Node that cannot require() an ES module) reads as absent too: the 19-model fallback answers.
+		const absent = err && (err.code === 'MODULE_NOT_FOUND' || err.code === 'ERR_REQUIRE_ESM') && /model-table\.mjs/.test(String(err.message).split('\n')[0]);
 		// A table that is there but broken fails closed; the cause is cut to short ASCII so the refusal stays under 128 bytes.
 		if (!absent) throw new Error(`model-table.mjs load failed: ${asciiCap(String((err && err.message) || err).split('\n')[0], 60)}`);
 		tableCache = fallbackTable();
@@ -882,12 +894,15 @@ const rawModels = (call) => slotValues(call).filter((v) => typeof v === 'string'
 function modelSlots(call) {
 	const ids = [];
 	let blank = false;
+	let malformed = false;
 	for (const v of slotValues(call)) {
+		// A slot that is no string (an array, an object, a number) is no model name: it fails closed, never skipped.
+		if (v !== undefined && v !== null && typeof v !== 'string') malformed = true;
 		if (typeof v !== 'string') continue;
 		const canon = v.trim() === '' ? '' : normalizeTier4Id(v);
 		if (canon === '') blank = true; else ids.push(canon);
 	}
-	return { canon: [...new Set(ids)], blank };
+	return { canon: [...new Set(ids)], blank, malformed };
 }
 
 // Every effort alias of a call, across the call, target(.options), modelSelection(.options) and options. Two distinct values
@@ -933,6 +948,7 @@ function modelVerdict(tool, call, type, prompt, want) {
 	const flag = (why, say) => { whys.push(asciiCap(why, 200)); text = text || say || why; };
 	if (slots.canon.length >= 2) flag(`conflicting model fields: ${slots.canon.join(' vs ')}`, `conflicting model fields: ${slots.canon.slice(0, 2).join(' vs ')}`);
 	if (slots.blank && slots.canon.length === 0) flag('blank model field', 'blank model field: name a model or leave it out');
+	if (slots.malformed) flag('malformed model field', 'malformed model field: a model is one string');
 	if (eff.distinct.length >= 2) flag(`conflicting effort fields: ${eff.distinct.join(' vs ')}`, `conflicting effort fields: ${eff.distinct.slice(0, 2).join(' vs ')}`);
 	const wanted = want === undefined ? null : want;
 	for (const id of slots.canon.length ? slots.canon : [null]) {
@@ -943,7 +959,9 @@ function modelVerdict(tool, call, type, prompt, want) {
 	else if (want !== null && slots.canon.length) {
 		const table = modelTable();
 		const role = String(type).split(':').pop().trim().toLowerCase();
-		const rw = table.rank(want);
+		// The role file's seat is its catalog seat, as meetsFloor reads a floor (grok-4.7 is 3, not its no-effort 1).
+		const wantId = normalizeTier4Id(want);
+		const rw = Object.hasOwn(table.MODEL_CATALOG, wantId) ? table.MODEL_CATALOG[wantId].rank : table.rank(want);
 		const cap = STEP_UP.has(role) ? rw + 1 : FLOOR.has(role) ? 3 : rw;
 		for (const id of slots.canon) {
 			const r = table.rank(id, eff.runtime);
@@ -957,6 +975,14 @@ function modelVerdict(tool, call, type, prompt, want) {
 				flag(`the call names ${id} (rank ${r}), over the cap ${cap} of role ${type} (${want})`, `over the role cap: the call names ${asciiCap(id, 40)}, the role file names ${asciiCap(want, 24)}`);
 				break;
 			}
+		}
+	}
+	// An id the table cannot rank (a -latest or :thinking spelling of a tier-4 model, a preview or a numbered build) fails closed on
+	// every spawn: with no role file, or one with no model line, nothing above reads it, and a same-family spelling passes the family rule.
+	if (slots.canon.length) {
+		const known = modelTable();
+		for (const id of slots.canon) {
+			if (known.rank(id) === 0) { flag(`unranked model ${id}`, `unranked model: ${asciiCap(id, 60)} is no model the table ranks`); break; }
 		}
 	}
 	return { whys, text };

@@ -1343,3 +1343,45 @@ test('U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Be
 		assert.equal(fb.meetsFloor(model, floor), modelTable.meetsFloor(model, floor), `${model} against ${floor} reads the same in the fallback`);
 	}
 });
+
+// why: catches the 19-model fallback drifting from model-table.mjs (a floor read at a no-effort rank instead of its catalog seat, or an effort alias such as max read differently), so a copy with no table ranks or floors a model unlike the real one (R3-F5, R6-F1)
+test('U4 fallbackTable matches model-table.mjs on every model pair and effort: rank, meetsFloor and normalizeEffort', async () => {
+	const hook = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/agent-model.cjs');
+	const fb = hook.fallbackTable();
+	const ids = [...Object.keys(modelTable.MODEL_CATALOG), 'opus', 'claude-sonnet-4-5', 'unknown-model'];
+	const efforts = [undefined, null, '', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'fixed', '-', 'none', ' XHigh ', 'bogus'];
+	assert.equal(Object.keys(modelTable.MODEL_CATALOG).length, 19, 'the catalog holds 19 models');
+	let pairs = 0;
+	for (const e of efforts) assert.equal(fb.normalizeEffort(e), modelTable.normalizeEffort(e), `normalizeEffort(${JSON.stringify(e)})`);
+	for (const m of ids) {
+		for (const e of efforts) assert.equal(fb.rank(m, e), modelTable.rank(m, e), `rank(${m}, ${e})`);
+		for (const f of ids) {
+			for (const e of efforts) {
+				pairs += 1;
+				assert.equal(fb.meetsFloor(m, f, e), modelTable.meetsFloor(m, f, e), `meetsFloor(${m}, ${f}, ${e})`);
+			}
+		}
+	}
+	assert.ok(pairs >= 19 * 19 * efforts.length, `every pair at every effort was compared (${pairs})`);
+});
+
+// why: catches a Node that cannot require() an ES module (ERR_REQUIRE_ESM) leaving the gate with no table at all, so every call fails closed with a hook error instead of reading the 19-model fallback (R6-F4)
+test('U4 agent-model reads the 19-model fallback when require of model-table.mjs throws ERR_REQUIRE_ESM, and still fails closed on a broken table', async () => {
+	const { spawnSync: run } = await import('node:child_process');
+	const hookPath = path.resolve('user/kit-hooks/agent-model.cjs');
+	const script = [
+		"const Module = require('node:module'); const real = Module._load;",
+		"Module._load = function (req, ...rest) { if (/model-table\\.mjs$/.test(req)) { const e = new Error('require() of ES Module /x/model-table.mjs from /y/agent-model.cjs not supported.'); e.code = process.env.KIT_TEST_CODE; throw e; } return real.call(this, req, ...rest); };",
+		"const m = require(process.env.KIT_TEST_HOOK);",
+		"process.stdout.write(JSON.stringify([m.isTier4('claude-fable-5-2'), m.isTier4('claude-opus-5-5')]));",
+	].join('\n');
+	const go = (code) => run(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, KIT_TEST_HOOK: hookPath, KIT_TEST_CODE: code } });
+	const esm = go('ERR_REQUIRE_ESM');
+	assert.equal(esm.status, 0, esm.stderr);
+	assert.deepEqual(JSON.parse(esm.stdout), [true, false], 'ERR_REQUIRE_ESM reads the fallback, which ranks fable at tier 4');
+	const missing = go('MODULE_NOT_FOUND');
+	assert.equal(missing.status, 0, missing.stderr);
+	assert.deepEqual(JSON.parse(missing.stdout), [true, false], 'MODULE_NOT_FOUND still reads the fallback');
+	const broken = go('ERR_SOMETHING_ELSE');
+	assert.notEqual(broken.status, 0, 'any other load error is still thrown, not read as an absent table');
+});
