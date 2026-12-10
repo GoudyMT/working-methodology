@@ -90,6 +90,8 @@ function fixture(tracked = [], copied = []) {
 		['core.autocrlf', 'false'],
 		['commit.gpgsign', 'false'],
 		['tag.gpgsign', 'false'],
+		['gc.auto', '0'],
+		['maintenance.auto', 'false'],
 	]) git(ctx, ['config', key, value]);
 	put(ctx.repo, 'README.md', 'fixture\n');
 	put(ctx.repo, 'notes/plain.txt', 'an unrelated file that a rename moves\n');
@@ -661,4 +663,11 @@ test('each gate entry in docs/evals/gate-map.json read', () => {
 		assert.ok(fs.existsSync(file) && fs.statSync(file).isFile(), `script missing: ${entry}`);
 	}
 	assert.ok(map.gates.some((gate) => gate.script === 'scripts/recall-gate.mjs'), 'recall-gate.mjs is not listed');
+});
+
+// why: catches fixture repos leaving Git background auto-maintenance enabled during snapshot checks
+test('fixture repo disables Git auto-maintenance locally', () => {
+	const ctx = fixture();
+	assert.equal(git(ctx, ['config', '--local', '--get', 'gc.auto']), '0');
+	assert.equal(git(ctx, ['config', '--local', '--get', 'maintenance.auto']), 'false');
 });
