@@ -39,7 +39,7 @@ export const SHOT_LINE = /^!\[(Before|After): [^\]\n]*\]\(https:\/\/github\.com\
 // image and no metrics table: the section is then a sentence and its pictures, and holds no number it cannot show.
 export const SCREEN_LINE = /^!\[Screenshot: ([^\]\n]+)\]\(https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/raw\/[0-9a-f]{40}\/docs\/visuals\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.png\)$/;
 // What must never reach public text: a home folder, an email, a token.
-const PRIVATE = /[A-Za-z]:[\\/]+Users[\\/]|\/Users\/[^/\s]+|\/home\/[^/\s]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b(ghp|gho|ghs|github_pat|sk|xox[abp])[-_][A-Za-z0-9_-]{10,}/;
+export const PRIVATE = /[A-Za-z]:[\\/]+Users[\\/]|\/Users\/[^/\s]+|\/home\/[^/\s]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b(ghp|gho|ghs|github_pat|sk|xox[abp])[-_][A-Za-z0-9_-]{10,}/;
 
 const plural = (per) => (per === 'session' ? 'sessions' : `${per}s`);
 // The owner's outcome rule (DESIGN 0a): every metric names the outcome it drives, so a size never appears alone. A
@@ -209,9 +209,11 @@ export function locateAll(text) {
 		const at = m.index + m[1].length;
 		if (found.some((f) => at >= f.start && at < f.end)) continue;
 		const from = m.index + m[0].length;
-		// A Value Card body (1.58.0) puts the lead Visuals under Summary and tucks Design decisions, Verification and Review
-		// into folds: the section ends where the first of those folds opens, never at a fold of its own (a nested details).
-		const next = new RegExp(`\\n#{1,${m[2].length}} |\\n<details>\\n<summary>(?:Design decisions|Verification|Review)</summary>`).exec(text.slice(from));
+		// A Value Card PR body (1.58.0) puts the lead Visuals under Summary and tucks Design decisions, Verification and
+		// Review into folds: a ### section ends where the first of those COMPLETE folds opens (the shape the PR audit reads,
+		// closed by an exact </details>), never at a fold of its own. A ## release section ends at a heading only.
+		const fold = m[2].length === 3 ? '|\\n<details>\\n<summary>(?:Design decisions|Verification|Review)</summary>\\n\\n[\\s\\S]*?\\n</details>(?=\\n|$)' : '';
+		const next = new RegExp(`\\n#{1,${m[2].length}} ${fold}`).exec(text.slice(from));
 		const end = next ? from + next.index : text.length;
 		found.push({ start: at, end, body: text.slice(from, end), level: m[2] });
 	}
@@ -333,7 +335,9 @@ export function checkSection(text, level = '###', opts = {}) {
 	if (standalone) {
 		if (lines.some((l) => /^\s*\|/.test(l))) faults.push('Visuals: a screenshot section holds no table (numbers go in the metrics table, with its chart)');
 		if (lines.some((l) => /^\s*(```|~~~)/.test(l))) faults.push('Visuals: a screenshot section holds no code block');
-		if (lead.length && figures(lead.join(' ')).length) faults.push('Visuals: a screenshot section names no measured figure (a size, tokens, time or money belongs in the metrics table)');
+		// Every prose line is read, not only the opening paragraph: a figure in a later paragraph is as unchecked as the first.
+		const proseAll = lines.filter((l) => l.trim() && !SCREEN_LINE.test(l.trim()));
+		if (figures(proseAll.join(' ')).length) faults.push('Visuals: a screenshot section names no measured figure (a size, tokens, time or money belongs in the metrics table)');
 		const claimed = claimedMoves(found.body);
 		if (claimed.length) faults.push(`Visuals: a screenshot section claims a measured move ("${claimed[0]}"); numbers go in the metrics table`);
 		if (screens > MAX_SCREENS) faults.push(`Visuals: ${screens} screenshots, over ${MAX_SCREENS}`);
@@ -390,12 +394,14 @@ export function checkSection(text, level = '###', opts = {}) {
 	}
 	// No image but the pinned chart, no HTML image, no link (a tracking pixel or an outside host).
 	let images = 0;
+	let linked = false;
 	const shots = { Before: 0, After: 0 };
 	for (const l of lines) {
 		if (/<img\b/i.test(l)) faults.push('Visuals: an HTML image; the chart is a markdown image of this repo\'s pinned file');
 		if (!/!\[|\]\(|\]\[|https?:\/\//i.test(l)) continue;
 		const screen = SCREEN_LINE.exec(l.trim());
 		if (screen) {
+			linked = true;
 			if (opts.repo && `${screen[2]}/${screen[3]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a screenshot comes from ${screen[2]}/${screen[3]}, not this repo (${opts.repo})`);
 			// Bound to the record: each picture's alt text starts with the id of an item the record's visuals.itemIds names.
 			if (opts.record && typeof opts.record === 'object') {
@@ -407,6 +413,7 @@ export function checkSection(text, level = '###', opts = {}) {
 		}
 		const shot = SHOT_LINE.exec(l.trim());
 		if (shot) {
+			linked = true;
 			shots[shot[1]]++;
 			if (opts.repo && `${shot[2]}/${shot[3]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: a screenshot comes from ${shot[2]}/${shot[3]}, not this repo (${opts.repo})`);
 			continue;
@@ -414,10 +421,13 @@ export function checkSection(text, level = '###', opts = {}) {
 		const img = CHART_LINE.exec(l.trim());
 		if (!img) { faults.push('Visuals: a link or image other than the chart image pinned to a full commit under docs/visuals/'); continue; }
 		images++;
+		linked = true;
 		if (standalone) faults.push('Visuals: a chart image with no metrics table behind it');
 		if (opts.repo && `${img[3]}/${img[4]}`.toLowerCase() !== opts.repo.toLowerCase()) faults.push(`Visuals: the chart image comes from ${img[3]}/${img[4]}, not this repo (${opts.repo})`);
 		rows.forEach(([, before, after], i) => { if (!img[1].includes(before) || !img[1].includes(after)) faults.push(`Visuals: the chart's alt text names no number of row ${i + 1}`); });
 	}
+	// An origin that is read and is not a GitHub repo (repoOf gave null) has no repo to pin an image to; an unset repo is no check.
+	if (linked && opts.repo === null) faults.push('Visuals: origin is not a GitHub repo; no image may be linked');
 	if (images > 1) faults.push('Visuals: more than one chart image');
 	if (shots.Before !== shots.After || shots.Before > 1) faults.push('Visuals: screenshots come as one Before and one After');
 	// The section is off the body's word ceilings, so its own prose is capped: the sentence and the why lines.

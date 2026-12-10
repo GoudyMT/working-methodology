@@ -4,7 +4,7 @@ import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
-import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, repoOf } from './visuals.mjs';
+import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, SCREEN_LINE, PRIVATE, repoOf } from './visuals.mjs';
 
 // The large-PR body audit: a feature or large PR body that is detailed but not a text wall. The
 // changes read as a before / after table; decisions and the review stay on screen. T13 (the owner, 2026-11-10): what
@@ -238,9 +238,22 @@ const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encodi
 // Record traceability: the version's build record, when there is one, binds the visual to its items.
 let record = null;
 try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${readFileSync(path.join(root, 'VERSION'), 'utf8').trim()}.json`), 'utf8')); } catch { /* no record */ }
-const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: repoOf(origin.stdout), record });
+// A repo is judged only when origin was read: null (origin is not on GitHub) refuses every image, while an unreadable
+// origin (no remote at all) leaves the repo unset, as before.
+const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record });
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
 row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
+// R1-F2: a Visuals section ends at a fold (Design decisions, Verification or Review) only in the Value Card order, and
+// the text outside it is read whole for private data and images, so nothing hides in a fold the section check never reaches.
+const flatBody = body.replace(/\r\n/g, '\n');
+const endsAtFold = Boolean(visualsSections[0] && !visualsSections[0].fold
+	&& /^\n<details>\n<summary>(?:Design decisions|Verification|Review)<\/summary>\n\n/.test(flatBody.slice(visualsSections[0].end)));
+row('a Visuals section ends at a fold only in the Value Card order', !endsAtFold || JSON.stringify(sections) === JSON.stringify(['Summary', 'Visuals', ...wanted.slice(1)]), endsAtFold ? sections.join(' / ') : 'no fold ends it');
+const outside = [...visualsSections].reverse().reduce((t, s) => t.slice(0, s.start) + t.slice(s.end), flatBody);
+const hiding = [];
+if (PRIVATE.test(outside)) hiding.push('a home folder, an email or a token');
+if (shownLines(outside.split('\n')).page.map((l) => entities(l)).some((l) => /<img\b|!\[[^\]\n]*\](?:\(|\[)/i.test(l))) hiding.push('an image outside the Visuals section');
+row('no private data or image outside the Visuals section', hiding.length === 0, hiding.join('; ') || 'none');
 // K149: a measured move claimed in the body needs the section (PR 55 claimed 13 MB with none).
 const moves = claimedMoves(body);
 row('a claimed measured move carries Visuals', !moves.length || visualsSections.length > 0, moves.length ? `${moves.length} claimed: ${moves[0]}` : 'none claimed');

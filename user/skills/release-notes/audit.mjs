@@ -259,7 +259,14 @@ if (hasVisuals || hasShots) {
   const flat = text.replace(/\r\n/g, '\n');
   if (hasVisuals) {
     const origin = safeSpawn.gitRead(process.cwd(), ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-    faults.push(...checkSection(flat, '##', { repo: repoOf(origin.stdout) }));
+    // The version's build record, when there is one, binds each screenshot to its item (as the PR audit does); a version
+    // that is no plain name reads none. A repo is judged only when origin was read: null (not on GitHub) refuses every image.
+    let record = null;
+    const named = version.replace(/^v/, '');
+    if (/^[\w.+-]+$/.test(named)) {
+      try { record = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'docs', 'builds', `${named}.json`), 'utf8')); } catch { /* no record */ }
+    }
+    faults.push(...checkSection(flat, '##', { repo: origin.status === 0 ? repoOf(origin.stdout) : undefined, record }));
   }
   const inside = locateAll(flat);
   let at = 0;

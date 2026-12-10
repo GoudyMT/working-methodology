@@ -57,7 +57,9 @@ Version alignment: YES. <one line>.
 A row, fold or line that would say "not touched" or "not applicable" is left out: the project lists its review
 dimensions in `.kit/pr-body.json` (adapter A16), and GitHub already shows the files and every check.
 
-**Visuals (an optional fifth section, after Review):** the Lead Visual, never metrics-only. A change a person can see
+**Visuals (the Lead Visual):** in the default Value Card body it sits right under Summary, before the `Design decisions`,
+`Verification` and `Review` folds (the audit reads Summary, Visuals, then those three); in an unfolded (`foldDetails: false`)
+body it is an optional fifth section, after Review. Never metrics-only. A change a person can see
 carries a standalone commit-pinned screenshot, `![Screenshot: <id>: alt](.../raw/<40-hex sha>/docs/visuals/<name>.png)`,
 with no fake Before image and no metrics table; 2 or more images go in one gallery fold bound by `visuals.itemIds`
 (at most 6). Fail-closed: 40-hex SHA, the repo's own origin, `.png` only, no `<img>` tag, no private data. A measured
