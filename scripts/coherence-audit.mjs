@@ -53,7 +53,6 @@ const MUTE_EVENTS = new Set(['PostToolUse', 'PostToolUseFailure', 'Stop', 'Subag
 const MIRROR_WORDS = ['.env', 'owner-proof', 'guard-delete', 'guard-outward', 'test-scope', 'ci-fix', '--no-verify', '$35', '20 spawns', 'unit-lock.mjs'];
 const ROLE_MIRROR_WORDS = ['.env', 'setup scripts', 'push', 'protected file', 'Call cap', '40 KB', 'never spawn'];
 const MIRROR_HEAD = '## Hook Mirrors (Turn-0 Parity)';
-const PRELOAD_WORKERS = 16;
 
 const normRel = (rel) => path.posix.normalize(String(rel).replace(/\\/g, '/')).replace(/\/+$/, '');
 const isSkipped = (norm) => {
@@ -62,30 +61,26 @@ const isSkipped = (norm) => {
 	return false;
 };
 
-/** Each file's text and disk byte size, read through a bounded worker pool so Windows handles stay within limits. */
-async function preload(root, rels) {
+/** Each file's text and disk byte size, read once in a tight sync pass (faster than libuv pool on 600 small files). */
+function preload(root, rels) {
 	const cache = new Map();
 	const rawBytes = new Map();
-	let next = 0;
-	const worker = async () => {
-		while (next < rels.length) {
-			const rel = rels[next++];
-			try {
-				const buf = await fs.promises.readFile(path.join(root, rel));
-				const text = buf.toString('utf8').replace(/\r\n/g, '\n');
-				rawBytes.set(rel, Buffer.byteLength(text, 'utf8'));
-				cache.set(rel, text);
-			} catch {
-				cache.set(rel, null);
-			}
+	for (const rel of rels) {
+		try {
+			const buf = fs.readFileSync(path.join(root, rel));
+			const raw = buf.toString('utf8');
+			const hasCr = raw.includes('\r\n');
+			const text = hasCr ? raw.replace(/\r\n/g, '\n') : raw;
+			rawBytes.set(rel, hasCr ? Buffer.byteLength(text, 'utf8') : buf.length);
+			cache.set(rel, text);
+		} catch {
+			cache.set(rel, null);
 		}
-	};
-	await Promise.all(Array.from({ length: Math.min(PRELOAD_WORKERS, rels.length) }, worker));
+	}
 	return { cache, rawBytes };
 }
 
 const LEX_CACHE = new Map();
-const WORDS_CACHE = new Map();
 const CACHE_MAX = 500;
 const cacheSet = (map, k, v) => { if (map.size >= CACHE_MAX) map.clear(); map.set(k, v); return v; };
 
@@ -108,7 +103,7 @@ async function scan(root) {
 	files.sort();
 	const fileSet = new Set(files);
 	const textFiles = files.filter((f) => TEXT_FILE.test(f));
-	const { cache, rawBytes } = await preload(root, textFiles);
+	const { cache, rawBytes } = preload(root, textFiles);
 	const uniqueTexts = [...new Set(textFiles.map((f) => cache.get(f)).filter((s) => s !== null))];
 	const read = (rel) => {
 		const norm = normRel(rel);
@@ -490,13 +485,18 @@ const CJS_DECL = /^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm;
 const CJS_LIST = /^module\.exports\s*=\s*\{([^{}]*)\}/gm;
 const LOCAL_FN = /^[ \t]*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm;
 
-function wordCounts(src) {
-	const cached = WORDS_CACHE.get(src);
-	if (cached) return cached;
-	const counts = new Map();
-	const re = /[A-Za-z_$][\w$]*/g;
-	for (let m; (m = re.exec(src)) !== null;) counts.set(m[0], (counts.get(m[0]) || 0) + 1);
-	return cacheSet(WORDS_CACHE, src, counts);
+const isIdent = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+function countIdentUpTo(src, name, limit) {
+	let n = 0;
+	let pos = 0;
+	const len = name.length;
+	while ((pos = src.indexOf(name, pos)) !== -1) {
+		const before = pos > 0 ? src.charCodeAt(pos - 1) : 0;
+		const after = pos + len < src.length ? src.charCodeAt(pos + len) : 0;
+		if (!isIdent(before) && !isIdent(after) && ++n > limit) return n;
+		pos += len;
+	}
+	return n;
 }
 
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
@@ -517,10 +517,11 @@ function deadSurfaceAudit(t, fault) {
 	}
 	const words = new Map();
 	for (const text of t.uniqueTexts) {
-		const wc = wordCounts(text);
-		for (const name of declared.keys()) {
-			const c = wc.get(name);
-			if (c) words.set(name, (words.get(name) || 0) + c);
+		const m = text.match(/[A-Za-z_$][\w$]*/g);
+		if (!m) continue;
+		for (let i = 0; i < m.length; i++) {
+			const w = m[i];
+			if (declared.has(w)) words.set(w, (words.get(w) || 0) + 1);
 		}
 	}
 	for (const file of prod) {
@@ -538,14 +539,10 @@ function deadSurfaceAudit(t, fault) {
 	}
 	for (const file of prod) {
 		const text = t.read(file);
-		let rawCounts = null;
-		let codeCounts = null;
 		for (const m of text.matchAll(LOCAL_FN)) {
-			rawCounts ??= wordCounts(text);
-			if ((rawCounts.get(m[1]) || 0) > 3) continue;
+			if (countIdentUpTo(text, m[1], 2) > 2) continue;
 			const code = t.code(file);
-			codeCounts ??= wordCounts(code);
-			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && (codeCounts.get(m[1]) || 0) <= 1) report(file, m[1], `${m[1]} is never called`);
+			if (new RegExp(`^[ \\t]*(?:async\\s+)?function\\s*\\*?\\s*${esc(m[1])}\\s*\\(`, 'm').test(code) && countIdentUpTo(code, m[1], 1) <= 1) report(file, m[1], `${m[1]} is never called`);
 		}
 		if (DEAD_BRANCH.test(text) && DEAD_BRANCH.test(t.code(file))) report(file, 'branch', 'a literal switches a branch off or on for good');
 	}
