@@ -1330,14 +1330,44 @@ function assertHelpers(src) {
 // legacy dot and bracket forms always hold, the extended forms (option objects, runtime t.skip(), xit/fit, aliases,
 // namespaces, destructuring, var-spread, test.fails, optional chaining) run in shadow mode until the soak clears.
 const SKIP_CALLEES = 'describe|suite|it|test|specify';
-const SKIP_MODS = 'skip|only|todo|fails|skipIf';
+const SKIP_MODS = 'skip|only|todo|fails|skipIf|runIf';
 const SKIP_RUNTIME = 't|ctx|context|tc|this';
 const SKIP_MODULES = '(?:node:test|vitest|bun:test|@jest\\/globals|mocha)';
 // A skip condition that names only the platform runs the same on every CI machine of that platform and needs no reason.
 // A version, CI, environment or short-mode condition, or an always-false cfg, hides the test on CI and needs one.
-const PLATFORM_COND = /process\.platform|os\.platform\(\)|os\.type\(\)|sys\.platform|\bos\.name\b|platform\.system\(\)|runtime\.GOOS|runtime\.GOARCH|target_os|target_family|target_arch|\bwindows\b|\bunix\b/;
+const PLATFORM_COND = /process\.platform|os\.platform\(\)|os\.type\(\)|sys\.platform|\bos\.name\b|platform\.system\(\)|runtime\.GOOS|runtime\.GOARCH|target_os|target_family|target_arch/;
+const RUST_PLATFORM_COND = /\bwindows\b|\bunix\b/;
 const HIDING_COND = /version_info|\bCI\b|GITHUB|environ|getenv|Getenv|process\.env|\bany\s*\(\s*\)|Short\s*\(\)|\bnot\s*\(\s*all\s*\(\s*\)\s*\)/;
-const platformOnly = (text) => PLATFORM_COND.test(text) && !HIDING_COND.test(text);
+// A boolean OR, a literal true, or an any( ) of several platforms makes the skip run on more than one platform.
+const WIDENING_COND = /\|\||\bor\b|\b(?:true|True)\b|\bany\s*\(/;
+
+// A condition with its comments and string contents blanked to spaces, so a word in a comment or a string names nothing.
+function blankCond(text) {
+	const src = String(text);
+	let out = '';
+	for (let k = 0; k < src.length;) {
+		const c = src[k];
+		if (c === '/' && src[k + 1] === '/') { const e = src.indexOf('\n', k); out += ' '.repeat((e < 0 ? src.length : e) - k); k = e < 0 ? src.length : e; continue; }
+		if (c === '/' && src[k + 1] === '*') { const e = src.indexOf('*/', k + 2); const stop = e < 0 ? src.length : e + 2; out += ' '.repeat(stop - k); k = stop; continue; }
+		if (c === '#' && src[k + 1] !== '[') { const e = src.indexOf('\n', k); out += ' '.repeat((e < 0 ? src.length : e) - k); k = e < 0 ? src.length : e; continue; }
+		if (c === '"' || c === "'" || c === '`') {
+			out += c; k++;
+			while (k < src.length && src[k] !== c) { if (src[k] === '\\') { out += ' '; k++; } out += src[k] === '\n' ? '\n' : ' '; k++; }
+			if (k < src.length) { out += c; k++; }
+			continue;
+		}
+		out += c; k++;
+	}
+	return out;
+}
+
+// True when the skip condition names only the platform: read from the comment- and string-blanked condition alone. A bare
+// windows or unix counts only inside a Rust cfg attribute (rust = true).
+const platformOnly = (text, rust = false) => {
+	const cond = blankCond(text);
+	if (!(PLATFORM_COND.test(cond) || (rust && RUST_PLATFORM_COND.test(cond)))) return false;
+	return !HIDING_COND.test(cond) && !WIDENING_COND.test(cond);
+};
 
 // A skip-reason line directly above line i (comment lines in a row) or, for the other languages, on the line itself.
 function skipReasoned(lines, i, mark, trailing) {
@@ -1408,23 +1438,44 @@ function jsSkipFaults(src, opts = {}) {
 		if (skipReasoned(lines, i, '//', false)) return;
 		out.push([`skip:${lines[i].trim()}`, `line ${i + 1}: ${what}`, tier]);
 	};
-	code.forEach((l, i) => {
-		const dot = /(?<![\w$.])(?:describe|suite|it|test)\s*\.\s*(?:skip|only|todo)\s*\(/.test(l);
-		const bracket = /(?<![\w$.])(?:describe|suite|it|test)\s*\[/.test(l) && /(?<![\w$.])(?:describe|suite|it|test)\s*\[\s*(['"`])(?:skip|only|todo)\1\s*\]\s*\(/.test(lines[i]);
-		if (dot || bracket) add(i, 'legacy', 'a skipped, only or todo test with no skip-reason line');
-	});
-	if (!opts.extended) return out;
 	const joined = code.join('\n');
 	const raw = lines.join('\n');
 	const starts = [];
 	let at = 0;
 	for (const l of lines) { starts.push(at); at += l.length + 1; }
 	const lineOf = (off) => { let lo = 0; let hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
+	// The legacy forms are read across lines on the joined code, so test\n.skip('a') and test\n['skip']('a') count too.
+	const legacyWhat = 'a skipped, only or todo test with no skip-reason line';
+	for (const m of joined.matchAll(/(?<![\w$.])(?:describe|suite|it|test)\s*\.\s*(?:skip|only|todo)\s*\(/g)) add(lineOf(m.index), 'legacy', legacyWhat);
+	for (const m of joined.matchAll(/(?<![\w$.])(?:describe|suite|it|test)\s*\[/g)) {
+		if (/^(?:describe|suite|it|test)\s*\[\s*(['"`])(?:skip|only|todo)\1\s*\]\s*\(/.test(raw.slice(m.index, m.index + 200))) add(lineOf(m.index), 'legacy', legacyWhat);
+	}
+	if (!opts.extended) return out;
 	const what = 'a skipped, only, todo, focused or expected-fail test with no skip-reason line';
 	// Names the file binds to the test functions: const t2 = test, import * as nt from 'node:test', require('node:test').
 	const bases = new Set(SKIP_CALLEES.split('|'));
 	const bindRe = new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:(?:${SKIP_CALLEES})\\b\\s*;?\\s*$|require\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`]\\s*\\))`);
 	const nsRe = new RegExp(`import\\s*\\*\\s*as\\s+([\\w$]+)\\s+from\\s*['"\`]${SKIP_MODULES}['"\`]`);
+	// import test, { it as t } from 'node:test' and const { test: t } = require('node:test') bind a default or renamed name.
+	const bindClause = (clause, isImport) => {
+		const brace = /\{([^}]*)\}/.exec(clause);
+		const head = brace ? clause.slice(0, brace.index) : clause;
+		const dflt = /^\s*([\w$]+)\s*,?\s*$/.exec(head);
+		if (dflt && isImport) bases.add(dflt[1]);
+		if (brace) {
+			for (const part of brace[1].split(',')) {
+				const [orig, alias] = part.split(isImport ? /\s+as\s+/ : /\s*:\s*/).map((x) => x.trim());
+				if (orig && alias && SKIP_CALLEES.split('|').includes(orig) && /^[\w$]+$/.test(alias)) bases.add(alias);
+			}
+		}
+	};
+	const importRe = new RegExp(`\\bimport\\s+([^'"\`;]*?)\\s*from\\s*['"\`]${SKIP_MODULES}['"\`]`, 'g');
+	for (const m of raw.matchAll(importRe)) {
+		const ln = lineOf(m.index);
+		if (code[ln][m.index - starts[ln]] === 'i') bindClause(m[1].replace(/\*\s*as\s+[\w$]+/, ''), true);
+	}
+	const requireRe = new RegExp(`(?:const|let|var)\\s*(\\{[^}]*\\})\\s*=\\s*(?:await\\s+)?(?:require|import)\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`]\\s*\\)`, 'g');
+	for (const m of raw.matchAll(requireRe)) bindClause(m[1], false);
 	for (let pass = 0; pass < 2; pass++) {
 		code.forEach((l, i) => {
 			const b = bindRe.exec(l) ? bindRe.exec(lines[i]) : null;
@@ -1436,37 +1487,9 @@ function jsSkipFaults(src, opts = {}) {
 		});
 	}
 	const B = [...bases].map((n) => n.replace(/[$]/g, '\\$')).join('|');
-	const dotRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*?\\s*\\??\\.\\s*(${SKIP_MODS})\\b(?=\\s*(?:[(\`;,)]|\\.each\\b|$))`);
-	const runtimeRe = new RegExp(`(?<![\\w$.])(?:${SKIP_RUNTIME})\\s*\\??\\.\\s*(?:skip|todo)\\s*\\(`);
-	const brRe = /\[\s*(['"`])(?:skip|only|todo|fails|skipIf)\1\s*\]/g;
-	const leftRe = new RegExp(`(?<![\\w$.])(?:${B}|${SKIP_RUNTIME})(?:\\s*\\??\\.\\s*[\\w$]+|\\s*\\??\\.?\\s*\\[\\s*(['"\`])[\\w$]+\\1\\s*\\])*\\s*\\??\\.?\\s*$`);
-	const markedRe = /(?<![\w$.])(?:xit|xtest|xdescribe|xspecify|fit|fdescribe)\s*\(/;
-	code.forEach((l, i) => {
-		const d = dotRe.exec(l);
-		if (d) {
-			// A skipIf given only a platform runs the same on every CI machine of that platform.
-			const arg = d[1] === 'skipIf' ? lines[i].slice(l.indexOf('skipIf') + 6).split(')')[0] : '';
-			if (!(d[1] === 'skipIf' && platformOnly(arg))) add(i, 'extended', what);
-			return;
-		}
-		if (runtimeRe.test(l)) { add(i, 'extended', what); return; }
-		for (const m of lines[i].matchAll(brRe)) if (l[m.index] === '[' && leftRe.test(lines[i].slice(0, m.index))) { add(i, 'extended', what); return; }
-		const x = markedRe.exec(l);
-		if (x && new RegExp(`${x[0].replace(/\(/, '\\(')}\\s*['"\`]`).test(lines[i].slice(x.index))) { add(i, 'extended', what); return; }
-		// A destructured or imported skip: const { skip } = test, import { only } from 'node:test'.
-		if (/^\s*(?:const|let|var|import)\b/.test(l)) {
-			const dm = new RegExp(`\\{([^}]*)\\}\\s*(?:=\\s*(?:(?:${B})\\b|require\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`])|from\\s*['"\`]${SKIP_MODULES}['"\`])`).exec(lines[i]);
-			if (dm && /\b(?:skip|only|todo|fails|skipIf)\b/.test(dm[1])) add(i, 'extended', what);
-		}
-	});
-	// Option objects: objects named earlier that skip, then each call's own object argument.
-	const varNames = new Set();
-	for (const m of joined.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
-		const open = m.index + m[0].length - 1;
-		const end = spanEnd(joined, open);
-		if (objectEntries(joined, raw, open, end).some((e) => skipEntry(e, varNames))) varNames.add(m[1]);
-	}
+	// Each call of a test function with its argument spans, read once: the option objects and the callback's own parameter.
 	const callRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*\\s*\\(`, 'g');
+	const calls = [];
 	for (const m of joined.matchAll(callRe)) {
 		const open = m.index + m[0].length - 1;
 		const end = spanEnd(joined, open);
@@ -1479,6 +1502,67 @@ function jsSkipFaults(src, opts = {}) {
 			else if (joined[i] === ',' && depth === 0) { args.push([from, i]); from = i + 1; }
 		}
 		args.push([from, end - 1]);
+		calls.push({ index: m.index, open, args });
+	}
+	// The name a test's own callback gives its context, test('a', (ctx2) => { ctx2.skip(); }), is a runtime handle too.
+	const runtimeNames = new Set(SKIP_RUNTIME.split('|'));
+	for (const c of calls) {
+		for (const [a, z] of c.args) {
+			const p = /^\s*(?:async\s*)?(?:function\b[^(]*)?\(\s*([\w$]+)\s*[,)=]|^\s*(?:async\s+)?([\w$]+)\s*=>/.exec(joined.slice(a, z));
+			const name = p && (p[1] || p[2]);
+			if (name && !/^(?:async|function)$/.test(name)) runtimeNames.add(name);
+		}
+	}
+	const RT = [...runtimeNames].map((n) => n.replace(/[$]/g, '\\$')).join('|');
+	const dotRe = new RegExp(`(?<![\\w$.])(?:${B})(?:\\s*\\??\\.\\s*[\\w$]+)*?\\s*\\??\\.\\s*(${SKIP_MODS})\\b(?=\\s*(?:[(\`;,)]|\\.each\\b|$))`, 'g');
+	const runtimeRe = new RegExp(`(?<![\\w$.])(?:${RT})\\s*\\??\\.\\s*(?:skip|todo)\\s*\\(`);
+	const brRe = /\[\s*(['"`])(?:skip|only|todo|fails|skipIf|runIf)\1\s*\]/g;
+	const leftRe = new RegExp(`(?<![\\w$.])(?:${B}|${RT})(?:\\s*\\??\\.\\s*[\\w$]+|\\s*\\??\\.?\\s*\\[\\s*(['"\`])[\\w$]+\\1\\s*\\])*\\s*\\??\\.?\\s*$`);
+	const markedRe = /(?<![\w$.])(?:xit|xtest|xdescribe|xspecify|fit|fdescribe)\s*\(/;
+	// The text of the first argument of the call opened at joined[open], read from the raw text.
+	const firstArg = (open) => {
+		const body = raw.slice(open + 1, spanEnd(joined, open) - 1);
+		let depth = 0;
+		for (let k = 0; k < body.length; k++) {
+			if ('([{'.includes(body[k])) depth++;
+			else if (')]}'.includes(body[k])) depth--;
+			else if (body[k] === ',' && depth === 0) return body.slice(0, k);
+		}
+		return body;
+	};
+	// The dot forms, read across lines on the joined code: test\n.skip('a') and test.concurrent\n.skip('a').
+	for (const d of joined.matchAll(dotRe)) {
+		// A skipIf or runIf given only a platform runs the same on every CI machine of that platform.
+		let platform = false;
+		if (d[1] === 'skipIf' || d[1] === 'runIf') {
+			const open = /^\s*\(/.exec(joined.slice(d.index + d[0].length));
+			if (open) platform = platformOnly(firstArg(d.index + d[0].length + open[0].length - 1));
+		}
+		if (!platform) add(lineOf(d.index), 'extended', what);
+	}
+	// The bracket forms: the name sits in a string, so it is read from the raw text and the "[" must be code, not text in a string.
+	for (const m of raw.matchAll(brRe)) {
+		if (joined[m.index] === '[' && leftRe.test(joined.slice(Math.max(0, m.index - 300), m.index))) add(lineOf(m.index), 'extended', what);
+	}
+	code.forEach((l, i) => {
+		if (runtimeRe.test(l)) { add(i, 'extended', what); return; }
+		const x = markedRe.exec(l);
+		if (x && new RegExp(`${x[0].replace(/\(/, '\\(')}\\s*['"\`]`).test(lines[i].slice(x.index))) { add(i, 'extended', what); return; }
+		// A destructured or imported skip: const { skip } = test, import { only } from 'node:test'.
+		if (/^\s*(?:const|let|var|import)\b/.test(l)) {
+			const dm = new RegExp(`\\{([^}]*)\\}\\s*(?:=\\s*(?:(?:${B})\\b|require\\s*\\(\\s*['"\`]${SKIP_MODULES}['"\`])|from\\s*['"\`]${SKIP_MODULES}['"\`])`).exec(lines[i]);
+			if (dm && /\b(?:skip|only|todo|fails|skipIf|runIf)\b/.test(dm[1])) add(i, 'extended', what);
+		}
+	});
+	// Option objects: objects named earlier that skip, then each call's own object argument.
+	const varNames = new Set();
+	for (const m of joined.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*\{/g)) {
+		const open = m.index + m[0].length - 1;
+		const end = spanEnd(joined, open);
+		if (objectEntries(joined, raw, open, end).some((e) => skipEntry(e, varNames))) varNames.add(m[1]);
+	}
+	for (const m of calls) {
+		const { open, args } = m;
 		for (const [a, z] of args) {
 			const text = raw.slice(a, z).trim();
 			const lead = a + (raw.slice(a, z).length - raw.slice(a, z).trimStart().length);
@@ -1562,6 +1646,11 @@ function cCodeLines(lines, raws) {
 			if (c === '/' && line[k + 1] === '/') { out += ' '.repeat(line.length - k); break; }
 			if (c === '/' && line[k + 1] === '*') { block = true; out += '  '; k += 2; continue; }
 			if (raws && c === '`') { rawStr = true; out += '`'; k++; continue; }
+			// A rune or char literal ('"', '\n', 'x') holds one character: its quote must not open a string.
+			if (c === "'") {
+				const lit = /^'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|[0-7]{3}|.)|[^\\'])'/.exec(line.slice(k));
+				if (lit) { out += `'${' '.repeat(lit[0].length - 2)}'`; k += lit[0].length; continue; }
+			}
 			if (c === '"') {
 				out += c; k++;
 				while (k < line.length && line[k] !== '"') { if (line[k] === '\\') { out += ' '; k++; } out += ' '; k++; }
@@ -1574,58 +1663,145 @@ function cCodeLines(lines, raws) {
 	});
 }
 
-// True when the line, or the if line right above it, makes the skip depend on the platform alone.
-function platformGuarded(lines, code, i) {
-	if (platformOnly(lines[i])) return true;
+// True when the line, or the if line right above it, makes the skip depend on the platform alone; read from the code with
+// its comments and strings blanked, so a word in a comment or a string guards nothing.
+function platformGuarded(code, i) {
+	if (platformOnly(code[i])) return true;
 	for (let j = i - 1; j >= 0 && j >= i - 2; j--) {
 		if (!code[j].trim()) continue;
-		return /^\s*(?:el)?if\b/.test(code[j]) && platformOnly(lines[j]);
+		return /^\s*(?:el)?if\b/.test(code[j]) && platformOnly(code[j]);
 	}
 	return false;
 }
 
-// The skip faults of a Python, Go or Rust test file, as [key, message] with the key naming the line.
+// The text between the parenthesis opened at code[open] and its closer, split at its own top-level commas.
+function callArgs(code, open) {
+	const end = spanEnd(code, open);
+	const args = [];
+	let depth = 0;
+	let from = open + 1;
+	for (let k = open + 1; k < end - 1; k++) {
+		if ('([{'.includes(code[k])) depth++;
+		else if (')]}'.includes(code[k])) depth--;
+		else if (code[k] === ',' && depth === 0) { args.push(code.slice(from, k)); from = k + 1; }
+	}
+	args.push(code.slice(from, end - 1));
+	return args.map((a) => a.trim()).filter(Boolean);
+}
+
+// The skip faults of a Python, Go or Rust test file, as [key, message] with the key naming the line. A fault is kept per
+// line, so a second skip with the same text as the first is a fault of its own and the edit diff counts it.
 function nonJsSkipFaults(kind, src) {
 	const lines = String(src).split('\n').map((l) => l.replace(/\r$/, ''));
 	const out = [];
+	const seen = new Set();
+	const codeOf = kind === 'py' ? pyCodeLines(lines) : cCodeLines(lines, kind === 'go');
 	const hit = (i, what, mark, platformExempt) => {
+		if (seen.has(i)) return;
 		if (skipReasoned(lines, i, mark, true)) return;
-		if (platformExempt && platformGuarded(lines, kind === 'py' ? pyCodeLines(lines) : cCodeLines(lines, kind === 'go'), i)) return;
-		if (out.some((f) => f[0] === `skip:${lines[i].trim()}`)) return;
+		if (platformExempt && platformGuarded(codeOf, i)) return;
+		seen.add(i);
 		out.push([`skip:${lines[i].trim()}`, `line ${i + 1}: ${what} with no skip-reason line`]);
 	};
+	const joinedCode = codeOf.join('\n');
+	const starts = [];
+	let at = 0;
+	for (const l of lines) { starts.push(at); at += l.length + 1; }
+	const lineOf = (off) => { let lo = 0; let hi = starts.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= off) lo = mid; else hi = mid - 1; } return lo; };
 	if (kind === 'py') {
-		const code = pyCodeLines(lines);
-		// Names imported from pytest: from pytest import skip, mark.
-		const imported = new Set();
-		for (const l of code) { const m = /^\s*from\s+pytest\s+import\s+(.+)$/.exec(l); if (m) for (const n of m[1].split(',')) imported.add(n.trim().split(/\s+as\s+/).pop()); }
-		const bare = [...imported].filter((n) => /^(?:skip|xfail|mark)$/.test(n));
-		const bareRe = bare.length ? new RegExp(`(?<![\\w$.])(?:${bare.join('|')})\\s*\\.\\s*(?:skip|skipif|xfail)\\b|(?<![\\w$.])(?:skip|xfail)\\s*\\(`) : null;
-		code.forEach((l, i) => {
-			const mark = /\.\s*mark\s*\.\s*(skip|skipif|xfail)\b/.exec(l);
-			const call = /(?<![\w$.])pytest\s*\.\s*(skip|xfail)\b/.test(l);
-			if (mark) {
-				// A skipif or xfail given only a platform runs the same on every CI machine of that platform.
-				const cond = mark[1] === 'skip' ? '' : lines[i].slice(mark.index + mark[0].length);
-				if (cond && platformOnly(cond)) return;
-				hit(i, `a skipped or expected-fail test (${mark[1]})`, '#', false);
-			} else if (call || (bareRe && bareRe.test(l))) hit(i, 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
-		});
+		// Names pytest and unittest are bound to: from pytest import skip as s, mark as m; import pytest as pt. The original
+		// name decides what an alias is, so an alias of skip is still a skip.
+		const fnNames = new Set();
+		const markNames = new Set();
+		const modNames = new Set(['pytest']);
+		const unitNames = new Set(['unittest']);
+		const plainFrom = new Set();
+		for (const m of joinedCode.matchAll(/\bfrom\s+(pytest|unittest)\s+import\s+(\([^)]*\)|[^\n]+)/g)) {
+			for (const part of m[2].replace(/[()]/g, ' ').split(',')) {
+				const [orig, alias] = part.trim().split(/\s+as\s+/);
+				if (!orig) continue;
+				const name = alias || orig;
+				if (m[1] === 'pytest') {
+					if (orig === 'skip' || orig === 'xfail') fnNames.add(name);
+					else if (orig === 'mark') markNames.add(name);
+				} else if (/^(?:skip|skipIf|skipUnless|SkipTest)$/.test(orig)) plainFrom.add(`${orig}:${name}`);
+			}
+		}
+		for (const m of joinedCode.matchAll(/^\s*import\s+([^\n]+)$/gm)) {
+			for (const part of m[1].split(',')) {
+				const [orig, alias] = part.trim().split(/\s+as\s+/);
+				if (orig === 'pytest') modNames.add(alias || orig);
+				if (orig === 'unittest') unitNames.add(alias || orig);
+			}
+		}
+		const MODS = [...modNames].join('|');
+		const UNIT = [...unitNames].join('|');
+		const MARKS = ['\\.\\s*mark', ...(markNames.size ? [`(?<![\\w$.])(?:${[...markNames].join('|')})`] : [])].join('|');
+		const FNS = [...fnNames].join('|');
+		// The conditional marks: the condition is the first argument (or condition=), read across lines, never the reason.
+		const condOf = (open) => {
+			const args = open === null ? [] : callArgs(joinedCode, open);
+			const named = args.find((a) => /^condition\s*=(?!=)/.test(a));
+			if (named) return named.replace(/^condition\s*=/, '');
+			return args.find((a) => !/^[A-Za-z_]\w*\s*=(?!=)/.test(a)) || '';
+		};
+		const markRe = new RegExp(`(?:${MARKS})\\s*\\.\\s*(skip|skipif|xfail)\\b(\\s*\\()?`, 'g');
+		for (const m of joinedCode.matchAll(markRe)) {
+			const i = lineOf(m.index);
+			if (m[1] !== 'skip') {
+				const open = m[2] ? m.index + m[0].length - 1 : null;
+				const cond = condOf(open);
+				if (cond && platformOnly(cond)) continue;
+			}
+			hit(i, `a skipped or expected-fail test (${m[1]})`, '#', false);
+		}
+		const callRe = new RegExp(`(?<![\\w$.])(?:${MODS})\\s*\\.\\s*(?:skip|xfail)\\b${FNS ? `|(?<![\\w$.])(?:${FNS})\\s*\\(` : ''}`, 'g');
+		for (const m of joinedCode.matchAll(callRe)) hit(lineOf(m.index), 'a runtime skip or xfail (pytest.skip, pytest.skip.Exception, pytest.xfail)', '#', true);
+		// unittest: @unittest.skip, @unittest.skipIf(cond, why), self.skipTest(), raise unittest.SkipTest.
+		const plain = [...plainFrom].map((e) => e.split(':')[1]);
+		const unitRe = new RegExp(`(?<![\\w$.])(?:${UNIT})\\s*\\.\\s*(skip|skipIf|skipUnless)\\b(\\s*\\()?${plain.length ? `|(?<![\\w$.])(${plain.map((n) => n.replace(/[$]/g, '\\$')).join('|')})\\b(\\s*\\()?` : ''}`, 'g');
+		for (const m of joinedCode.matchAll(unitRe)) {
+			let kindName = m[1];
+			let paren = m[2];
+			if (!kindName && m[3]) { kindName = [...plainFrom].map((e) => e.split(':')).find(([, n]) => n === m[3])[0]; paren = m[4]; }
+			if (!/^(?:skip|skipIf|skipUnless)$/.test(kindName)) continue;
+			if (kindName !== 'skip') {
+				const open = paren ? m.index + m[0].length - 1 : null;
+				const cond = open === null ? '' : (callArgs(joinedCode, open)[0] || '');
+				if (cond && platformOnly(cond)) continue;
+			}
+			hit(lineOf(m.index), `a skipped unittest (${kindName})`, '#', false);
+		}
+		for (const m of joinedCode.matchAll(/(?<![\w$])self\s*\.\s*skipTest\s*\(|\braise\s+(?:[\w$]+\s*\.\s*)*SkipTest\b/g)) hit(lineOf(m.index), 'a runtime unittest skip (self.skipTest, SkipTest)', '#', true);
 	} else if (kind === 'go') {
-		const code = cCodeLines(lines, true);
+		const code = codeOf;
 		const names = new Set(['t', 'b', 'tb', 'f']);
 		for (const l of code) for (const m of l.matchAll(/\b([A-Za-z_]\w*)\s+\*?testing\.(?:T|B|F|TB)\b/g)) names.add(m[1]);
 		const re = new RegExp(`(?<![\\w$.])(?:${[...names].join('|')})\\s*\\.\\s*(?:Skip|Skipf|SkipNow)\\s*\\(`);
 		code.forEach((l, i) => { if (re.test(l)) hit(i, 'a skipped Go test (t.Skip, tb.Skip on testing.TB)', '//', true); });
-	} else if (kind === 'rs') {
-		const code = cCodeLines(lines, false);
-		code.forEach((l, i) => {
-			const ig = /#!?\[\s*ignore\b/.test(l);
-			const attr = /#!?\[\s*cfg_attr\s*\(([^\]]*)\bignore\b/.exec(l);
-			const never = /#!?\[\s*cfg\s*\([^\]]*(?:\bany\s*\(\s*\)|\bnot\s*\(\s*all\s*\(\s*\)\s*\))/.test(l);
-			if (ig) hit(i, 'an ignored Rust test (#[ignore])', '//', false);
-			else if (attr) { if (!platformOnly(attr[1])) hit(i, 'an ignored Rust test (cfg_attr ignore)', '//', false); } else if (never) hit(i, 'a Rust test compiled out by an always-false cfg (cfg(all(test, any())))', '//', false);
+		// A file built only with the ignore tag never compiles in a normal run, so none of its tests run.
+		lines.forEach((l, i) => {
+			const tag = /^\s*\/\/\s*(?:go:build|\+build)\s+(.*)$/.exec(l);
+			if (tag && /(?<![!\w])ignore\b/.test(tag[1].replace(/\/\/.*$/, ''))) hit(i, 'a Go file left out of the build (//go:build ignore)', '//', false);
 		});
+	} else if (kind === 'rs') {
+		// Attributes are read across lines: #[cfg_attr(\n  windows,\n  ignore\n)] is one attribute.
+		for (const m of joinedCode.matchAll(/#!?\[\s*(cfg_attr|cfg|ignore)\b/g)) {
+			const i = lineOf(m.index);
+			const open = joinedCode.indexOf('[', m.index);
+			const end = spanEnd(joinedCode, open);
+			const body = joinedCode.slice(open + 1, end - 1);
+			if (m[1] === 'ignore') { hit(i, 'an ignored Rust test (#[ignore])', '//', false); continue; }
+			const paren = body.indexOf('(');
+			if (paren < 0) continue;
+			const args = callArgs(body, paren);
+			if (m[1] === 'cfg_attr') {
+				const rest = args.slice(1);
+				if (rest.some((a) => /^ignore\b/.test(a)) && !platformOnly(args[0] || '', true)) hit(i, 'an ignored Rust test (cfg_attr ignore)', '//', false);
+			} else if (/\bany\s*\(\s*\)|\bnot\s*\(\s*all\s*\(\s*\)\s*\)|\bfalse\b/.test(args.join(','))) {
+				hit(i, 'a Rust test compiled out by an always-false cfg (cfg(false), cfg(all(test, any())))', '//', false);
+			}
+		}
 	}
 	return out;
 }
@@ -2839,7 +3015,8 @@ function skipGuardAnswer(tool, given, rel, abs, where) {
 		if (mode === 'enforce') return { held: { file: rel, reason: `Held: ${rel} adds a test skip with no skip-reason: ${faults.slice(0, 2).join('; ')}.` } };
 		logSkipRow(where.top, { kind: 'shadow', id: SKIP_GUARD_ID, hook: 'why-rule.cjs', file: rel, faults: faults.length, sample: faults[0].slice(0, 120), ms: Math.round(ms * 100) / 100 });
 	} catch (error) {
-		logSkipRow(where.top, { kind: 'hook-error', id: 'why-rule', hook: 'why-rule.cjs', tier: 'high', error: `${SKIP_GUARD_ID}: ${String((error && error.message) || error).slice(0, 80)}` });
+		// Under its own id, so a crash here never reads as the why-rule corrupt-lock row; a shadow-mode crash is small, an enforced one high.
+		logSkipRow(where.top, { kind: 'hook-error', id: SKIP_GUARD_ID, hook: 'why-rule.cjs', tier: mode === 'enforce' ? 'high' : 'small', error: String((error && error.message) || error).slice(0, 80) });
 	}
 	return null;
 }

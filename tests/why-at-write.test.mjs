@@ -494,3 +494,55 @@ test('NG #109: edit-fence.cjs holds no #116 C3 skip-guard code', () => {
 	const fenceSrc = fs.readFileSync(FENCE, 'utf8');
 	for (const name of ['jsSkipFaults', 'couldBeNonJsTest', 'nonJsTestKind', 'lintNonJs', 'c3-test-skip', 'skip-reason']) assert.equal(fenceSrc.includes(name), false, `edit-fence.cjs mentions ${name}`);
 });
+
+// why: guards rule:test-integrity (R2-F1/F7: a writer, like a builder or tester, may not run a script the installer did not record or write to a target only the shell knows; a recorded script and a plain listed write pass)
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"const run = whyRule.unrecordedRun(command, cwd, rootTop);","to":"const run = BUILDER_TESTER_ROLE.test(String(input.agent_type)) && whyRule.unrecordedRun(command, cwd, rootTop);"}
+test('R2-F1: a writer shell call that runs an unrecorded script or writes to a target built by the shell is refused, a recorded script and a plain listed write pass', () => {
+	const dir = unitRepo();
+	const env = isolatedEnv();
+	// The installer's record: one kit script with its bytes, in the Claude folder the fence reads.
+	const kit = kitTemp.makeTemp('why-kit-');
+	const stub = "console.log('recorded');\n";
+	fs.mkdirSync(path.join(kit, 'scripts'), { recursive: true });
+	fs.writeFileSync(path.join(kit, 'scripts', 'run.mjs'), stub);
+	fs.mkdirSync(env.KIT_CLAUDE_HOME, { recursive: true });
+	const sha = createRequire(import.meta.url)('node:crypto').createHash('sha256').update(stub).digest('hex');
+	fs.writeFileSync(path.join(env.KIT_CLAUDE_HOME, 'kit-install.json'), JSON.stringify({ kitRoot: kit.split(path.sep).join('/'), kitScripts: { 'scripts/run.mjs': sha } }));
+	const shell = (agent, command) => {
+		const input = JSON.stringify({ cwd: dir, agent_type: agent, tool_name: 'Bash', tool_input: { command } });
+		const r = spawnSync(process.execPath, [FENCE], { cwd: dir, env, input, encoding: 'utf8' });
+		return { code: r.status, err: String(r.stderr), out: String(r.stdout) };
+	};
+	const recorded = `node ${kit.split(path.sep).join('/')}/scripts/run.mjs`;
+	for (const agent of ['writer', 'tester', 'builder']) {
+		const dynamic = shell(agent, 'echo x > $OUT');
+		assert.equal(dynamic.code, 2, `${agent}: a variable write target is refused: ${dynamic.err}`);
+		assert.ok(dynamic.err.includes('cannot read'), `${agent}: the refusal says the fence cannot read the target: ${dynamic.err}`);
+		const unrecorded = shell(agent, 'node build.mjs');
+		assert.equal(unrecorded.code, 2, `${agent}: an unrecorded script with no dynamic target is refused: ${unrecorded.err}`);
+		assert.ok(unrecorded.err.includes('build.mjs') && unrecorded.err.includes('recorded'), `${agent}: the refusal names the script: ${unrecorded.err}`);
+		assert.ok(Buffer.byteLength(unrecorded.err.trim()) <= 128 && /^[\x20-\x7e]*$/.test(unrecorded.err.trim()), `${agent}: the refusal is trimmed ASCII within 128 bytes: ${unrecorded.err}`);
+		const long = shell(agent, `node ${'a'.repeat(120)}.mjs`);
+		assert.equal(long.code, 2, `${agent}: a long script name is refused too`);
+		assert.ok(Buffer.byteLength(long.err.trim()) <= 128, `${agent}: a long name keeps the refusal within 128 bytes: ${Buffer.byteLength(long.err.trim())}`);
+		const control = shell(agent, recorded);
+		assert.equal(control.code, 0, `${agent}: control: a script the installer recorded passes: ${control.err}`);
+		assert.equal(control.out, '', `${agent}: control: a clean allow prints nothing`);
+		assert.equal(shell(agent, 'cat ' + TEST_REL).code, 0, `${agent}: control: a plain read passes`);
+	}
+	assert.equal(shell('writer', 'echo x > ' + TEST_REL).code, 0, 'control: a writer plain write to a listed file passes');
+});
+
+// why: guards rule:test-integrity (NG #109: edit-fence.cjs stays free of #116 C3 skip-guard behaviour, so a listed Python or JS test with a skip passes the fence and only why-rule.cjs judges it)
+test('NG #109 behaviour: the edit fence lets a listed test file with a skip through, because the #116 C3 guard lives only in why-rule.cjs', () => {
+	const dir = unitRepo();
+	const list = git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']);
+	fs.writeFileSync(list, `${TEST_REL}\ntests/test_skip.py\n`);
+	const py = fence(dir, 'Write', { file_path: path.join(dir, 'tests', 'test_skip.py'), content: '@pytest.mark.skip\ndef test_a(): pass\n' });
+	assert.equal(py.code, 0, `the fence leaves a Python skip to why-rule.cjs: ${py.err}`);
+	assert.equal(py.out, '', 'a clean allow prints nothing');
+	const js = fence(dir, 'Write', { file_path: target(dir), content: `${GOOD_WHY}\ntest.skip('a', () => {});\n` });
+	assert.equal(js.code, 0, `the fence leaves a JS skip to why-rule.cjs: ${js.err}`);
+	const src = fs.readFileSync(FENCE, 'utf8');
+	assert.equal(/jsSkipFaults|lintNonJs|platformOnly|skip-reason|SKIP_GUARD/.test(src), false, 'edit-fence.cjs carries none of the skip-guard names');
+});

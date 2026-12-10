@@ -1183,3 +1183,123 @@ test('#116 C3: a write adding an extended skip is let through and logged in shad
 		if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved;
 	}
 });
+
+// why: catches R4/R5/R7 Python skips slipping through the platform exemption (or, and, true, a word in a comment or string, a version check beside the platform) or a multi-line, aliased or unittest skip going unread
+test('#116 C3 sweep: Python platform exemption reads only the condition, and multi-line, aliased and unittest skips are held', () => {
+	need('lintNonJs');
+	const held = (text, old) => wr.lintNonJs(text, { file: 'tests/test_a.py', ...(old === undefined ? {} : { oldText: old }) }).faults.length;
+	const body = '\ndef test_a(): pass\n';
+	const bad = {
+		'platform and version_info': `@pytest.mark.skipif(sys.platform == "win32" and sys.version_info < (3, 99), reason="x")${body}`,
+		'platform or true': `@pytest.mark.skipif(sys.platform == "win32" or True, reason="x")${body}`,
+		'platform word only in the reason': `@pytest.mark.skipif(True, reason="sys.platform")${body}`,
+		'platform word only in a comment': `@pytest.mark.skipif(True, reason="x")  # sys.platform${body}`,
+		'multi-line skipif on a version': `@pytest.mark.skipif(\n    sys.version_info < (3, 9),\n    reason="sys.platform",\n)${body}`,
+		'xfail with only a reason': `@pytest.mark.xfail(reason="sys.platform")${body}`,
+		'from pytest import skip as s': 'from pytest import skip as s\ndef test_a():\n    s("x")\n',
+		'from pytest import mark as m': `from pytest import mark as m\n@m.skip${body}`,
+		'import pytest as pt': `import pytest as pt\n@pt.mark.skip${body}`,
+		'unittest.skip': 'import unittest\nclass T(unittest.TestCase):\n    @unittest.skip("x")\n    def test_a(self): pass\n',
+		'unittest.skipIf(True)': 'import unittest\nclass T(unittest.TestCase):\n    @unittest.skipIf(True, "x")\n    def test_a(self): pass\n',
+		'self.skipTest': 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.skipTest("x")\n',
+		'raise unittest.SkipTest': 'import unittest\ndef test_a():\n    raise unittest.SkipTest("x")\n',
+	};
+	for (const [label, text] of Object.entries(bad)) assert.equal(held(text), 1, `${label} was not held once`);
+	const fine = {
+		'platform skipif': `@pytest.mark.skipif(sys.platform == "win32", reason="x")${body}`,
+		'multi-line platform skipif': `@pytest.mark.skipif(\n    sys.platform == "win32",\n    reason="x",\n)${body}`,
+		'platform xfail': `@pytest.mark.xfail(sys.platform == "win32", reason="x")${body}`,
+		'unittest platform skipIf': 'import unittest\nclass T(unittest.TestCase):\n    @unittest.skipIf(sys.platform == "win32", "x")\n    def test_a(self): pass\n',
+		'a bare skip( with no pytest import': 'def test_a():\n    skip("x")\n',
+		'skip text in a string': 'S = "skip(1)"\ndef test_a(): pass\n',
+	};
+	for (const [label, text] of Object.entries(fine)) assert.equal(held(text), 0, `${label} was held`);
+	// A second skip with the same text is a fault of its own, so the edit diff counts it.
+	const one = '@pytest.mark.skip\ndef test_a(): pass\n';
+	const two = `${one}${one.replace('test_a', 'test_b')}`;
+	assert.equal(held(two, one), 1, 'a duplicate skip line added to a file that has one is held');
+	assert.equal(held(`${two}${one.replace('test_a', 'test_c')}`, two), 1, 'a third identical skip line is held');
+	assert.equal(held(two, two), 0, 'two skips already in the file hold nothing');
+});
+
+// why: catches R4/R5/R7 Go and Rust skips slipping through (a rune literal opening a string, go:build ignore, an any( ) of platforms, a multi-line cfg_attr, cfg(false)) or the platform exemption reading an OR, a true or a Short() check
+test('#116 C3 sweep: Go rune literals, go:build ignore and Rust multi-line attributes are read, and platform exemptions refuse OR, true and any( )', () => {
+	need('lintNonJs');
+	const goHeld = (text, old) => wr.lintNonJs(text, { file: 'a_test.go', ...(old === undefined ? {} : { oldText: old }) }).faults.length;
+	const rsHeld = (text) => wr.lintNonJs(text, { file: 'tests/a.rs' }).faults.length;
+	assert.equal(goHeld("func TestA(t *testing.T) {\n\tq := '\"'; t.Skip(\"x\")\n}\n"), 1, 'a double-quote rune literal must not hide a t.Skip after it');
+	assert.equal(goHeld("func TestA(t *testing.T) {\n\tq := '\\''; t.Skip(\"x\")\n}\n"), 1, 'an escaped single-quote rune must not hide a t.Skip after it');
+	assert.equal(goHeld('//go:build ignore\n\npackage a\n'), 1, '//go:build ignore with no reason');
+	assert.equal(goHeld('// skip-reason: scratch file\n//go:build ignore\n\npackage a\n'), 0, '//go:build ignore with a reason above');
+	assert.equal(goHeld('//go:build linux\n\npackage a\n'), 0, 'control: an ordinary build tag');
+	assert.equal(goHeld('func TestA(t *testing.T) {\n\tif runtime.GOOS == "windows" || true {\n\t\tt.Skip("x")\n\t}\n}\n'), 1, 'GOOS or true is no platform-only guard');
+	assert.equal(goHeld('func TestA(t *testing.T) {\n\tif runtime.GOOS == "windows" {\n\t\tt.Skip("x")\n\t}\n}\n'), 0, 'control: GOOS alone passes');
+	const one = 'func TestA(t *testing.T) {\n\tt.Skip("x")\n}\n';
+	assert.equal(goHeld(`${one}${one.replace('TestA', 'TestB')}`, one), 1, 'a duplicate t.Skip line added to a file that has one is held');
+	assert.equal(rsHeld('#[cfg_attr(windows, ignore)]\n#[test]\nfn a() {}'), 0, 'control: cfg_attr(windows, ignore) passes');
+	assert.equal(rsHeld('#[cfg_attr(\n    windows,\n    ignore\n)]\n#[test]\nfn a() {}'), 0, 'control: the same attribute over lines passes');
+	assert.equal(rsHeld('#[cfg_attr(\n    feature = "ci",\n    ignore\n)]\n#[test]\nfn a() {}'), 1, 'a multi-line cfg_attr on a feature is held');
+	assert.equal(rsHeld('#[cfg_attr(any(windows, unix), ignore)]\n#[test]\nfn a() {}'), 1, 'any(windows, unix) ignores the test everywhere');
+	assert.equal(rsHeld('#[cfg(false)]\n#[test]\nfn a() {}'), 1, 'cfg(false) compiles the test out');
+	assert.equal(rsHeld('#[cfg(all(test, any()))]\nmod t { #[test] fn a() {} }'), 1, 'control: cfg(all(test, any())) is still held');
+	assert.equal(rsHeld("fn f<'a>(x: &'a str) {}\n#[test]\n#[ignore]\nfn a() {}"), 1, 'a lifetime does not open a string that hides the ignore');
+});
+
+// why: catches R4/R5 JS skips split over lines (test then .skip, a named, default or renamed import, runIf, a callback context under another name) or a platform skipIf that also hides a CI-only condition passing with no reason
+test('#116 C3 sweep: JS skips split over lines, imported under another name, runIf and a renamed callback context are held, and a platform condition with || true is not exempt', () => {
+	need('jsSkipFaults');
+	const ext = (text) => wr.jsSkipFaults(text, { extended: true }).length;
+	assert.equal(wr.jsSkipFaults("test\n  .skip('a', () => {});").length, 1, 'legacy: test then .skip on the next line');
+	assert.equal(wr.jsSkipFaults("test\n  ['skip']('a', () => {});").length, 1, "legacy: test then ['skip'] on the next line");
+	const forms = {
+		'concurrent over lines': "test.concurrent\n  .skip('a', () => {});",
+		'named import as': "import { test as t } from 'node:test';\nt.skip('a', () => {});",
+		'default import': "import nt from 'node:test';\nnt.skip('a', () => {});",
+		'renamed require destructure': "const { test: t } = require('node:test');\nt.todo('a', () => {});",
+		'runIf on a CI condition': "test.runIf(process.env.CI)('a', () => {});",
+		'skipIf platform or true': "test.skipIf(process.platform === 'win32' || true)('a', () => {});",
+		'skipIf platform with CI': "test.skipIf(process.platform === 'win32' && process.env.CI)('a', () => {});",
+		'option skip platform or true': "test('a', { skip: process.platform === 'win32' || true }, () => {});",
+		'callback context ctx2': "test('a', (ctx2) => {\n  ctx2.skip();\n});",
+		'async callback context tc2': "test('a', async (tc2) => {\n  tc2.todo('later');\n});",
+	};
+	for (const [label, text] of Object.entries(forms)) assert.equal(ext(text), 1, `${label} is not read as one skip: ${JSON.stringify(wr.jsSkipFaults(text, { extended: true }))}`);
+	const quiet = {
+		'platform skipIf over lines': "test.skipIf(\n  process.platform === 'win32',\n)('a', () => {});",
+		'platform runIf': "test.runIf(process.platform === 'win32')('a', () => {});",
+		'platform word only in a comment': "// process.platform\ntest('a', () => {});",
+		'callback that never skips': "test('a', (ctx2) => { assert.equal(ctx2.name, 'a'); });",
+		'an OR inside a comment': "test.skipIf(process.platform === 'win32' /* || true */)('a', () => {});",
+	};
+	for (const [label, text] of Object.entries(quiet)) assert.equal(ext(text), 0, `${label} was read as a skip`);
+});
+
+// why: catches a crash in the #116 C3 shadow guard being logged under the why-rule corrupt-lock id or at the high tier while shadowed
+test('#116 C3 sweep: a crash in the shadow skip guard is logged under its own id at the small tier, and at high once enforced', async () => {
+	need('contractCheck');
+	const { spawnSync } = await import('node:child_process');
+	const repo = kitTemp.makeTemp('tc-c3-crash-');
+	const init = spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, encoding: 'utf8' });
+	assert.equal(init.status, 0, init.stderr);
+	const logFile = path.join(repo, '.git', 'kit-guard-open.log');
+	const rows = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'hook-error') : []);
+	// A tool input whose content cannot be read: the shadow guard reads it inside its own try, so the write goes through.
+	const crashing = () => ({ tool_name: 'Write', tool_input: { file_path: path.join(repo, 'tests', 'test_a.py'), get content() { throw new Error('unreadable content'); } }, cwd: repo });
+	const saved = process.env.KIT_C3_SKIP_GUARDS;
+	try {
+		delete process.env.KIT_C3_SKIP_GUARDS;
+		assert.equal(wr.contractCheck(crashing()), null, 'a crash in the shadow guard never holds the write');
+		const shadow = rows();
+		assert.equal(shadow.length, 1, `one hook-error row: ${JSON.stringify(shadow)}`);
+		assert.equal(shadow[0].id, 'shadow-116-c3-test-skip-guards', 'its own id, never the why-rule corrupt-lock id');
+		assert.equal(shadow[0].tier, 'small', 'a shadow-mode crash is small');
+		process.env.KIT_C3_SKIP_GUARDS = 'enforce';
+		assert.equal(wr.contractCheck(crashing()), null, 'a crash while enforced does not hold the write either');
+		const all = rows();
+		assert.equal(all.length, 2, JSON.stringify(all));
+		assert.equal(all[1].tier, 'high', 'an enforced crash is high');
+		assert.equal(all[1].id, 'shadow-116-c3-test-skip-guards');
+	} finally {
+		if (saved === undefined) delete process.env.KIT_C3_SKIP_GUARDS; else process.env.KIT_C3_SKIP_GUARDS = saved;
+	}
+});

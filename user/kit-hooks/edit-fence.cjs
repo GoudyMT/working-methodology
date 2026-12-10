@@ -303,9 +303,15 @@ function shellCall(input, cwd) {
 	const targets = typeof command === 'string' ? whyRule.shellWriteTargets(command, cwd) : { writes: [], blind: [] };
 	// K547: for a builder or tester a target only the shell knows (a variable, a substitution) is as unreadable as a blind
 	// one, and a command that runs a script the installer did not record is refused, so a dynamic write cannot hide.
-	if (BUILDER_TESTER_ROLE.test(String(input.agent_type)) && Array.isArray(targets.dynamic) && targets.dynamic.length) {
+	// An unrecorded script run is refused for every listed role, a writer included, whether or not a target is dynamic.
+	if (typeof command === 'string') {
 		const run = whyRule.unrecordedRun(command, cwd, rootTop);
 		if (run) return refuse('Blocked: ', run, ' is no script the installer recorded. Report it to the lead and stop.');
+	}
+	if (Array.isArray(targets.dynamic) && targets.dynamic.length) {
+		// A builder or tester refuses every dynamic target; a writer keeps reading a plain unknown word (git foo-bar) as before,
+		// but a target built by the shell ($VAR, a substitution) is as unreadable for it as for them.
+		if (!BUILDER_TESTER_ROLE.test(String(input.agent_type))) targets.dynamic = targets.dynamic.filter((d) => /[$`]|%[^%\s]+%|[<>]\(/.test(d));
 		targets.blind = [...targets.blind, ...targets.dynamic];
 	}
 	if (targets.writes.length || targets.blind.length) return writingCall(input, rootTop, listFile, targets);

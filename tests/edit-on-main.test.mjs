@@ -255,3 +255,69 @@ test('K543: edit-on-main allows the closeout tracking files and a Step-6 result 
 	git(dir, 'worktree', 'add', '-q', '-b', 'feat/k543', featTree);
 	assert.equal(edit(featTree, path.join(featTree, 'src', 'app.js')).denied, false, 'control: a feature branch edits code');
 });
+
+// why: catches R2-F5 a shell write on main whose target the guard cannot read (a variable, a substitution, an unknown git subcommand) passing as a tracking-record write, or a clean allow printing more than 0 B
+// planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (unreadable && judge(","to":"if (false && unreadable && judge("}
+test('R2-F5: edit-on-main holds a shell write with an unreadable target on a main worktree, passes it on a feature branch, and keeps the 0 B allow and the 128 B ASCII deny', () => {
+	const dir = repo();
+	const run = (cwd, command, tool = 'Bash') => spawnSync(process.execPath, [HOOK], { cwd, input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), encoding: 'utf8', timeout: 30000 });
+	const isDeny = (r) => r.stdout.includes('"deny"');
+	for (const command of ['echo x > $OUT', 'echo x > "$(pwd)/src/app.js"', 'git foo-bar', 'echo x >> project/_List.jsonl && echo y > $OTHER']) {
+		const r = run(dir, command);
+		assert.equal(isDeny(r), true, `an unreadable write on main must be held: ${command}: ${r.stdout}`);
+		const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+		assert.ok(Buffer.byteLength(reason.trim()) <= 128 && /^[\x20-\x7e]*$/.test(reason), `the deny is ASCII within 128 bytes (${Buffer.byteLength(reason)}): ${reason}`);
+	}
+	// Controls: reads, a plain gitignored write and a tracking-record append keep their 0 B allow.
+	for (const command of ['git status', 'echo x > debug.log', 'cat src/app.js', 'echo {} >> project/_List.jsonl']) {
+		const r = run(dir, command);
+		assert.equal(r.stdout, '', `control: ${command} prints nothing on main: ${r.stdout}`);
+	}
+	// A feature branch is untouched by the hold.
+	const featTree = path.join(path.dirname(dir), 'feat-r2f5');
+	git(dir, 'worktree', 'add', '-q', '-b', 'feat/r2f5', featTree);
+	assert.equal(run(featTree, 'echo x > $OUT').stdout, '', 'control: an unreadable write on a feature branch passes with 0 B');
+	assert.equal(run(featTree, 'git foo-bar').stdout, '', 'control: a dynamic command on a feature branch passes with 0 B');
+});
+
+// why: catches R2-F8/R5 a path-traversal spelling or a compound shell command writing code on main through the tracking-record exemption, or a hard-linked tracking record keeping the exemption
+// planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (TRACKING_RECORD.test(rel)) return null;","to":"if (rel === '') return null;"}
+test('R2-F8: edit-on-main holds path traversal out of a tracking record, a compound shell write and a hard-linked tracking record on main, and still allows the plain record', () => {
+	const dir = repo();
+	for (const rel of ['project/_List.jsonl', '_Session Log.md']) {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), 'x\n');
+	}
+	git(dir, 'add', '.');
+	git(dir, 'commit', '-qm', 'tracking files');
+	const shell = (command) => spawnSync(process.execPath, [HOOK], { cwd: dir, input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: dir }), encoding: 'utf8', timeout: 30000 });
+	assert.equal(shell('echo {} >> project/_List.jsonl').stdout, '', 'control: the plain record append passes with 0 B');
+	assert.equal(shell('echo {} >> project/./_List.jsonl').stdout, '', 'control: a dot segment that stays on the record passes');
+	for (const command of [
+		'echo x >> project/_List.jsonl/../../src/app.js',
+		'echo x >> project/../src/app.js',
+		'echo x >> ./project/_List.jsonl/../../src/app.js',
+		'echo {} >> project/_List.jsonl && echo x > src/app.js',
+		'echo {} >> project/_List.jsonl; echo x >> src/app.js',
+	]) {
+		const r = shell(command);
+		assert.equal(r.stdout.includes('"deny"'), true, `must be held: ${command}: ${r.stdout}`);
+	}
+	for (const tool of ['Edit', 'Write']) {
+		assert.equal(edit(dir, path.join(dir, 'project', '..', 'src', 'app.js'), tool).denied, true, `${tool} through a .. segment reaches code and is held`);
+	}
+	// A record with a second hard link shares its inode with a path anywhere: it gets no exemption.
+	const linked = path.join(dir, '_Session Log.md');
+	const alias = path.join(path.dirname(dir), 'alias-of-log.md');
+	fs.linkSync(linked, alias);
+	for (const tool of ['Edit', 'Write']) {
+		const r = edit(dir, linked, tool);
+		assert.equal(r.denied, true, `${tool} on a hard-linked tracking record must be held: ${r.out}`);
+		const reason = JSON.parse(r.out.slice(0, r.out.indexOf('}}') + 2)).hookSpecificOutput.permissionDecisionReason;
+		assert.ok(Buffer.byteLength(reason) <= 128 && /^[\x20-\x7e]*$/.test(reason), `the deny is ASCII within 128 bytes: ${reason}`);
+	}
+	assert.equal(shell('echo {} >> "_Session Log.md"').stdout.includes('"deny"'), true, 'a shell append to a hard-linked record is held');
+	fs.unlinkSync(alias);
+	assert.equal(edit(dir, linked).denied, false, 'control: with the link gone the record passes again');
+	assert.equal(edit(dir, linked).out, '', 'control: and prints 0 B');
+});

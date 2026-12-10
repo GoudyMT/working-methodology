@@ -88,6 +88,13 @@ const deny = (reason) => ({
 // spelling (_List.jsonl::$DATA, _List.jsonl.), a nested folder and a link that leads elsewhere all stay held.
 const TRACKING_RECORD = /^(?:project\/)?(?:_Session Log\.md|_List\.jsonl)$|^results\/v\d[\w.]*-step6\/RESULT\.md$/;
 
+function hasHardLinks(file) {
+	try {
+		const st = fs.lstatSync(file);
+		return st.isFile() && st.nlink > 1;
+	} catch { return false; }
+}
+
 function judge(file) {
 	let dir = path.dirname(file);
 	while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
@@ -102,6 +109,8 @@ function judge(file) {
 	// check-ignore answers 0 only for an untracked ignored path, so a tracked file under an ignore rule stays held.
 	const rel = path.relative(top, file).replace(/\\/g, '/');
 	if (rel === '' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+	// A hard link shares its inode with a path that may sit anywhere, so a linked record gets no exemption.
+	if (TRACKING_RECORD.test(rel) && hasHardLinks(file)) return deny(`edit-on-main: ${rel.slice(-48)} has hard links; first run: git switch -c feat/<name>`);
 	if (TRACKING_RECORD.test(rel)) return null;
 	if (!/^\.git(\/|$)/i.test(rel) && git(top, ['check-ignore', '--quiet', '--', rel]).status === 0) return null;
 	return deny(`edit-on-main: ${rel.slice(-48)} is on main; first run: git switch -c feat/<name>`);
@@ -144,6 +153,11 @@ function check(input, opts = {}) {
 		for (const w of targets.writes || []) {
 			const verdict = judgePath(w, cwd);
 			if (verdict) return verdict;
+		}
+		// A write target the guard cannot read could be any file, so on a main worktree it is held like a tracked edit.
+		const unreadable = (targets.blind || []).length + (targets.dynamic || []).length;
+		if (unreadable && judge(path.join(path.resolve(cwd), '.kit-unreadable-shell-target'))) {
+			return deny('edit-on-main: a shell write to a target the guard cannot read is on main; first run: git switch -c feat/<name>');
 		}
 		return null;
 	}
