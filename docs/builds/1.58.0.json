@@ -1,0 +1,123 @@
+{
+  "version": "1.58.0",
+  "date": "2026-12-10",
+  "level": "minor",
+  "area": "PR visuals and pre-2.0 guards",
+  "title": "feat: standardize PR/release visuals and pre-2.0 guards (v1.58.0)",
+  "headline": "Standardizes standalone commit-pinned UI screenshots and Value Card PR/release defaults, adds polyglot write-time test-skip guards and Step-6 fence closures, and extends model-gate portability across four model families.",
+  "alignment": "v1.58.0 lands the PR/release/pictures standard and pre-2.0 guard closures atop v1.57.1 with full origin/main BASE_COMPAT and zero RULER or holds.json drift.",
+  "valueCard": true,
+  "foldDetails": false,
+  "mustCoverIds": ["K543", "K547"],
+  "items": [
+    {
+      "id": "visuals",
+      "kind": "changed",
+      "reach": "projects",
+      "text": "Standardizes standalone commit-pinned UI screenshots, Value Card PR/release defaults with `foldDetails: false` compat, Ops ledger marks, `visuals.itemIds` galleries, and synced skills and templates.",
+      "evidence": "project/.claude/visuals.mjs, project/.claude/pr-body-audit.mjs, user/skills/release-notes/audit.mjs, scripts/build-record.mjs, user/skills/pr-body/SKILL.md, user/skills/release-notes/SKILL.md, project/_Templates/_PR Body Template.md",
+      "where": "PR, release, and visuals audits",
+      "before": "UI screenshots required paired Before images or metric tables, and PR bodies kept all sections unfolded",
+      "after": "Commit-pinned UI screenshots pass standalone, 1.58.0+ records default to folded Value Cards with dual-accept audits, and skills match",
+      "tests": [
+        "tests/visuals.test.mjs::U1 EVT-0238 a commit-pinned screenshot section passes with no Before image and no metrics table, and the bans stay fail-closed",
+        "tests/visuals.test.mjs::U1 BASE_COMPAT pr-body-audit dual-accepts the unfolded Standard body and the folded Value Card body",
+        "tests/build-record.test.mjs::U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails false and earlier records stay flat, the changelog never moves"
+      ]
+    },
+    {
+      "id": "skip-guards",
+      "kind": "added",
+      "reach": "projects",
+      "text": "Adds polyglot write-time test-skip guards (JS/TS, Python, Go, Rust in shadow mode via `why-rule.cjs` and `test-contract.mjs`) and closes K543 (`edit-on-main.cjs`) and K547 (`edit-fence.cjs` + `unrecordedRun`).",
+      "evidence": "user/kit-hooks/why-rule.cjs, user/kit-tools/test-contract.mjs, user/kit-hooks/edit-on-main.cjs, user/kit-hooks/edit-fence.cjs",
+      "where": "Write-time test-skip and fence hooks",
+      "before": "Extended JS/TS and non-JS skip forms bypassed write-time linting, and dynamic shell targets or Step-6 closeout files had guard gaps",
+      "after": "Extended JS/TS and Python/Go/Rust skips log in shadow mode, K547 blocks dynamic and unrecorded shell writes, and K543 scopes main exemptions",
+      "tests": [
+        "tests/test-contract.test.mjs::#116 C3: a write adding an extended skip is let through and logged in shadow mode, held when enforced, and silent once rolled back",
+        "tests/edit-on-main.test.mjs::K543: edit-on-main allows the closeout tracking files and a Step-6 result on main and holds code, guard, config and look-alike paths",
+        "tests/why-at-write.test.mjs::K547: a tester shell call with a dynamic write target or an unrecorded script run is refused, a plain listed write and a read pass"
+      ]
+    },
+    {
+      "id": "model-gate",
+      "kind": "changed",
+      "reach": "kit",
+      "text": "Extends `agent-model.cjs` to 4-family portability with `normalizeTier4Id` dedupe, 5-alias effort conflict checks, Bedrock/Vertex tier stripping, and 128 B ASCII caps (keeping `holds.json` in `log`), plus OpenAI rows in `prices.cjs`.",
+      "evidence": "user/kit-hooks/agent-model.cjs, user/kit-hooks/prices.cjs, tests/model-table.test.mjs, tests/guard-dispatch.test.mjs",
+      "where": "Model gate and price table",
+      "before": "Model checks missed multi-slot and effort conflicts across four families, and prices.cjs lacked OpenAI 5.4 and codex-mini rows",
+      "after": "Four model families enforce floor and cap with canonical dedupe and 128 B ASCII caps while keeping holds.json in log, and OpenAI rows price cleanly",
+      "tests": [
+        "tests/model-table.test.mjs::U4 prices.cjs prices gpt-5.4, gpt-5.4-mini and codex-mini at their own rows and keeps every unknown model at the unchanged dearest row",
+        "tests/guard-dispatch.test.mjs::U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Set `valueCard: true` and `foldDetails: false` with no PNG on `1.58.0.json`",
+      "why": "Preserves BASE_COMPAT with origin/main's base pr-body-audit.mjs and visuals.mjs during the v1.58.0 PR while shipping dual-accept audits for v2.0.0."
+    },
+    {
+      "decision": "Ship extended polyglot test-skip guards in shadow mode and keep `agent-model` in `holds.json` log mode",
+      "why": "Allows live soak validation across B6B before enforcing, with zero false-positive risk and a fail-open kill switch."
+    },
+    {
+      "decision": "Keep all `#116 C3` skip logic in `why-rule.cjs` and limit `edit-fence.cjs` edits strictly to `K547`",
+      "why": "Respects the NG #109 module boundary and keeps `guard.cjs`, `agy-adapter.cjs`, and `holds.json` untouched."
+    }
+  ],
+  "verification": [
+    "Targeted `fast-patch-gate.mjs run-tests` passes across all seven edited test suites (`51 + 34 + 19 + 134 = 238` tests, 0 failures).",
+    "All five mirror pairs stay byte-identical; `G3-V1` template pin and `50` historical build records stay intact.",
+    "Armed `scripts/recall.mjs gate` (3 GRADED files), `build-record.mjs check`, `closeout.mjs check`, `release-notes/audit.mjs`, and `pre-pr-step6.mjs` pass."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to pick up the updated PR/release visuals audits, skills, and hooks.",
+  "limits": "Extended polyglot test-skip guards (`shadow-116-c3-test-skip-guards`) and 4-family `agent-model` (`holds.json` `log`) ship in shadow/log soak mode until soak criteria clear.",
+  "tests": {
+    "before": 3191,
+    "after": 3209,
+    "flips": "targeted suites pass locally; CI runs the full 177-suite matrix"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "97ac8e1100000000000000000000000000000000",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and private-data bans enforced on standalone screenshots."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; fail-closed fallback table and repo-origin pinning preserved."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across skills, templates, CHANGELOG, and build records."
+      },
+      {
+        "name": "Code security",
+        "result": "128 B ASCII deny caps, 0 B allow stdout, K543/K547 fence closures, and 4-family canonical dedupe verified."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "238 targeted tests pass across 7 suites; BASE_COMPAT verified against origin/main audit rules."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0
+    },
+    "accepted": [],
+    "deferred": [],
+    "fixes": []
+  }
+}
