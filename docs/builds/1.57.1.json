@@ -37,7 +37,6 @@
         "tests/guards-outside.test.mjs::a capital class, a bracket set with a comma and a chain of cd .. name the project; big ordinary commands run",
         "tests/guards-outside.test.mjs::one wildcard over many folders runs; a project among them, or a later wildcard read from them, still holds",
         "tests/guards-outside.test.mjs::a class with a capital later in the name names the project; dotted names beside 250 folders read in time",
-        "tests/kit-hooks.test.mjs::the attribution check stays fast on a line of tick boxes",
         "tests/kit-report.test.mjs::the report scrub passes a report about the kit and refuses every way it could name the project",
         "tests/rule-cues-quiet.test.mjs::a 200 KB prompt of repeated words returns fast with no cue",
         "tests/why-at-write.test.mjs::H4: a why-less test written indented, with a variable name, through an alias or in a forEach is refused naming its line"
@@ -173,7 +172,7 @@
         "owner": false,
         "text": "`kit-hooks.test.mjs` scales tick-box CPU check 60 to 600 with median-of-three sampling and 5 s CPU cap",
         "commit": "70e24bc7",
-        "test": "tests/kit-hooks.test.mjs::the attribution check stays fast on a line of tick boxes"
+        "test": "tests/kit-hooks.test.mjs::K541: the attribution check stays fast on a line of tick boxes"
       },
       {
         "id": "fix-SF-6",
@@ -193,7 +192,8 @@
         "owner": false,
         "text": "`fast-cap.test.mjs` isolates host git config with `--show-origin` proof",
         "commit": "c3dd2c5c",
-        "test": "tests/fast-cap.test.mjs::test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT"
+        "test": "tests/fast-cap.test.mjs::test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT",
+        "reason": "Extends U1 new test added before sweep with host config isolation"
       },
       {
         "id": "fix-SF-8",
