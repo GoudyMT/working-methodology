@@ -133,9 +133,9 @@ test('H4: a why-less test written indented, with a variable name, through an ali
 	};
 	parseCpuMs(60);
 	const baseCpu = Math.max(parseCpuMs(60), 15);
-	const bigCpu = Math.min(parseCpuMs(600), parseCpuMs(600), parseCpuMs(600));
+	const bigCpu = [parseCpuMs(600), parseCpuMs(600), parseCpuMs(600)].sort((a, b) => a - b)[1];
 	assert.ok(bigCpu <= baseCpu * 25, `600 spaces after import took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 60`);
-	assert.ok(bigCpu < 15000, `600 spaces after import exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
+	assert.ok(bigCpu < 5000, `600 spaces after import exceeded 5s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 // why: catches a test with a passing why line saves (K368 S1)

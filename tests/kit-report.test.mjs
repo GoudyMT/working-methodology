@@ -97,9 +97,9 @@ test('the report scrub passes a report about the kit and refuses every way it co
 	};
 	scrubCpuMs(2000);
 	const baseCpu = Math.max(scrubCpuMs(2000), 15);
-	const bigCpu = Math.min(scrubCpuMs(500000), scrubCpuMs(500000), scrubCpuMs(500000));
+	const bigCpu = [scrubCpuMs(500000), scrubCpuMs(500000), scrubCpuMs(500000)].sort((a, b) => a - b)[1];
 	assert.ok(bigCpu <= baseCpu * 25, `a long note took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for a short over-cap note`);
-	assert.ok(bigCpu < 15000, `a long note exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
+	assert.ok(bigCpu < 5000, `a long note exceeded 5s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 // why: guards rule:outward-acts (a report's text leaves the PC only after the owner reads it, and only to the one repo)

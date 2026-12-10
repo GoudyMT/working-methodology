@@ -64,9 +64,9 @@ test('a 200 KB prompt of repeated words returns fast with no cue', async () => {
   };
   cueCpuMs(1600);
   const baseCpu = Math.max(cueCpuMs(1600), 15);
-  const bigCpu = Math.min(cueCpuMs(16000), cueCpuMs(16000), cueCpuMs(16000));
+  const bigCpu = [cueCpuMs(16000), cueCpuMs(16000), cueCpuMs(16000)].sort((a, b) => a - b)[1];
   assert.ok(bigCpu <= baseCpu * 25, `200 KB prompt took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 20 KB`);
-  assert.ok(bigCpu < 15000, `200 KB prompt exceeded 15s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
+  assert.ok(bigCpu < 5000, `200 KB prompt exceeded 5s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 function gitRepo() {
