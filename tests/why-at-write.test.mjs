@@ -490,6 +490,7 @@ test('K547: a tester shell call with a dynamic write target or an unrecorded scr
 });
 
 // why: guards rule:test-integrity (NG #109: the fence carries no write-time test-skip code; #116 C3 lives only in why-rule.cjs)
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"let whyRule = null;","to":"let whyRule = null; /* jsSkipFaults */"}
 test('NG #109: edit-fence.cjs holds no #116 C3 skip-guard code', () => {
 	const fenceSrc = fs.readFileSync(FENCE, 'utf8');
 	for (const name of ['jsSkipFaults', 'couldBeNonJsTest', 'nonJsTestKind', 'lintNonJs', 'c3-test-skip', 'skip-reason']) assert.equal(fenceSrc.includes(name), false, `edit-fence.cjs mentions ${name}`);
@@ -534,6 +535,7 @@ test('R2-F1: a writer shell call that runs an unrecorded script or writes to a t
 });
 
 // why: guards rule:test-integrity (NG #109: edit-fence.cjs stays free of #116 C3 skip-guard behaviour, so a listed Python or JS test with a skip passes the fence and only why-rule.cjs judges it)
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"let whyRule = null;","to":"let whyRule = null; /* SKIP_GUARD */"}
 test('NG #109 behaviour: the edit fence lets a listed test file with a skip through, because the #116 C3 guard lives only in why-rule.cjs', () => {
 	const dir = unitRepo();
 	const list = git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'kit-unit-files.txt']);

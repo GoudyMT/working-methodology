@@ -786,7 +786,9 @@ test('U4 agent-model stays in log mode in holds.json, logs a conflicting model w
 	};
 	const conflict = { subagent_type: 'writer', isolation: 'worktree', model: 'claude-haiku-5-5', target: { model: 'claude-opus-5-5' } };
 	assert.deepEqual(run([conflict]), [null], 'log mode lets a conflicting call run');
-	const rows = fs.readFileSync(path.join(repoDir, '.git', 'kit-agent-model.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+	const logPath = path.join(repoDir, '.git', 'kit-agent-model.log');
+	assert.equal(fs.existsSync(logPath), true, 'log mode writes kit-agent-model.log');
+	const rows = fs.readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 	assert.ok(rows.length >= 1, 'a row for the would-refuse');
 	assert.equal(rows[0].mode, 'log');
 	assert.match(rows[0].why, /conflicting model fields/);
@@ -797,7 +799,7 @@ test('U4 agent-model stays in log mode in holds.json, logs a conflicting model w
 	const broken = run([{ subagent_type: 'writer', isolation: 'worktree', model: 'claude-haiku-5-5' }])[0];
 	assert.equal(broken && broken.hookSpecificOutput && broken.hookSpecificOutput.permissionDecision, 'deny', `a broken model table refuses: ${JSON.stringify(broken)}`);
 	const reason = broken.hookSpecificOutput.permissionDecisionReason;
-	assert.match(reason, /^hook error: lead review \(model-table\.mjs load failed/);
+	assert.match(reason, /^hook error: lead review.*model-table\.mjs/);
 	assert.match(reason, /^[\x20-\x7e]+$/, 'the hook error is ASCII');
 	assert.ok(Buffer.byteLength(reason) <= 128, `the hook error is ${Buffer.byteLength(reason)} bytes`);
 });

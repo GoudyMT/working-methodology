@@ -1137,7 +1137,7 @@ test('#116 C3: lintNonJs holds py, go and rs skips with no reason, passes platfo
 	assert.equal(wr.couldBeNonJsTest('a.mjs'), false);
 });
 
-// why: catches the shared contract module dropping the #116 C3 exports or K547's unrecordedRun, or edit-fence taking C3 code (NG #109)
+// why: guards rule:test-integrity (catches the shared contract module dropping the #116 C3 exports or K547's unrecordedRun, or edit-fence taking C3 code (NG #109))
 test('#116 C3: test-contract.mjs re-exports the why-rule skip guards and unrecordedRun, one implementation', async () => {
 	const tc = await import(pathToFileURL(CONTRACT).href);
 	for (const name of ['couldBeNonJsTest', 'nonJsTestKind', 'lintNonJs', 'jsSkipFaults', 'unrecordedRun']) {

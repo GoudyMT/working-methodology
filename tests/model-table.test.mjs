@@ -1297,7 +1297,7 @@ test('F2.7 prices.cjs price matches a normalized exact id or alias and prices an
 	assert.ok(prices.dollars(usage, 'claude-opus-5-5-haiku-5-5') >= prices.dollars(usage, 'claude-fable-5-2'));
 });
 
-// why: catches an OpenAI model billed at the dearest row (a 3x to 10x overbill on the call cap), or an added row that raises MAX_PRICE and loosens the fail-closed price of an unknown model (NG #61)
+// why: guards rule:swarm-contract (catches an OpenAI model billed at the dearest row (a 3x to 10x overbill on the call cap), or an added row that raises MAX_PRICE and loosens the fail-closed price of an unknown model (NG #61))
 test('U4 prices.cjs prices gpt-5.4, gpt-5.4-mini and codex-mini at their own rows and keeps every unknown model at the unchanged dearest row', async () => {
 	const prices = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/prices.cjs');
 	const ROWS = { 'gpt-5.4': [2.5, 15, 3.125, 0.25, 5], 'gpt-5.4-mini': [0.75, 4.5, 0.9375, 0.08, 1.5], 'codex-mini': [1.5, 6, 1.875, 0.375, 3] };
@@ -1323,6 +1323,9 @@ test('U4 prices.cjs prices gpt-5.4, gpt-5.4-mini and codex-mini at their own row
 // why: catches one model spelled two ways (a Bedrock or Vertex id, a bare family name) read as two models, so a call with both is wrongly refused, or a tier-4 model hidden behind a provider spelling; and a model-table.mjs-less copy reading a table that differs from the real one
 test('U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Bedrock and Vertex marks, and the 19-model fallback matches the catalog', async () => {
 	const hook = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/agent-model.cjs');
+	assert.equal(typeof hook.normalizeTier4Id, 'function', 'agent-model.cjs exports normalizeTier4Id');
+	assert.equal(typeof hook.isTier4, 'function', 'agent-model.cjs exports isTier4');
+	assert.equal(typeof hook.fallbackTable, 'function', 'agent-model.cjs exports fallbackTable');
 	for (const id of ['claude-opus-5-5', 'us.anthropic.claude-opus-5-5-v1:0', 'anthropic.claude-opus-5-5-20261201-v1:0', 'global.anthropic.claude-opus-5-5-v1:0', 'claude-opus-5-5@20261201', 'anthropic/claude-opus-5-5[1m]', 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0', 'opus-5-5', 'opus', ' CLAUDE-OPUS-5-5 ', 'claude' + String.fromCharCode(0x200b) + '-opus-5-5']) {
 		assert.equal(hook.normalizeTier4Id(id), 'claude-opus-5-5', `${JSON.stringify(id)} is claude-opus-5-5`);
 	}
@@ -1347,6 +1350,7 @@ test('U4 normalizeTier4Id reads redundant spellings as one id, isTier4 strips Be
 // why: catches the 19-model fallback drifting from model-table.mjs (a floor read at a no-effort rank instead of its catalog seat, or an effort alias such as max read differently), so a copy with no table ranks or floors a model unlike the real one (R3-F5, R6-F1)
 test('U4 fallbackTable matches model-table.mjs on every model pair and effort: rank, meetsFloor and normalizeEffort', async () => {
 	const hook = (await import('node:module')).createRequire(import.meta.url)('../user/kit-hooks/agent-model.cjs');
+	assert.equal(typeof hook.fallbackTable, 'function', 'agent-model.cjs exports fallbackTable');
 	const fb = hook.fallbackTable();
 	const ids = [...Object.keys(modelTable.MODEL_CATALOG), 'opus', 'claude-sonnet-4-5', 'unknown-model'];
 	const efforts = [undefined, null, '', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'fixed', '-', 'none', ' XHigh ', 'bogus'];

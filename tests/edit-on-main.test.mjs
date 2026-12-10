@@ -220,7 +220,7 @@ test('U1 sweep: design-audit pins 99 pass / 100 block boundary and enforces leve
 	assert.notEqual(runDesign('h1-100.md', '# Format contract', 100).status, 0, '100-line # Format contract blocks');
 });
 
-// why: guards rule:git-and-release (K543: the closeout records and a Step-6 result are written on main, code, guard and config files stay held)
+// why: guards rule:branching (K543: the closeout records and a Step-6 result are written on main, code, guard and config files stay held)
 // planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (TRACKING_RECORD.test(rel)) return null;","to":"if (rel === '') return null;"}
 test('K543: edit-on-main allows the closeout tracking files and a Step-6 result on main and holds code, guard, config and look-alike paths', () => {
 	const dir = repo();

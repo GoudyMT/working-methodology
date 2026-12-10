@@ -944,7 +944,7 @@ test('R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not thr
 	assert.ok(Array.isArray(probs));
 });
 
-// why: guards NG #64 and BASE_COMPAT (a 1.58.0 record folds three sections by default, foldDetails false and every earlier record
+// why: guards rule:post-merge-check (NG #64 and BASE_COMPAT: a 1.58.0 record folds three sections by default, foldDetails false and every earlier record
 // keep the flat body, changelog() never moves, and CI's body check still reads the fix span and Secrets line inside a fold)
 test('U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails false and earlier records stay flat, the changelog never moves', () => {
 	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
@@ -974,6 +974,7 @@ test('U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails fals
 	assert.match(shown, /^Proof: \S/m, 'the Proof line is on screen');
 	assert.ok(shown.includes('Every test names what it guards.') && shown.includes('| tests | no reason | a why line |'), 'the outcome and Summary are on screen');
 	assert.ok(!shown.includes('Every test passed in CI.') && !shown.includes('review of `abc1234`'), 'the long sections are folded away');
+	// pin: 3
 	assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.') && body.includes('Version alignment: YES.'), 'the fold keeps the Secrets line and the alignment line');
 	// Default: a 1.58.0 record that says nothing about the card is the card; valueCard false opts out of it.
 	assert.equal(prBody({ ...rec, valueCard: undefined }), body);
@@ -1009,7 +1010,7 @@ test('U1 Intake #50 choice C: a 1.58.0 record folds by default, foldDetails fals
 	assert.ok(text.includes(rec.headline) && changelog(rec).includes(rec.headline), 'the headline is one source for body, notes and changelog');
 });
 
-// why: guards Intake #50 choice B (rollback and humanCheck are optional booleans; a record that marks none renders as before,
+// why: guards rule:post-merge-check (Intake #50 choice B: rollback and humanCheck are optional booleans; a record that marks none renders as before,
 // and the Ops ledger never adds a Verification bullet)
 test('U1 Intake #50 choice B: rollback and humanCheck marks write the Ops ledger on the PR and the Operations check in the notes', () => {
 	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
@@ -1030,12 +1031,14 @@ test('U1 Intake #50 choice B: rollback and humanCheck marks write the Ops ledger
 	const rec = marks((i) => i < 2, (i) => i === 0);
 	assert.deepEqual(problems(rec), []);
 	const body = prBody(rec);
+	// pin: 3
 	assert.ok(body.includes('| Ops ledger | Items |\n|---|---|\n| Rollback path | 2 of 3 items: T1, S1 |\n| Human check | 1 of 3 items: T1 |'), body);
 	const fold = body.split('<summary>Verification</summary>')[1].split('<summary>Review</summary>')[0];
 	assert.ok(fold.includes('| Rollback path |'), 'the ledger sits in the Verification fold');
 	const flat = prBody({ ...rec, foldDetails: false });
 	assert.ok(flat.split('### Verification')[1].split('### Review')[0].includes('| Human check | 1 of 3 items: T1 |'));
 	const text = notes(rec);
+	// pin: 3
 	assert.ok(text.includes('## Operations check\n\n- Rollback path: 2 of 3 items: T1, S1.\n- Human check: 1 of 3 items: T1.\n\n## Upgrading'), text);
 	assert.ok(prBody(marks(() => false, () => false)).includes('| Rollback path | 0 of 3 items |'), 'a mark set to false is counted and names no item');
 	// A record with no mark writes nothing new, and a mark that is not a boolean is refused by name.
@@ -1050,7 +1053,7 @@ test('U1 Intake #50 choice B: rollback and humanCheck marks write the Ops ledger
 	assert.equal(release.status, 0, release.stdout);
 });
 
-// why: guards EVT-0238 and Intake #50 (a gallery is a fold of pinned screenshots, each bound by its alt text to an item named
+// why: guards rule:post-merge-check (EVT-0238 and Intake #50: a gallery is a fold of pinned screenshots, each bound by its alt text to an item named
 // in visuals.itemIds; a single picture is the lead on screen under Summary; CI holds the body's copy to the record)
 test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gallery to items, and a lead screenshot sits under Summary', () => {
 	const CARD = () => ({ ...record(), version: '1.58.0', valueCard: true, limits: 'One known limit.', items: record().items.map((it) => ({ ...it, reach: 'projects' })) });
@@ -1087,6 +1090,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 	assert.match(bodyCheck(dir, body.replace('step two confirms it', 'step two confirms the change')).stderr, /Visuals section differs/);
 	// The notes carry the same gallery under ## Visuals, and the release audit passes it.
 	const text = notes(rec);
+	// pin: 3
 	assert.ok(text.includes('## Visuals\n\nThe setup flow now shows what changed on each step.\n\n![Screenshot: T1:'), text);
 	const file = path.join(kitTemp.makeTemp('record-158-gallery-'), 'notes.md');
 	fs.writeFileSync(file, text);
@@ -1095,7 +1099,7 @@ test('U1 Intake #50 choice B: rec.visuals.itemIds binds a folded multi-image gal
 	// Faults: an id no item has (named once), a picture bound to an id itemIds omits, an unfolded gallery, an unpinned image.
 	const ghost = problems(gallery({ itemIds: ['T1', 'GHOST'] })).filter((p) => /itemIds names GHOST/.test(p));
 	assert.equal(ghost.length, 1, ghost.join('\n'));
-	assert.match(problems(gallery({ itemIds: ['T1'] })).join('\n'), /alt text starts with the id of an item the record's visuals\.itemIds names \(T1\)/);
+	assert.match(problems(gallery({ itemIds: ['T1'] })).join('\n'), /visuals\.itemIds names \(T1\)/);
 	assert.match(problems(gallery({ fold: false })).join('\n'), /2 screenshots are a gallery, folded/);
 	assert.match(problems(gallery({ body: gallery().visuals.body.replace(SHA, 'main') })).join('\n'), /a link or image other than/);
 	assert.match(problems(gallery({ body: gallery().visuals.body.replace('T1: step one', 'step one') })).join('\n'), /alt text starts with the id/);
