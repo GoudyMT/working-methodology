@@ -590,6 +590,7 @@
     "tests/cloud-skips.test.mjs",
     "tests/coherence-audit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
+    "tests/gate-set.test.mjs",
     "tests/harness.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
