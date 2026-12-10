@@ -323,10 +323,12 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 			: !m ? `${result} has no "Re-run:" line (Re-run: <what>: recorded <n>, re-run <n>)`
 				: num(m[2]) !== num(m[3]) ? `${one(m[1])} recorded ${m[2]}, but the re-run gave ${m[3]}: the item does not move` : null);
 	}
-	// K260: the step 6 result counts only as the workbench's HEAD holds it.
+	// K260: the step 6 result counts only as the workbench's HEAD holds it (accepting undotted and dotted tag folders).
 	if (workbench) {
-		const rel = `results/${tag}-step6/RESULT.md`;
-		step(`workbench step 6 result for ${tag}`, g(workbench, 'cat-file', '-e', `HEAD:./${rel}`).status === 0 ? null : `${rel} is not committed in ${workbench}`);
+		const flatTag = String(tag).replace(/\./g, '');
+		const rels = [...new Set([`results/${flatTag}-step6/RESULT.md`, `results/${tag}-step6/RESULT.md`])];
+		const found = rels.some((rel) => g(workbench, 'cat-file', '-e', `HEAD:./${rel}`).status === 0);
+		step(`workbench step 6 result for ${tag}`, found ? null : `${rels.join(' or ')} is not committed in ${workbench}`);
 	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	const kitSteps = steps - (workbench ? 1 : 0);
@@ -367,7 +369,8 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]\n`);
 		process.exitCode = 2;
 	} else if (!o.workbench && String(o.repo || repoOf(git(process.cwd(), 'remote', 'get-url', 'origin').stdout)).toLowerCase() === KIT_REPO) {
-		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds results/${one(o.tag)}-step6/RESULT.md.\n`);
+		const flatTag = one(o.tag).replace(/\./g, '');
+		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds results/${flatTag}-step6/RESULT.md.\n`);
 		process.exitCode = 1;
 	} else {
 		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
