@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.57.1 - 2026-12-09
+
+Disables Git background auto-maintenance inside test runs, calibrates ten tight wall-clock timing checks, and accepts undotted Step 6 workbench folders.
+
+### Fixed
+- Disables Git auto-maintenance inside `scripts/test-run.mjs` child runs via `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (preserving caller entries and Windows case) and locally in `tests/gate-set.test.mjs` fixtures.
+- K541 replaces ten tight wall-clock assertions across five test suites with median-of-three in-process CPU scaling checks and baseline-calibrated launcher bounds inside the 10 s hook timeout.
+- K260 updates `project/.claude/release-check.mjs` to accept both undotted (`v1570-step6`) and dotted (`v1.57.0-step6`) committed non-empty Step 6 blobs while requiring undotted blobs to name the exact dotted tag.
+
 ## 1.57.0 - 2026-12-09
 
 Promotes Kit 2.0 enforcers, verify/merge gates, ledgers, and v13 recall.

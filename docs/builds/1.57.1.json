@@ -1,0 +1,210 @@
+{
+  "version": "1.57.1",
+  "date": "2026-12-09",
+  "level": "patch",
+  "area": "Kit tooling",
+  "title": "fix: disable test git maintenance, calibrate timings, fix step 6 path",
+  "headline": "Disables Git background auto-maintenance inside test runs, calibrates ten tight wall-clock timing checks, and accepts undotted Step 6 workbench folders.",
+  "alignment": "v1.57.1 restores main CI green and clears K541 and K260 atop v1.57.0 with zero rule-prose or CI workflow changes.",
+  "mustCoverIds": ["K541", "K260"],
+  "items": [
+    {
+      "id": "U1",
+      "kind": "fixed",
+      "reach": "projects",
+      "text": "Disables Git auto-maintenance inside `scripts/test-run.mjs` child runs via `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (preserving caller entries and Windows case) and locally in `tests/gate-set.test.mjs` fixtures.",
+      "evidence": "scripts/test-run.mjs, tests/fast-cap.test.mjs, tests/gate-set.test.mjs",
+      "where": "Test runner and gate-set fixture",
+      "before": "Background git auto-maintenance could leave `.git/objects/maintenance.lock` during snapshot tests",
+      "after": "Test child runs and gate-set fixtures disable `gc.auto` and `maintenance.auto` locally without touching user or project git config",
+      "tests": [
+        "tests/fast-cap.test.mjs::test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT",
+        "tests/gate-set.test.mjs::fixture repo disables Git auto-maintenance locally"
+      ]
+    },
+    {
+      "id": "U2",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "K541 replaces ten tight wall-clock assertions across five test suites with median-of-three in-process CPU scaling checks and baseline-calibrated launcher bounds inside the 10 s hook timeout.",
+      "evidence": "tests/guards-outside.test.mjs, tests/kit-hooks.test.mjs, tests/kit-report.test.mjs, tests/rule-cues-quiet.test.mjs, tests/why-at-write.test.mjs",
+      "where": "Timing regression tests across five suites",
+      "before": "Tight 500 ms to 6000 ms wall-clock assertions flaked on busy CI runners",
+      "after": "Median-of-three CPU scaling (5 s CPU cap) and warm baseline-calibrated bounds (< 10 s hook timeout) pass with zero M5 blocking findings",
+      "tests": [
+        "tests/guards-outside.test.mjs::a command that names a kit project runs that project's guards",
+        "tests/guards-outside.test.mjs::a nested brace list or a range with a plus sign names the project bash builds",
+        "tests/guards-outside.test.mjs::a capital class, a bracket set with a comma and a chain of cd .. name the project; big ordinary commands run",
+        "tests/guards-outside.test.mjs::one wildcard over many folders runs; a project among them, or a later wildcard read from them, still holds",
+        "tests/guards-outside.test.mjs::a class with a capital later in the name names the project; dotted names beside 250 folders read in time",
+        "tests/kit-report.test.mjs::the report scrub passes a report about the kit and refuses every way it could name the project",
+        "tests/rule-cues-quiet.test.mjs::a 200 KB prompt of repeated words returns fast with no cue",
+        "tests/why-at-write.test.mjs::H4: a why-less test written indented, with a variable name, through an alias or in a forEach is refused naming its line"
+      ]
+    },
+    {
+      "id": "U3",
+      "kind": "fixed",
+      "reach": "kit",
+      "text": "K260 updates `project/.claude/release-check.mjs` to accept both undotted (`v1570-step6`) and dotted (`v1.57.0-step6`) committed non-empty Step 6 blobs while requiring undotted blobs to name the exact dotted tag.",
+      "evidence": "project/.claude/release-check.mjs, tests/release-check.test.mjs",
+      "where": "Release check workbench verification",
+      "before": "Only dotted `results/<tag>-step6/RESULT.md` passed K260",
+      "after": "Both undotted and dotted non-empty committed blobs pass, with exact tag verification on undotted folders",
+      "tests": [
+        "tests/release-check.test.mjs::release-check accepts committed undotted and dotted workbench step 6 folders and fails closed when uncommitted"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Keep `safe-spawn.cjs` `GIT_CONFIG_*` stripping intact and set local config in `gate-set.test.mjs`",
+      "why": "Preserves `safe-spawn.cjs` environment isolation while preventing background maintenance flakes in throwaway fixture repos."
+    },
+    {
+      "decision": "Require undotted workbench `RESULT.md` blobs to name the exact dotted tag",
+      "why": "Prevents non-injective `flatTag` collisions (such as `v1.10.0` vs `v11.0.0`) while remaining compatible with all historical undotted workbench folders."
+    },
+    {
+      "decision": "Clamp `guards-outside.test.mjs` baseline median to `[200, 360]` ms with `< 10000` ms per-call ceilings",
+      "why": "Keeps every single-call ceiling inside the 10 s hook timeout, avoids tightening fast Linux runners past legacy limits, and clears C7 M5 scanning."
+    }
+  ],
+  "verification": [
+    "Targeted `fast-patch-gate.mjs run-tests` runs pass across all eight edited test suites.",
+    "`build-record.mjs check`, `closeout.mjs check`, `release-notes/audit.mjs`, and `kit.mjs build` pass.",
+    "`patch-budget-check` passes unit (`53/250`) and sweep-fix (`44/159`, `0.8x`) budgets; `pre-pr-step6.mjs` passes with zero blocking findings."
+  ],
+  "upgrading": "Run `install user` first, then `install project` in each project to pick up the updated `release-check.mjs` workbench check.",
+  "limits": "Pre-existing `--workbench` origin validation and `safe-spawn.cjs` fixture maintenance flags stay deferred to keep v1.57.1 minimal-bedrock.",
+  "tests": {
+    "before": 3188,
+    "after": 3191,
+    "flips": "targeted suites pass locally; CI runs the full suite"
+  },
+  "sweep": {
+    "tier": "Feature (security-sensitive, public-text)",
+    "commit": "25670d3919f0dfe087b070d6dd317bc8f327d203",
+    "dimensions": [
+      {
+        "name": "Privacy",
+        "result": "Zero secret shapes, no host paths, and no writes to user or project git config."
+      },
+      {
+        "name": "Supply chain",
+        "result": "Zero new dependencies; `test-run.mjs` env injection preserves caller entries and bounds `GIT_CONFIG_COUNT`."
+      },
+      {
+        "name": "Legal",
+        "result": "Pure ASCII prose across `VERSION`, `CHANGELOG.md`, `release-check.mjs`, and build records."
+      },
+      {
+        "name": "Code security",
+        "result": "Hardened `withGitNoMaintenance` against `GIT_CONFIG_PARAMETERS`, huge counts, and Windows mixed case; hardened K260 against trees, empty blobs, and `flatTag` collisions."
+      },
+      {
+        "name": "Gaps, scaling, test value",
+        "result": "Closed the 15s/20s/30s hook-timeout gap, switched CPU checks to median-of-three (5 s cap), and isolated `fast-cap` git config probes."
+      },
+      {
+        "name": "Alignment",
+        "result": "YES"
+      }
+    ],
+    "findings": {
+      "critical": 0,
+      "high": 1,
+      "medium": 3,
+      "low": 4
+    },
+    "accepted": [],
+    "deferred": [
+      "Pre-existing `--workbench` origin-slug check in `project/.claude/release-check.mjs` (R2-F2).",
+      "`safe-spawn.cjs` strips `GIT_CONFIG_*` by design; documented in `scripts/test-run.mjs` for fixtures using `safe-spawn` (R1-F4, R5-F3).",
+      "Cwd-relative `release-check.mjs` CLI path in `tests/release-check.test.mjs` kept untouched to preserve the post-sweep timeout gate line (R4-F8)."
+    ],
+    "fixes": [
+      {
+        "id": "fix-SF-1",
+        "finding": "SF-1",
+        "severity": "high",
+        "security": false,
+        "owner": false,
+        "text": "`guards-outside.test.mjs` calibrated baseline median `[200, 360]` ms and `< 10000` ms per-call hook ceilings",
+        "commit": "70e24bc7",
+        "test": "tests/guards-outside.test.mjs::a command that names a kit project runs that project's guards"
+      },
+      {
+        "id": "fix-SF-2",
+        "finding": "SF-2",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "`release-check.mjs` requires undotted workbench `RESULT.md` blobs to name the exact dotted tag",
+        "commit": "fa9b6bd1",
+        "test": "tests/release-check.test.mjs::release-check accepts committed undotted and dotted workbench step 6 folders and fails closed when uncommitted"
+      },
+      {
+        "id": "fix-SF-3",
+        "finding": "SF-3",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "`release-check.mjs` verifies `cat-file -t == blob` and `cat-file -s > 0` for Step 6 results",
+        "commit": "fa9b6bd1",
+        "test": "tests/release-check.test.mjs::release-check accepts committed undotted and dotted workbench step 6 folders and fails closed when uncommitted"
+      },
+      {
+        "id": "fix-SF-4",
+        "finding": "SF-4",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "`test-run.mjs` handles `GIT_CONFIG_PARAMETERS`, bounds `GIT_CONFIG_COUNT` scan, and folds Windows mixed-case keys",
+        "commit": "fa9b6bd1",
+        "test": "tests/fast-cap.test.mjs::test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT"
+      },
+      {
+        "id": "fix-SF-5",
+        "finding": "SF-5",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`kit-hooks.test.mjs` scales tick-box CPU check 60 to 600 with median-of-three sampling and 5 s CPU cap",
+        "commit": "70e24bc7",
+        "test": "tests/kit-hooks.test.mjs::K541: the attribution check stays fast on a line of tick boxes"
+      },
+      {
+        "id": "fix-SF-6",
+        "finding": "SF-6",
+        "severity": "medium",
+        "security": false,
+        "owner": false,
+        "text": "`kit-report`, `rule-cues-quiet`, and `why-at-write` use median-of-three CPU sampling with 5 s CPU cap",
+        "commit": "70e24bc7",
+        "test": "tests/kit-report.test.mjs::the report scrub passes a report about the kit and refuses every way it could name the project"
+      },
+      {
+        "id": "fix-SF-7",
+        "finding": "SF-7",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "`fast-cap.test.mjs` isolates host git config with `--show-origin` proof",
+        "commit": "c3dd2c5c",
+        "test": "tests/fast-cap.test.mjs::test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT",
+        "reason": "Extends U1 new test added before sweep with host config isolation"
+      },
+      {
+        "id": "fix-SF-8",
+        "finding": "SF-8",
+        "severity": "low",
+        "security": false,
+        "owner": false,
+        "text": "`CHANGELOG.md` and `release-check.mjs` usage/missing messages align with fixture local config and both folder forms",
+        "commit": "fa9b6bd1",
+        "test": "no test: no real input"
+      }
+    ]
+  }
+}

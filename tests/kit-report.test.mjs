@@ -88,9 +88,18 @@ test('the report scrub passes a report about the kit and refuses every way it co
 	assert.ok(scrub({ ...CLEAN, note: 'larkspur team saw it' }, knownWords(projectDir, home)).some((w) => /names this project/.test(w)));
 	for (const [k, v] of [['severity', 'urgent'], ['area', 'payments'], ['kind', 'idea'], ['project', 'orbitwhale'], ['kit_line', 0], ['created', 'yesterday'], ['id', 'R-1']]) refused({ [k]: v }, new RegExp(k));
 	// Past its cap the text is not read on, so a long line is refused at once.
-	const t0 = Date.now();
-	refused({ note: 'a.'.repeat(500000) }, /over 1500 characters/);
-	assert.ok(Date.now() - t0 < 2000, 'a long note is refused quickly');
+	// K541: measure in-process CPU scaling (2,000 vs 500,000 pairs) instead of a tight wall-clock ceiling.
+	const scrubCpuMs = (n) => {
+		const c0 = process.cpuUsage();
+		refused({ note: 'a.'.repeat(n) }, /over 1500 characters/);
+		const u = process.cpuUsage(c0);
+		return (u.user + u.system) / 1000;
+	};
+	scrubCpuMs(2000);
+	const baseCpu = Math.max(scrubCpuMs(2000), 15);
+	const bigCpu = [scrubCpuMs(500000), scrubCpuMs(500000), scrubCpuMs(500000)].sort((a, b) => a - b)[1];
+	assert.ok(bigCpu <= baseCpu * 25, `a long note took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for a short over-cap note`);
+	assert.ok(bigCpu < 5000, `a long note exceeded 5s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 // why: guards rule:outward-acts (a report's text leaves the PC only after the owner reads it, and only to the one repo)

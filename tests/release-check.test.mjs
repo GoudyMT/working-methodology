@@ -822,3 +822,70 @@ test('U3a fail-closed: release-check missing --workbench or pre-grade-check miss
 	const logged = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
 	assert.match(logged, /pre-grade fault: retired anchor missing: rules\/code\.md#gone/); // pin: 1 (pre-grade fault line)
 });
+
+// why: catches release-check rejecting committed undotted workbench step 6 folders or passing uncommitted ones
+test('release-check accepts committed undotted and dotted workbench step 6 folders and fails closed when uncommitted', () => {
+	const makeWb = () => {
+		const wb = kitTemp.makeTemp('rc-wb-flat-');
+		sh(wb, 'init', '-q', '-b', 'main');
+		fs.writeFileSync(path.join(wb, 'README.md'), 'workbench\n');
+		sh(wb, 'add', '.');
+		sh(wb, 'commit', '-qm', 'base');
+		return wb;
+	};
+	// (a) and (b): uncommitted undotted fails closed, committed undotted passes.
+	const tFlat = setup();
+	const wbFlat = makeWb();
+	const logFlat = path.join(tFlat.project, '.git', 'kit-release-checks.jsonl');
+	const runFlat = () => releaseCheck({ ...tFlat.opts, workbench: wbFlat }, tFlat.deps);
+	fs.mkdirSync(path.join(wbFlat, 'results', 'v110-step6'), { recursive: true });
+	fs.writeFileSync(path.join(wbFlat, 'results', 'v110-step6', 'RESULT.md'), '# v1.1.0 verify\n');
+	const uncommitted = runFlat();
+	assert.equal(uncommitted.ok, false, 'an uncommitted undotted result fails closed');
+	assert.equal(fs.existsSync(logFlat), false, 'nothing is logged while undotted result is uncommitted');
+	const uncommittedOut = tFlat.lines.join('\n');
+	assert.match(uncommittedOut, /results\/v110-step6\/RESULT\.md/, 'failure names undotted path');
+	assert.match(uncommittedOut, /results\/v1\.1\.0-step6\/RESULT\.md/, 'failure names dotted path');
+	sh(wbFlat, 'add', '.');
+	sh(wbFlat, 'commit', '-qm', 'undotted result');
+	assert.equal(runFlat().ok, true, tFlat.lines.join('\n'));
+	assert.ok(fs.existsSync(logFlat), 'committed undotted result logs complete check');
+	// (b2): a committed 0-byte file and a committed directory at the result path both fail closed.
+	const tBad = setup();
+	const wbBad = makeWb();
+	fs.mkdirSync(path.join(wbBad, 'results', 'v110-step6'), { recursive: true });
+	fs.writeFileSync(path.join(wbBad, 'results', 'v110-step6', 'RESULT.md'), '');
+	sh(wbBad, 'add', '.');
+	sh(wbBad, 'commit', '-qm', 'empty result');
+	assert.equal(releaseCheck({ ...tBad.opts, workbench: wbBad }, tBad.deps).ok, false, 'a committed 0-byte RESULT.md fails closed');
+	const tDir = setup();
+	const wbDir = makeWb();
+	fs.mkdirSync(path.join(wbDir, 'results', 'v110-step6', 'RESULT.md'), { recursive: true });
+	fs.writeFileSync(path.join(wbDir, 'results', 'v110-step6', 'RESULT.md', 'keep'), 'x\n');
+	sh(wbDir, 'add', '.');
+	sh(wbDir, 'commit', '-qm', 'directory result');
+	assert.equal(releaseCheck({ ...tDir.opts, workbench: wbDir }, tDir.deps).ok, false, 'a committed directory at RESULT.md fails closed');
+	// (b3): v1.10.0 and v11.0.0 flatten to the same folder; the body must name the exact tag.
+	const tCol = setup();
+	const wbCol = makeWb();
+	fs.mkdirSync(path.join(wbCol, 'results', 'v1100-step6'), { recursive: true });
+	fs.writeFileSync(path.join(wbCol, 'results', 'v1100-step6', 'RESULT.md'), '# v11.0.0 verify\n');
+	sh(wbCol, 'add', '.');
+	sh(wbCol, 'commit', '-qm', 'collision result');
+	assert.equal(releaseCheck({ ...tCol.opts, tag: 'v1.10.0', workbench: wbCol }, tCol.deps).ok, false, 'a v11.0.0 result does not satisfy v1.10.0');
+	// (c): committed dotted still passes.
+	const tDot = setup();
+	const wbDot = makeWb();
+	fs.mkdirSync(path.join(wbDot, 'results', 'v1.1.0-step6'), { recursive: true });
+	fs.writeFileSync(path.join(wbDot, 'results', 'v1.1.0-step6', 'RESULT.md'), '# step 6\n');
+	sh(wbDot, 'add', '.');
+	sh(wbDot, 'commit', '-qm', 'dotted result');
+	assert.equal(releaseCheck({ ...tDot.opts, workbench: wbDot }, tDot.deps).ok, true, tDot.lines.join('\n'));
+	// (d): missing --workbench CLI output names the undotted canonical path.
+	const proj = kitTemp.makeTemp('rc-cli-flat-');
+	sh(proj, 'init', '-q', '-b', 'main');
+	const cli = spawnSync(process.execPath, [path.resolve('project/.claude/release-check.mjs'), 'v1.1.0', '--pr', '5', '--repo', 'GoudyMT/working-methodology'], { cwd: proj, encoding: 'utf8', timeout: 60000 });
+	assert.notEqual(cli.status, 0, cli.stdout);
+	assert.match(`${cli.stdout}${cli.stderr}`, /results\/v110-step6\/RESULT\.md/, 'missing --workbench names undotted path');
+	assert.match(`${cli.stdout}${cli.stderr}`, /results\/v1\.1\.0-step6\/RESULT\.md/, 'missing --workbench names dotted path');
+});

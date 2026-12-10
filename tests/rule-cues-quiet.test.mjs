@@ -48,16 +48,26 @@ test('the sweep cue names the kit\'s CLAUDE.md template, not the project\'s own 
 
 // A pasted log with no full stop made each cue regex scan to the end of the text: quadratic, hanging every prompt.
 // why: guards rule:kit-standards
+// planted: {"file":"scripts/kit.mjs","was":"return new RegExp(c.when, 'i').test(text);","to":"return !new RegExp(c.when, 'i').test(text);"}
 test('a 200 KB prompt of repeated words returns fast with no cue', async () => {
   const kitTools = await import('../scripts/kit.mjs');
   assert.equal(typeof kitTools.ruleCues, 'function', 'the rule cues exist');
   // Both words start a [^.?!]* scan in a cue's regex; with no full stop each scan runs to the end of the paste.
-  const big = 'review ideas '.repeat(16000);
-  const t0 = Date.now();
-  const out = kitTools.ruleCues({ kit: path.resolve('.'), prompt: big });
-  const ms = Date.now() - t0;
-  assert.equal(out, '', 'no cue on filler');
-  assert.ok(ms < 1000, `took ${ms} ms`);
+  // K541: measure in-process CPU scaling (1,600 vs 16,000 repeats) instead of a tight wall-clock ceiling.
+  const kitDir = path.resolve('.');
+  const cueCpuMs = (n) => {
+    const prompt = 'review ideas '.repeat(n);
+    const c0 = process.cpuUsage();
+    const out = kitTools.ruleCues({ kit: kitDir, prompt });
+    const u = process.cpuUsage(c0);
+    assert.equal(out, '', 'no cue on filler');
+    return (u.user + u.system) / 1000;
+  };
+  cueCpuMs(1600);
+  const baseCpu = Math.max(cueCpuMs(1600), 15);
+  const bigCpu = [cueCpuMs(16000), cueCpuMs(16000), cueCpuMs(16000)].sort((a, b) => a - b)[1];
+  assert.ok(bigCpu <= baseCpu * 25, `200 KB prompt took ${Math.round(bigCpu)} ms CPU vs ${Math.round(baseCpu)} ms for 20 KB`);
+  assert.ok(bigCpu < 5000, `200 KB prompt exceeded 5s CPU safety ceiling (${Math.round(bigCpu)} ms)`);
 });
 
 function gitRepo() {

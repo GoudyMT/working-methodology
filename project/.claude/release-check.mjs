@@ -7,7 +7,8 @@
 // Usage (from the project folder; the PR is the one whose merge is released):
 //   node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>]
 //                                  [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]
-//   --workbench   the workbench repo, whose HEAD must hold results/<tag>-step6/RESULT.md (K260); the kit repo needs it
+//   --workbench   the workbench repo, whose HEAD must hold results/<flatTag>-step6/RESULT.md (undotted) or
+//                 results/<tag>-step6/RESULT.md (dotted) (K260); the kit repo needs it
 //   --plugin      a plugin build (kit.mjs build plugin) whose kit-build.json must record the tag and its commit (K179)
 //   --result      a verify's result file, whose "Re-run: <what>: recorded <n>, re-run <n>" line must match (J1)
 //   --repo        the GitHub repo; by default the one the project's origin remote names
@@ -323,10 +324,18 @@ export function releaseCheck({ tag, pr, project, repo, copy, installed, result, 
 			: !m ? `${result} has no "Re-run:" line (Re-run: <what>: recorded <n>, re-run <n>)`
 				: num(m[2]) !== num(m[3]) ? `${one(m[1])} recorded ${m[2]}, but the re-run gave ${m[3]}: the item does not move` : null);
 	}
-	// K260: the step 6 result counts only as the workbench's HEAD holds it.
+	// K260: the step 6 result counts only as the workbench's HEAD holds it; historical workbench folders use undotted tags (v1570) while newer specs use dotted tags (v1.57.0).
 	if (workbench) {
-		const rel = `results/${tag}-step6/RESULT.md`;
-		step(`workbench step 6 result for ${tag}`, g(workbench, 'cat-file', '-e', `HEAD:./${rel}`).status === 0 ? null : `${rel} is not committed in ${workbench}`);
+		const flatTag = String(tag).replace(/\./g, '');
+		const rels = [...new Set([`results/${flatTag}-step6/RESULT.md`, `results/${tag}-step6/RESULT.md`])];
+		const tagRe = new RegExp(`(?:^|[^0-9A-Za-z._-])${String(tag).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z._-])`);
+		const found = rels.some((rel) => {
+			if (g(workbench, 'cat-file', '-t', `HEAD:./${rel}`).stdout.trim() !== 'blob') return false;
+			if (!(Number(g(workbench, 'cat-file', '-s', `HEAD:./${rel}`).stdout.trim()) > 0)) return false;
+			// The undotted folder is not one-to-one with a tag (v1.10.0 and v11.0.0 both flatten to v1100), so its body must name the exact tag.
+			return rel === `results/${tag}-step6/RESULT.md` || tagRe.test(g(workbench, 'cat-file', '-p', `HEAD:./${rel}`).stdout);
+		});
+		step(`workbench step 6 result for ${tag}`, found ? null : `${rels.join(' or ')} is not committed in ${workbench}`);
 	}
 	// K523: the row names which steps ran. The kit's own repo (any case of the slug) is full only when all 12 steps ran; any other repo is full.
 	const kitSteps = steps - (workbench ? 1 : 0);
@@ -367,7 +376,9 @@ if (isMain(import.meta.url, process.argv[1])) {
 		process.stdout.write(`${o.why}\nusage: node .claude/release-check.mjs <tag> --pr <n> [--repo <owner/name>] [--copy <release copy>] [--installed <project>] [--result <RESULT.md>] [--plugin <plugin build>] [--workbench <dir>]\n`);
 		process.exitCode = 2;
 	} else if (!o.workbench && String(o.repo || repoOf(git(process.cwd(), 'remote', 'get-url', 'origin').stdout)).toLowerCase() === KIT_REPO) {
-		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds results/${one(o.tag)}-step6/RESULT.md.\n`);
+		const flatTag = one(o.tag).replace(/\./g, '');
+		const both = flatTag === one(o.tag) ? `results/${flatTag}-step6/RESULT.md` : `results/${flatTag}-step6/RESULT.md (or results/${one(o.tag)}-step6/RESULT.md)`;
+		process.stdout.write(`MISSING --workbench <dir>: a kit release is checked with the workbench that holds ${both}.\n`);
 		process.exitCode = 1;
 	} else {
 		const r = releaseCheck({ tag: o.tag, pr: o.pr, repo: o.repo, project: process.cwd(), copy: o.copy && path.resolve(o.copy), installed: o.installed && path.resolve(o.installed), result: o.result && path.resolve(o.result), plugin: o.plugin && path.resolve(o.plugin), sha: o.sha, workbench: o.workbench && path.resolve(o.workbench) });
