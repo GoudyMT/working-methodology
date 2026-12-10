@@ -735,9 +735,9 @@ test('U4 Intake #46/#50 build-record executingNamesOf matches whyRule.codeLines 
 	const tick = String.fromCharCode(96);
 	assert.deepEqual(names('for (const n of [1, 2]) {', `\ttest(${tick}looped \${n}${tick}, () => {});`, '}', "test('after the loop', () => {});"), ['after the loop']);
 	assert.deepEqual(names("describe('x', () => {", "\ttest('nested', () => {});", '});', "test('margin', () => {});"), ['margin']);
-	assert.deepEqual(names("const g = 'src/**/*.mjs';", "const h = 'tests/*';", "test('after a glob', () => {});", '// */'), ['after a glob']);
+	assert.deepEqual(names("const g = 'src/**" + "/*.mjs';", "const h = 'tests/*';", "test('after a glob', () => {});", '// *' + '/'), ['after a glob']);
 	assert.deepEqual(names("test('skipped', { skip: true }, () => {});", "test('later', { todo: 'soon' }, () => {});", "test('runs', { skip: false }, () => {});"), ['runs']);
-	assert.deepEqual(names("test('before the sweep', () => {});", `const sample = ${tick}`, "test('inside a template', () => {});", `${tick};`, '/*', "test('inside a comment', () => {});", '*/', "test('added after the sweep', () => {});"), ['before the sweep', 'added after the sweep']);
+	assert.deepEqual(names("test('before the sweep', () => {});", `const sample = ${tick}`, "test('inside a template', () => {});", `${tick};`, '/*', "test('inside a comment', () => {});", '*' + '/', "test('added after the sweep', () => {});"), ['before the sweep', 'added after the sweep']);
 
 	// The post-sweep half: an item may not name a test the sweep commit did not have.
 	const repo = kitTemp.makeTemp('record-parity-');

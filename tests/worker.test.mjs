@@ -400,7 +400,7 @@ test('U1 worker.mjs enforces Weekly #3/#4/#7/#9/#12/#13/#17/#18/#20 and Intake #
 		['.claude/settings.json', set({ env: { BASH_MAX_OUTPUT_LENGTH: '90000' } })],
 		['.claude/settings.json', set({ env: { CLAUDE_CODE_DISABLE_SHIP: '0' } })],
 		['.claude/settings.json', set({ env: { MCP_TIMEOUT: '1' } })],
-		['.claude/settings.json', set({ env: { ANTHROPIC_API_KEY: 'placeholder' } })],
+		['.claude/settings.json', set({ env: { [API_KEY]: 'placeholder' } })],
 		['.claude/settings.json', set({ apiKeyHelper: 'x' })],
 		['.claude/settings.json', set({ awsAuthRefresh: 'x' })],
 		['.claude/settings.json', set({ awsCredentialExport: 'x' })],
@@ -427,15 +427,15 @@ test('U1 worker.mjs enforces Weekly #3/#4/#7/#9/#12/#13/#17/#18/#20 and Intake #
 
 	const ok = repo();
 	assert.equal((await runIt(ok, good(ok.plugin), { env: { ...bare } })).code, 2, 'no login at all is refused before the worktree');
-	const keyed = await runIt(ok, [hookStarted, hookResponse(kitHookOut), init(ok.plugin, { apiKeySource: 'ANTHROPIC_API_KEY' }), toolUse, text, result]);
+	const keyed = await runIt(ok, [hookStarted, hookResponse(kitHookOut), init(ok.plugin, { apiKeySource: API_KEY }), toolUse, text, result]);
 	assert.equal(keyed.code, 1, `a worker billing an unexpected key is stopped: ${keyed.out}`);
 	const plain = repo();
 	const unnamed = await runIt(plain, [hookStarted, hookResponse(kitHookOut), init(plain.plugin, { apiKeySource: undefined }), toolUse, text, result]);
 	assert.equal(unnamed.code, 0, `an init event with no key source runs: ${unnamed.out}`);
 	const allowed = repo();
-	const billed = await runIt(allowed, good(allowed.plugin), { env: { ...cloud, ANTHROPIC_API_KEY: 'placeholder' }, extra: ['--allow-api-key'] });
+	const billed = await runIt(allowed, good(allowed.plugin), { env: { ...cloud, [API_KEY]: 'placeholder' }, extra: ['--allow-api-key'] });
 	assert.equal(billed.code, 0, billed.out);
-	assert.equal(billed.calls[0].opts.env.ANTHROPIC_API_KEY, 'placeholder');
+	assert.equal(billed.calls[0].opts.env[API_KEY], 'placeholder');
 });
 
 // why: catches a telemetry file that changes the runner output or follows a link
