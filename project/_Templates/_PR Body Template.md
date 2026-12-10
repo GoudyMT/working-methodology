@@ -10,7 +10,7 @@
 
 ## Standard (large: a feature, sub-project or arc)
 
-> **Detailed, not a wall.** For engineers, in plain speak: short active sentences, one idea per bullet. Never cut a detail to make the body shorter; move evidence into a fold (`<details>`). Changes read as a **before / after table**; design decisions and the review result stay **on screen**; the file list and every gate result are left to GitHub's Files and Checks tabs. State the end result, not per-step tallies: keep a number only when it is the result or the reader acts on it (the pr-body skill). Ceilings: <!-- PROJECT ADAPTER A16: e.g. at most 1,550 words in all, 850 on screen, 240 characters per bullet --> `<total>` words, `<on screen>` on screen, `<chars>` per bullet. Audit: `<audit command> <body> "<title>"`.
+> **Detailed, not a wall.** For engineers, in plain speak: short active sentences, one idea per bullet. Never cut a detail to make the body shorter; move evidence into a fold (`<details>`). Changes read as a **before / after table**; the **Value Card** (from 1.58.0) keeps the BLUF, at most 3 rows, the `Proof:` line and the Lead Visual on screen, while `Design decisions`, `Verification` and `Review` go in `<details>` folds (`foldDetails: false` in the build record keeps them unfolded; the audit takes both); the file list and every gate result are left to GitHub's Files and Checks tabs. State the end result, not per-step tallies: keep a number only when it is the result or the reader acts on it (the pr-body skill). Ceilings: <!-- PROJECT ADAPTER A16: e.g. at most 1,550 words in all, 850 on screen, 240 characters per bullet --> `<total>` words, `<on screen>` on screen, `<chars>` per bullet. Audit: `<audit command> <body> "<title>"`.
 
 ```md
 ## <Area>: <one line of what this builds>
@@ -57,8 +57,11 @@ Version alignment: YES. <one line>.
 A row, fold or line that would say "not touched" or "not applicable" is left out: the project lists its review
 dimensions in `.kit/pr-body.json` (adapter A16), and GitHub already shows the files and every check.
 
-**Visuals (an optional fifth section, after Review):** only when measured tokens, the file sizes behind them, or a
-measured wait moved. `node .claude/visuals.mjs <base> <head> --body <body.md>` writes it from `.kit/visuals.json`
+**Visuals (an optional fifth section, after Review):** the Lead Visual, never metrics-only. A change a person can see
+carries a standalone commit-pinned screenshot, `![Screenshot: <id>: alt](.../raw/<40-hex sha>/docs/visuals/<name>.png)`,
+with no fake Before image and no metrics table; 2 or more images go in one gallery fold bound by `visuals.itemIds`
+(at most 6). Fail-closed: 40-hex SHA, the repo's own origin, `.png` only, no `<img>` tag, no private data. A measured
+change (tokens, the file sizes behind them, or a measured wait) uses the chart form: `node .claude/visuals.mjs <base> <head> --body <body.md>` writes it from `.kit/visuals.json`
 (`--fold` writes it as a `Visuals:` fold after the review instead): the outcome sentence (dollars at the uncached
 price, time waited, or window share), a chart, the table `| Metric | Before | After | Change | Limit | Source |`,
 and one why line per row for you to fill. The audit recomputes every change and derived row, checks the outcome's
