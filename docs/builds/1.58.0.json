@@ -70,28 +70,28 @@
     }
   ],
   "verification": [
-    "Targeted `fast-patch-gate.mjs run-tests` passes across all seven edited test suites (`51 + 34 + 19 + 134 = 238` tests, 0 failures).",
-    "All five mirror pairs stay byte-identical; `G3-V1` template pin and `50` historical build records stay intact.",
-    "Armed `scripts/recall.mjs gate` (3 GRADED files), `build-record.mjs check`, `closeout.mjs check`, `release-notes/audit.mjs`, and `pre-pr-step6.mjs` pass."
+    "Targeted `fast-patch-gate.mjs run-tests` passes across all seven edited test suites (`56 + 40 + 21 + 137 = 254` tests, 0 failures).",
+    "All five mirror pairs stay byte-identical; `G3-V1` template pin and historical build records stay intact.",
+    "Checks `build-record.mjs check`, `closeout.mjs check`, and `release-notes/audit.mjs` pass; armed `scripts/recall.mjs gate` (3 GRADED files) and `pre-pr-step6.mjs` gate push."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up the updated PR/release visuals audits, skills, and hooks.",
   "limits": "Extended polyglot test-skip guards (`shadow-116-c3-test-skip-guards`) and 4-family `agent-model` (`holds.json` `log`) ship in shadow/log soak mode until soak criteria clear.",
   "tests": {
     "before": 3191,
-    "after": 3209,
+    "after": 3225,
     "flips": "targeted suites pass locally; CI runs the full 177-suite matrix"
   },
   "sweep": {
     "tier": "Feature (security-sensitive, public-text)",
-    "commit": "97ac8e1100000000000000000000000000000000",
+    "commit": "b9ab1f746a18850e1eb13384f927bd22d22e6ee7",
     "dimensions": [
       {
         "name": "Privacy",
-        "result": "Zero secret shapes, no host paths, and private-data bans enforced on standalone screenshots."
+        "result": "Zero secret shapes, no host paths, whole-body private-data and outside-Visuals image bans enforced."
       },
       {
         "name": "Supply chain",
-        "result": "Zero new dependencies; fail-closed fallback table and repo-origin pinning preserved."
+        "result": "Zero new dependencies; fail-closed fallback table, ERR_REQUIRE_ESM handling, and null-repo refusal preserved."
       },
       {
         "name": "Legal",
@@ -99,11 +99,11 @@
       },
       {
         "name": "Code security",
-        "result": "128 B ASCII deny caps, 0 B allow stdout, K543/K547 fence closures, and 4-family canonical dedupe verified."
+        "result": "128 B ASCII deny caps, 0 B allow stdout, K543/K547 fence closures, unranked model and malformed-slot fail-closed checks verified."
       },
       {
         "name": "Gaps, scaling, test value",
-        "result": "238 targeted tests pass across 7 suites; BASE_COMPAT verified against origin/main audit rules."
+        "result": "254 targeted tests pass across 7 suites including 19x19 fallback parity and real guard.cjs stdout checks."
       },
       {
         "name": "Alignment",
@@ -112,12 +112,181 @@
     ],
     "findings": {
       "critical": 0,
-      "high": 0,
-      "medium": 0,
-      "low": 0
+      "high": 6,
+      "medium": 7,
+      "low": 3
     },
     "accepted": [],
-    "deferred": [],
-    "fixes": []
+    "deferred": [
+      "R1-F5: git ancestor reachability check on pinned image SHA deferred (non-blocking; 40-hex commit pinning enforced).",
+      "R3-F2: cross-slot effort cap check deferred because it contradicts the locked H22 spec (effort outside target.options is ignored on target calls).",
+      "R4-F3 / R5-F5: hoisting shared test helpers outside test() blocks violates scripts/test-integrity.mjs.",
+      "R5-F8: twin parity check already covered by kit-install and kit-multi-install suites.",
+      "R6-F3: foldDetails false with no PNG already enforced on docs/builds/1.58.0.json.",
+      "R7-F5: shell-write skip soak gap documented in shadow-116-c3 limits.",
+      "R7-F6: install user ordering already documented in upgrading."
+    ],
+    "fixes": [
+      {
+        "id": "fix-SF-1",
+        "finding": "SF-1",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Scoped visuals.mjs fold terminator strictly to ### PR bodies with exact </details> close",
+        "commit": "c481bd4b",
+        "test": "tests/visuals.test.mjs::U1 R1-F1 a ### Visuals ends only at a complete fold, and a ## release section never ends at one"
+      },
+      {
+        "id": "fix-SF-2",
+        "finding": "SF-2",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Added Value Card order check and whole-body outside-Visuals private-data and image scans in pr-body-audit.mjs",
+        "commit": "c481bd4b",
+        "test": "tests/visuals.test.mjs::U1 R1-F2 pr-body-audit refuses private data or an image hidden in a fold, and a Visuals fold out of order"
+      },
+      {
+        "id": "fix-SF-3",
+        "finding": "SF-3",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Scanned all prose lines in standalone screenshot sections for measured figures in `visuals.mjs`",
+        "commit": "c481bd4b",
+        "test": "tests/visuals.test.mjs::U1 R1-F3 a measured figure in a later paragraph of a screenshot section is refused"
+      },
+      {
+        "id": "fix-SF-4",
+        "finding": "SF-4",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Refused any Visuals image when opts.repo is explicitly null for a non-GitHub origin",
+        "commit": "c481bd4b",
+        "test": "tests/visuals.test.mjs::U1 R1-F4 an origin that is not a GitHub repo refuses every Visuals image"
+      },
+      {
+        "id": "fix-SF-5",
+        "finding": "SF-5",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "Loaded `docs/builds/<version>.json` in release-notes audit and aligned release-notes `SKILL.md` and `_PR Body Template.md`",
+        "commit": "c481bd4b",
+        "test": "tests/visuals.test.mjs::U1 R1-F6 the release audit reads docs/builds/<version>.json and binds each screenshot to a record item"
+      },
+      {
+        "id": "fix-SF-6",
+        "finding": "SF-6",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Ran unrecordedRun unconditionally for all listed roles including writer in edit-fence.cjs",
+        "commit": "4099c2cc",
+        "test": "tests/why-at-write.test.mjs::R2-F1: a writer shell call that runs an unrecorded script or writes to a target built by the shell is refused, a recorded script and a plain listed write pass"
+      },
+      {
+        "id": "fix-SF-7",
+        "finding": "SF-7",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Pinned NG #109 behaviour confirming edit-fence.cjs contains zero #116 C3 skip logic",
+        "commit": "4099c2cc",
+        "test": "tests/why-at-write.test.mjs::NG #109 behaviour: the edit fence lets a listed test file with a skip through, because the #116 C3 guard lives only in why-rule.cjs"
+      },
+      {
+        "id": "fix-SF-8",
+        "finding": "SF-8",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Held blind and dynamic shell write targets on main worktrees in edit-on-main.cjs with 0 B allow and 128 B ASCII deny",
+        "commit": "4099c2cc",
+        "test": "tests/edit-on-main.test.mjs::R2-F5: edit-on-main holds a shell write with an unreadable target on a main worktree, passes it on a feature branch, and keeps the 0 B allow and the 128 B ASCII deny"
+      },
+      {
+        "id": "fix-SF-9",
+        "finding": "SF-9",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "Held hard-linked tracking records (nlink > 1), path traversal, and compound shell writes on main in edit-on-main.cjs",
+        "commit": "4099c2cc",
+        "test": "tests/edit-on-main.test.mjs::R2-F8: edit-on-main holds path traversal out of a tracking record, a compound shell write and a hard-linked tracking record on main, and still allows the plain record"
+      },
+      {
+        "id": "fix-SF-10",
+        "finding": "SF-10",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Deduplicated nonJsSkipFaults by line index and hardened Python platformOnly, aliased, multiline, and unittest skip detection",
+        "commit": "4099c2cc",
+        "test": "tests/test-contract.test.mjs::#116 C3 sweep: Python platform exemption reads only the condition, and multi-line, aliased and unittest skips are held"
+      },
+      {
+        "id": "fix-SF-11",
+        "finding": "SF-11",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Added Go rune literals, go:build ignore, Rust multiline cfg_attr/cfg(false), and rejected OR/true/any() platform exemptions",
+        "commit": "4099c2cc",
+        "test": "tests/test-contract.test.mjs::#116 C3 sweep: Go rune literals, go:build ignore and Rust multi-line attributes are read, and platform exemptions refuse OR, true and any( )"
+      },
+      {
+        "id": "fix-SF-12",
+        "finding": "SF-12",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Covered multiline JS skips, aliased/default imports, runIf, and renamed test callback context parameters in why-rule.cjs",
+        "commit": "4099c2cc",
+        "test": "tests/test-contract.test.mjs::#116 C3 sweep: JS skips split over lines, imported under another name, runIf and a renamed callback context are held, and a platform condition with || true is not exempt"
+      },
+      {
+        "id": "fix-SF-13",
+        "finding": "SF-13",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Logged shadow skip-guard crashes under `shadow-116-c3-test-skip-guards` at small tier in shadow mode",
+        "commit": "4099c2cc",
+        "test": "tests/test-contract.test.mjs::#116 C3 sweep: a crash in the shadow skip guard is logged under its own id at the small tier, and at high once enforced"
+      },
+      {
+        "id": "fix-SF-14",
+        "finding": "SF-14",
+        "severity": "high",
+        "security": true,
+        "owner": false,
+        "text": "Failed closed on unranked model IDs and non-string model slots, seated role files by catalog rank, and pinned real guard.cjs stdout caps",
+        "commit": "638b1d20",
+        "test": "tests/guard-dispatch.test.mjs::U4 agent-model fails closed on unranked ids and malformed model slots, caps at the highest effort, seats a role file by its catalog rank, and the real hook prints 0 B on allow and at most 128 B ASCII on deny"
+      },
+      {
+        "id": "fix-SF-15",
+        "finding": "SF-15",
+        "severity": "medium",
+        "security": true,
+        "owner": false,
+        "text": "Aligned `agent-model.cjs` `fallbackTable` with `model-table.mjs` across all 19x19 pairs and efforts",
+        "commit": "638b1d20",
+        "test": "tests/model-table.test.mjs::U4 fallbackTable matches model-table.mjs on every model pair and effort: rank, meetsFloor and normalizeEffort"
+      },
+      {
+        "id": "fix-SF-16",
+        "finding": "SF-16",
+        "severity": "low",
+        "security": true,
+        "owner": false,
+        "text": "Treated `ERR_REQUIRE_ESM` like `MODULE_NOT_FOUND` in `agent-model.cjs` while keeping broken tables fail-closed",
+        "commit": "638b1d20",
+        "test": "tests/model-table.test.mjs::U4 agent-model reads the 19-model fallback when require of model-table.mjs throws ERR_REQUIRE_ESM, and still fails closed on a broken table"
+      }
+    ]
   }
 }
