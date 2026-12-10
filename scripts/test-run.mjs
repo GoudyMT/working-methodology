@@ -254,6 +254,32 @@ function select(root, files, strict = false) {
 // A run killed at CI's cap prints nothing it buffered, so each shard says which test it is in every minute, and its
 // result the moment it ends.
 const BEAT_MS = Number(process.env.KIT_RUN_BEAT_MS) || 60000;
+const GIT_NO_MAINTENANCE = [
+	['gc.auto', '0'],
+	['maintenance.auto', 'false'],
+];
+
+// Disable Git background auto-maintenance in test child processes without touching repo or user git config.
+export function withGitNoMaintenance(env) {
+	const out = { ...env };
+	const raw = typeof out.GIT_CONFIG_COUNT === 'string' && /^\d+$/.test(out.GIT_CONFIG_COUNT.trim())
+		? Number(out.GIT_CONFIG_COUNT.trim())
+		: 0;
+	let count = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+	const lastVal = new Map();
+	for (let i = 0; i < count; i++) {
+		const k = out[`GIT_CONFIG_KEY_${i}`];
+		if (typeof k === 'string') lastVal.set(k.toLowerCase(), out[`GIT_CONFIG_VALUE_${i}`]);
+	}
+	for (const [key, value] of GIT_NO_MAINTENANCE) {
+		if (lastVal.get(key) === value) continue;
+		out[`GIT_CONFIG_KEY_${count}`] = key;
+		out[`GIT_CONFIG_VALUE_${count}`] = value;
+		count += 1;
+	}
+	if (count > 0) out.GIT_CONFIG_COUNT = String(count);
+	return out;
+}
 
 function runOne(args, env, label, atFile) {
 	const t0 = Date.now();
@@ -261,7 +287,8 @@ function runOne(args, env, label, atFile) {
 		// Run from inside a test, node:test's own context variable would make the child report in its binary protocol.
 		// A run inside a run (the runner's own tests) must not inherit the outer run's shard, selection or map.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
-		const child = spawn(process.execPath, args, { env: { ...base, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile } });
+		const childEnv = withGitNoMaintenance({ ...base, ...(env.KIT_MAP_DIR ? {} : { KIT_MAP_OFF: '1' }), ...env, KIT_RUN_AT: atFile });
+		const child = spawn(process.execPath, args, { env: childEnv });
 		let out = '';
 		child.stdout.on('data', (d) => { out += d; });
 		child.stderr.on('data', (d) => { out += d; });
@@ -376,7 +403,7 @@ async function measure(argv) {
 		// A run inside a run must not inherit the outer run's shard, selection or map, and the files run with a throwaway
 		// Claude folder, as every test does.
 		const { NODE_TEST_CONTEXT, KIT_SHARD, KIT_PACK, KIT_ONLY, KIT_MAP_DIR, KIT_MAP_TEST, KIT_MAP_OFF, KIT_RUN_AT, ...base } = process.env;
-		const env = { ...base, KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir };
+		const env = withGitNoMaintenance({ ...base, KIT_MAP_OFF: '1', KIT_REPO: root, KIT_CLAUDE_HOME: claudeDir, CLAUDE_CONFIG_DIR: claudeDir });
 		const t0 = Date.now();
 		let ok = true;
 		for (const f of m.files) {

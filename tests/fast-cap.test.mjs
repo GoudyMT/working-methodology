@@ -82,3 +82,68 @@ test('KIT_TEST_FAST_MS overrides the cap', () => {
 	assert.doesNotMatch(unset.stdout + unset.stderr, /over the cap/, 'a 1.5 s test is over the 30 s default cap');
 	assert.match(unset.stdout + unset.stderr, /fast-lane cap 30000 ms/);
 });
+
+// why: catches test-run child processes leaving Git auto-maintenance enabled or clobbering GIT_CONFIG_COUNT
+test('test-run disables Git auto-maintenance in child env while preserving GIT_CONFIG_COUNT', async () => {
+	const { withGitNoMaintenance } = await import('../scripts/test-run.mjs');
+	const empty = {};
+	const added = withGitNoMaintenance(empty);
+	assert.deepEqual(empty, {}, 'must not mutate input env');
+	assert.equal(added.GIT_CONFIG_COUNT, '2');
+	assert.equal(added.GIT_CONFIG_KEY_0, 'gc.auto');
+	assert.equal(added.GIT_CONFIG_VALUE_0, '0');
+	assert.equal(added.GIT_CONFIG_KEY_1, 'maintenance.auto');
+	assert.equal(added.GIT_CONFIG_VALUE_1, 'false');
+	assert.deepEqual(withGitNoMaintenance(added), added, 'idempotent when already set');
+
+	const preserved = withGitNoMaintenance({
+		GIT_CONFIG_COUNT: '1',
+		GIT_CONFIG_KEY_0: 'kit.probe',
+		GIT_CONFIG_VALUE_0: 'yes',
+	});
+	assert.equal(preserved.GIT_CONFIG_COUNT, '3');
+	assert.equal(preserved.GIT_CONFIG_KEY_0, 'kit.probe');
+	assert.equal(preserved.GIT_CONFIG_VALUE_0, 'yes');
+	assert.equal(preserved.GIT_CONFIG_KEY_1, 'gc.auto');
+	assert.equal(preserved.GIT_CONFIG_VALUE_1, '0');
+	assert.equal(preserved.GIT_CONFIG_KEY_2, 'maintenance.auto');
+	assert.equal(preserved.GIT_CONFIG_VALUE_2, 'false');
+
+	const overridden = withGitNoMaintenance({
+		GIT_CONFIG_COUNT: '1',
+		GIT_CONFIG_KEY_0: 'gc.auto',
+		GIT_CONFIG_VALUE_0: '256',
+	});
+	assert.equal(overridden.GIT_CONFIG_COUNT, '3');
+	assert.equal(overridden.GIT_CONFIG_KEY_1, 'gc.auto');
+	assert.equal(overridden.GIT_CONFIG_VALUE_1, '0');
+	assert.equal(overridden.GIT_CONFIG_KEY_2, 'maintenance.auto');
+	assert.equal(overridden.GIT_CONFIG_VALUE_2, 'false');
+
+	const dir = kitTemp.makeTemp('git-nomaint-');
+	const testsDir = path.join(dir, 'tests');
+	fs.mkdirSync(testsDir, { recursive: true });
+	const probeFile = path.join(testsDir, 'probe.test.mjs');
+	fs.writeFileSync(
+		probeFile,
+		"import { test } from 'node:test';\n" +
+		"import assert from 'node:assert/strict';\n" +
+		"import { spawnSync } from 'node:child_process';\n" +
+		"test('git sees injected no-maintenance config and preserved entries', () => {\n" +
+		"  const get = (k) => spawnSync('git', ['config', '--get', k], { encoding: 'utf8' });\n" +
+		"  assert.equal(get('gc.auto').stdout.trim(), '0');\n" +
+		"  assert.equal(get('maintenance.auto').stdout.trim(), 'false');\n" +
+		"  assert.equal(get('kit.probe').stdout.trim(), 'kept');\n" +
+		"});\n"
+	);
+	const base = {};
+	for (const [k, v] of Object.entries(process.env)) {
+		if (/^GIT_CONFIG_/i.test(k) || k === 'KIT_WINDOWS_SLICE' || k === 'KIT_TEST_FAST_MS') continue;
+		base[k] = v;
+	}
+	const parentEnv = { ...base, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'kit.probe', GIT_CONFIG_VALUE_0: 'kept' };
+	const shardRun = spawnSync(process.execPath, [RUNNER, '--shards', '1', probeFile], { cwd: dir, encoding: 'utf8', env: parentEnv });
+	assert.equal(shardRun.status, 0, 'runOne: ' + shardRun.stdout + shardRun.stderr);
+	const measureRun = spawnSync(process.execPath, [RUNNER, '--measure', '--files', probeFile, '--budget', '30'], { cwd: dir, encoding: 'utf8', env: parentEnv });
+	assert.equal(measureRun.status, 0, 'measure: ' + measureRun.stdout + measureRun.stderr);
+});
