@@ -2,10 +2,10 @@
   "version": "1.58.0",
   "date": "2026-12-10",
   "level": "minor",
-  "area": "PR visuals and pre-2.0 guards",
-  "title": "feat: standardize PR/release visuals and pre-2.0 guards (v1.58.0)",
-  "headline": "Standardizes standalone commit-pinned UI screenshots and Value Card PR/release defaults, adds polyglot write-time test-skip guards and Step-6 fence closures, and extends model-gate portability across four model families.",
-  "alignment": "v1.58.0 lands the PR/release/pictures standard and pre-2.0 guard closures atop v1.57.1 with full origin/main BASE_COMPAT and zero RULER or holds.json drift.",
+  "area": "Visuals and guards",
+  "title": "feat: standardize PR visuals and guards (v1.58.0)",
+  "headline": "Standardizes PR visuals, adds polyglot skip guards, and extends model-gate portability.",
+  "alignment": "v1.58.0 lands visuals standards and pre-2.0 guards atop v1.57.1.",
   "valueCard": true,
   "foldDetails": false,
   "mustCoverIds": ["K543", "K547"],
@@ -48,7 +48,7 @@
       "evidence": "user/kit-hooks/agent-model.cjs, user/kit-hooks/prices.cjs, tests/model-table.test.mjs, tests/guard-dispatch.test.mjs",
       "where": "Model gate and price table",
       "before": "Model checks missed multi-slot and effort conflicts across four families, and prices.cjs lacked OpenAI 5.4 and codex-mini rows",
-      "after": "Four model families enforce floor and cap with canonical dedupe and 128 B ASCII caps while keeping holds.json in log, and OpenAI rows price cleanly",
+      "after": "Four model families enforce floor and cap with canonical dedupe and short ASCII caps while keeping holds.json in log, and OpenAI rows price cleanly",
       "tests": [
         "tests/model-table.test.mjs::U4 prices.cjs prices gpt-5.4, gpt-5.4-mini and codex-mini at their own rows and keeps every unknown model at the unchanged dearest row",
         "tests/guard-dispatch.test.mjs::U4 agent-model refuses the H1..36 hostile canaries under enforce, passes redundant spellings and the four families with no output, and keeps every deny ASCII and at most 128 bytes"
@@ -57,22 +57,22 @@
   ],
   "decisions": [
     {
-      "decision": "Set `valueCard: true` and `foldDetails: false` with no PNG on `1.58.0.json`",
-      "why": "Preserves BASE_COMPAT with origin/main's base pr-body-audit.mjs and visuals.mjs during the v1.58.0 PR while shipping dual-accept audits for v2.0.0."
+      "decision": "Keep `foldDetails: false` and no PNG on `1.58.0.json`",
+      "why": "Keeps `origin/main` BASE_COMPAT while shipping dual-accept audits."
     },
     {
-      "decision": "Ship extended polyglot test-skip guards in shadow mode and keep `agent-model` in `holds.json` log mode",
-      "why": "Allows live soak validation across B6B before enforcing, with zero false-positive risk and a fail-open kill switch."
+      "decision": "Ship skip guards in shadow mode and keep the model gate in `log`",
+      "why": "Allows live soak across B6B before enforcing."
     },
     {
-      "decision": "Keep all `#116 C3` skip logic in `why-rule.cjs` and limit `edit-fence.cjs` edits strictly to `K547`",
-      "why": "Respects the NG #109 module boundary and keeps `guard.cjs`, `agy-adapter.cjs`, and `holds.json` untouched."
+      "decision": "Keep `#116 C3` in `why-rule.cjs` and limit `edit-fence.cjs` to `K547`",
+      "why": "Respects NG #109; `guard.cjs`, `agy-adapter.cjs`, `holds.json` untouched."
     }
   ],
   "verification": [
-    "Targeted `fast-patch-gate.mjs run-tests` passes across all seven edited test suites (`56 + 40 + 21 + 137 = 254` tests, 0 failures).",
-    "All five mirror pairs stay byte-identical; `G3-V1` template pin and historical build records stay intact.",
-    "Checks `build-record.mjs check`, `closeout.mjs check`, and `release-notes/audit.mjs` pass; armed `scripts/recall.mjs gate` (3 GRADED files) and `pre-pr-step6.mjs` gate push."
+    "7 edited test suites pass (`254/254`, 0 failures).",
+    "5 mirror pairs byte-identical; `G3-V1` pin intact.",
+    "`build-record`, `closeout`, and `release-notes` audits pass."
   ],
   "upgrading": "Run `install user` first, then `install project` in each project to pick up the updated PR/release visuals audits, skills, and hooks.",
   "limits": "Extended polyglot test-skip guards (`shadow-116-c3-test-skip-guards`) and 4-family `agent-model` (`holds.json` `log`) ship in shadow/log soak mode until soak criteria clear.",
@@ -118,13 +118,13 @@
     },
     "accepted": [],
     "deferred": [
-      "R1-F5: git ancestor reachability check on pinned image SHA deferred (non-blocking; 40-hex commit pinning enforced).",
-      "R3-F2: cross-slot effort cap check deferred because it contradicts the locked H22 spec (effort outside target.options is ignored on target calls).",
-      "R4-F3 / R5-F5: hoisting shared test helpers outside test() blocks violates scripts/test-integrity.mjs.",
-      "R5-F8: twin parity check already covered by kit-install and kit-multi-install suites.",
-      "R6-F3: foldDetails false with no PNG already enforced on docs/builds/1.58.0.json.",
-      "R7-F5: shell-write skip soak gap documented in shadow-116-c3 limits.",
-      "R7-F6: install user ordering already documented in upgrading."
+      "R1-F5: git ancestor SHA check.",
+      "R3-F2: cross-slot cap conflicts with H22.",
+      "R4-F3/R5-F5: helper hoisting violates `test-integrity.mjs`.",
+      "R5-F8: twin parity in install suites.",
+      "R6-F3: `foldDetails: false` already set.",
+      "R7-F5: shell-write soak in limits.",
+      "R7-F6: `install user` in upgrading."
     ],
     "fixes": [
       {
@@ -133,7 +133,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Scoped visuals.mjs fold terminator strictly to ### PR bodies with exact </details> close",
+        "text": "Scoped `visuals.mjs` fold terminator to PR sections",
         "commit": "c481bd4b",
         "test": "tests/visuals.test.mjs::U1 R1-F1 a ### Visuals ends only at a complete fold, and a ## release section never ends at one"
       },
@@ -143,7 +143,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Added Value Card order check and whole-body outside-Visuals private-data and image scans in pr-body-audit.mjs",
+        "text": "Added Value Card order and outside-Visuals scans",
         "commit": "c481bd4b",
         "test": "tests/visuals.test.mjs::U1 R1-F2 pr-body-audit refuses private data or an image hidden in a fold, and a Visuals fold out of order"
       },
@@ -183,7 +183,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Ran unrecordedRun unconditionally for all listed roles including writer in edit-fence.cjs",
+        "text": "Ran `unrecordedRun` for all listed roles",
         "commit": "4099c2cc",
         "test": "tests/why-at-write.test.mjs::R2-F1: a writer shell call that runs an unrecorded script or writes to a target built by the shell is refused, a recorded script and a plain listed write pass"
       },
@@ -223,7 +223,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Deduplicated nonJsSkipFaults by line index and hardened Python platformOnly, aliased, multiline, and unittest skip detection",
+        "text": "Deduped non-JS skip faults and hardened Python skips",
         "commit": "4099c2cc",
         "test": "tests/test-contract.test.mjs::#116 C3 sweep: Python platform exemption reads only the condition, and multi-line, aliased and unittest skips are held"
       },
@@ -243,7 +243,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Covered multiline JS skips, aliased/default imports, runIf, and renamed test callback context parameters in why-rule.cjs",
+        "text": "Covered multiline JS skips, aliases, `runIf`, callback ctx",
         "commit": "4099c2cc",
         "test": "tests/test-contract.test.mjs::#116 C3 sweep: JS skips split over lines, imported under another name, runIf and a renamed callback context are held, and a platform condition with || true is not exempt"
       },
@@ -263,7 +263,7 @@
         "severity": "high",
         "security": true,
         "owner": false,
-        "text": "Failed closed on unranked model IDs and non-string model slots, seated role files by catalog rank, and pinned real guard.cjs stdout caps",
+        "text": "Failed closed on unranked/malformed slots, fixed catalog seats",
         "commit": "638b1d20",
         "test": "tests/guard-dispatch.test.mjs::U4 agent-model fails closed on unranked ids and malformed model slots, caps at the highest effort, seats a role file by its catalog rank, and the real hook prints 0 B on allow and at most 128 B ASCII on deny"
       },

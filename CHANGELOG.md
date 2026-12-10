@@ -2,7 +2,7 @@
 
 ## 1.58.0 - 2026-12-10
 
-Standardizes standalone commit-pinned UI screenshots and Value Card PR/release defaults, adds polyglot write-time test-skip guards and Step-6 fence closures, and extends model-gate portability across four model families.
+Standardizes PR visuals, adds polyglot skip guards, and extends model-gate portability.
 
 ### Added
 - Adds polyglot write-time test-skip guards (JS/TS, Python, Go, Rust in shadow mode via `why-rule.cjs` and `test-contract.mjs`) and closes K543 (`edit-on-main.cjs`) and K547 (`edit-fence.cjs` + `unrecordedRun`).
