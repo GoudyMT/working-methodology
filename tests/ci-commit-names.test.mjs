@@ -93,3 +93,44 @@ test('with no author check in the base copy, CI runs the PR copy for it and says
 	assert.equal(r.status, 1, r.stdout + r.stderr);
 	assert.match(r.stdout, /the base has no /);
 });
+
+// K272: `name-check.mjs range <base> <head>` refuses a PR range that holds a commit titled "Merge ...". The message
+// mode keeps passing git's own merge subject, so the commit-msg hook and CI's base copy of the script work as before.
+// why: guards rule:commit-message-format (a "Merge branch ..." subject reaching a PR's history unchecked)
+// planted: {"file":"project/.claude/name-check.mjs","was":"if (/^(Merge|Revert) /.test(subject)","to":"if (/^(Revert) /.test(subject)"}
+test('U2 K272 name-check rejects Merge commits preserving base compat', () => {
+	const script = path.join(KIT, 'project', '.claude', 'name-check.mjs');
+	const repo = kitTemp.makeTemp('ci-range-');
+	const commit = (...args) => assert.equal(git(repo, args).status, 0, args.join(' '));
+	const head = () => git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+	const range = (from, to) => spawnSync(process.execPath, [script, 'range', from, to], { cwd: repo, encoding: 'utf8', env: ENV });
+	commit('init', '-q', '-b', 'main');
+	commit('commit', '-q', '--allow-empty', '-m', 'chore: start');
+	const base = head();
+	commit('checkout', '-q', '-b', 'side');
+	commit('commit', '-q', '--allow-empty', '-m', 'fix: a side change');
+	commit('checkout', '-q', '-b', 'fix/plain-words', 'main');
+	commit('commit', '-q', '--allow-empty', '-m', 'fix: a plain change');
+	commit('merge', '-q', '--no-ff', '-m', 'fix: take the side change', 'side');
+	const clean = range(base, head());
+	assert.equal(clean.status, 0, `a range with no "Merge" subject passes: ${clean.stderr}`);
+	const before = head();
+	commit('checkout', '-q', '-b', 'other', 'main');
+	commit('commit', '-q', '--allow-empty', '-m', 'fix: another change');
+	commit('checkout', '-q', 'fix/plain-words');
+	commit('merge', '-q', '--no-ff', '--no-edit', 'other');
+	const merged = range(base, head());
+	assert.equal(merged.status, 1, merged.stdout + merged.stderr);
+	assert.match(merged.stderr, /Merge branch/);
+	// A commit before the range is not the PR's to answer for.
+	const merge = head();
+	commit('commit', '-q', '--allow-empty', '-m', 'fix: one more change');
+	assert.equal(range(merge, head()).status, 0);
+	assert.equal(range(before, head()).status, 1);
+	const file = path.join(repo, 'message.txt');
+	fs.writeFileSync(file, 'Merge branch main into feature/x\n');
+	const message = spawnSync(process.execPath, [script, 'message', file], { cwd: repo, encoding: 'utf8', env: ENV });
+	assert.equal(message.status, 0, `the hook still passes git's own merge message: ${message.stderr}`);
+	// CI runs the base's copy and greps it for the identity mode before using it.
+	assert.match(fs.readFileSync(script, 'utf8'), /mode === 'ident'/);
+});

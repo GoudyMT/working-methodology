@@ -518,8 +518,10 @@ test('import moves only real boxes, carries a box\'s own lines into its note, an
 // 1.36.1 (found verifying 1.36.0 in the workbench, 2026-11-15): a project that moved its improvement list into data in
 // 1.35.0 (358 rows) still kept its roadmap as 34 boxes; import refused any list with rows, so the use check's one way
 // out was a dead end and install exited 1.
+// K274: the failed rewrite below is made with a read-only file, which root writes anyway.
 // why: guards the owner's lock of K69, 2026-11-15: every kit project's roadmap moves into data, whatever it already holds
-test('a checkbox roadmap moves into a list that already holds rows, with new ids and no step twice', () => {
+// planted: {"file":"project/.claude/list-data.mjs","was":"export function parseMarkdown(text, { taken = [] } = {}) {","to":"export function parseMarkdown(text, { taken = [] } = {}) { return [];"}
+test('a checkbox roadmap moves into a list that already holds rows, with new ids and no step twice', { needs: 'non-root' }, () => {
 	const dir = project();
 	put(dir, 'list.md', LIST);
 	assert.equal(st(dir, 'list', 'import', 'list.md').status, 0);

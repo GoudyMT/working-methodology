@@ -587,3 +587,81 @@ test('a Windows-only test or planted bug is left to the Windows job, which measu
 		assert.equal(w.status, 2, 'the Windows part off Windows');
 	}
 });
+
+// why: catches tests lost behind a slash-star string, hook changes read as prose and unsharded suites
+test('U3a K281 Intake #38/#46/#47 test-check masks with whyRule.codeLines adds --static-only and Springboard -> U3a-S4', async () => {
+	const { executingNames } = await import(pathToFileURL(CHECK).href);
+	const names = kitTemp.makeTemp('names-');
+	fs.writeFileSync(path.join(names, 'glob.test.mjs'), ["const glob = 'src/*.cjs';", "test('after a glob string', () => {});", '/* a block comment', "test('inside a comment', () => {});", '*/', ''].join('\n'));
+	assert.deepEqual(executingNames(names), ['after a glob string'], 'a slash-star inside a string opens no comment');
+
+	const dir = kitTemp.makeTemp('static-');
+	const write = (rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+		fs.writeFileSync(path.join(dir, rel), text);
+	};
+	const commit = (message) => { sh(dir, 'add', '.'); sh(dir, 'commit', '-qm', message); };
+	for (const f of ['scripts/test-run.mjs', 'scripts/mutation-check.mjs', 'tests/harness.mjs', 'tests/map-trace.cjs', 'project/.claude/kit-temp.cjs', 'project/standards/INDEX.md']) write(f, fs.readFileSync(path.resolve(f)));
+	const marker = path.join(kitTemp.makeTemp('static-ran-'), 'ran').replace(/\\/g, '/');
+	const head = "import { test } from './harness.mjs';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n";
+	const old = "test('one is one', () => { assert.equal(Number('1'), 1); });\n";
+	write('.gitignore', 'tests/.map.json\n');
+	write('.githooks/pre-push', '#!/bin/sh\nexit 0\n');
+	write('tests/a.test.mjs', head + old);
+	sh(dir, 'init', '-q', '-b', 'main');
+	commit('base');
+	write('.githooks/pre-push', '#!/bin/sh\nexit 1\n');
+	write('tests/a.test.mjs', `${head}${old}// why: guards rule:test-valu\ntest('a hollow one', () => { fs.writeFileSync('${marker}', 'x'); assert.equal(Number('2'), 2); });\n`);
+	write('tests/own.test.mjs', "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n// why: catches a suite the shards cannot split apart\ntest('runs unsharded', () => { assert.equal(Number('3'), 3); });\n");
+	write('tests/side.test.mjs', "import { test } from './harness.mjs';\nimport { after } from 'node:test';\nimport assert from 'node:assert/strict';\nconst sample = \"import { test } from 'node:test';\";\nafter(() => {});\n// why: catches a side suite named for an import it only quotes\ntest('quotes an import', () => { assert.match(sample, /node:test/); });\n");
+	commit('change a hook and add tests');
+	const check = (...args) => spawnSync(process.execPath, [CHECK, 'HEAD~1', ...args], { cwd: dir, encoding: 'utf8' });
+
+	const quick = check('--static-only');
+	assert.equal(quick.status, 0, quick.stdout + quick.stderr);
+	assert.equal(fs.existsSync(marker), false, '--static-only runs no test');
+	assert.doesNotMatch(quick.stdout, /^ {4}A1 |catches no flip|not measured/m, 'and measures nothing');
+	assert.doesNotMatch(quick.stdout, /^ {4}A4 /m, 'a root .githooks change is code, so its test is owed');
+	assert.match(quick.stdout, /tests\/own\.test\.mjs[^\n]*harness\.mjs/, 'a suite that takes test from node:test is named');
+	assert.doesNotMatch(quick.stdout, /tests\/side\.test\.mjs/, 'a quoted import and an after hook are not');
+	assert.match(quick.stdout, /did you mean rule:test-value\?/, 'the rule index gives the near name');
+	assert.equal(check('--static-only', '--strict').status, 1, 'strict still fails on a static finding');
+
+	const full = check();
+	assert.equal(full.status, 0, full.stdout + full.stderr);
+	assert.equal(fs.existsSync(marker), true, 'without the flag the new test runs');
+	assert.match(full.stdout, /A1 tests\/a\.test\.mjs::a hollow one: passes on the base commit/); // pin: 1 (test-check verdict line)
+	const spots = full.stdout.split('\n').filter((l) => /tests\/a\.test\.mjs:\d+/.test(l));
+	assert.ok(spots.length > 0, `the diagnostic names the file and line: ${full.stdout}`);
+	for (const l of spots) assert.ok(Buffer.byteLength(l) <= 250, `at most 250 bytes: ${l}`);
+	assert.match(full.stdout, /node --test [^\n]*tests\/a\.test\.mjs/, 'with the single-suite rerun');
+	assert.match(full.stdout, /\/\/ planted:/, 'and the exact fix');
+	assert.doesNotMatch(full.stdout, /no-verify|KIT_LOAD_GUARD_OFF/, 'and no way around the check');
+});
+
+// why: catches a planted tag that edits a file outside the temp checkout or plants its bug in a test file itself (R2-F4)
+// planted: {"file":"scripts/test-check.mjs","was":"if (!src) { why","to":"if (false) { why"}
+test('R2-F4 a planted tag naming a path outside the checkout, an absolute path, a symlink or a test file is refused', () => {
+	const dir = repo();
+	const plant = (file, was = 'x > 0', to = 'x < 0') => `// planted: ${JSON.stringify({ file, was, to }).replace(/assert/g, '\\u0061ssert')}`;
+	const links = process.platform !== 'win32';
+	if (links) fs.symlinkSync('a.cjs', path.join(dir, 'src', 'link.cjs'));
+	fs.appendFileSync(path.join(dir, 'tests', 'a.test.mjs'), [
+		'// why: guards rule:outward-acts', plant('src/a.cjs'),
+		"test('inside plant', () => { assert.equal(a.isPos(2), true); });",
+		'// why: guards rule:outward-acts', plant('../src/a.cjs'),
+		"test('escape plant', () => { assert.equal(a.isPos(2), true); });",
+		'// why: guards rule:outward-acts', plant(path.join(dir, 'src', 'a.cjs').replace(/\\/g, '/')),
+		"test('absolute plant', () => { assert.equal(a.isPos(2), true); });",
+		...(links ? ['// why: guards rule:outward-acts', plant('src/link.cjs'), "test('link plant', () => { assert.equal(a.isPos(2), true); });"] : []),
+		'// why: guards rule:outward-acts', plant('tests/a.test.mjs', "assert.equal(Number('7'), 7);", "assert.equal(Number('7'), 8);"),
+		"test('self plant', () => { assert.equal(Number('7'), 7); });",
+		''].join('\n'));
+	sh(dir, 'add', '.');
+	sh(dir, 'commit', '-qm', 'planted');
+	const r = spawnSync(process.execPath, [CHECK, sh(dir, 'rev-parse', 'HEAD~2')], { cwd: dir, encoding: 'utf8' });
+	assert.match(r.stdout, /^ {4}planted tests\/a\.test\.mjs::inside plant: /m, `control: a plant in a source file inside the checkout is measured: ${r.stdout}`);
+	for (const name of ['escape plant', 'absolute plant', 'self plant', ...(links ? ['link plant'] : [])]) {
+		assert.match(r.stdout, new RegExp(`A1 tests/a\\.test\\.mjs::${name}: .*not a source file inside the checkout`), `${name}: ${r.stdout}`);
+	}
+});

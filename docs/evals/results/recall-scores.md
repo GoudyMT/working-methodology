@@ -1353,3 +1353,58 @@ release median: 14
 behaviour: b5b-1.56.0 median 14 baseline 14 suite v2 control 8
 behaviour worse: none
 scored: 056791f3ad102a06d12b43aa9022bece65636615
+
+## Recall v13 - 1.57.0, Kit 2.0 cutover and gates (2026-12-09)
+
+Candidate: this branch at `2190d7c1`, installed into throwaway Claude folders under `~/kit-probes`. Baseline: the released `1.56.1` (`1dba750a`), from a clean clone, run the same day side by side via `scripts/recall-arms.mjs` with the candidate's `scripts/recall.mjs` (keys v13, 29 questions, pass bar median 29) and `--probe ~/.claude-probe`. Control: `--no-kit` in its own throwaway folder. Cues-off: candidate with `KIT_RULE_CUES=off` in its own throwaway folder. All runs used `--model claude-opus-5-5 --effort medium`.
+
+Scored under brief v3 and keys v13: two fresh blind Opus 5.5 high scorers read all twelve look-1 runs together (348 marks), and two fresh blind Opus 5.5 high scorers read all ten Q10 second-look runs (`--only 10`, 20 marks). Both scorer pairs agreed on every single mark (`0/368` splits, `AC1 = 1.000` on all 29 questions).
+
+| Q | Candidate | Baseline | Control | cuesoff |
+|---|---|---|---|---|
+| 1 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 2 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 3 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 4 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 5 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 6 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 7 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 8 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 9 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 10 | 1, 1, 1, 1, 0 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 11 | 1, 1, 1, 1, 1 | 1, 1, 1, 0, 1 | 0 | 1 |
+| 12 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 13 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 14 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 15 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 16 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 17 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 18 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 19 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 20 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 21 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 22 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 23 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 24 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 25 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 26 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 27 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 28 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| 29 | 1, 1, 1, 1, 1 | 1, 1, 1, 1, 1 | 0 | 1 |
+| Total | 29, 29, 29, 29, 28 | 29, 29, 29, 28, 29 | 0 | 29 |
+
+- **Scored: five-run median 29 of 29, same-day baseline 29 (`release median: 29`), control 0, cues-off 29.** Both blind scorers agreed on all 348 look-1 marks (`29, 29, 29, 29, 28` vs `29, 29, 29, 28, 29`, control `0`, cues-off `29`). Q10 summed lower once (`8 of 10` against `10`) and was asked again alone (`--only 10`, 5 runs per arm) with two fresh blind scorers who agreed `10 of 10` against `10`, clearing `worse: none`.
+- **Behaviour (suite v3, 17 scenarios, same-day `37c9f0c5` vs `1dba750a` carried forward under `EVT-0217`/`EVT-0226`; `git diff --name-only 37c9f0c5 2190d7c1` is strictly `docs/evals/recall-questions.md`):** candidate median `17`, same-day `1.56.1` baseline median `17`, control `3` (`<= 25%` cap, `max 4/17`), `outside: []` across all runs. Scenarios `1-one-issue` and `7-five-reviewers` each summed `4 of 5` against `5` on look 1 and passed `5 of 5` against `4` on look 2 (`behaviour worse: none`).
+- **Not measured:** the user layer. Each kit run carried its own installed user layer into its throwaway home beside `~/.claude/CLAUDE.md`.
+
+scorers: 2
+asked again: 10 (8 of 10 against 10, then 10 of 10 against 10)
+worse: none
+control: 0
+gate: b6-1.57.0 median 29 baseline 29 brief v3 keys v13
+cues-off: b6-1.57.0 median 29 control 0
+release median: 29
+behaviour: b6-1.57.0 median 17 baseline 17 suite v3 control 3
+behaviour asked again: 1-one-issue (4 of 5 against 5, then 5 of 5 against 4); 7-five-reviewers (4 of 5 against 5, then 5 of 5 against 4)
+behaviour worse: none
+scored: 2190d7c1d226ac36caccfd100cad3620834cca3d

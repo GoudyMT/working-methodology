@@ -24,6 +24,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkSection } from '../project/.claude/visuals.mjs';
+import { SECRET_VALUE } from '../project/.claude/secret-patterns.mjs';
 import { check } from '../user/kit-tools/handoff.mjs';
 import { planUnits, testLines, testOf } from '../user/kit-tools/plan-check.mjs';
 import { filesOf } from '../user/kit-tools/test-budget.mjs';
@@ -54,6 +55,79 @@ const FIX_CLAIM = /\b(each|every|all)\s+(of\s+the\s+)?(sweep\s+|high\s+|other\s+
 export const fixLine = (f) => `${String(f.text).trim().replace(/\.$/, '')}. Fixed in ${f.commit}, ${f.test === NO_TEST ? NO_TEST : 'with a named test'}.`;
 // The files whose fix owes a test whatever its severity: the guards, the hooks, the owner's yes and the gates.
 export const GUARDED = /^(project\/\.claude\/[^/]+\.cjs$|project\/\.githooks\/|user\/kit-hooks\/|user\/kit-tools\/(owner-yes\.cjs|contracts\.mjs|event-log\.mjs|horizon-trigger\.mjs|merge-gate\.mjs|kit-launch\.cjs|kit-start\.sh|kit-start\.cjs|owner-grant\.cjs|grant\.mjs|plugin-launch\.cjs|worker\.mjs|ci-measure\.(cjs|mjs)|agy-adapter\.cjs)$|scripts\/kit-agy-install\.mjs$|user\/skills\/pre-pr-sweep\/approve\.mjs$|\.github\/)/;
+
+// K125, Intake #24: the optional receipt socket. A record that names none of the four fields is whole without them, and
+// the renderers write the same text with or without them. A fault names where, never the value found there.
+export const RECEIPT_ARTIFACTS = Object.freeze(['repro_trace', 'diff_summary', 'test_proof', 'ledger_anchor', 'blueprint_pins', 'sbom_digest', 'approval_refs', 'release_summary']);
+export const RECEIPT_EXTENSIONS = Object.freeze(['roadmap', 'governor', 'role_relay', 'ledger', 'immune', 'blueprint', 'antibody', 'notary']);
+const RECEIPT_CAPS = { artifact: 2048, artifacts: 8192, extensions: 4096, depth: 4, list: 32 };
+const CONTROL = /[\u0000-\u001f\u007f\u061c\u200e-\u200f\u202a-\u202e\u2066-\u2069]/;
+const HOME_PATH = /(^|[^\w.-])[A-Za-z]:[\\/]|(^|[^\w.-])\/(home|Users|root|tmp|var|private|etc|opt|mnt)\/|(^|[^\w.-])\\\\[^\\]+\\[^\\]+/i;
+const VENDOR = /\b(anthropic|claude|openai|chatgpt|gpt-\d|gemini|grok|codex)\b/i;
+const PROTO_KEYS = ['__proto__', 'constructor', 'prototype'];
+
+/** The faults of a record's receipt fields, as plain lines; none when it has none of them or they hold. */
+export function receiptSocketProblems(rec) {
+	const fields = ['schema_version', 'requested_artifacts', 'artifacts', 'extensions'];
+	if (!rec || typeof rec !== 'object' || !fields.some((f) => rec[f] !== undefined)) return [];
+	const out = [];
+	const need = (cond, what) => { if (!cond) out.push(`receipt: ${what}`); };
+	const plain = (v) => Boolean(v) && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+	const bytes = (v) => { const s = JSON.stringify(v); return s === undefined ? 0 : Buffer.byteLength(s); };
+	const textFaults = (value, where) => {
+		need(!CONTROL.test(value), `${where} holds a control character`);
+		need(!SECRET_VALUE.some(([, re]) => re.test(value)), `${where} holds a secret shape`);
+		need(!HOME_PATH.test(value), `${where} holds a host path`);
+		need(!VENDOR.test(value.replace(/\.claude(?=[\\/])/g, '')), `${where} names a vendor`);
+	};
+	// The walk stops past the depth cap, so a deep value cannot run the stack out.
+	const walk = (value, where, depth) => {
+		if (typeof value === 'string') return textFaults(value, where);
+		if (!value || typeof value !== 'object') return undefined;
+		if (depth > RECEIPT_CAPS.depth) return need(false, `${where} nests past ${RECEIPT_CAPS.depth} levels`);
+		if (Array.isArray(value)) {
+			need(value.length <= RECEIPT_CAPS.list, `${where} holds a list over ${RECEIPT_CAPS.list} entries`);
+			return value.slice(0, RECEIPT_CAPS.list).forEach((v) => walk(v, where, depth + 1));
+		}
+		for (const [key, v] of Object.entries(value)) {
+			need(!PROTO_KEYS.includes(key), `${where} holds a prototype key`);
+			textFaults(key, `a key of ${where}`);
+			walk(v, where, depth + 1);
+		}
+		return undefined;
+	};
+	need(typeof rec.schema_version === 'string' && /^2\.\d+$/.test(rec.schema_version), 'schema_version is not 2.x');
+	const asked = rec.requested_artifacts ?? [];
+	need(Array.isArray(asked) && asked.length <= RECEIPT_ARTIFACTS.length && new Set(asked).size === asked.length && asked.every((a) => RECEIPT_ARTIFACTS.includes(a)), 'requested_artifacts is not a list of known artifact names, each once');
+	if (rec.artifacts !== undefined) {
+		need(plain(rec.artifacts), 'artifacts is not an object');
+		if (plain(rec.artifacts)) {
+			for (const [name, value] of Object.entries(rec.artifacts)) {
+				const known = RECEIPT_ARTIFACTS.includes(name) && Array.isArray(asked) && asked.includes(name);
+				need(known, 'artifacts holds a name that was not requested');
+				const where = known ? `artifacts.${name}` : 'artifacts';
+				walk(value, where, 1);
+				need(bytes(value) <= RECEIPT_CAPS.artifact, `${where} is over ${RECEIPT_CAPS.artifact} bytes`);
+			}
+			need(bytes(rec.artifacts) <= RECEIPT_CAPS.artifacts, `artifacts is over ${RECEIPT_CAPS.artifacts} bytes`);
+		}
+	}
+	if (rec.extensions !== undefined) {
+		need(plain(rec.extensions), 'extensions is not an object');
+		if (plain(rec.extensions)) {
+			const names = Object.keys(rec.extensions);
+			need(names.length <= RECEIPT_EXTENSIONS.length, `extensions holds over ${RECEIPT_EXTENSIONS.length} namespaces`);
+			need(names.every((n) => /^[a-z][a-z0-9_]{1,31}$/.test(n)), 'extensions holds a bad namespace name');
+			for (const [ns, value] of Object.entries(rec.extensions)) {
+				need(!PROTO_KEYS.includes(ns), 'extensions holds a prototype key');
+				textFaults(ns, 'a key of extensions');
+				walk(value, /^[a-z][a-z0-9_]{1,31}$/.test(ns) ? `extensions.${ns}` : 'extensions', 1);
+			}
+			need(bytes(rec.extensions) <= RECEIPT_CAPS.extensions, `extensions is over ${RECEIPT_CAPS.extensions} bytes`);
+		}
+	}
+	return out;
+}
 
 /** The problems with a record, as plain lines; none when it is whole. */
 export function problems(rec) {
@@ -128,6 +202,7 @@ export function problems(rec) {
 	need(rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after), 'tests has no before and after count');
 	// E1 (build 21): the kit reports a release closes; a project's kit-report.mjs status reads them to hear back.
 	need(rec.reports === undefined || (Array.isArray(rec.reports) && rec.reports.every((id) => /^R-\d{8}-[0-9a-f]{8}$/.test(String(id)))), 'reports is not a list of kit report ids (R-<date>-<hex>)');
+	out.push(...receiptSocketProblems(rec));
 	// The record is the source of outward text: plain ASCII, as the PR body and changelog must be.
 	const nonAscii = [...JSON.stringify(rec)].find((ch) => ch.charCodeAt(0) > 126);
 	need(!nonAscii, `the record holds a non-ASCII character (code ${nonAscii ? nonAscii.charCodeAt(0) : ''})`);
@@ -159,9 +234,29 @@ export function problems(rec) {
 		// One line, no markup: a line break or a tag in the summary would hide the fold from every check (the Visuals sweep).
 		need(!v || !v.fold || /^Visuals: [^\n<>]+$/.test(v.summary || ''), 'visuals summary is one line starting "Visuals: ", with no < or >');
 		if (v && text(v.body)) out.push(...checkSection(visualsBlock(rec, 'pr'), '###', { require: true }));
+		// Intake #50: a visual names the items it shows, so no picture claims a change the record does not hold.
+		if (v && v.itemIds !== undefined) {
+			const ids = new Set((rec.items || []).map((it) => it && it.id));
+			const unknown = Array.isArray(v.itemIds) ? v.itemIds.filter((id) => !ids.has(id)) : [String(v.itemIds)];
+			need(!unknown.length, `visuals itemIds names ${unknown.join(', ')}, which is no item of the record`);
+		}
+	}
+	if (rec.valueCard !== undefined) {
+		need(typeof rec.valueCard === 'boolean', 'valueCard is not true or false');
+		if (rec.valueCard === true) {
+			if (s && text(s.tier) && text(s.commit) && rec.tests && Number.isInteger(rec.tests.before) && Number.isInteger(rec.tests.after)) {
+				need(valueCardProof(rec).length <= 110, 'valueCard Proof line is over 110 characters');
+			}
+			if (Array.isArray(rec.verification)) {
+				const bullets = rec.verification.flatMap((line) => `- ${String(line)}`.split('\n')).filter((l) => l.startsWith('- ')).length + 1;
+				need(bullets >= 1 && bullets <= 4, 'valueCard verification must render 1 to 4 bullets');
+			}
+		}
 	}
 	return out;
 }
+
+const valueCardProof = (rec) => `Proof: ${rec.sweep.tier.replace(/ \(.*\)$/, '')} review of ${rec.sweep.commit.slice(0, 12)}; tests ${rec.tests.before} before, ${rec.tests.after} after.`;
 
 // The PR body audit's mechanism words (project/.claude/pr-body-audit.mjs), so a record cannot write a body it fails.
 const BANNED = [/\bAI\b/, /\bagents?\b/i, /\bsubagents?\b/i, /\bclaude\b/i, /\banthropic\b/i, /\bswarm\b/i, /\bopus\b/i, /\bsonnet\b/i, /\bbuilders?\b/i, /\bcheckers?\b/i, /\bLLM\b/];
@@ -220,7 +315,9 @@ export function prBody(rec) {
 	const rows = rec.items.filter((it) => it.where);
 	const s = rec.sweep;
 	const count = (list) => (list && list.length ? list.map((x) => `  - ${x}`).join('\n') : null);
-	const out = [`## ${rec.area}: ${subject}`, '', `${rec.headline.trim()} Releases as v${rec.version}.`, '', '### Summary', '',
+	// Intake #50: a record with valueCard true says its proof in one line under the outcome, at most 110 characters.
+	const proof = rec.valueCard === true ? [valueCardProof(rec), ''] : [];
+	const out = [`## ${rec.area}: ${subject}`, '', `${rec.headline.trim()} Releases as v${rec.version}.`, '', ...proof, '### Summary', '',
 		'| Where | Before | After |', '|---|---|---|', ...rows.map((it) => `| ${it.where} | ${it.before} | ${it.after} |`), ''];
 	if ((rec.decisions || []).length) out.push('### Design decisions', '', ...rec.decisions.map((d) => `- **${d.decision}:** ${d.why}`), '');
 	out.push('### Verification', '', ...rec.verification.map((v) => `- ${v}`), `- Tests: ${rec.tests.before} before, ${rec.tests.after} after${rec.tests.flips ? `; ${rec.tests.flips}` : ''}.`, '');
@@ -251,6 +348,9 @@ export function notes(rec) {
 	const projects = rec.items.filter((it) => it.reach !== 'kit');
 	const kit = rec.items.filter((it) => it.reach === 'kit');
 	const out = [`# ${releaseTitle(rec)}`, '', clean(rec.headline).trim(), '', `A ${rec.level} release.${rec.alignment ? ` ${clean(rec.alignment).trim()}` : ''}`, ''];
+	// Intake #50: the value card's before and after lines, from the same strings the PR body's Summary table holds.
+	const moved = rec.valueCard === true ? rec.items.filter((it) => it.where) : [];
+	if (moved.length) out.push(...moved.map((it) => `- ${clean(it.where).trim()}: ${clean(it.before).trim()} -> ${clean(it.after).trim()}`), '');
 	if (projects.length) out.push('## What changed for projects', '', ...projects.map(bullet), '');
 	if (kit.length) out.push('## What changed in the kit itself', '', 'These stay in the kit and are not installed into projects.', '', ...kit.map(bullet), '');
 	out.push('## Upgrading', '', clean(rec.upgrading || 'Run `install user` first, then `install project` in each project.').trim(), '');
@@ -435,7 +535,7 @@ export function executingNamesOf(text) {
 		const m = /^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/.exec(raw[i]);
 		if (!m) continue;
 		const opt = /^\s*,\s*\{([^}]*)\}/.exec(m[3]);
-		if (opt && /\b(skip|todo)\s*:\s*(?!false\b)/.test(opt[1])) continue;
+		if (opt && /\b(skip|todo)\s*:(?!\s*false\b)/.test(opt[1])) continue;
 		out.push(m[2].replace(/\\(.)/g, '$1'));
 	}
 	return out;

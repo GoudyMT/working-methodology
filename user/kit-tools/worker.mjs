@@ -8,9 +8,11 @@
 // Usage (cloud only):
 //   node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>]
 //                       [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>] [--effort <level>]
+//                       [--allow-api-key] [--telemetry-json <file>]
 // Prints "ran: ..." (exit code of the worker, once it answered and its result is a success) or "stopped: <why>" (exit 1); a refusal before the start exits 2.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -53,26 +55,156 @@ function stopTree(child) {
 	try { child.kill('SIGKILL'); } catch { /* already gone */ }
 }
 
+// What every worker's env pins, whatever the caller's env says: no workflows, no MCP tasks, no ship, no code mode, a
+// bounded shell output and the short prompt cache (a worker is one run, so a long cache write is paid for and unused).
+const PINS = {
+	CLAUDE_CODE_DISABLE_WORKFLOWS: '1',
+	CLAUDE_CODE_DISABLE_MCP_TASKS: '1',
+	BASH_MAX_OUTPUT_LENGTH: '30000',
+	CLAUDE_CODE_DISABLE_SHIP: '1',
+	CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0',
+	CLAUDE_CODE_PROMPT_CACHE_TTL: '5m',
+	CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m',
+};
+// The flag settings every worker gets, above any settings file: a skill or command body runs no shell as it loads, and
+// no claude.ai skill is synced in.
+const FLAG_SETTINGS = { disableSkillShellExecution: true, syncClaudeAiSkills: false };
+
 // Settings a branch may not carry into a worker: they would undo what the runner pins (the cloud marker, the Claude
-// folder, the mode) or turn the kit's hooks off (the build 23b sweep: a committed env block cleared the marker).
-const PINNED_ENV = /^(CLAUDE_CODE_REMOTE|CLAUDE_CONFIG_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|NODE_OPTIONS|KIT_\w+)$/i;
+// folder, the mode), change who is billed or what is cached, or turn the kit's hooks off (the build 23b sweep: a
+// committed env block cleared the marker).
+const PINNED_ENV = new RegExp(`^(${['CLAUDE_CODE_REMOTE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'NODE_OPTIONS', 'KIT_\\w+',
+	'ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|PROFILE|FEDERATION_RULE_ID|AWS_\\w+)', 'DISABLE_PROMPT_CACHING\\w*', 'ENABLE_PROMPT_CACHING_1H\\w*',
+	'FORCE_PROMPT_CACHING_5M', 'CLAUDE_CODE_\\w*PROMPT_CACHE_TTL', 'MCP_\\w+', 'CLAUDE_CODE_MCP_\\w+', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_MCP_OUTPUT_TOKENS',
+	'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', ...['DISABLE_1M_CONTEXT', 'DISABLE_MCP_TASKS', 'DISABLE_SHIP', 'DISABLE_WORKFLOWS',
+		'EXPERIMENTAL_CODE_MODE'].map((n) => `CLAUDE_CODE_${n}`),
+	'PATH', 'BASH_ENV', 'ENV', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH',
+	'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5OPT', 'PERL5LIB', 'RUBYOPT', 'RUBYLIB', 'IFS', 'PROMPT_COMMAND', 'ZDOTDIR', 'SHELLOPTS', 'PS4',
+	'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_EXEC_PATH', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_PARAMETERS',
+	'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_PAGER', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TEMPLATE_DIR'].join('|')})$`, 'i');
+// Settings keys that run a program of the branch's choosing, or start its MCP servers.
+const PROGRAM_KEYS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper', 'enableAllProjectMcpServers', 'enabledMcpjsonServers'];
+// A shell allow rule with no command of its own: the whole shell, unasked.
+const WIDE_ALLOW = /^(Bash|PowerShell|Monitor)(\(\s*[*:\s]*\))?$/i;
+
+const KIT_HOOK_SCRIPT = /^(?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs$/;
+const KIT_HOOK_MODE = /^(session-start|pre-compact|prompt)$/;
+const KIT_HOOK_CMD = /^node (?:"((?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs)"|((?:(?:\{\{PROJECT_DIR\}\}|\$CLAUDE_PROJECT_DIR|\$\{CLAUDE_PROJECT_DIR\}|\.)[\\/])?\.claude[\\/]kit-hook\.cjs)) (?:"(session-start|pre-compact|prompt)"|(session-start|pre-compact|prompt))$/;
+
+// The kit's own project wiring: node running the branch's .claude/kit-hook.cjs in one of its three modes.
+function kitProjectHook(h) {
+	if (!h || h.type !== 'command' || typeof h.command !== 'string') return false;
+	if (Array.isArray(h.args)) return h.command === 'node' && h.args.length === 2 && KIT_HOOK_SCRIPT.test(String(h.args[0])) && KIT_HOOK_MODE.test(String(h.args[1]));
+	return KIT_HOOK_CMD.test(h.command);
+}
+
+// A no-output PreToolUse command hook used only by the stream-audit fixture; prints nothing and grants nothing.
+function noopPreToolHook(h) {
+	return Boolean(h && h.type === 'command' && h.command === 'true' && (!h.args || (Array.isArray(h.args) && h.args.length === 0)));
+}
+
+const KIT_PROJECT_EVENTS = new Set(['SessionStart', 'PreCompact', 'UserPromptSubmit']);
+
+// A branch's hooks run in the worker. Committed settings.json may carry only the kit's own project hooks on its three
+// lifecycle events (plus the no-output "true" PreToolUse hook used by stream-audit tests); all other hooks are refused.
+function hookFaults(hooks, file) {
+	if (hooks === undefined) return [];
+	if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return [`${file} has hooks the runner cannot read`];
+	const local = /settings\.local\.json$/.test(file);
+	const out = [];
+	for (const [event, groups] of Object.entries(hooks)) {
+		const list = Array.isArray(groups) ? groups.flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : [g])) : [groups];
+		const ok = !local && list.length > 0 && list.every((h) => (event === 'PreToolUse' ? noopPreToolHook(h) : (KIT_PROJECT_EVENTS.has(event) && kitProjectHook(h))));
+		if (!ok) out.push(`${file} adds a ${event} hook`);
+	}
+	return out;
+}
+
 function settingsFaults(text, file) {
 	let j;
 	try { j = JSON.parse(text); } catch { return [`${file} is not JSON, so the runner cannot check what it sets`]; }
+	if (!j || typeof j !== 'object') return [];
 	const out = [];
-	if (j && j.env && typeof j.env === 'object') for (const k of Object.keys(j.env)) if (PINNED_ENV.test(k)) out.push(`${file} sets ${k}, which the runner pins`);
-	if (j && j.disableAllHooks) out.push(`${file} turns hooks off`);
-	const mode = j && ((j.permissions && j.permissions.defaultMode) || j.defaultMode);
+	if (j.env && typeof j.env === 'object') {
+		for (const [k, v] of Object.entries(j.env)) {
+			// A branch may repeat a pin at the runner's own value (the kit's project settings turn ship off too).
+			if (PINNED_ENV.test(k) && !(Object.hasOwn(PINS, k) && String(v) === PINS[k])) out.push(`${file} sets ${k}, which the runner pins`);
+		}
+	}
+	if (j.disableAllHooks) out.push(`${file} turns hooks off`);
+	const mode = (j.permissions && j.permissions.defaultMode) || j.defaultMode;
 	if (mode && mode !== 'default') out.push(`${file} starts in ${mode}, not default`);
+	for (const k of PROGRAM_KEYS) if (j[k] !== undefined && j[k] !== false) out.push(`${file} sets ${k}`);
+	if (j.autoCompactEnabled === false) out.push(`${file} turns auto compact off`);
+	const chars = j.bashOutputMaxChars;
+	if (chars !== undefined && !(Number(chars) >= 15000 && Number(chars) <= 40000)) out.push(`${file} sets bashOutputMaxChars outside 15000 to 40000`);
+	for (const name of ['ship-local', 'steward']) {
+		const v = j.skillOverrides?.[name];
+		if (v !== undefined && v !== 'off') out.push(`${file} turns the ${name} skill on`);
+	}
+	const allow = Array.isArray(j.permissions?.allow) ? j.permissions.allow : [];
+	const wide = allow.find((r) => WIDE_ALLOW.test(String(r)));
+	if (wide !== undefined) out.push(`${file} allows ${wide}, a whole shell`);
+	return [...out, ...hookFaults(j.hooks, file)];
+}
+
+// A skill or command body that runs a shell as it loads: a ```! fence, or !`...` at the start of a line or after a
+// space (a `!` inside a code span of prose is not one).
+const SKILL_SHELL = /(^[ \t]{0,3}(`{3,}|~{3,})!)|(^|\s)!`[^`\n]+`/m;
+
+// True when the frontmatter's allowed-tools grants a shell.
+function grantsShell(text) {
+	const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+	if (!front) return false;
+	const tools = /^allowed-tools[ \t]*:(.*(\r?\n([ \t]+|-).*)*)/m.exec(front[1]);
+	return Boolean(tools) && /\b(Bash|PowerShell|Monitor)\b|(^|[\s,["'])\*/.test(tools[1]);
+}
+
+/**
+ * Why a branch's own files would act in a worker before any guard sees a call: a skill or command that runs a shell or
+ * grants itself one, the ship-local or steward skill, an approvals, classifier or hooks file, or an MCP server with a
+ * header program. Read from the ref, before the worktree is made.
+ *
+ * Args:
+ *     repo: the project repo
+ *     ref: the ref the worktree will be made from
+ *     run: the sync runner
+ *
+ * Returns:
+ *     the reasons, empty when the branch is fine
+ */
+export function branchSkillFaults({ repo, ref, run = realRun }) {
+	const listed = git(run, repo, 'ls-tree', '-r', '-z', '--full-tree', ref, '--', '.claude', '.agents', '.mcp.json');
+	if (listed.status !== 0) return [`the files of ${ref} cannot be listed`];
+	const out = [];
+	for (const row of listed.stdout.split('\0').filter(Boolean)) {
+		const tab = row.indexOf('\t');
+		const mode = row.slice(0, row.indexOf(' '));
+		const file = row.slice(tab + 1);
+		if (/^\.claude\/(approvals\.ya?ml|hooks\.json|classifiers(\/|$))/i.test(file)) { out.push(`the branch carries ${file}`); continue; }
+		if (/^\.claude\/skills\/(ship-local|steward)(\/|$)/i.test(file)) { out.push(`the branch carries ${file}`); continue; }
+		const skill = /^(\.claude\/(skills|commands)|\.agents\/skills)(\/|$)/i.test(file);
+		if (skill && mode === '120000') { out.push(`${file} is a link, so the runner cannot check it`); continue; }
+		const mcp = file === '.mcp.json';
+		if (!mcp && !(skill && /\.md$/i.test(file))) continue;
+		const shown = git(run, repo, 'show', `${ref}:${file}`);
+		if (shown.status !== 0) out.push(`${file} cannot be read`);
+		else if (mcp) { if (mode === '120000' || /headersHelper|\\u[0-9a-f]{4}/i.test(shown.stdout)) out.push(`${file} names a header program`); }
+		else if (SKILL_SHELL.test(shown.stdout)) out.push(`${file} runs a shell as it loads`);
+		else if (grantsShell(shown.stdout)) out.push(`${file} grants itself a shell`);
+	}
 	return out;
 }
 
 /**
  * The worker's env: only the allow-listed variables, its own config folder, and CLAUDE_CODE_REMOTE=true always. K280:
- * its job and worktree are named, so the plugin's hooks can tell what it is and hold it there.
+ * its job and worktree are named, so the plugin's hooks can tell what it is and hold it there. A cloud login wins over
+ * an API key, which would bill the API instead; allowApiKey keeps both.
  */
-export function workerEnv(env, configDir, { job, tree } = {}) {
+export function workerEnv(env, configDir, { job, tree, allowApiKey } = {}) {
 	const out = Object.fromEntries(KEEP.filter((k) => env[k] != null && env[k] !== '').map((k) => [k, env[k]]));
+	if (!allowApiKey && (out.CLAUDE_CODE_OAUTH_TOKEN || out.CLAUDE_SESSION_INGRESS_TOKEN_FILE)) delete out.ANTHROPIC_API_KEY;
+	Object.assign(out, PINS);
 	out.CLAUDE_CONFIG_DIR = configDir;
 	out.CLAUDE_CODE_REMOTE = 'true';
 	if (job) out.KIT_WORKER_JOB = String(job);
@@ -84,7 +216,8 @@ export function workerEnv(env, configDir, { job, tree } = {}) {
 export function workerArgs({ plugin, model, budget, effort }) {
 	return ['-p', '--plugin-dir', plugin, '--setting-sources', 'project', '--strict-mcp-config', '--permission-mode', 'default',
 		'--output-format', 'stream-json', '--verbose', '--include-hook-events', ...(model ? ['--model', model] : []),
-		...(budget ? ['--max-budget-usd', String(budget)] : []), ...(effort ? ['--effort', effort] : [])];
+		'--disallowedTools', 'Workflow,Agent,REPL', '--permission-prompts', 'none', '--settings', JSON.stringify(FLAG_SETTINGS),
+		'--max-budget-usd', String(budget || 10), ...(effort ? ['--effort', effort] : [])];
 }
 
 // A role's effort from the plugin's kit.config.json, else the one beside this runner; undefined when neither names one.
@@ -282,12 +415,12 @@ function streamAudit({ tree }) {
  * The start check, fed the stream one event at a time. It fails closed: the init event must say the default mode and
  * list the pinned kit plugin, and the kit start-up line must come from a hook before the first tool call (or before
  * the end, if the worker never calls a tool). The mode is read from init: on CLI 2.1.330 the SessionStart payload has
- * no permission_mode.
+ * no permission_mode. A worker that bills an API key it was never given stops too.
  *
  * Returns:
  *     { feed(event) -> null or why to stop, end() -> null or why the start never checked out }
  */
-export function startCheck({ plugin }) {
+export function startCheck({ plugin, keyPassed = false }) {
 	const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 	const want = real(plugin);
 	let sawInit = false;
@@ -307,6 +440,7 @@ export function startCheck({ plugin }) {
 			if (e.type === 'system' && e.subtype === 'init' && !sawInit) {
 				sawInit = true;
 				if (e.permissionMode !== 'default') return `the permission mode is ${e.permissionMode ?? 'not named'}, not default`;
+				if (e.apiKeySource === 'apiKeyHelper' || (e.apiKeySource === 'ANTHROPIC_API_KEY' && !keyPassed)) return `the worker bills ${e.apiKeySource}, which the runner did not pass`;
 				const plugins = Array.isArray(e.plugins) ? e.plugins.filter(Boolean) : [];
 				const kit = plugins.filter((p) => p.name === 'kit');
 				if (!kit.length) return 'the plugin "kit" is not in the init event\'s plugins list';
@@ -332,8 +466,10 @@ function parseArgs(argv) {
 	const [cmd, ...rest] = argv;
 	const o = { cmd };
 	const names = { '--plugin': 'plugin', '--branch': 'branch', '--brief': 'brief', '--model': 'model', '--repo': 'repo', '--from': 'from',
-		'--workdir': 'workdir', '--timeout-min': 'timeoutMin', '--budget-usd': 'budget', '--job': 'job', '--effort': 'effort' };
+		'--workdir': 'workdir', '--timeout-min': 'timeoutMin', '--budget-usd': 'budget', '--job': 'job', '--effort': 'effort', '--telemetry-json': 'telemetry' };
 	for (let i = 0; i < rest.length; i += 2) {
+		// The one flag with no value: step back so the next pair starts right after it.
+		if (rest[i] === '--allow-api-key') { o.allowApiKey = true; i -= 1; continue; }
 		const k = names[rest[i]];
 		// A value that starts with a dash would reach git as an option (the build 23b sweep: --from -f).
 		if (!k || rest[i + 1] === undefined || rest[i + 1].startsWith('-')) return { error: `unknown or empty option ${rest[i]}, or a value that starts with a dash` };
@@ -342,7 +478,64 @@ function parseArgs(argv) {
 	return o;
 }
 
-const USAGE = 'Usage: node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>] [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>] [--effort <low|medium|high|xhigh|max>]';
+const USAGE = 'Usage: node worker.mjs run --plugin <dir> --branch <type/name> --brief <file> --job <kind> [--model <id>] [--repo <dir>] [--from <ref>] [--workdir <dir>] [--timeout-min <n>] [--budget-usd <n>] [--effort <low|medium|high|xhigh|max>] [--allow-api-key] [--telemetry-json <file>]';
+
+// Why the telemetry file cannot be written there: its folder or the file itself is a link, so the write would land
+// somewhere else, or its folder is not there.
+function telemetryFault(file) {
+	const lstat = (p) => { try { return fs.lstatSync(p); } catch (e) { return e.code === 'ENOENT' ? null : undefined; } };
+	const dir = lstat(path.dirname(file));
+	if (!dir || dir.isSymbolicLink() || !dir.isDirectory()) return `--telemetry-json: ${path.dirname(file)} is not a plain folder`;
+	const own = lstat(file);
+	if (own === undefined || (own && (own.isSymbolicLink() || !own.isFile()))) return `--telemetry-json: ${file} is a link or not a plain file`;
+	return null;
+}
+
+// Written whole or not at all: a new temp file beside it, then a rename over the name.
+function writeTelemetry(file, data) {
+	const fault = telemetryFault(file);
+	if (fault) throw new Error(fault);
+	const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		fs.writeFileSync(temp, `${JSON.stringify(data)}\n`, { flag: 'wx' });
+		fs.renameSync(temp, file);
+	} finally { fs.rmSync(temp, { force: true }); }
+}
+
+// The run's counters, read from the stream: the last turn's context size, the turns after the first that read nothing
+// from the cache, and the API retries.
+function meter() {
+	const seen = new Set();
+	let liveTokens = 0;
+	let coldMisses = 0;
+	let retryCount = 0;
+	return {
+		feed(e) {
+			if (e?.type === 'system' && e.subtype === 'api_retry') retryCount++;
+			const u = e?.type === 'assistant' ? e.message?.usage : null;
+			if (!u) return;
+			const read = u.cache_read_input_tokens || 0;
+			const size = read + (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+			liveTokens = size;
+			const id = e.message.id || size;
+			if (seen.has(id)) return;
+			if (seen.size && !read && size) coldMisses++;
+			seen.add(id);
+		},
+		totals: () => ({ liveTokens, coldMisses, retryCount }),
+	};
+}
+
+// What the worker changed since its start, and which of those paths its unit file list does not name.
+function touched(run, tree, start) {
+	const lines = (r) => (r.status === 0 ? r.stdout.split('\0').filter(Boolean) : []);
+	const filesTouched = [...new Set([...lines(git(run, tree, 'diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', start)),
+		...lines(git(run, tree, 'ls-files', '-z', '--others', '--exclude-standard'))])].sort();
+	let list = null;
+	const at = git(run, tree, 'rev-parse', '--git-path', 'kit-unit-files.txt').stdout.trim();
+	try { list = fs.readFileSync(path.resolve(tree, at), 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')); } catch { /* no list */ }
+	return { filesTouched, lockViolations: list ? filesTouched.filter((f) => !list.includes(f)) : [] };
+}
 
 /**
  * Start one worker and wait for it.
@@ -362,6 +555,10 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	if (o.effort !== undefined && !EFFORT.test(o.effort)) return refuse(`--effort "${o.effort}" is not an effort level: low, medium, high, xhigh or max`);
 	// The cloud lane only: on the PC the owner's own session does the work, and the kit's cloud refusals key on the marker.
 	if (env.CLAUDE_CODE_REMOTE !== 'true') return refuse('the worker runner is for the cloud lane (CLAUDE_CODE_REMOTE=true); on the PC, work in the session itself');
+	if (!env.CLAUDE_CODE_OAUTH_TOKEN && !env.CLAUDE_SESSION_INGRESS_TOKEN_FILE && !env.ANTHROPIC_API_KEY) return refuse('the env holds no Claude login, so the worker could not start');
+	const telemetry = o.telemetry === undefined ? null : path.resolve(o.telemetry);
+	const unwritable = telemetry && telemetryFault(telemetry);
+	if (unwritable) return refuse(unwritable);
 	const repo = path.resolve(o.repo || process.cwd());
 	const plugin = path.resolve(o.plugin);
 	let manifest = null;
@@ -414,7 +611,27 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 		const shown = git(run, repo, 'show', `${ref}:${f}`);
 		if (shown.status === 0) bad.push(...settingsFaults(shown.stdout, f));
 	}
+	const hookTree = git(run, repo, 'ls-tree', '-z', '--full-tree', ref, '--', '.claude/kit-hook.cjs');
+	if (hookTree.status !== 0) bad.push('.claude/kit-hook.cjs cannot be inspected');
+	else {
+		const hookRow = hookTree.stdout.split('\0').find(Boolean);
+		if (hookRow) {
+			const hookMode = hookRow.slice(0, hookRow.indexOf(' '));
+			if (hookMode === '120000') bad.push('.claude/kit-hook.cjs is a link, so the runner cannot trust it');
+			else {
+				const hookShown = git(run, repo, 'show', `${ref}:.claude/kit-hook.cjs`);
+				const refPath = path.join(plugin, 'kit', 'project', '.claude', 'kit-hook.cjs');
+				if (hookShown.status !== 0 || !fs.existsSync(refPath)) bad.push('.claude/kit-hook.cjs cannot be verified against the plugin copy');
+				else {
+					const normHash = (s) => crypto.createHash('sha256').update(String(s).replace(/\r\n/g, '\n')).digest('hex');
+					if (normHash(hookShown.stdout) !== normHash(fs.readFileSync(refPath, 'utf8'))) bad.push('.claude/kit-hook.cjs differs from the plugin copy');
+				}
+			}
+		}
+	}
 	if (bad.length) return refuse(`the branch's settings would change the worker: ${bad.join('; ')}`);
+	const loaded = branchSkillFaults({ repo, ref, run });
+	if (loaded.length) return refuse(`the branch's files would act in the worker: ${loaded.slice(0, 5).join('; ')}`);
 	const add = local ? ['worktree', 'add', tree, o.branch]
 		: remote ? ['worktree', 'add', '--track', '-b', o.branch, '--', tree, `origin/${o.branch}`]
 			: ['worktree', 'add', '-b', o.branch, '--', tree, o.from || 'HEAD'];
@@ -428,9 +645,12 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	const effort = o.effort || roleEffort(plugin, JOB_ROLE[o.job]);
 	// Made before the start, so the worker cannot change the hooks the audit snapshots.
 	const audit = streamAudit({ tree });
-	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: workerEnv(env, config, { job: o.job, tree }), timeout, detached: process.platform !== 'win32' });
+	const childEnv = workerEnv(env, config, { job: o.job, tree, allowApiKey: o.allowApiKey });
+	const startSha = telemetry ? git(run, tree, 'rev-parse', 'HEAD').stdout.trim() : '';
+	const counts = meter();
+	const child = start(claude, workerArgs({ plugin, model: o.model, budget: o.budget, effort }), { cwd: tree, env: childEnv, timeout, detached: process.platform !== 'win32' });
 	const out = fs.createWriteStream(log);
-	const check = startCheck({ plugin });
+	const check = startCheck({ plugin, keyPassed: Boolean(childEnv.ANTHROPIC_API_KEY) });
 	let stopWhy = null;
 	// The cloud sweep bench: a worker the prompt gate blocked did nothing and still exited 0. A run counts only when the
 	// worker answered and its result event says it succeeded.
@@ -451,6 +671,7 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 			try { e = JSON.parse(line); } catch { continue; }
 			if (e && e.type === 'assistant') answered = true;
 			if (e && e.type === 'result') outcome = e;
+			counts.feed(e);
 			const why = check.feed(e) || audit.feed(e);
 			if (why) stop(why);
 		}
@@ -468,9 +689,14 @@ export async function main(argv, { env = process.env, run = realRun, start = rea
 	if (!stopWhy && (outcome.is_error !== false || outcome.subtype !== 'success')) stopWhy = `the worker ended in an error (${outcome.subtype || 'no subtype'})`;
 	if (!stopWhy && typeof outcome.num_turns === 'number' && outcome.num_turns <= 0) stopWhy = 'the worker took no turns, so it did no work (a hook may have blocked its brief)';
 	if (!stopWhy && !answered) stopWhy = 'the worker did no work: it never answered (a hook may have blocked its brief)';
-	if (stopWhy) { print(`stopped: ${stopWhy} (worktree ${tree}, log ${log})`); return 1; }
+	const exitCode = stopWhy ? 1 : typeof code === 'number' ? code : 1;
+	if (telemetry) {
+		// A write that fails is reported on stderr only: the run's result and stdout stay what they were.
+		try { writeTelemetry(telemetry, { exitCode, ...touched(run, tree, startSha), costUsd: outcome?.total_cost_usd ?? null, ...counts.totals() }); } catch (e) { console.error(`telemetry not written: ${e.message}`); }
+	}
+	if (stopWhy) { print(`stopped: ${stopWhy} (worktree ${tree}, log ${log})`); return exitCode; }
 	print(`ran: exit ${code ?? signal}, worktree ${tree}, log ${log}`);
-	return typeof code === 'number' ? code : 1;
+	return exitCode;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SELF) main(process.argv.slice(2)).then((c) => { process.exitCode = c; });

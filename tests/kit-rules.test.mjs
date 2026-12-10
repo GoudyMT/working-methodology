@@ -131,13 +131,8 @@ test('the ledger refuses a section the map leaves out or a map entry with no sec
 
 // The retired tags the frozen U0a files and their round-zero twins still hold: 17 in 5 files, the same table the
 // pre-grade check reads.
-const PINNED_U0A_ALLOW = {
-  'user/kit-tools/merge-gate.mjs': 1,
-  'project/.claude/pr-body-audit.mjs': 5,
-  'project/.claude/pr-body-audit-lean.mjs': 3,
-  'user/kit-tools/audits/pr-body-audit.mjs': 5,
-  'user/kit-tools/audits/pr-body-audit-lean.mjs': 3,
-};
+// The U0a allowlist is retired to empty: no file is excused a retired tag any more.
+const PINNED_U0A_ALLOW = {};
 
 // why: guards rule:kit-standards
 test('every rule pointer in the kit names a rule ID that exists', async () => {

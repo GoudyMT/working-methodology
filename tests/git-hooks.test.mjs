@@ -741,8 +741,10 @@ test('project pre-push relaxes feature branches only when remote default commit 
 	held(consumer({ main: { '.github/workflows/ci.yml': `name: CI\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n# uses: ${POLICY}@${PIN}\n` } }), 'a commented kit-policy pin');
 	held(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: ${POLICY}@main`) } }), 'an unpinned kit-policy ref');
 	held(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: ${POLICY}@${'0'.repeat(40)}`) } }), 'an all-zero kit-policy pin');
-	// (d) The default branch's own commit carries the check, so CI judges the feature branch and the hook steps aside.
-	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'a test-integrity script on the default branch');
+	// (d) K529: a .claude copy alone stays held; the default branch relaxes feature-branch pushes only when a pull_request workflow invokes it or pins kit-policy.
+	const runIntegrityWf = 'name: CI\non:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n';
+	held(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n' } }), 'an uninvoked .claude/test-integrity.mjs on the default branch');
+	relaxed(consumer({ main: { '.claude/test-integrity.mjs': 'process.exit(0);\n', '.github/workflows/ci.yml': runIntegrityWf } }), 'a workflow-invoked .claude/test-integrity.mjs on the default branch');
 	relaxed(consumer({ main: { '.github/workflows/ci.yml': ci(`    uses: GoudyMT/working-methodology/.github/workflows/kit-policy.yml@${PIN}`) } }), 'a pinned kit-policy job on the default branch');
 });
 
@@ -1146,6 +1148,286 @@ test('bypass: K525 pre-push rejects trailing-comment fork slug and prefix-spoofe
 		['decoy_yaml_merge_only: standalone yaml merge key without anchor or alias beside valid pin', 'name: CI\non: [pull_request]\njobs:\n  p:\n    uses: ' + KIT + '\n  q:\n    <<: {}\n'],
 	];
 	for (const [what, workflow] of decoys) assert.equal(verdict(workflow), 'held', what + ' keeps the hold');
+});
+
+// why: catches a hook that lets a video out, passes with its helper gone or relaxes with no CI run
+// planted: {"file":"project/.githooks/pre-push","was":"$has_base_integrity\" = 1","to":"1\" = 1"}
+test('U3a K306 K525 K529 EVT-0070 hooks check fresh-clone video magic bytes workflow-presence KIT_OWNER_PUSH -> U3a-S5', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	// Weekly #3: a git hook whose helper is gone stops the commit.
+	const bare = kitTemp.makeTemp('u3a-nohelper-');
+	fs.mkdirSync(path.join(bare, '.githooks'));
+	for (const name of ['pre-commit', 'commit-msg']) fs.copyFileSync(path.resolve('project/.githooks', name), path.join(bare, '.githooks', name));
+	fs.writeFileSync(path.join(bare, 'msg'), 'docs: x\n');
+	for (const args of [['.githooks/pre-commit'], ['.githooks/commit-msg', 'msg']]) {
+		const r = spawnSync(bash, args, { cwd: bare, encoding: 'utf8', env, timeout: 60000 });
+		assert.equal(r.status, 1, `${args[0]} with no helper exits 1: ${r.stdout}${r.stderr}`);
+	}
+	// A consumer repo: a bare origin, and the hooks with their helpers beside the history, never in it.
+	const make = (main) => {
+		const dir = kitTemp.makeTemp('u3a-hook-');
+		const remote = path.join(dir, 'origin.git');
+		const repo = path.join(dir, 'repo');
+		const git = (cwd, ...a) => {
+			const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+			assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+			return r.stdout.trim();
+		};
+		fs.mkdirSync(repo);
+		git(dir, 'init', '-q', '-b', 'main', '--bare', remote);
+		git(repo, 'init', '-q', '-b', 'main');
+		const save = (files, msg) => {
+			for (const [rel, text] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+				fs.writeFileSync(path.join(repo, rel), text);
+			}
+			git(repo, 'add', '-f', '--', ...Object.keys(files));
+			git(repo, 'commit', '-q', '-m', msg);
+			return git(repo, 'rev-parse', 'HEAD');
+		};
+		const old = save({ 'src/a.js': 'module.exports = 1;\n', 'tests/a.test.mjs': '// a test\n', ...main }, 'feat: start');
+		git(repo, 'push', '-q', remote, 'main', 'main:refs/heads/feat/x');
+		git(repo, 'checkout', '-q', '-b', 'feat/x');
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		const push = (ref, head) => spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', env, input: `${ref} ${head} ${ref} ${old}\n`, timeout: 60000 });
+		return { repo, remote, old, save, git: (...a) => git(repo, ...a), push };
+	};
+	// K529: a test-integrity script on the default branch relaxes nothing unless a pull_request workflow runs it.
+	const edit = { 'tests/a.test.mjs': '// a test\n// edited\n' };
+	const quiet = make({ '.claude/ci-test-integrity.mjs': 'process.exit(0);\n' });
+	const heldRun = quiet.push('refs/heads/feat/x', quiet.save(edit, 'test: edit a test'));
+	assert.notEqual(heldRun.status, 0, `no workflow runs the script, so the test change stays held: ${heldRun.stderr}`);
+	assert.match(heldRun.stderr, /holds a test change/);
+	const wired = make({
+		'.claude/ci-test-integrity.mjs': 'process.exit(0);\n',
+		'.github/workflows/ci.yml': 'name: CI\non:\n  pull_request:\njobs:\n  gate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node .claude/ci-test-integrity.mjs origin/main\n',
+	});
+	const goneRun = wired.push('refs/heads/feat/x', wired.save(edit, 'test: edit a test'));
+	assert.equal(goneRun.status, 0, `control: a workflow that runs the script relaxes the hold: ${goneRun.stderr}`);
+	// K306: no video leaves, by extension or by magic bytes, even when a later commit removes it again.
+	const mp4 = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0]);
+	const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+	for (const [file, bytes, gone] of [['media/clip.dat', mp4, true], ['media/DEMO.MOV', 'frames\n', false]]) {
+		wired.git('checkout', '-q', '-f', '-B', 'feat/x', wired.old);
+		let head = wired.save({ [file]: bytes }, 'docs: add a clip');
+		if (gone) {
+			wired.git('rm', '-q', file);
+			wired.git('commit', '-q', '-m', 'docs: drop the clip');
+			head = wired.git('rev-parse', 'HEAD');
+		}
+		const r = wired.push('refs/heads/feat/x', head);
+		assert.notEqual(r.status, 0, `${file}: a video is not pushed: ${r.stdout}${r.stderr}`);
+		assert.ok(r.stderr.includes(file), `${file}: the refusal names it: ${r.stderr}`);
+	}
+	// EVT-0070 and K306 in the kit's own hook, run from a copy whose terminal is stood in for.
+	const own = quiet;
+	own.git('checkout', '-q', '-f', '-B', 'feat/x', own.old);
+	fs.cpSync(path.resolve('project/.claude'), path.join(own.repo, 'project', '.claude'), { recursive: true });
+	const kitHook = fs.readFileSync(path.resolve('.githooks/pre-push'), 'utf8').replace(/\r\n/g, '\n');
+	const typed = kitHook.replaceAll('/dev/tty', '/dev/null').replace('IFS= read -r typed <&3 || typed=""', 'typed=main');
+	assert.notEqual(typed, kitHook, 'control: the terminal read was stood in for');
+	fs.writeFileSync(path.join(own.repo, '.githooks', 'pre-push'), typed);
+	const clip = own.push('refs/heads/feat/x', own.save({ 'media/cut.bin': webm }, 'docs: add a clip'));
+	assert.notEqual(clip.status, 0, 'the kit hook holds a video too');
+	assert.ok(clip.stderr.includes('media/cut.bin'), clip.stderr);
+	own.git('checkout', '-q', '-f', '-B', 'main', own.old);
+	const owner = spawnSync(bash, ['.githooks/pre-push', 'origin', own.remote], { cwd: own.repo, encoding: 'utf8', env: { ...env, KIT_OWNER_PUSH: '1' }, input: `refs/heads/main ${own.save(edit, 'retest: tidy a test')} refs/heads/main ${own.old}\n`, timeout: 60000 });
+	assert.equal(owner.status, 0, `the owner's own terminal push carries the retest: ${owner.stdout}${owner.stderr}`);
+});
+
+// why: catches an AI shell passing a held test change to main on a marker it set itself
+// planted: {"file":".githooks/pre-push","was":"10 || owned=0","to":"10 || true"}
+test('marker set, no grant, blocked', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('u3a-marker-');
+	const remote = path.join(dir, 'origin.git');
+	const repo = path.join(dir, 'repo');
+	const git = (cwd, ...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+	git(dir, 'init', '-q', '-b', 'main', '--bare', remote);
+	git(repo, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n');
+	git(repo, 'add', '-A');
+	git(repo, 'commit', '-q', '-m', 'feat: start');
+	const old = git(repo, 'rev-parse', 'HEAD');
+	git(repo, 'push', '-q', remote, 'main');
+	fs.writeFileSync(path.join(repo, 'tests', 'a.test.mjs'), '// a test\n// edited\n');
+	git(repo, 'commit', '-q', '-am', 'retest: tidy a test');
+	const line = `refs/heads/main ${git(repo, 'rev-parse', 'HEAD')} refs/heads/main ${old}\n`;
+	fs.cpSync(path.resolve('project/.claude'), path.join(repo, 'project', '.claude'), { recursive: true });
+	// The yes helper records each ask and grants nothing.
+	fs.writeFileSync(path.join(repo, 'project', '.claude', 'owner-yes.cjs'), 'require("node:fs").appendFileSync(process.env.YES_LOG, process.argv.slice(2).join(" ") + "\\n");\nprocess.exit(1);\n');
+	const kitHook = fs.readFileSync(path.resolve('.githooks/pre-push'), 'utf8').replace(/\r\n/g, '\n');
+	fs.mkdirSync(path.join(repo, '.githooks'));
+	fs.writeFileSync(path.join(repo, '.githooks', 'pre-push'), kitHook.replaceAll('/dev/tty', '/dev/null').replace('IFS= read -r typed <&3 || typed=""', 'typed=main'));
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1', YES_LOG: path.join(dir, 'yes.log') };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const push = (extra) => spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', env: { ...env, ...extra }, input: line, timeout: 60000 });
+	for (const [what, extra] of [
+		['an owner marker inside a session', { KIT_OWNER_PUSH: '1', CLAUDE_CODE_SESSION_ID: 'u3a-session' }],
+		['an approved marker inside a session', { KIT_PUSH_APPROVED: '1', CLAUDE_CODE_SESSION_ID: 'u3a-session' }],
+	]) {
+		const r = push(extra);
+		assert.notEqual(r.status, 0, `${what} with no grant is blocked: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /retest: tidy a test/, `${what}: the held list is shown`);
+	}
+	// EVT-0070: the owner's own terminal, no session and no AI marker, is not sent to a pop-up it cannot have.
+	const asks = () => fs.readFileSync(env.YES_LOG, 'utf8').split('\n').filter((l) => l.startsWith('--push ')).length;
+	const before = asks();
+	const owner = push({ KIT_OWNER_PUSH: '1' });
+	assert.equal(owner.status, 0, `the typed confirmation is the owner's yes: ${owner.stdout}${owner.stderr}`);
+	assert.equal(asks(), before, 'no pop-up yes is asked for with no session');
+});
+
+// why: catches R2-F8 the kit source pre-push asking ls-remote through a url.insteadOf decoy, and an owner yes that is never spent so it replays
+// planted: {"file":".githooks/pre-push","was":"' >> \"$common/kit-push.log\" 2>/dev/null; then","to":"' > /dev/null 2>/dev/null; then"}
+test('R2-F8 kit pre-push refuses a url.insteadOf decoy, takes kit-push.lock and spends an owner yes once via a fail-closed kit-push.log', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const dir = kitTemp.makeTemp('r2f8-hook-');
+	const clone = path.join(dir, 'clone');
+	const remote = path.join(dir, 'remote.git');
+	assert.equal(spawnSync('git', ['clone', '--quiet', path.resolve('.'), clone], { encoding: 'utf8' }).status, 0);
+	fs.copyFileSync(path.resolve('.githooks/pre-push'), path.join(clone, '.githooks/pre-push'));
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', remote], { encoding: 'utf8' }).status, 0);
+	const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd: clone, encoding: 'utf8' });
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/main').status, 0);
+	assert.equal(git('push', '--quiet', remote, 'HEAD:refs/heads/feat/x').status, 0);
+	const old = git('rev-parse', 'HEAD').stdout.trim();
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'docs: empty').status, 0);
+	const head = git('rev-parse', 'HEAD').stdout.trim();
+	const feat = `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`;
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const hook = (input, extra = {}) => spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: clone, encoding: 'utf8', input, timeout: 60000, env: { ...env, ...extra } });
+	// Control: a plain feature-branch push goes.
+	const plain = hook(feat);
+	assert.equal(plain.status, 0, `control: a plain feature-branch push goes: ${plain.stdout}${plain.stderr}`);
+	// A url.insteadOf rewrite of the push URL is refused, whoever pushes, even when the decoy answers like the remote.
+	const decoyDir = path.join(dir, 'decoy.git');
+	assert.equal(spawnSync('git', ['init', '-b', 'main', '--bare', '--quiet', decoyDir], { encoding: 'utf8' }).status, 0);
+	assert.equal(git('push', '--quiet', decoyDir, `${old}:refs/heads/main`, `${old}:refs/heads/feat/x`).status, 0);
+	const decoyKey = `url.${decoyDir.replace(/\\/g, '/')}`;
+	assert.equal(git('config', `${decoyKey}.insteadOf`, remote).status, 0);
+	const decoy = hook(feat);
+	assert.notEqual(decoy.status, 0, `a url.insteadOf decoy is refused: ${decoy.stdout}${decoy.stderr}`);
+	assert.match(decoy.stderr, /url\.insteadOf/, `the refusal names url.insteadOf: ${decoy.stderr}`);
+	assert.equal(git('config', '--remove-section', decoyKey).status, 0);
+	// A held tag push (a retest: commit) on the owner's yes. The stub owner-yes reads the push log as the real one
+	// does: a logged owner push of the ref spends the yes, so the same yes cannot push it twice.
+	assert.equal(git('commit', '--allow-empty', '--quiet', '-m', 'retest: loosen nothing').status, 0);
+	const tip = git('rev-parse', 'HEAD').stdout.trim();
+	const tag = `refs/tags/v1 ${tip} refs/tags/v1 ${'0'.repeat(40)}\n`;
+	const stub = [
+		'const fs = require("node:fs"), path = require("node:path");',
+		'const a = process.argv.slice(2);',
+		'if (a[0] === "--push-check") process.exit(1);',
+		'if (a[0] !== "--push") process.exit(0);',
+		'let log = "";',
+		'try { log = fs.readFileSync(path.join(a[3], "kit-push.log"), "utf8"); } catch { log = ""; }',
+		'process.exit(log.split("\\n").some((l) => { const p = l.split(" "); return (p[1] === "owner" || p[1] === "owner-hand") && p[2] === a[1]; }) ? 1 : 0);',
+		'',
+	].join('\n');
+	fs.writeFileSync(path.join(clone, 'project', '.claude', 'owner-yes.cjs'), stub);
+	const yes = { CLAUDE_CODE_SESSION_ID: 'r2f8-session', KIT_PUSH_APPROVED: '1' };
+	const common = path.join(clone, '.git');
+	// A live lock (another push on the owner's yes) holds this one.
+	fs.mkdirSync(path.join(common, 'kit-push.lock'));
+	fs.writeFileSync(path.join(common, 'kit-push.lock', 'owner'), `${process.pid} feedface\n`);
+	const locked = hook(tag, yes);
+	assert.notEqual(locked.status, 0, `a push while kit-push.lock is held is refused: ${locked.stdout}${locked.stderr}`);
+	assert.match(locked.stderr, /kit-push\.lock/, `the refusal names the lock: ${locked.stderr}`);
+	fs.rmSync(path.join(common, 'kit-push.lock'), { recursive: true });
+	// A push log that cannot be written refuses the owner push: the yes cannot be spent.
+	fs.rmSync(path.join(common, 'kit-push.log'), { force: true });
+	fs.mkdirSync(path.join(common, 'kit-push.log'));
+	const unlogged = hook(tag, yes);
+	assert.notEqual(unlogged.status, 0, `an unwritable kit-push.log refuses an owner push: ${unlogged.stdout}${unlogged.stderr}`);
+	assert.match(unlogged.stderr, /kit-push\.log/, `the refusal names the push log: ${unlogged.stderr}`);
+	fs.rmSync(path.join(common, 'kit-push.log'), { recursive: true });
+	const first = hook(tag, yes);
+	assert.equal(first.status, 0, `the first push on the yes goes: ${first.stdout}${first.stderr}`);
+	const rows = fs.readFileSync(path.join(common, 'kit-push.log'), 'utf8').split('\n').filter(Boolean);
+	assert.ok(rows.some((l) => l.split(' ')[1] === 'owner' && l.split(' ')[2] === 'refs/tags/v1' && l.split(' ')[3] === tip), `the owner push is logged: ${rows.join(' | ')}`);
+	assert.ok(!fs.existsSync(path.join(common, 'kit-push.lock')), 'the lock is dropped after the push');
+	const replay = hook(tag, yes);
+	assert.notEqual(replay.status, 0, `the same yes cannot push the ref a second time: ${replay.stdout}${replay.stderr}`);
+	assert.match(replay.stderr, /retest: loosen nothing/, `the replay is held with the held list: ${replay.stderr}`);
+});
+
+// why: catches R2-Note2 runsCopy counting a run: line inside a name: | block, a step with if: false, or a job with a multiline if: | false as a live base integrity run
+// planted: {"file":"project/.githooks/pre-push","was":"if (step) step.off = off; else job.off = off;","to":"void off;"}
+test('R2-Note2 project pre-push runsCopy ignores block scalars of other keys, step-level if: false and multiline job if: | false', () => {
+	const bash = process.platform === 'win32' ? (() => {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		return path.join(d, 'bin', 'bash.exe');
+	})() : 'bash';
+	const env = { ...process.env, KIT_LOAD_GUARD_OFF: '1' };
+	for (const k of ['CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_SESSION_ID', 'AI_AGENT', 'CLAUDECODE', 'KIT_PUSH_APPROVED', 'KIT_OWNER_PUSH']) delete env[k];
+	const gitIn = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+	const must = (r, what) => { assert.equal(r.status, 0, `${what}: ${r.stdout}${r.stderr}`); return r.stdout.trim(); };
+	// A consumer repo whose default branch holds .claude/test-integrity.mjs and the workflow the case names.
+	const push = (workflow) => {
+		const dir = kitTemp.makeTemp('r2n2-consumer-');
+		const remote = path.join(dir, 'origin.git');
+		const repo = path.join(dir, 'repo');
+		must(spawnSync('git', ['init', '-q', '-b', 'main', '--bare', remote], { encoding: 'utf8' }), 'init bare');
+		fs.mkdirSync(repo);
+		must(gitIn(repo, 'init', '-q', '-b', 'main'), 'init');
+		const save = (files, msg) => {
+			for (const [rel, text] of Object.entries(files)) {
+				fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+				fs.writeFileSync(path.join(repo, rel), text);
+			}
+			must(gitIn(repo, 'add', '-f', '--', ...Object.keys(files)), 'add');
+			must(gitIn(repo, 'commit', '-q', '-m', msg), 'commit');
+		};
+		save({ 'src/a.js': 'module.exports = 1;\n', 'tests/a.test.mjs': '// a test\n', '.claude/test-integrity.mjs': 'process.exit(0);\n', '.github/workflows/ci.yml': workflow }, 'feat: start');
+		must(gitIn(repo, 'push', '-q', remote, 'main'), 'push main');
+		must(gitIn(repo, 'checkout', '-q', '-b', 'feat/x'), 'branch');
+		must(gitIn(repo, 'push', '-q', remote, 'feat/x'), 'push feat/x');
+		const old = must(gitIn(repo, 'rev-parse', 'HEAD'), 'rev');
+		fs.cpSync(path.resolve('project/.claude'), path.join(repo, '.claude'), { recursive: true, force: true });
+		fs.mkdirSync(path.join(repo, '.githooks'));
+		fs.copyFileSync(path.resolve('project/.githooks/pre-push'), path.join(repo, '.githooks', 'pre-push'));
+		fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '/.githooks/\n');
+		save({ 'tests/a.test.mjs': '// a test\n// edited on the branch\n' }, 'test: edit an existing test');
+		const head = must(gitIn(repo, 'rev-parse', 'HEAD'), 'rev');
+		return spawnSync(bash, ['.githooks/pre-push', 'origin', remote], { cwd: repo, encoding: 'utf8', input: `refs/heads/feat/x ${head} refs/heads/feat/x ${old}\n`, timeout: 60000, env });
+	};
+	const head = 'name: CI\non:\n  pull_request:\njobs:\n  integrity:\n    runs-on: ubuntu-latest\n';
+	const held = (wf, what) => {
+		const r = push(wf);
+		assert.notEqual(r.status, 0, `${what}: the feature-branch test edit stays held: ${r.stdout}${r.stderr}`);
+		assert.match(r.stderr, /holds a test change/, `${what}: the refusal is the test-change hold: ${r.stderr}`);
+	};
+	// Control: a live step running the copy relaxes the feature-branch push.
+	const live = push(`${head}    steps:\n      - name: gate\n        run: node .claude/test-integrity.mjs "$BASE_SHA"\n`);
+	assert.equal(live.status, 0, `control: a live run of the copy relaxes the push: ${live.stdout}${live.stderr}`);
+	held(`${head}    steps:\n      - name: |\n          run: node .claude/test-integrity.mjs "$BASE_SHA"\n        run: echo hi\n`, 'a run: line inside a name: | block');
+	held(`${head}    steps:\n      - name: gate\n        if: false\n        run: node .claude/test-integrity.mjs "$BASE_SHA"\n`, 'a step with if: false');
+	held(`${head}    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n        if: \${{ false }}\n`, 'a step whose if: false follows its run:');
+	held(`${head}    if: |\n      false\n    steps:\n      - run: node .claude/test-integrity.mjs "$BASE_SHA"\n`, 'a job with a multiline if: | false');
 });
 
 // why: catches R4-F4 the base copy of the check being dropped by an export-ignore rule or a native RUNNER_TEMP path (K521 fix round 1)

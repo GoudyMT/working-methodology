@@ -1289,7 +1289,8 @@ test('K94 the forget of a deleted project runs, anything else naming it names th
 // read, set by a command the guards allow) or spelled in another case is there, so it is still checked, and a
 // command that makes a gone project's guard files again is held.
 // why: guards rule:security-standards (a live project's guards are never dropped because it looks missing)
-test('K94 a project that only looks missing is still checked, and a gone one cannot be refilled in one command', () => {
+// planted: {"file":"user/kit-tools/kit-launch.cjs","was":"try { fs.lstatSync(dir); return false; } catch (e) { if (e.code !== 'ENOENT') return false; }","to":"try { fs.lstatSync(dir); return false; } catch { return true; }"}
+test('K94 a project that only looks missing is still checked, and a gone one cannot be refilled in one command', { needs: 'non-root' }, () => {
 	const { home, root } = setup();
 	// From a folder that is no kit project, so only the launcher's check of the named project stands (the sweep's probe).
 	const plain = path.join(root, 'plain');
@@ -1544,6 +1545,10 @@ test('a file tool aimed into a kit project from outside it runs that project\'s 
 		return r.stdout ? (JSON.parse(r.stdout).hookSpecificOutput || {}).permissionDecision || 'note' : 'runs';
 	};
 	const guard = path.join(proj, '.claude', 'owner-proof.cjs');
+	// Build 6 U1: on main the edit-on-main hold refuses every new or tracked file. The rest runs on a feature branch, so
+	// each deny below is the project's guards and not that hold.
+	assert.equal(call('Write', { file_path: path.join(proj, 'src', 'a.js'), content: 'x' }), 'deny', 'an ordinary file in a project on main');
+	ok(git(proj, ['switch', '-q', '-c', 'feat/ordinary']));
 	assert.equal(call('Write', { file_path: guard, content: 'x' }), 'deny', 'Write');
 	assert.equal(call('Edit', { file_path: guard, old_string: 'a', new_string: 'b' }), 'deny', 'Edit');
 	assert.equal(call('Write', { file_path: path.relative(outside, guard), content: 'x' }), 'deny', 'a path relative to the session');
@@ -1576,6 +1581,7 @@ test('a file tool aimed into a kit project from outside it runs that project\'s 
 	const { home: h2, proj: p2 } = setup({ projName: 'linked', before: (p) => fs.symlinkSync(p, `${p}-alias`, 'junction') });
 	fs.rmSync(path.join(h2, 'kit-guard'), { recursive: true });
 	install({ kit: KIT, home: h2, target: 'project', projectDir: `${p2}-alias` });
+	ok(git(p2, ['switch', '-q', '-c', 'feat/ordinary']));
 	const call2 = (file_path) => {
 		const r = spawnSync(process.execPath, [path.join(h2, 'kit-tools', 'kit-launch.cjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path, content: 'x' }, cwd: path.dirname(p2), session_id: 's1' }), encoding: 'utf8', env: { ...ENV, CLAUDE_PROJECT_DIR: path.dirname(p2), CLAUDE_CONFIG_DIR: h2 } });
 		return r.stdout ? `${(JSON.parse(r.stdout).hookSpecificOutput || {}).permissionDecision} ${r.stdout}` : 'runs';

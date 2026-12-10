@@ -321,8 +321,9 @@ const EXPECTED = {
 	checker: { model: OPUS, effort: 'high', enforcer: 'role:checker', floor: OPUS },
 	'sweep-breadth': { model: SONNET, effort: 'high', enforcer: 'const:user/skills/pre-pr-sweep/approve.mjs#DEFAULT_MODEL', floor: SONNET },
 	'sweep-lens': { model: OPUS, effort: 'high', enforcer: 'const:user/skills/pre-pr-sweep/approve.mjs#TOP_DEFAULT', floor: OPUS },
-	'recall-gate': { model: OPUS, effort: 'fixed', enforcer: 'const:scripts/recall.mjs#RECALL_MODEL', floor: OPUS },
-	'behaviour-gate': { model: OPUS, effort: 'fixed', enforcer: 'const:scripts/recall-behave.mjs#MODEL', floor: OPUS },
+	'recall-gate': { model: OPUS, effort: 'fixed', enforcer: 'const-list:scripts/recall.mjs#GATE_MODELS', floor: OPUS },
+	'behaviour-gate': { model: OPUS, effort: 'fixed', enforcer: 'const-list:scripts/recall.mjs#GATE_MODELS', floor: OPUS },
+	'mine-rules': { model: HAIKU, effort: 'low', enforcer: 'script:scripts/mine-rules.mjs' },
 	scorers: { model: OPUS, effort: 'medium', enforcer: 'lead', floor: OPUS },
 	scanner: { model: HAIKU, effort: 'low', enforcer: 'role:scanner' },
 	researcher: { model: HAIKU, effort: 'medium', enforcer: 'role:researcher' },
@@ -338,9 +339,9 @@ const shape = (s) => ({ model: s.model, effort: s.effort, enforcer: s.enforcer, 
 const realSteps = () => JSON.parse(fs.readFileSync(path.join(REAL_DIR, 'kit.config.json'), 'utf8')).steps;
 
 // why: guards rule:agent-role-table (a step dropped or renamed silently leaves its model unchecked)
-test('the real steps table names the twenty steps', () => {
+test('the real steps table names the twenty-one steps', () => {
 	const names = Object.keys(realSteps()).sort();
-	assert.equal(names.length, 20);
+	assert.equal(names.length, 21);
 	assert.deepEqual(names, Object.keys(EXPECTED).sort());
 });
 

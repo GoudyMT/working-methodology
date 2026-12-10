@@ -233,9 +233,12 @@ test('a crash in the real grounding (process tier) and ci-fix (high) hooks denie
 	assert.deepEqual(fine.rows(), []);
 });
 
+// A guard-on-Stop pin (K507): guard.cjs is run directly on the Stop event and runs no hook; the hooks' own stop retries
+// are pinned in own-hook-error and role-hook-error.
 // why: guard proof: it catches the guard answering a Stop retry (stop_hook_active) with output or a nonzero exit when a user hook is broken (sweep S13F3)
 // planted: {"file":"project/.claude/guard.cjs","was":"['canary.cjs', (t) => AGENTS.includes(t) || t === 'SendMessage']","to":"['canary.cjs', () => true]"}
-test('a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present', () => {
+// renamed from: a Stop retry with stop_hook_active reaches the guard and exits 0 with empty stdout, crashed hooks present
+test('guard-on-Stop pin: guard.cjs given a Stop retry (stop_hook_active) runs no hook, exit 0 with empty stdout', () => {
 	const dir = kitTemp.makeTemp('guard-hook-error-stop-');
 	for (const f of GUARDS) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
 	const cfg = kitTemp.makeTemp('guard-hook-error-stop-cfg-');

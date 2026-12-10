@@ -34,7 +34,10 @@
 //                                                                       3 fix the contract: Claude's to fix and rerun)
 //   node approve.mjs <contract.json> --outcome --agents <id,...> --findings N --real N --duplicates N [--real-mid N]
 //        [--closed-carries N (carried findings this sweep fixed)]
-//   node approve.mjs <contract.json> --owner-yes                       after an ASK, once the owner tapped Yes in the pop-up
+//   node approve.mjs <contract.json> --outcome --t3-receipts <file> --findings N --real N --duplicates N
+//        reviewers delegated through T3 Code leave no subagent transcript here: the file is
+//        {"reviews":[{"taskId","role":"review","sweep":<decision hash>,"sweepRole":n,"model","tokens"}]}, one per role
+//   node approve.mjs <contract.json> --owner-yes                      after an ASK, once the owner tapped Yes in the pop-up
 //   node approve.mjs <contract.json> --retry <n> --crashed <id>         one more start for role n, whose reviewer crashed
 //   node approve.mjs <contract.json> --escape "<what slipped through>"
 //   node approve.mjs --summary
@@ -47,6 +50,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 const SELF = fileURLToPath(import.meta.url);
 const toPosix = (p) => p.split(path.sep).join('/');
 const fold = (p) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
@@ -144,6 +148,9 @@ function kitPath(...parts) {
 // The record check a hand-back's RECORD: block must pass (the kit's tools folder sits beside the skills folder).
 let checkRecord = null, findingAbove = null, namedBy = null;
 try { ({ check: checkRecord, findingAbove, namedBy } = await import(pathToFileURL(kitPath('kit-tools', 'handoff.mjs')).href)); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; /* no checker: a RECORD report is not tallied */ }
+// The signed red-run checks; with no module the rows cannot be verified, and redLogFaults refuses them.
+let proof = null;
+try { proof = await import(pathToFileURL(kitPath('kit-tools', 'contracts.mjs')).href); } catch (e) { if (IS_MIRROR || /^K539:/.test(e?.message)) throw e; }
 // K315: the template slots a rules block must not still hold (one list, shared with install).
 const { slotsIn, adapterValueSlots } = await import(pathToFileURL(IS_MIRROR ? kitPath('skills', 'pre-pr-sweep', 'slots.mjs') : path.resolve(path.dirname(SELF), 'slots.mjs')).href);
 // E36 and E40: the model catalog's rank and family, the one table the whole kit reads (kit-tools sits beside the skills folder).
@@ -281,7 +288,7 @@ const DEP_FILE = /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.
 const GATE_FILE = /(^|\/)\.(github|githooks|claude)\/|(^|\/)_Templates\/ci-[^/]*\.ya?ml$|^user\/(kit-hooks|kit-tools)\/|^user\/skills\/[^/]+\/[^/]+\.(c?js|mjs)$|^scripts\/kit\.mjs$|(^|\/)approve\.mjs$/;
 // I9 (build 18): a release's record, its changelog and version, and the root docs/ folder's prose, data and pictures
 // are not source, however long. Code under docs/ (a migration script, a page) still counts.
-const DATA_FILE = /^docs\/.*\.(md|json|txt|png|svg|jpe?g|gif|csv)$|^(VERSION|CHANGELOG\.md)$|^\.kit\/[^/]+\.json$/;
+const DATA_FILE = /^docs\/.*\.(md|json|jsonl|txt|png|svg|jpe?g|gif|csv)$|^(VERSION|CHANGELOG\.md)$|^\.kit\/[^/]+\.json$/;
 const TEST_FILE = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$/;
 const DOC_FILE = /\.(md|txt|rst)$/i;
 // CM6 (c, reproduced on 1.47.0): code a project ships, and a skill's own file, are fix work however small; only tests,
@@ -296,6 +303,12 @@ export const FIX_EXIT = 3;
 // A reviewer must rank at least this in the model catalog; the security and novel-lens roles, at least the top rank.
 const REVIEWER_MIN_RANK = 2;
 const TOP_RANK = 3;
+// E40: one reviewer from outside the other roles' model families (a role marked "outside": true), senior, and held to
+// this many list-price dollars. Any truthy mark counts, so a mistyped one is checked rather than skipped.
+const OUTSIDE_CAP_DOLLARS = 3;
+const isOutside = (r) => Boolean(r && r.outside);
+// The role a T3 delegate_task receipt must carry: only a task run as a review counts as one.
+const T3_ROLE = 'review';
 // The line each reviewer's brief carries: the cleared contract's hash and the role's place in it (the sweep guard reads it).
 const SWEEP_TAG = /Sweep: ([0-9a-f]{16}) role (\d+)/;
 const sweepLine = (hash) => `Each brief carries "Sweep: ${hash} role <n>" (n is the role's place in the contract), its role's "Call cap: <n>" and its ceiling line ("Dollar ceiling: $<x>", or "Token ceiling: <n>" on a log with no dollar baseline).`;
@@ -324,19 +337,29 @@ function dollarCeilings(log, roles) {
 	for (const r of roles) {
 		const model = roleModel(r);
 		const past = dollarRoles(log, price(model).key);
-		if (past.length < CEILING_MIN) return null;
-		out.push(cents(Number(r.calls) * nearestRank(past.map(perCall), CEILING_PCT) + reportDollars(model)));
-		expected += Number(r.calls) * median(past.map(perCall));
+		if (past.length < CEILING_MIN) {
+			// An outside model rarely has a baseline of its own; its cap is a ceiling in itself.
+			if (!isOutside(r)) return null;
+			out.push(OUTSIDE_CAP_DOLLARS);
+			expected += OUTSIDE_CAP_DOLLARS;
+			continue;
+		}
+		const ceiling = cents(Number(r.calls) * nearestRank(past.map(perCall), CEILING_PCT) + reportDollars(model));
+		out.push(isOutside(r) ? Math.min(ceiling, OUTSIDE_CAP_DOLLARS) : ceiling);
+		const usual = Number(r.calls) * median(past.map(perCall));
+		expected += isOutside(r) ? Math.min(usual, OUTSIDE_CAP_DOLLARS) : usual;
 	}
 	return { ceilings: out, unit: 'dollars', expected: cents(expected), from: `the p90 dollars a call of the last ${CEILING_ROLES} roles on each role's model, x its call cap, plus its report` };
 }
 function ceilingsFor(log, budgets, roles = []) {
 	const d = roles.length ? dollarCeilings(log, roles) : null;
 	if (d) return d;
+	// In tokens, the outside seat's dollars are read at its input price, the dearest a re-read context is billed at.
+	const held = (ceilings) => ceilings.map((x, i) => (isOutside(roles[i]) ? Math.min(x, Math.floor((OUTSIDE_CAP_DOLLARS * 1e6) / price(roleModel(roles[i])).input)) : x));
 	const past = measuredRoles(log);
-	if (past.length < CEILING_MIN) return { ceilings: budgets.map((b) => Math.round(b * OVERRUN)), from: `${OVERRUN}x each role's budget (fewer than ${CEILING_MIN} roles measured in this repo's log)` };
+	if (past.length < CEILING_MIN) return { ceilings: held(budgets.map((b) => Math.round(b * OVERRUN))), from: `${OVERRUN}x each role's budget (fewer than ${CEILING_MIN} roles measured in this repo's log)` };
 	const at = nearestRank(past.map((r) => Number(r.tokens)), CEILING_PCT);
-	return { ceilings: budgets.map(() => at), from: `the p90 of the last ${past.length} roles measured` };
+	return { ceilings: held(budgets.map(() => at)), from: `the p90 of the last ${past.length} roles measured` };
 }
 
 const args = process.argv.slice(2);
@@ -822,6 +845,7 @@ const FIXES = [
 	[/question|context|finding shape|unknown|no roles|top model/, 'Fix the named role in the contract and run approve.mjs again.'],
 	[/log the outcome of the last approved sweep/, 'Log that sweep\'s outcome with --agents; if no reviewer started under it, close it with `--outcome --none-ran`.'],
 	[/over the budget|repeated between roles|escaped|ran on .*; the contract named/, 'The owner reads the sweep\'s report and the per-role numbers above, decides whether the trip was a real failure, and resumes or adjusts.'],
+	[/kit-red-runs/, 'The owner reads kit-red-runs.jsonl in the git common folder: only flow-check red writes a row there, signed with the project\'s proof key.'],
 ];
 const fixOptions = (reasons) => [...new Set(reasons.flatMap((w) => FIXES.filter(([re]) => re.test(w)).map(([, how]) => how)))];
 function triage(title, reasons, numbers) {
@@ -882,7 +906,8 @@ function splitRoles(roles, facts) {
 		const context = Array.isArray(r.context) ? r.context.map(String) : [];
 		const own = context.length ? context.filter((x) => lines.has(x)).sort() : [...lines.keys()];
 		const rest = context.filter((x) => !lines.has(x));
-		const groups = WHOLE_DIFF.includes(r.kind) ? [] : slices(own);
+		// The outside seat is one reviewer with one cap: slicing it would give the cap to each slice.
+		const groups = WHOLE_DIFF.includes(r.kind) || isOutside(r) ? [] : slices(own);
 		if (groups.length < 2) { out.push(r); roleOf.push(i); return; }
 		// sliceFiles are the exact changed paths: writeBriefs names them as they are, not as a context entry with a line range.
 		groups.forEach((g, k) => { g.filter((f) => !shellName(f)).forEach((f) => unnameable.add(f)); out.push({ ...r, context: [...g, ...rest], sliceFiles: g, part: `${k + 1} of ${groups.length}` }); roleOf.push(i); });
@@ -995,27 +1020,155 @@ const FAMILIES_FULL = 3;
 function degradedFaults(root, refs = ['HEAD']) {
 	if (!root) return [];
 	const file = path.join(root, 'kit.config.json');
-	let from = file;
-	const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+	const checkSource = (text, from) => {
+		const closed = (why) => [`E40: "degradedDeliberation": true is refused: ${from} ${why}, so the active model families are unknown`];
+		let measured;
+		try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
+		if (!Array.isArray(measured)) return closed('has no models.measured list');
+		const models = measured.filter((m) => typeof m === 'string');
+		const pool = resolvePool({ providers: [{ models }] });
+		return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
+	};
 	let st = null;
-	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return closed(`cannot be read (${e.code || e.message})`); }
-	let text = null;
+	try { st = fs.lstatSync(file); } catch (e) { if (e.code !== 'ENOENT') return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
 	if (st) {
-		if (st.isSymbolicLink() || !st.isFile()) return closed('is a link or not a plain file');
-		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return closed(`cannot be read (${e.code || e.message})`); }
-	} else {
-		for (const ref of refs) {
-			const shown = git('show', `${ref}:kit.config.json`);
-			if (shown.status === 0) { text = shown.stdout; from = `${ref}:kit.config.json`; break; }
-		}
-		if (text === null) return [];
+		if (st.isSymbolicLink() || !st.isFile()) return [`E40: "degradedDeliberation": true is refused: ${file} is a link or not a plain file, so the active model families are unknown`];
+		let text;
+		try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return [`E40: "degradedDeliberation": true is refused: ${file} cannot be read (${e.code || e.message}), so the active model families are unknown`]; }
+		const wtFaults = checkSource(text, file);
+		if (wtFaults.length) return wtFaults;
 	}
-	let measured;
-	try { measured = JSON.parse(text)?.models?.measured; } catch { return closed('is not valid JSON'); }
-	if (!Array.isArray(measured)) return closed('has no models.measured list');
-	const models = measured.filter((m) => typeof m === 'string');
-	const pool = resolvePool({ providers: [{ models }] });
-	return pool.activeFamilies.length >= FAMILIES_FULL ? [`E40: "degradedDeliberation": true is refused: ${pool.activeFamilies.length} model families are active (${pool.activeFamilies.join(', ')}), so full deliberation is available`] : [];
+	for (const ref of refs) {
+		const shown = git('show', `${ref}:kit.config.json`);
+		if (shown.status === 0) {
+			const refFaults = checkSource(shown.stdout, `${ref}:kit.config.json`);
+			if (refFaults.length) return refFaults;
+		}
+	}
+	return [];
+}
+
+// E40: the faults of the outside seat. It adds a view only when it is one seat, senior, and of a family no other
+// reviewer shares; a reviewer in no known family could share it, so that fails closed.
+function outsideFaults(roles) {
+	const seats = roles.map((r, i) => ({ r, i })).filter((x) => isOutside(x.r));
+	if (!seats.length) return [];
+	if (seats.length > 1) return [`E40: ${seats.length} roles are marked outside: a sweep has at most one outside seat`];
+	const [{ r, i }] = seats;
+	const model = roleModel(r);
+	const family = modelFamilyOf(model);
+	const name = `E40: the outside seat (role ${i + 1}, ${model})`;
+	if (!family) return [`${name} is of no family the catalog knows`];
+	const faults = [];
+	if (catalogRank(model, r.effort) !== TOP_RANK) faults.push(`${name} is rank ${catalogRank(model, r.effort)}, and the outside seat is a rank ${TOP_RANK} (tier-3) model`);
+	const others = roles.filter((_, k) => k !== i).map((x) => modelFamilyOf(roleModel(x)));
+	if (others.some((f) => !f || f === family)) faults.push(`${name} is not shown to be outside: another role runs on the ${family} family, or on no known family`);
+	return faults;
+}
+
+const SHA64 = /^[0-9a-f]{64}$/;
+const claudeHome = () => (IS_MIRROR ? KIT_ROOT : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
+const installRecord = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'kit-install.json'), 'utf8')) || {}; } catch { return {}; } };
+
+/**
+ * The installed kit's verify script: <kitRoot>/scripts/verify.mjs as the install record in the Claude folder names it,
+ * with the SHA-256 the record holds. A file the reviewed repo chooses is never one: not under .agents or .codex, not
+ * inside the repo (unless the record names that repo as the kit), and not from a record kept inside the repo.
+ *
+ * Args:
+ *     repoRoot: the checkout under review
+ *     home: the Claude folder holding kit-install.json
+ *
+ * Returns:
+ *     the script's real path, or null
+ */
+export function resolveTrustedVerify({ repoRoot, home = claudeHome() } = {}) {
+	try {
+		const record = installRecord(home);
+		const want = record.kitScripts && record.kitScripts['scripts/verify.mjs'];
+		if (typeof record.kitRoot !== 'string' || !path.isAbsolute(record.kitRoot) || !SHA64.test(String(want))) return null;
+		const file = path.join(path.resolve(record.kitRoot), 'scripts', 'verify.mjs');
+		if (fs.lstatSync(path.dirname(file)).isSymbolicLink() || !fs.lstatSync(file).isFile()) return null;
+		const real = fs.realpathSync.native(file);
+		if (AGENTS_DIR_RE.test(toPosix(file)) || AGENTS_DIR_RE.test(toPosix(real))) return null;
+		if (repoRoot) {
+			const repo = realOf(repoRoot);
+			if (insideDir(realOf(home), repo)) return null;
+			if (insideDir(real, repo) && fold(realOf(record.kitRoot)) !== fold(repo)) return null;
+		}
+		return fullSha256(fs.readFileSync(real)) === want ? real : null;
+	} catch {
+		return null;
+	}
+}
+
+const booted = new Map();
+/**
+ * Run the trusted verify script's quick mode in a checkout, once per checkout in this process. With no trusted script
+ * nothing is run and the answer is not ok; each miss and failure gets a row in the git folder's kit-guard-open.log.
+ *
+ * Args:
+ *     repoRoot: the checkout
+ *     home: the Claude folder holding kit-install.json
+ *
+ * Returns:
+ *     { ok, ran }
+ */
+export function bootVerifyQuick(repoRoot, { home = claudeHome() } = {}) {
+	const key = fold(realOf(repoRoot));
+	if (booted.has(key)) return booted.get(key);
+	const script = resolveTrustedVerify({ repoRoot, home });
+	const done = script ? spawnSync(process.execPath, [script, '--quick'], { cwd: repoRoot, encoding: 'utf8', timeout: 120000, windowsHide: true }) : null;
+	const out = { ok: Boolean(done) && done.status === 0, ran: Boolean(done) };
+	if (!out.ok) {
+		const dir = safeSpawn.gitRead(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+		const cause = out.ran ? 'verify.mjs --quick failed' : 'no trusted verify.mjs: the install record names none that matches, so nothing was run';
+		try { if (dir.status === 0) fs.appendFileSync(path.join(dir.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'approve.mjs', cause })}\n`); } catch { /* the answer stands */ }
+	}
+	booted.set(key, out);
+	return out;
+}
+
+// An install that ships a verify script runs it before a sweep is cleared; an older install has none to run.
+function verifyFaults(root) {
+	const record = installRecord(claudeHome());
+	if (!record.kitScripts || !record.kitScripts['scripts/verify.mjs']) return [];
+	const got = bootVerifyQuick(root);
+	if (got.ok) return [];
+	return [got.ran
+		? `the kit's quick verify fails here: run node ${toPosix(path.join(String(record.kitRoot), 'scripts', 'verify.mjs'))} --quick from the checkout and fix what it names`
+		: 'the installed verify script does not match its install record, so it was not run: run install user again from a released kit'];
+}
+
+// Every row of the git folder's kit-red-runs.jsonl must keep the signed row shape, and every row for a commit on
+// this branch (base..head) must verify under a proof key of an active checkout (historical rows from removed worktrees
+// sit outside base..head). No file is no red run; a file that cannot be checked is a fault.
+function redLogFaults(facts) {
+	const file = path.join(path.dirname(LOG), 'kit-red-runs.jsonl');
+	const fault = (why) => [`kit-red-runs.jsonl ${why}`];
+	let text = '';
+	try {
+		if (!fs.lstatSync(file).isFile()) return fault('is not a plain file');
+		text = fs.readFileSync(file, 'utf8');
+	} catch (e) { return e.code === 'ENOENT' ? [] : fault(`cannot be read (${e.code || e.message})`); }
+	if (!proof || typeof proof.validateRedLogRow !== 'function') return fault('cannot be verified: contracts.mjs is not in the installed kit-tools folder (run install user)');
+	let branchCommits = null;
+	if (facts && facts.base && facts.head) {
+		const rev = git('rev-list', `${facts.base}..${facts.head}`);
+		if (rev.status !== 0) return fault(`cannot be verified: git could not list commits in ${facts.base}..${facts.head}`);
+		branchCommits = new Set(rev.stdout.split('\n').map((s) => s.trim()).filter(Boolean));
+	}
+	const listed = git('worktree', 'list', '--porcelain').stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim());
+	const keys = [...new Set([...repoRoots(), ...listed])].map((d) => proof.readRedRunKey([d])).filter(Boolean);
+	const bad = text.split('\n').map((l, i) => {
+		if (!l.trim()) return 0;
+		let row = null;
+		try { row = JSON.parse(l); } catch { /* a line that is not JSON is not a signed row */ }
+		if (!proof.validateRedLogRow(row).ok) return i + 1;
+		if (branchCommits !== null && !branchCommits.has(row.commit)) return 0;
+		return keys.some((k) => proof.verifyProofRow(row, k)) ? 0 : i + 1;
+	}).filter(Boolean);
+	return bad.length ? fault(`line ${bad.slice(0, 5).join(', ')} is not a red run signed with this repo's proof key${keys.length ? '' : ' (no proof key can be read)'}`) : [];
 }
 
 function decide() {
@@ -1050,8 +1203,11 @@ function decide() {
 		if (c.degradedDeliberation === true) fix.push(...degradedFaults(toplevel(), ['HEAD', facts && facts.base].filter(Boolean)));
 		else if (family && used.has(family)) fix.push(`E40: the deliberator (${c.deliberator.model}) is of the ${family} family, which a reviewer also runs on: name a model of another family, or set "degradedDeliberation": true on a single-family run`);
 	}
+	fix.push(...outsideFaults(Array.isArray(c.roles) ? c.roles : []));
 	// The pre-sweep gate: nothing parked is left open, and the project adapter holds no placeholder in a Value cell.
-	if (toplevel()) fix.push(...preSweepGateFaults(toplevel()));
+	if (toplevel()) fix.push(...preSweepGateFaults(toplevel()), ...verifyFaults(toplevel()));
+	// A red run nobody signed is the owner's to read: no rewrite of the contract fixes it.
+	why.push(...redLogFaults(facts));
 	const head = git('rev-parse', 'HEAD').stdout.trim() || null;
 	// A stop is cured by adding what it named, not by asking for less: a lighter contract at the HEAD of a stop is the
 	// owner's, whatever its file is called, however often it is rerun and whatever outcome came between. A new commit
@@ -1309,7 +1465,7 @@ function reportRows(parsed, want = {}) {
 		const rows = [];
 		for (const f of rec.findings) {
 			if (!/^(confirmed|plausible)$/i.test(f.status)) return null;
-			rows.push({ severity: f.severity, verdict: f.status.toUpperCase(), claim: f.claim, where: f.where, evidence: f.proof });
+			rows.push({ ...f, severity: f.severity, verdict: f.status.toUpperCase(), claim: f.claim, where: f.where, evidence: f.proof });
 		}
 		return rows;
 	}
@@ -1808,6 +1964,50 @@ function briefNames(decision) {
 	if (Array.isArray(decision.roleOf)) roles = decision.roleOf.map((i) => roles[i]);
 	return decision.roles || roles.map((r) => r && (r.role || r.kind));
 }
+// A sweep whose reviewers were T3 delegate_task runs: no subagent transcript exists, so each role is closed by its
+// task's receipt. Every role has exactly one, from a review task, for this decision, and no task counts twice. The
+// receipts are the lead's word, not a harness record, so such an outcome never counts toward the clean-sweep run.
+function t3Outcome(s, decision, nums) {
+	const refuse = (why) => { console.log(`--t3-receipts ${why}. Nothing logged.`); return 1; };
+	if (has('--agents')) return refuse('and --agents are two ways to close a sweep: pass one');
+	if (ranStarts(s.log, contractFile)) return refuse('is for delegated reviewers, and the sweep guard started reviewers under this clearance: log those with --agents');
+	let list = null;
+	try { list = JSON.parse(fs.readFileSync(path.resolve(String(opt('--t3-receipts'))), 'utf8')).reviews; } catch { /* refused below */ }
+	if (!Array.isArray(list)) return refuse('needs a JSON file holding {"reviews": [...]}');
+	const team = Number(decision.agents) || 0;
+	if (list.length !== team) return refuse(`holds ${list.length} receipt(s); the sweep had ${team} role(s), one receipt each`);
+	const used = usedAgents(s.log);
+	const tasks = new Set();
+	const roles = new Set();
+	for (const x of list) {
+		if (!x || typeof x !== 'object' || !named(x.taskId)) return refuse('has a receipt with no taskId');
+		const id = x.taskId.trim().toLowerCase();
+		if (tasks.has(id) || used.has(id)) return refuse(`counts task ${x.taskId} twice`);
+		tasks.add(id);
+		if (x.role !== T3_ROLE) return refuse(`task ${x.taskId} ran as ${JSON.stringify(x.role)}, not as ${T3_ROLE}`);
+		if (x.sweep !== decision.hash) return refuse(`task ${x.taskId} is for another sweep (this one is ${decision.hash})`);
+		if (!(Number.isInteger(x.sweepRole) && x.sweepRole >= 1 && x.sweepRole <= team) || roles.has(x.sweepRole)) return refuse(`task ${x.taskId} needs a sweepRole from 1 to ${team} that no other receipt names`);
+		roles.add(x.sweepRole);
+		if (!named(x.model) || !(Number.isInteger(x.tokens) && x.tokens > 0)) return refuse(`task ${x.taskId} needs its model and the tokens it spent`);
+	}
+	const labels = briefNames(decision);
+	const per = [...list].sort((a, b) => a.sweepRole - b.sweepRole).map((x) => ({ agent: x.taskId.trim(), model: x.model, tokens: x.tokens, role: labels[x.sweepRole - 1] || `role ${x.sweepRole}` }));
+	const tokens = per.reduce((t, x) => t + x.tokens, 0);
+	write({ kind: 'outcome', contract: contractFile, decisionAt: decision.time, budget: decision.budget, ...nums, tokens, t3: true, findingsChecked: false, roles: per });
+	per.forEach((x, i) => {
+		const wanted = (decision.models || [])[i];
+		if (wanted && modelKey(wanted) !== modelKey(x.model)) write({ kind: 'warning', contract: contractFile, hash: decision.hash, reason: `${x.role} ran on ${x.model}, not the model the contract named (${wanted}); the lead reruns it`, mismatch: true });
+	});
+	console.log(`Outcome logged from T3 receipts: ${tokens.toLocaleString('en-US')} tokens over ${per.length} role(s).`);
+	if (decision.budget && tokens >= OVERRUN * decision.budget) {
+		const reason = `tokens ${tokens} ran ${Math.round((tokens / decision.budget - 1) * 100)}% over the budget of ${decision.budget}`;
+		write({ kind: 'pause', reason });
+		console.log(`    Auto-approval paused: ${reason}`);
+		console.log(`    Triage report for the owner: ${triage('auto-approval paused after a sweep\'s outcome', [reason], per.map((x) => `${x.role} (${x.model}): ${x.tokens} tokens`))}`);
+	}
+	return 0;
+}
+
 function outcome() {
 	if (has('--tokens')) { console.log('--tokens is not taken: the script reads each role\'s spend from its own transcript. Pass --agents <id,...>, one agent id per role. Nothing logged.'); return 1; }
 	const s = state();
@@ -1873,7 +2073,8 @@ function outcome() {
 		if (v === null) { console.log(`--closed-carries needs a number from 0 to the ${openCarries(s.log)} open; nothing logged.`); return 1; }
 		nums.closedCarries = v;
 	}
-	const since = (clearAts.length ? s.log[clearAts[0]] : decision).time;
+	if (has('--t3-receipts')) return clearing ? t3Outcome(s, decision, nums) : (console.log('--t3-receipts closes a cleared sweep; this contract has none. Nothing logged.'), 1);
+	const since =(clearAts.length ? s.log[clearAts[0]] : decision).time;
 	const used = usedAgents(s.log);
 	// A crash's retry stands for its role; the crashed transcript's spend is added to it below.
 	const lost = clearAts.length ? retriesSince(s.log, contractFile, clearAts[0]).map((e) => e.crashed) : [];
@@ -2078,7 +2279,7 @@ function cleanRun() {
 		// Any warning ends the run (O3): a drift warning or a reviewer on another model than the contract named (S5F1) means
 		// the sweeps before it were not run the way the next one will be.
 		else if (e.kind === 'warning') run = 0;
-		else if (e.kind === 'outcome' && Array.isArray(e.roles) && e.roles.length && !e.noneRan && !e.closedByOwner) {
+		else if (e.kind === 'outcome' && Array.isArray(e.roles) && e.roles.length && !e.noneRan && !e.closedByOwner && !e.t3) {
 			const low = e.roles.some((r) => {
 				if (!r || !r.stopped) return false;
 				// Under an unknown unit a role with no unit of its own cannot be read, so it is not clean.

@@ -416,3 +416,153 @@ test('round-zero covers a duplicate name only when one twin group lists every co
 		assert.match(folded.out, /duplicate basename/i, 'Helper.cjs and helper.mjs are one name');
 	});
 });
+
+// why: catches a clock read hidden behind a misread slash and a guard hook that can never block
+test('U3a K500 Intake #3 round-zero lexJs closes all 10 escape families and hookGate audits channels -> U3a-S3', async () => {
+	const { lexJs } = await import('../scripts/round-zero.mjs');
+	const CLOCK = 'Date.' + 'now()';
+	const tick = '`';
+	const afterHead = (head) => `${head} /${tick}/.test(s);\nconst t = ${CLOCK};\n// ${tick}\n`;
+	const divided = (name) => `const a = ${name} / 2; const t = ${CLOCK}; const b = a / 2;\n`;
+	const families = {
+		'a variable named async': `let async = 4;\n${divided('async')}`,
+		'async as a call argument': `f(async / 2, ${CLOCK} / 1);\n`,
+		'an object inside a template hole': `const s = ${tick}\${ { a: {} / 1, t: ${CLOCK} / 1 } }${tick};\n`,
+		'an object after a spread': `const o = { ...{ a: {} / 1, t: ${CLOCK} / 1 } };\n`,
+		'a regex after if': afterHead('if (a)'),
+		'a regex after while': afterHead('while (0)'),
+		'a regex after for': afterHead('for (;0;)'),
+		'a regex after for-of': afterHead('for (const x of [])'),
+		'a regex after for await': afterHead('for await (const x of [])'),
+		'a variable named of': `const of = 4;\n${divided('of')}`,
+	};
+	const hidden = Object.entries(families).filter(([, src]) => !(lexJs(src).code || '').includes(CLOCK)).map(([name]) => name);
+	assert.deepEqual(hidden, [], 'no family hides a clock read');
+	assert.equal((lexJs(`if (a) /${CLOCK}/.test(s);\n`).code || '').includes(CLOCK), false, 'a clock name inside a regex is no read');
+	assert.ok((lexJs(`const m = (a + b) / 2; const t = ${CLOCK}; const n = m / 2;\n`).code || '').includes(CLOCK), 'a plain bracket still divides');
+	assert.equal(lexJs(`for (const c of /${tick}/.source) {}\n`).error, undefined, 'a regex may follow of in a for head');
+	assert.equal(lexJs(`const f = async () => /${tick}/;\n`).error, undefined, 'async before an arrow is a modifier');
+
+	const wired = (event, extra, source = '') => withTree((root) => {
+		write(root, '.claude/note.cjs', `${source}\n`);
+		const hook = { type: 'command', command: 'node', args: ['.claude/note.cjs'], ...extra };
+		write(root, '.claude/settings.json', JSON.stringify({ hooks: { [event]: [{ hooks: [hook] }] } }));
+		return roundZero(root);
+	});
+	const guarded = wired('PreToolUse', { onFailure: 'block' });
+	assert.equal(guarded.code, 0, guarded.out);
+	const bare = "process.stdout.write(JSON.stringify({ systemMessage: 'run the tests' }));";
+	const other = "process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'x' } }));";
+	for (const [what, r, word] of [
+		['a guard with no onFailure', wired('PreToolUse', {}), /onFailure/],
+		['a background guard', wired('PreToolUse', { onFailure: 'block', async: true }), /async/],
+		['a rewake guard', wired('PreToolUse', { onFailure: 'block', asyncRewake: true }), /asyncRewake/],
+		['a bare systemMessage', wired('PostToolUse', {}, bare), /systemMessage/],
+		['a mismatched event name', wired('PostToolUse', {}, other), /hookEventName/],
+	]) {
+		assert.equal(r.code, 1, `${what} is a finding: ${r.out}`);
+		assert.match(r.out, word, what);
+	}
+	withTree((root) => {
+		for (const f of ['coherence-audit', 'test-contract', 'other-clock']) write(root, `tests/${f}.test.mjs`, `export const t = ${CLOCK};\n`);
+		const r = roundZero(root);
+		assert.match(r.out, /other-clock\.test\.mjs/);
+		assert.doesNotMatch(r.out, /coherence-audit\.test\.mjs|test-contract\.test\.mjs/, 'both timing suites are allowed a clock');
+	});
+});
+
+// why: catches the tracked skill mirror failing round zero, and a drifted or stray copy hiding behind it
+// planted: {"file":"scripts/round-zero.mjs","was":"groups.some((g) => open.every((f) => g.has(f)))","to":"true"}
+test('U3a EVT-0041 round-zero duplicateGate allows tracked .agents/skills mirrors without hiding accidental duplicates -> U3a-S3', () => {
+	withTree((root) => {
+		const git = (...args) => assert.equal(spawnSync('git', ['-C', root, '-c', 'core.autocrlf=false', '-c', 'core.hooksPath=/dev/null', ...args]).status, 0, `git ${args[0]}`);
+		for (const dir of ['user/skills', 'project/.agents/skills']) {
+			write(root, `${dir}/adr/audit.mjs`, 'export const adr = 1;\n');
+			write(root, `${dir}/pr-body/audit.mjs`, 'export const body = 2;\n');
+			write(root, `${dir}/adr/slots.mjs`, 'export const slots = 3;\n');
+		}
+		git('init', '-q', '-b', 'main');
+		git('add', '-A');
+		const mirrored = roundZero(root);
+		assert.equal(mirrored.code, 0, `an exact tracked mirror is no duplicate: ${mirrored.out}`);
+		write(root, 'project/.agents/skills/adr/slots.mjs', 'export const slots = 4;\n');
+		const drifted = roundZero(root);
+		assert.equal(drifted.code, 1, drifted.out);
+		assert.match(drifted.out, /slots\.mjs/, 'a mirror copy that drifted is named');
+		write(root, 'project/.agents/skills/adr/slots.mjs', 'export const slots = 3;\n');
+		write(root, 'scripts/slots.mjs', 'export const slots = 3;\n');
+		const stray = roundZero(root);
+		assert.equal(stray.code, 1, stray.out);
+		assert.match(stray.out, /scripts\/slots\.mjs/, 'a third copy outside the mirror is named');
+	});
+});
+
+// why: catches a second run that reports the same tree differently or drops what the first one named
+test('U3a repeat: round-zero lexJs and test-integrity run twice emit deterministic byte-identical diagnostics -> U3a-S3', async () => {
+	const { lexJs } = await import('../scripts/round-zero.mjs');
+	const src = `const of = 4;\nconst a = of / 2; const t = ${'Date.' + 'now()'}; const b = a / 2;\n`;
+	assert.deepEqual(lexJs(src), lexJs(src));
+	withTree((root) => {
+		write(root, 'tests/clock.test.mjs', src);
+		const first = roundZero(root);
+		assert.equal(first.code, 1, `the read behind the divide is named: ${first.out}`);
+		assert.equal(roundZero(root).out, first.out);
+	});
+	const dir = kitTemp.makeTemp('round-zero-repeat-');
+	const git = (...args) => {
+		const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${args[0]}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const added = "test('adds', () => {\n  assert.equal(1 + 1, 2);\n});\n";
+	git('init', '-q', '-b', 'main');
+	write(dir, 'tests/add.test.mjs', added);
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	const base = git('rev-parse', 'HEAD');
+	write(dir, 'tests/add.test.mjs', added.replace('assert.equal(1 + 1, 2)', 'assert.ok(1 + 1)'));
+	git('commit', '-q', '-a', '-m', 'retest: loosen the case');
+	const rows = path.join(kitTemp.makeTemp('round-zero-rows-'), 'rows.json');
+	const judge = () => spawnSync(process.execPath, [path.resolve('scripts/test-integrity.mjs'), base, '--retests', rows], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+	const one = judge();
+	assert.equal(one.status, 1, `the loosened retest is a finding: ${one.stdout}`);
+	const written = fs.readFileSync(rows, 'utf8');
+	assert.equal(judge().stdout, one.stdout);
+	assert.equal(fs.readFileSync(rows, 'utf8'), written);
+});
+
+// why: catches $( or a backtick hidden in single quotes inside double quotes, and a shell wrapper split by adjacent quotes, passing the hook gate (sweep R2-F2)
+// planted: {"file":"scripts/round-zero.mjs","was":".map((m) => m[0].replace(/\"([^\"]*)\"|'([^']*)'/g, '$1$2'));","to":".map((m) => m[0]);"}
+test('B6 R2-F2 round-zero hookGate flags $( and backticks in double-quoted single quotes, a quote-split shell wrapper and a PS nested sub-expression', () => {
+	const hookSettings = (commands) => JSON.stringify({ hooks: { Stop: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } });
+	const planted = { f2a: `node "'$(echo f2a)'"`, f2b: 'node "\'`echo f2b`\'"', f2c: `s''h -c "node f2c.cjs"`, f2d: `node "$(echo f2d)"` };
+	withTree((root) => {
+		for (const [name, command] of Object.entries(planted)) {
+			write(root, '.claude/settings.json', hookSettings([command]));
+			const r = roundZero(root);
+			assert.equal(r.code, 1, `${name} is a finding: ${r.out}`);
+		}
+		write(root, '.claude/settings.json', hookSettings([`node "a b.cjs" 'x $(y)'`, 'node s.cjs']));
+		const ok = roundZero(root);
+		assert.equal(ok.code, 0, `single-quoted text and a plain node hook pass: ${ok.out}`);
+	});
+});
+
+// why: catches a clock read through { Date: D } destructuring, a backtick computed key on globalThis or process, and an escaped key passing the clock gate (sweep R2-F6)
+// planted: {"file":"scripts/round-zero.mjs","was":" && !inPattern(lexed.code, m.index);","to":";"}
+test('B6 R2-F6 round-zero jsGate flags { Date: D } = globalThis, globalThis[`Date`], process[`hrtime`] and an escaped key, and passes { Date: 1 }', () => {
+	withTree((root) => {
+		const planted = {
+			'f6-destructure': 'const { Date: D } = globalThis;\nexport const a = D.now();\n',
+			'f6-global-tpl': 'export const b = globalThis[`Date`].now();\n',
+			'f6-hrtime-tpl': 'export const c = process[`hrtime`]();\n',
+			'f6-escaped': "export const d = globalThis['\\x44ate'].now();\n",
+		};
+		for (const [name, text] of Object.entries(planted)) write(root, `tests/${name}.test.mjs`, text);
+		write(root, 'tests/f6-literal.test.mjs', 'export const e = { Date: 1, performance: 2 };\nconst f = (x) => ({ Date: x });\nexport const g = f(1);\n');
+		const r = roundZero(root);
+		assert.equal(r.code, 1, r.out);
+		for (const name of Object.keys(planted)) assert.match(r.out, new RegExp(`tests/${name}\\.test\\.mjs:\\d+ clock read`), `${name} is named: ${r.out}`);
+		assert.doesNotMatch(r.out, /f6-literal\.test\.mjs/, 'an object literal key is no clock read');
+	});
+});

@@ -5,6 +5,9 @@
     { "id": "side-by-side-arms", "script": "scripts/recall-arms.mjs", "what": "the candidate and release wording runs under one load line" },
     { "id": "wording-gate", "script": "scripts/recall.mjs", "what": "the wording recall, and the check CI runs on the recorded score lines" },
     { "id": "wording-scores", "script": "scripts/recall-score.mjs", "what": "the two blind scorers and the printed score lines" },
-    { "id": "behaviour-gate", "script": "scripts/recall-behave.mjs", "what": "the behaviour scenarios and their printed line" }
+    { "id": "behaviour-gate", "script": "scripts/recall-behave.mjs", "what": "the behaviour scenarios and their printed line" },
+    { "id": "eval-incidents", "script": "scripts/eval-incidents.mjs", "what": "recall and precision of a seat on past incidents, by stage, with clean PRs as the control" },
+    { "id": "coherence-audit", "script": "scripts/coherence-audit.mjs", "what": "the offline checks that hold the kit's text, code and gates to one another; verify.mjs --quick runs it" },
+    { "id": "mine-rules", "script": "scripts/mine-rules.mjs", "what": "rule proposals from past findings, scored on PRs held out from the search; it changes no rule" }
   ]
 }

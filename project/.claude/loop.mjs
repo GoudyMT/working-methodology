@@ -491,6 +491,57 @@ function horizon(args) {
 	return r.status === null ? 1 : r.status;
 }
 
+// Evidence written as a path must be a file of this project: a proof that is missing, or sits outside it, proves nothing.
+// Words, URLs and names such as a branch stay as given.
+const FILE_NAME = /\.(?:md|txt|json|jsonl|log|html?|mjs|cjs|js|ts|tsx|jsx|py|png|jpe?g|webp|mp4|pdf|ya?ml|csv|xml)$/i;
+function evidenceFault(evidence) {
+	const text = String(evidence).trim().replace(/(?::\d+(?:-\d+)?|#[\w-]+)$/, '');
+	if (/\s/.test(text) || /^[a-z][a-z0-9+.-]+:\/\//i.test(text)) return null;
+	const top = text.split(/[\\/]/)[0];
+	const pathLike = FILE_NAME.test(text) || /^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:)/.test(text) || (/[\\/]/.test(text) && fs.existsSync(path.join(ROOT, top)));
+	if (!pathLike) return null;
+	let rel;
+	try { rel = path.relative(fs.realpathSync.native(ROOT), fs.realpathSync.native(path.resolve(ROOT, text))); } catch { return `the evidence file ${text} is not there`; }
+	return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? `the evidence file ${text} is outside the project` : null;
+}
+
+// The unit-close log, when there is one, carries only rows the kit's close step signed with the red-run key kept outside
+// the repo. The installed copy of the signer is read first.
+function closeLogFault() {
+	const file = path.join(GIT, 'kit-unit-close.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return null;
+	if (!st.isFile()) return 'kit-unit-close.jsonl is not a plain file';
+	try {
+		const signer = [path.join(yesReader.home(), 'kit-tools', 'contracts.mjs'), path.join(ROOT, '..', 'user', 'kit-tools', 'contracts.mjs')].find((f) => fs.existsSync(f));
+		if (!signer) return 'kit-unit-close.jsonl cannot be checked: kit-tools/contracts.mjs is not installed';
+		const { readRedRunKey, verifyProofRow } = createRequire(import.meta.url)(signer);
+		const dirs = new Set([ROOT, path.dirname(GIT)]);
+		const listed = safeSpawn.gitRead(ROOT, ['worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+		if (listed.status === 0) for (const m of listed.stdout.matchAll(/^worktree (.+)$/gm)) dirs.add(path.resolve(m[1].trim()));
+		const keys = [...dirs].map((d) => readRedRunKey([d])).filter(Boolean);
+		const bad = fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim())
+			.findIndex((l) => { const row = JSON.parse(l); return !keys.some((key) => verifyProofRow(row, key)); });
+		return bad < 0 ? null : `kit-unit-close.jsonl row ${bad + 1} has no valid signature`;
+	} catch (e) {
+		return `kit-unit-close.jsonl cannot be checked: ${String(e.message).split('\n')[0]}`;
+	}
+}
+
+// The plan step done leaves the design-audit row (the shape kit-tools/design-audit.mjs reads). A log that is not a plain
+// file stops the step, so a design is never recorded done without its row.
+function recordDesignAuditTelemetry(mode, item, step, run) {
+	const file = path.join(GIT, 'kit-design-audit.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (st && !st.isFile()) return 'kit-design-audit.jsonl is not a plain file';
+	const plain = (v) => String(v).replace(/[^\x20-\x7e]/g, '?').slice(0, 64).trim() || 'unnamed';
+	fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), kind: 'design-audit', mode, item: plain(item), step: plain(step), outcome: 'done', run: run === null ? null : plain(run) })}\n`);
+	return null;
+}
+
+// Said once, by the command that closes the run: what to report, and a fresh context before the next item.
+const CLOSING = 'In the summary, list every call made without the owner: "Decided alone: <decision> -> <choice> -> <impact test + evidence> -> <why>", or "Decided alone: none". Then /clear before the next item.';
+
 function main(argv) {
 	if (argv[0] === 'horizon') return horizon(argv.slice(1));
 	if (!LOG) { out('loop: this project is in no git repository, so there is nowhere to keep the run.'); return 1; }
@@ -598,6 +649,8 @@ function main(argv) {
 		if (seen.why) { out(`loop: refused: ${seen.why}. Nothing written.`); return 1; }
 		const yes = ownerYes(s, act, s.plan.time);
 		if (!yes.tap) { out(`loop: refused: the plan lock is the owner's, and ${yes.why}. Nothing written.`); return 1; }
+		const fault = evidenceFault(evidence) || closeLogFault() || recordDesignAuditTelemetry('solo', s.plan.item, b.shadow.step, null);
+		if (fault) { out(`loop: refused: ${fault}. Nothing written.`); return 1; }
 		write({ kind: 'done', solo: true, step: b.shadow.step, item: s.plan.item, evidence: String(evidence), tap: yes.tap, shadow: { would: s.plan.would, outcome: outcomeOf(s.plan, seen.answers, seen.unseen) } });
 		out(`loop: plan ${s.plan.item} locked on the owner's Yes. ${shadowLine(read(), b)}`);
 		return 0;
@@ -633,6 +686,8 @@ function main(argv) {
 		if (!stepName || !evidence || !String(evidence).trim()) { out('usage: node .claude/loop.mjs done <step> --evidence "<proof>"'); return 2; }
 		const step = nextStep(s, b);
 		if (!step || step.step !== stepName) { out(card(s, b, `step ${stepName} is out of order`, { halted: false })); return 1; }
+		const unproven = evidenceFault(evidence) || closeLogFault();
+		if (unproven) { out(`loop: refused: ${unproven}. Nothing written.`); return 1; }
 		let tap;
 		let shadowed;
 		const plan = step.step === b.shadow.step && whoFor(step) === 'owner';
@@ -651,11 +706,13 @@ function main(argv) {
 			if (!yes.tap) { out(`loop: refused: ${step.step} is the owner's step, and ${yes.why}. Ask in the pop-up, then run this again. Nothing written.`); return 1; }
 			tap = yes.tap;
 		}
+		const unaudited = step.step === b.shadow.step ? recordDesignAuditTelemetry('loop', s.run.item, step.step, s.run.id) : null;
+		if (unaudited) { out(`loop: refused: ${unaudited}. Nothing written.`); return 1; }
 		write({ kind: 'done', step: step.step, evidence: String(evidence), ...(tap ? { tap } : {}), ...(shadowed ? { shadow: shadowed } : {}) });
 		// A green CI ends the red streak in the shared ledger as it does in this log, or an old streak would cap a new one.
 		if (step.step === 'ci' && ledgerProblem() === null && ciStateGreen()) ledgerAppend(s, 'reset', 'ciFix', 1);
 		const next = nextStep(read(), b);
-		if (!next) { write({ kind: 'close' }); out(`Run ${s.run.item}: every step is done; the run is closed.`); return 0; }
+		if (!next) { write({ kind: 'close' }); out(`Run ${s.run.item}: every step is done; the run is closed.\n${CLOSING}`); return 0; }
 		out(`NEXT ${next.step}: ${whoFor(next) === 'alone' ? 'alone' : whoFor(next) === 'guard' ? 'the guard\'s' : 'the owner\'s'}`);
 		return 0;
 	}

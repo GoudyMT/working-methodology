@@ -12,7 +12,7 @@ kitTemp.sessionRoot();
 
 const TEST_CHECK = path.resolve('scripts/test-check.mjs');
 const MUT = path.resolve('scripts/mutation-check.mjs');
-const KIT_VALUE = path.resolve('user/kit-tools/test-value.mjs');
+const KIT_VALUE = path.resolve('scripts/test-value.mjs');
 const SKILL = path.resolve('user/skills/agent-team-build/SKILL.md');
 
 const write = (dir, rel, text) => {
@@ -140,7 +140,7 @@ test('mutation-check --value exits 0 and names a survivor', () => {
 });
 
 // why: catches the project test-value step not running the mutationCommand from kit.config.json or not printing its stdout; also the step printing not measured and exiting 0 with no tool named (V4, V5).
-test('user/kit-tools/test-value.mjs runs the named mutation tool and prints its report', () => {
+test('scripts/test-value.mjs runs the named mutation tool and prints its report', () => {
 	assert.ok(fs.existsSync(KIT_VALUE), 'the project step exists');
 	const dir = kitTemp.makeTemp('value-gate-');
 	const SENTINEL = 'SENTINEL-V4-7319';
@@ -170,7 +170,7 @@ test('user/kit-tools/test-value.mjs runs the named mutation tool and prints its 
 });
 
 // why: catches test-value with a planted exe on PATH (U1 planted)
-test('user/kit-tools/test-value.mjs starts the mutation command with no shell, so a chained second program never runs', () => {
+test('scripts/test-value.mjs starts the mutation command with no shell, so a chained second program never runs', () => {
 	assert.ok(fs.existsSync(KIT_VALUE), 'the project step exists');
 	const dir = kitTemp.makeTemp('value-gate-');
 	const marker = path.join(dir, 'planted-ran.txt');

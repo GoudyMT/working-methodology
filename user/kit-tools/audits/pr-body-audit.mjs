@@ -4,7 +4,7 @@ import safeSpawn from './safe-spawn.cjs';
 import { carriesPhrase } from './canary-phrase.mjs';
 import { versionBumpCheck } from './version-bump-check.mjs';
 import { attributionFaults, entities } from './no-attribution.mjs';
-import { checkSection, locateAll, claimedMoves, CHART_LINE, repoOf } from './visuals.mjs';
+import { checkSection, locateAll, claimedMoves, CHART_LINE, SHOT_LINE, repoOf } from './visuals.mjs';
 
 // The large-PR body audit: a feature or large PR body that is detailed but not a text wall. The
 // changes read as a before / after table; decisions and the review stay on screen. T13 (the owner, 2026-11-10): what
@@ -18,7 +18,7 @@ const [file, title, number] = process.argv.slice(2);
 const squash = title.length + (/^\d+$/.test(number || '') ? number.length + 4 : 8);
 
 // The checks that are project facts - the review dimensions that apply to it, the wording its dependency audit must
-// keep, the extra lines the review must name - come from .kit/pr-body.json (rule:pr-body; adapter A16):
+// keep, the extra lines the review must name - come from .kit/pr-body.json (rule:post-merge-check; adapter A16):
 //   { "dimensions": ["Code security", ...], "auditLine": "0 high", "verifiedClean": ["..."] }
 // Without it, code security is the one dimension required; the secrets line is required always.
 // No program the repo's git config names runs here (the K61 sweep), and git starts from node's own folder (build 23).
@@ -201,7 +201,7 @@ const area = (/^## ([^:]+):/.exec(lines[0]) || [])[1] || '';
 row('H1 area does not repeat the subject', !area || stem(area.split(/\s+/).pop()) !== stem(subject.split(/\s+/)[0]), `${area} / ${subject.split(/\s+/)[0] || ''}`);
 
 // The Visuals chart image line is a link, not prose (K125); any other line, an image or not, keeps the limit.
-const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
+const long = lines.map((l, i) => [i + 1, l]).filter(([, l]) => !isTable(l) && !CHART_LINE.test(l.trim()) && !SHOT_LINE.test(l.trim()) && l.length > 110).map(([n, l]) => [n, l.length]);
 row('every prose line <= 110 (tables exempt)', long.length === 0, long.length ? `over: ${JSON.stringify(long)}` : 'none over');
 
 const nonAscii = [...body].filter((c) => c.charCodeAt(0) > 0x7e || (c.charCodeAt(0) < 0x20 && c !== '\n' && c !== '\r'));
@@ -225,11 +225,14 @@ row('no vault paths', vaultHits.length === 0, vaultHits.length ? `lines ${vaultH
 const sections = lines.filter((l) => l.startsWith('### ')).map((l) => l.slice(4));
 const wanted = ['Summary', 'Design decisions', 'Verification', 'Review'];
 // K125: Visuals is the one optional fifth section, after Review, and its numbers are checked by the script that writes
-// it (rule:pr-body).
+// it (rule:post-merge-check).
 row('the four ### sections, in order', [wanted, [...wanted, 'Visuals']].some((w) => JSON.stringify(sections) === JSON.stringify(w)), sections.join(' / '));
 // The chart image must come from this repo: origin's owner and name.
 const origin = safeSpawn.gitRead(root, ['remote', 'get-url', 'origin'], { encoding: 'utf8' });
-const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: repoOf(origin.stdout) });
+// Record traceability: the version's build record, when there is one, binds the visual to its items.
+let record = null;
+try { record = JSON.parse(readFileSync(path.join(root, 'docs', 'builds', `${readFileSync(path.join(root, 'VERSION'), 'utf8').trim()}.json`), 'utf8')); } catch { /* no record */ }
+const visualsFaults = checkSection(body.replace(/\r\n/g, '\n'), '###', { repo: repoOf(origin.stdout), record });
 const visualsSections = locateAll(body.replace(/\r\n/g, '\n'));
 row('Visuals: numbers, chart and why lines check out', visualsFaults.length === 0, visualsFaults.join('; ') || (visualsSections.length ? 'checked' : 'no section'));
 // K149: a measured move claimed in the body needs the section (PR 55 claimed 13 MB with none).
@@ -253,7 +256,7 @@ const review = section('Review');
 const order = ['review of `', '| Dimension | Result |', '**High and critical findings:**', '**Deferred:**', '**Accepted risks:**', 'Version alignment: YES.'];
 const at = order.map((s) => review.indexOf(s));
 row('Review parts in order', at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), JSON.stringify(at));
-// The template's line is "<Tier> review of `<commit>`" (rule:sweep-tiers): a named tier is one the owner can correct.
+// The template's line is "<Tier> review of `<commit>`" (rule:pre-pr-deep-sweep): a named tier is one the owner can correct.
 // Only a parenthesis of modifiers may sit between the tier and "review of" (the build 13 sweep: "Feature flags stay off;
 // a light review of" passed with no tier named).
 const tierLine = /^(Feature|Fix|Triage|First push|Launch gate)(?: \([^)\n]*\))? review of `/m.exec(review);
@@ -262,7 +265,7 @@ const dimRows = review.split('\n').filter((l) => l.startsWith('| ') && !/^\| *(D
 const missingDims = DIMENSIONS.filter((d) => !dimRows.some((l) => l.startsWith(`| ${d.toLowerCase()}`)));
 row('Review has a row for each project dimension', missingDims.length === 0, missingDims.length ? `missing ${missingDims.join(', ')}` : `all ${DIMENSIONS.length}`);
 // Build 20 (PR 58 lost its Supply chain and Legal rows and passed): a Feature, First push or Launch gate review covers
-// all six dimensions (rule:sweep-tiers); alignment is the Version alignment line, checked above. A Fix or Triage
+// all six dimensions (rule:pre-pr-deep-sweep); alignment is the Version alignment line, checked above. A Fix or Triage
 // names what it touched.
 // The build 20 sweep: a project that names its own dimensions (.kit/pr-body.json) is held to those, checked above, and
 // a row counts only with a result in its second cell.
@@ -316,6 +319,16 @@ const total = wordCount(counted);
 const visible = wordCount(visibleText(counted));
 row(`size: at most ${TOTAL_MAX} words in all`, total <= TOTAL_MAX, `${total} words`);
 row(`size: at most ${VISIBLE_MAX} words on screen`, visible <= VISIBLE_MAX, `${visible} words`);
+// Intake #50 stage 2: the prose a reader meets before opening a fold. Tables, headings, code and retest: receipts are
+// not prose.
+const PROSE_MAX = 300;
+const onScreen = wordCount(visibleText(counted.replace(/^ {0,3}(```|~~~)[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*$/gm, ''))
+	.split('\n').filter((l) => !/^\s*(?:\||#{1,6} |<\/?(?:details|summary)\b|retest: )/.test(l)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')).join('\n'));
+row(`size: at most ${PROSE_MAX} words of prose above the folds`, onScreen <= PROSE_MAX, `${onScreen} words`);
+// Intake #50 stage 2: filler that sells and says nothing. A code span is code, and passes.
+const FILLER = /\b(delv(?:e|es|ed|ing)|seamless(?:ly)?|robust(?:ly|ness)?|leverag(?:e|es|ed|ing)|comprehensive(?:ly)?|cutting[- ]edge|game[- ]chang\w+|supercharg\w+|unleash\w*|effortless(?:ly)?|revolutionary|it(?:'s| is) worth noting)\b/i;
+const filler = proseLines.flatMap((l, i) => { const m = FILLER.exec(l.replace(/`[^`]*`/g, ' ')); return m ? [`${m[1]} @${i + 1}`] : []; });
+row('no filler words', filler.length === 0, filler.join(', ') || 'none');
 
 // K367: a retest: commit changes a test with no hold at push, so the owner sees each one here before the merge yes. In CI
 // (PR_BASE set) the retest: commits of base..HEAD are read from the checkout, replace objects off, and the body names each
@@ -372,7 +385,7 @@ if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |a
 // The agents' confirmation phrase never goes out (rule:agent-canary).
 row('no confirmation phrase', !carriesPhrase(body), 'rule:agent-canary');
 
-// Shipped code needs a version bump, or the body says none is due (rule:release-notes).
+// Shipped code needs a version bump, or the body says none is due (rule:post-merge-check).
 const bump = versionBumpCheck(body);
 row('version bumped, or no user-facing change', bump.ok, bump.detail);
 

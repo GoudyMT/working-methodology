@@ -176,7 +176,7 @@ row('every gate ticked', gates.length > 0 && gates.every((l) => l.startsWith('- 
 const dims = ['privacy', 'supply chain', 'legal', 'code security', 'secrets or account information'];
 const missing = dims.filter((d) => !body.replace(/\s+/g, ' ').includes(d));
 row('review names the dimensions', missing.length === 0, missing.length ? `missing ${missing}` : dims.join(', '));
-// The third gate is the sweep tier and its result by dimension (rule:pr-body, rule:sweep-tiers), or a stated exemption:
+// The third gate is the sweep tier and its result by dimension (rule:post-merge-check, rule:pre-pr-deep-sweep), or a stated exemption:
 // a named tier is one the owner can correct. It opens a gate (the build 13 sweep: a tier word inside another gate's
 // sentence, a comment, an unfilled placeholder or "Not sweep exempt" passed when read anywhere in the gates).
 const tier = gates.map((g) => /^- \[x\] ((?:feature|fix|triage|first push|launch gate)[ -]tier\b|sweep exempt\b)/i.exec(g)).find(Boolean);
@@ -200,6 +200,11 @@ row(
 	words <= 180 && nonEmpty <= 18 && changes <= 3 && gates.length <= 3,
 	`${words} words, ${nonEmpty} non-empty lines, ${changes} changes, ${gates.length} gates`
 );
+
+// Intake #50 stage 2: filler that sells and says nothing. A code span is code, and passes.
+const FILLER = /\b(delv(?:e|es|ed|ing)|seamless(?:ly)?|robust(?:ly|ness)?|leverag(?:e|es|ed|ing)|comprehensive(?:ly)?|cutting[- ]edge|game[- ]chang\w+|supercharg\w+|unleash\w*|effortless(?:ly)?|revolutionary|it(?:'s| is) worth noting)\b/i;
+const filler = proseLines.flatMap((l, i) => { const m = FILLER.exec(l.replace(/`[^`]*`/g, ' ')); return m ? [`${m[1]} @${i + 1}`] : []; });
+row('no filler words', filler.length === 0, filler.join(', ') || 'none');
 
 // K367: a retest: commit changes a test with no hold at push, so the owner sees each one here before the merge yes. In CI
 // (PR_BASE set) the retest: commits of base..HEAD are read from the checkout, replace objects off, and the body names each
@@ -258,7 +263,7 @@ if (/accepted risks:?\s*:?\s*(?:none|nothing)\b|every finding above low (?:is |a
 // The agents' confirmation phrase never goes out (rule:agent-canary).
 row('no confirmation phrase', !carriesPhrase(body), 'rule:agent-canary');
 
-// Shipped code needs a version bump, or the body says none is due (rule:release-notes).
+// Shipped code needs a version bump, or the body says none is due (rule:post-merge-check).
 const bump = versionBumpCheck(body);
 row('version bumped, or no user-facing change', bump.ok, bump.detail);
 

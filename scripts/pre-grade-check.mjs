@@ -8,15 +8,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// The retired-tag occurrences the frozen U0a files and their round-zero twins still hold (17 in 5 files). A file may
-// hold up to its pinned count and never more; a file not listed holds none.
-export const PINNED_U0A_ALLOWLIST = Object.freeze({
-	'user/kit-tools/merge-gate.mjs': 1,
-	'project/.claude/pr-body-audit.mjs': 5,
-	'project/.claude/pr-body-audit-lean.mjs': 3,
-	'user/kit-tools/audits/pr-body-audit.mjs': 5,
-	'user/kit-tools/audits/pr-body-audit-lean.mjs': 3,
-});
+// Retired (build 6): the frozen U0a files hold no retired tag now, so no file is allowed one. Kept as an empty, frozen
+// export, so a caller that reads it cannot put an allowance back.
+export const PINNED_U0A_ALLOWLIST = Object.freeze({});
 
 const RETIRED_MAP = 'docs/migrations/2.0.0-retired.json';
 const SIZE_BASELINE = 'project/.kit/size-baseline.json';
@@ -123,7 +117,11 @@ function mapFault(value) {
 function checkRules(root, map, baseRef, faults) {
 	const surviving = new Set(map.surviving);
 	const dir = path.join(root, 'rules');
-	if (fs.existsSync(dir)) {
+	let isDir = false;
+	try { isDir = fs.statSync(dir).isDirectory(); } catch { /* missing: a fault below */ }
+	// A deleted rules/ folder must not read as clean (R2-F7).
+	if (!isDir) faults.add('rules/ is missing or unreadable');
+	else {
 		const head = new Set(fs.readdirSync(dir).filter((f) => f.endsWith('.md')).flatMap((f) => anchorsIn(fs.readFileSync(path.join(dir, f), 'utf8'))));
 		const extra = [...head].filter((id) => !surviving.has(id)).sort();
 		const gone = [...surviving].filter((id) => !head.has(id)).sort();
@@ -138,6 +136,21 @@ function checkRules(root, map, baseRef, faults) {
 		const shown = git(root, ['show', `${baseRef}:${rel}`]);
 		if (!shown.ok) faults.add(`git show failed for ${rel} at ${baseRef}`);
 		for (const id of anchorsIn(shown.out)) if (!known.has(id)) faults.add(`base rule ${id} (${rel} at ${baseRef}) is neither surviving nor retired`);
+	}
+}
+
+// K537: a retired rule preserved as "<file>#<anchor>" must still find that heading, unfenced, in the file at HEAD.
+function checkAnchors(root, retired, faults) {
+	for (const e of retired) {
+		if (typeof e.preservedIn !== 'string' || !e.preservedIn.includes('#')) continue;
+		const at = e.preservedIn.indexOf('#');
+		let found = [];
+		try {
+			found = anchorsIn(fs.readFileSync(path.join(root, e.preservedIn.slice(0, at)), 'utf8'));
+		} catch {
+			// An unreadable file holds no anchor, so the fault below names it.
+		}
+		if (!found.includes(e.preservedIn.slice(at + 1))) faults.add(`retired anchor missing: ${e.preservedIn}`);
 	}
 }
 
@@ -217,6 +230,7 @@ function check(root, opts, faults) {
 	else {
 		retired = map.value.retired;
 		checkRules(root, map.value, baseOk ? baseRef : '', faults);
+		checkAnchors(root, retired, faults);
 	}
 
 	// Step 4: every graded file the map points to is still there
@@ -232,7 +246,7 @@ function check(root, opts, faults) {
 		}
 	}
 
-	// Step 5: no retired rule tag outside the frozen files, and none beyond their pinned counts
+	// Step 5: no retired rule tag anywhere the scan reads
 	if (retired.length) {
 		const tags = new RegExp(`rule:\\s*(${retired.map((e) => escapeRe(e.id)).join('|')})(?![a-z0-9-])`, 'gi');
 		for (const rel of walk(root, faults)) {
@@ -270,8 +284,9 @@ function check(root, opts, faults) {
 		if (!(caps?.skill > 0) || size > caps.skill) faults.add(`${rel} is ${size} B against caps.skill ${caps && caps.skill !== undefined ? JSON.stringify(caps.skill) : 'missing'} in kit.config.json`);
 	}
 
-	// Step 7: the size baseline, where the tree has one
-	if (fs.existsSync(path.join(root, SIZE_BASELINE))) checkSizes(root, faults);
+	// Step 7: the size baseline, where the tree, HEAD or the base has one: deleting it from the tree must not skip it (R2-F7).
+	const committed = (ref) => isRepo && git(root, ['cat-file', '-e', `${ref}:${SIZE_BASELINE}`]).ok;
+	if (fs.existsSync(path.join(root, SIZE_BASELINE)) || committed('HEAD') || (baseOk && committed(baseRef))) checkSizes(root, faults);
 }
 
 // One format for stderr and the log, so what is printed is what is kept.

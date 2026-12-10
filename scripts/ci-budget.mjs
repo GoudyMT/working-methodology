@@ -11,11 +11,16 @@
 // job over the limit is named with its 5 slowest tests from it. Exit 0 pass, 1 a failed job (named on stderr), 2 an
 // unreadable --jobs, --timings or --history or a bad usage. An unreadable input also appends one row {at, hook, cause} to
 // <git common dir>/kit-guard-open.log.
+// The test envelope (build 6): a job whose --timings add up to more than 90 s of tests is reported even when the whole job
+// is inside its limit. Over 75 s here and on the 2 main runs before it (each --history run that carries its own
+// "timings", the --timings shape) is a trend. Both are reports, never a failure.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const DEFAULT_LIMIT = 180;
+const DEFAULT_TEST_LIMIT = 90;
+const TREND_TEST_LIMIT = 75;
 const SLOWEST_NAMED = 5;
 // This run and the 2 main runs before it: one slow run is noise, three in a row are a trend.
 const TREND_RUNS = 3;
@@ -95,6 +100,12 @@ function loadTimings(file) {
 	return timings;
 }
 
+// The summed test time of one job in ms, 0 when the timings do not name it.
+function testMs(timings, name) {
+	const tests = timings && Object.hasOwn(timings, name) ? timings[name] : undefined;
+	return tests && typeof tests === 'object' ? Object.values(tests).reduce((sum, ms) => sum + (Number.isFinite(ms) ? ms : 0), 0) : 0;
+}
+
 // A job's verdict: null for --self, a skip line, a failure reason, or its measured time.
 function judge(job, opts, limitMs) {
 	if (job.name === opts.self) return null;
@@ -146,6 +157,11 @@ function check(opts) {
 			out.push(`${v.name}: ${v.ms / 1000} s`);
 		}
 	}
+	const judged = verdicts.filter((v) => !v.skipped).map((v) => v.name);
+	for (const name of judged) {
+		const ms = testMs(timings, name);
+		if (ms > DEFAULT_TEST_LIMIT * 1000) out.push(`TESTS ${name}: ${ms / 1000} s of test time, over the ${DEFAULT_TEST_LIMIT} s test limit (report only)`);
+	}
 	out.push("queue wait is not counted: a job's time is completed_at minus started_at");
 	// A trend: over the limit here and on each of the earlier main runs that make 3 in a row.
 	const over = verdicts.filter((v) => v.over).map((v) => v.name);
@@ -157,6 +173,13 @@ function check(opts) {
 	for (const name of trend) {
 		out.push(`TREND ${name}: over the ${limit} s limit on ${TREND_RUNS} main runs in a row: open a list row`);
 		out.push(`::warning::${name} ran over the ${limit} s budget on ${TREND_RUNS} main runs in a row`);
+	}
+	// The test trend reads the same legs by base name, from the earlier runs that recorded their test times.
+	const longTests = (all, name) => Object.keys(all || {}).some((k) => base(k) === base(name) && testMs(all, k) > TREND_TEST_LIMIT * 1000);
+	for (const name of earlier.length < TREND_RUNS - 1 ? [] : judged.filter((n) => testMs(timings, n) > TREND_TEST_LIMIT * 1000)) {
+		if (!earlier.every((r) => longTests(r.timings, name))) continue;
+		out.push(`TREND ${name}: tests over the ${TREND_TEST_LIMIT} s test limit on ${TREND_RUNS} main runs in a row: open a list row`);
+		out.push(`::warning::${name} ran over ${TREND_TEST_LIMIT} s of tests on ${TREND_RUNS} main runs in a row`);
 	}
 	const jobsMs = Object.fromEntries(verdicts.filter((v) => v.ms !== undefined).map((v) => [v.name, v.ms / 1000]));
 	// The 1.51.3 sweep: the line names its run, so totals can tell runs and attempts apart, and keeps failed jobs' times.

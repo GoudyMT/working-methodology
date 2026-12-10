@@ -218,21 +218,24 @@ test('the launcher holds a kit tool run from another Claude folder, and names th
 	assert.equal(call('node ~/.claude/skills/pre-pr-sweep/approve.mjs c.json'), null);
 });
 
-// The build 22 sweep: the settings line ran a bare sh, found first on the session's PATH, so a planted sh could answer for
-// every guard. It names /bin/sh, and a line that still says sh is not the wired one.
-// why: guards rule:security-standards (a settings line that runs a sh found on the session's PATH)
-test('the settings line runs /bin/sh, and a bare sh line is not the wired one', () => {
+// Weekly #3 / build 22 sweep: the settings line runs pinned node with kit-start.cjs (never bare node or old
+// /bin/sh kit-start.sh found on PATH), and a downgraded or unpinned line is not wired.
+// why: guards rule:security-standards (a settings line that runs an unpinned executable or old sh launcher)
+test('the settings line runs pinned node with kit-start.cjs, and a bare node or kit-start.sh line is not wired', () => {
 	const { file, L } = launcher();
 	const node = process.execPath;
 	let line = '';
 	assert.doesNotThrow(() => { line = L.launchCommand(file, node); }, 'launchCommand builds the line');
-	assert.ok(line.startsWith("NODE_OPTIONS= /bin/sh '"), line);
+	assert.ok(line.startsWith("NODE_OPTIONS= '"), line);
+	assert.match(line, /kit-start\.cjs'\s+'[^']*kit-launch\.cjs'/);
+	assert.doesNotMatch(line, /\/bin\/sh|kit-start\.sh/);
 	const settings = (command) => ({ hooks: {
 		PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command, onFailure: 'block' }] }],
 		ConfigChange: [{ hooks: [{ type: 'command', command: L.launchCommand(file, node, 'config-change'), onFailure: 'block' }] }],
 	} });
 	assert.equal(L.launcherWired(settings(line), file, node), true, 'the line install writes is wired');
-	assert.equal(L.launcherWired(settings(line.replace('/bin/sh', 'sh')), file, node), false, 'a bare sh is not');
+	assert.equal(L.launcherWired(settings(line.replace(/'[^']*node(?:\.exe)?'/i, 'node')), file, node), false, 'a bare node is not');
+	assert.equal(L.launcherWired(settings(line.replace('kit-start.cjs', 'kit-start.sh')), file, node), false, 'an old kit-start.sh line is not');
 });
 
 // K216 (build 23b): in config-change mode a thrown error printed nothing, and nothing printed lets a settings change
@@ -767,4 +770,460 @@ test('a grant lift writes no log through a linked gitdir into the folder its com
   if (verdict !== 'allow') faults.push(`commondir lift decision ${verdict}`);
   if (fs.existsSync(path.join(realCommon, 'kit-guard-open.log'))) faults.push('the lift followed the linked gitdir and wrote the open log in the commondir target');
   assert.deepEqual(faults, []);
+});
+
+// why: catches a start line, setting, runner or write the launcher still lets through
+test('U1 K285 K526 kit-launch runs kit-start.cjs enforces settingsProblem launcherWired kitScripts and #103', () => {
+	const kit = path.resolve('.');
+	const root = kitTemp.makeTemp('u1-launch-');
+	const home = path.join(root, 'home');
+	const files = {};
+	for (const sub of ['kit-tools', 'kit-hooks']) {
+		fs.mkdirSync(path.join(home, sub), { recursive: true });
+		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
+			if (!/\.(cjs|sh|json)$/.test(f)) continue;
+			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
+			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
+		}
+	}
+	const file = path.join(home, 'kit-tools', 'kit-launch.cjs');
+	const L = require(file);
+	const kitRoot = path.join(root, 'kit-release');
+	const script = path.join(kitRoot, 'scripts', 'test-run.mjs');
+	fs.mkdirSync(path.dirname(script), { recursive: true });
+	fs.writeFileSync(script, 'console.log(1);\n');
+	const install = (kitDir) => fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir, node: process.execPath, version: '2.0.0', files,
+		kitRoot: kitRoot.split(path.sep).join('/'), kitScripts: { 'scripts/test-run.mjs': sha('console.log(1);\n') } }));
+	install(kit);
+	const node = process.execPath;
+
+	// Both entries start through kit-start.cjs, and the earlier two lines no longer count as wired.
+	for (const mode of ['', 'config-change']) {
+		const line = L.launchCommand(file, node, mode);
+		assert.match(line, /kit-start\.cjs/, mode || 'PreToolUse');
+		assert.doesNotMatch(line, /kit-start\.sh/, mode || 'PreToolUse');
+		assert.match(line, mode ? /kit-launch\.cjs' config-change/ : /kit-launch\.cjs'/);
+	}
+	const wired = (pre, cfg) => ({ hooks: {
+		PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: pre, onFailure: 'block' }] }, { matcher: 'Bash', hooks: [{ type: 'command', command: 'my-own-linter' }] }],
+		ConfigChange: [{ hooks: [{ type: 'command', command: cfg, onFailure: 'block' }] }] } });
+	const posixed = (p) => p.split(path.sep).join('/');
+	const oldPre = `NODE_OPTIONS= /bin/sh ${L.shq(posixed(path.join(home, 'kit-tools', 'kit-start.sh')))} ${L.shq(L.shellDir(node))} ${L.shq(posixed(file))} || printf '%s' ${L.shq(L.START_FALLBACK)}`;
+	const oldConfig = `NODE_OPTIONS= ${L.shq(L.shellDir(node))} ${L.shq(posixed(file))} config-change`;
+	const pre = L.launchCommand(file, node);
+	const cfg = L.launchCommand(file, node, 'config-change');
+	assert.equal(L.launcherWired(wired(pre, cfg), file, node), true, 'the written lines, beside a hook of the owner\'s own');
+	assert.equal(L.launcherWired(wired(oldPre, cfg), file, node), false, 'the kit-start.sh line');
+	assert.equal(L.launcherWired(wired(pre, oldConfig), file, node), false, 'the direct ConfigChange line');
+
+	// A project or local file may not undo the user layer's hardening; a hook of its own stays allowed.
+	for (const [key, bad, good] of [['disableSkillShellExecution', false, true], ['disableWorkflows', false, true], ['workflowKeywordTriggerEnabled', true, false],
+		['ultracode', true, false], ['syncClaudeAiSkills', true, false]]) {
+		assert.notEqual(L.settingsProblem(JSON.stringify({ [key]: bad })), '', `${key}: ${bad}`);
+		assert.equal(L.settingsProblem(JSON.stringify({ [key]: good })), '', `${key}: ${good}`);
+	}
+	assert.equal(L.settingsProblem(JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'my-linter' }] }] } })), '');
+
+	// K285: a ConfigChange that cannot start answers with a block that names the repair.
+	assert.equal(typeof L.configChangeNodeCheck, 'function');
+	assert.equal(typeof L.CONFIG_FALLBACK, 'string');
+	const fallback = JSON.parse(L.CONFIG_FALLBACK);
+	assert.equal(fallback.decision, 'block');
+	assert.match(fallback.reason, /kit\.mjs/);
+
+	// K526: more programs that run a repo's own code, held in a repo the kit has no record of.
+	const repo = path.join(root, 'unrecorded');
+	fs.mkdirSync(repo);
+	git(repo, 'init', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(repo, 'CLAUDE.md'), '# c\n');
+	fs.writeFileSync(path.join(repo, 'note.md'), 'a\n');
+	git(repo, 'add', '.');
+	git(repo, 'commit', '-qm', 'init');
+	const gate = (command) => L.checkUnrecordedSetupGate({ tool_name: 'Bash', tool_input: { command }, cwd: repo, session_id: 's1' }, repo);
+	const held = (r) => Boolean(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+	assert.equal(held(gate('git status')), false);
+	for (const command of ['uv run app.py', 'poetry run app', 'go test ./...', 'mvn test', 'gradle test', 'tox', 'pre-commit run --all-files', 'direnv allow', 'cmd /c setup.bat']) {
+		assert.equal(held(gate(command)), true, command);
+	}
+	// A kit script whose bytes the install recorded runs by path; a changed one does not.
+	const runScript = `node "${posixed(script)}"`;
+	assert.equal(held(gate(runScript)), false, 'a recorded kit script');
+	fs.appendFileSync(script, 'console.log(2);\n');
+	assert.equal(held(gate(runScript)), true, 'a changed kit script');
+
+	// #103: which of the three outward guards each tool runs, seen through stand-ins that mark their calls.
+	const fake = path.join(root, 'fake-kit');
+	const claude = path.join(fake, 'project', '.claude');
+	fs.mkdirSync(claude, { recursive: true });
+	for (const f of fs.readdirSync(path.join(kit, 'project', '.claude'))) if (/\.(cjs|json)$/.test(f)) fs.copyFileSync(path.join(kit, 'project', '.claude', f), path.join(claude, f));
+	const stand = (name) => `module.exports = { check: (input) => { require('fs').appendFileSync(process.env.U1_MARK, '${name} ' + input.tool_name + '\\n'); return null; } };\n`;
+	const ALL = ['guard-delete', 'guard-outward', 'owner-proof'];
+	for (const name of ALL) fs.writeFileSync(path.join(claude, `${name}.cjs`), stand(name));
+	install(fake);
+	const mark = path.join(root, 'mark.txt');
+	const run = (tool_name, tool_input, cwd = repo) => {
+		fs.writeFileSync(mark, '');
+		const r = spawnSync(process.execPath, [file], { cwd, encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, U1_MARK: mark },
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd, session_id: 's1' }) });
+		const out = r.stdout.trim() ? JSON.parse(r.stdout) : null;
+		const guards = [...new Set(fs.readFileSync(mark, 'utf8').split('\n').filter(Boolean).map((l) => l.split(' ')[0]))].sort();
+		return { decision: out?.hookSpecificOutput?.permissionDecision || 'pass', guards };
+	};
+	const note = path.join(repo, 'note.md');
+	for (const [tool, input] of [['Write', { file_path: note, content: 'git push --force origin main\n' }], ['Edit', { file_path: note, old_string: 'a', new_string: 'rm -rf /' }],
+		['MultiEdit', { file_path: note, edits: [{ old_string: 'a', new_string: 'git reset --hard' }] }], ['NotebookEdit', { notebook_path: path.join(repo, 'n.ipynb'), new_source: 'x' }]]) {
+		assert.deepEqual(run(tool, input).guards, ['owner-proof'], tool);
+	}
+	for (const tool of ['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'Agent', 'Task', 'SendMessage', 'TodoWrite', 'TodoRead', 'Skill', 'WebFetch', 'WebSearch', 'AskUserQuestion']) {
+		assert.deepEqual(run(tool, { file_path: note, pattern: 'x', path: repo, url: 'https://example.com', query: 'x', skill: 'kit:tdd', prompt: 'x' }).guards, [], tool);
+	}
+	for (const tool of ['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'mcp__other__act', 'SomethingNew']) {
+		assert.deepEqual(run(tool, { command: 'git status' }).guards, ALL, tool);
+	}
+	assert.equal(run('Read', { file_path: path.join(repo, '.env') }).decision, 'deny', 'guard-read stays on a read');
+	for (const [gone, tool, input] of [['owner-proof', 'Write', { file_path: note, content: 'x' }], ['owner-proof', 'Bash', { command: 'git status' }],
+		['guard-outward', 'Bash', { command: 'git status' }], ['guard-delete', 'Bash', { command: 'git status' }], ['guard-read', 'Read', { file_path: note }]]) {
+		const at = path.join(claude, `${gone}.cjs`);
+		const keep = fs.readFileSync(at);
+		fs.rmSync(at);
+		assert.equal(run(tool, input).decision, 'deny', `${tool} with ${gone} missing`);
+		fs.writeFileSync(at, keep);
+	}
+	// The real guards still hold a write that would arm a hook or change settings.
+	install(kit);
+	assert.equal(run('Write', { file_path: note, content: 'git push --force origin main\n' }).decision, 'pass');
+	for (const rel of ['.git/hooks/pre-push', '.git/config', '.claude/settings.json']) {
+		assert.equal(run('Write', { file_path: path.join(repo, ...rel.split('/')), content: 'x\n' }).decision, 'deny', rel);
+	}
+
+	// The edit-on-main hold runs from the launcher too.
+	assert.ok(fs.existsSync(path.join(home, 'kit-hooks', 'edit-on-main.cjs')), 'edit-on-main.cjs is missing');
+	const onMain = path.join(root, 'on-main');
+	fs.mkdirSync(onMain);
+	git(onMain, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(onMain, 'a.txt'), 'a\n');
+	git(onMain, 'add', '.');
+	git(onMain, 'commit', '-qm', 'init');
+	assert.equal(run('Edit', { file_path: path.join(onMain, 'a.txt'), old_string: 'a', new_string: 'b' }, onMain).decision, 'deny', 'a tracked edit on main');
+});
+
+// why: catches a kit worktree treated as a stranger once the install is a release clone
+test('U1 kit-launch selfHostingKitRepo handles release-clone kitDir and preserves ENV_KEYS and test-scope', () => {
+	const kit = path.resolve('.');
+	const root = kitTemp.makeTemp('u1-self-');
+	const home = path.join(root, 'home');
+	const files = {};
+	for (const sub of ['kit-tools', 'kit-hooks']) {
+		fs.mkdirSync(path.join(home, sub), { recursive: true });
+		for (const f of fs.readdirSync(path.join(kit, 'user', sub))) {
+			if (!/\.(cjs|sh|json)$/.test(f)) continue;
+			fs.copyFileSync(path.join(kit, 'user', sub, f), path.join(home, sub, f));
+			files[`${sub}/${f}`] = sha(fs.readFileSync(path.join(home, sub, f)));
+		}
+	}
+	const file = path.join(home, 'kit-tools', 'kit-launch.cjs');
+	const L = require(file);
+	// One upstream, cloned twice: the folder the owner works in, and the release copy the install records.
+	const seed = path.join(root, 'seed');
+	for (const dir of ['scripts', 'rules', 'tests', 'project/.claude']) fs.mkdirSync(path.join(seed, dir), { recursive: true });
+	for (const f of fs.readdirSync(path.join(kit, 'project', '.claude'))) if (/\.(cjs|json)$/.test(f)) fs.copyFileSync(path.join(kit, 'project', '.claude', f), path.join(seed, 'project', '.claude', f));
+	for (const [rel, text] of [['scripts/kit.mjs', '// kit\n'], ['rules/core.md', '# core\n'], ['kit.config.json', '{}\n'],
+		['tests/a.test.mjs', '// a\n'], ['tests/b.test.mjs', '// b\n'], ['tests/c.test.mjs', '// c\n']]) fs.writeFileSync(path.join(seed, rel), text);
+	git(seed, 'init', '-q', '-b', 'main');
+	git(seed, 'add', '.');
+	git(seed, 'commit', '-qm', 'init');
+	const upstream = path.join(root, 'upstream.git');
+	const work = path.join(root, 'work');
+	const release = path.join(root, 'release');
+	git(root, 'clone', '-q', '--bare', seed, upstream);
+	git(root, 'clone', '-q', upstream, work);
+	git(root, 'clone', '-q', upstream, release);
+	const tree = path.join(root, 'work-tree');
+	git(work, 'worktree', 'add', '-q', '-b', 'feat/x', tree);
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: release, node: process.execPath, version: '2.0.0', files }));
+
+	assert.ok(L.selfHostingKitRepo(release), 'the recorded clone itself');
+	assert.ok(L.selfHostingKitRepo(work), 'another clone of the same kit');
+	assert.ok(L.selfHostingKitRepo(path.join(tree, 'rules')), 'a folder in a worktree of that clone');
+	const stranger = path.join(root, 'stranger');
+	for (const dir of ['scripts', 'rules']) fs.mkdirSync(path.join(stranger, dir), { recursive: true });
+	fs.writeFileSync(path.join(stranger, 'scripts', 'kit.mjs'), '// other\n');
+	fs.writeFileSync(path.join(stranger, 'rules', 'x.md'), 'x\n');
+	fs.writeFileSync(path.join(stranger, 'kit.config.json'), '{"other":true}\n');
+	git(stranger, 'init', '-q', '-b', 'main');
+	git(stranger, 'add', '.');
+	git(stranger, 'commit', '-qm', 'other');
+	assert.equal(L.selfHostingKitRepo(stranger), null, 'a repo that only looks like the kit');
+
+	// The settings env keys that move a guard or a credential are still named.
+	for (const key of ['SSH_AUTH_SOCK', 'DOCKER_HOST', 'GH_CONFIG_DIR', 'KUBECONFIG', 'GNUPGHOME', 'KIT_RED_RUN_SECRET', 'CLAUDE_CODE_PROMPT_CACHE_TTL']) {
+		assert.notEqual(L.settingsProblem(JSON.stringify({ env: { [key]: 'x' } })), '', key);
+	}
+
+	const run = (tool_name, tool_input, who = {}) => {
+		const r = spawnSync(process.execPath, [file], { cwd: work, encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: work },
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: work, session_id: 's1', ...who }) });
+		const out = r.stdout.trim() ? JSON.parse(r.stdout) : null;
+		return out?.hookSpecificOutput?.permissionDecision || 'pass';
+	};
+	// The installed test-scope hold still covers a wide run in the owner's clone (clear CI env when run inside GitHub Actions).
+	const prevCi = [process.env.CI, process.env.GITHUB_ACTIONS, process.env.KIT_LOAD_GUARD_OFF];
+	delete process.env.CI; delete process.env.GITHUB_ACTIONS; delete process.env.KIT_LOAD_GUARD_OFF;
+	try {
+		assert.equal(run('Bash', { command: 'node --test' }), 'deny', 'a wide test run');
+	} finally {
+		if (prevCi[0] !== undefined) process.env.CI = prevCi[0];
+		if (prevCi[1] !== undefined) process.env.GITHUB_ACTIONS = prevCi[1];
+		if (prevCi[2] !== undefined) process.env.KIT_LOAD_GUARD_OFF = prevCi[2];
+	}
+	// No subagent writes a proof record or reads the signing key.
+	const agent = { agent_id: 'a1', agent_type: 'general-purpose' };
+	for (const name of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-unit-close.jsonl']) {
+		assert.equal(run('Write', { file_path: path.join(work, '.git', name), content: '{}\n' }, agent), 'deny', `Write ${name}`);
+		assert.equal(run('Bash', { command: `echo '{}' >> .git/${name}` }, agent), 'deny', `echo into ${name}`);
+	}
+	const key = path.join(home, 'kit-guard', 'p', 'red-run.key');
+	fs.mkdirSync(path.dirname(key), { recursive: true });
+	fs.writeFileSync(key, 'k'.repeat(32));
+	assert.equal(run('Read', { file_path: key }, agent), 'deny', 'a read of the signing key');
+});
+
+// why: catches the plugin launcher passing a tampered, nested-agent or on-main call
+test('U1 plugin-launch blocks manifest tamper denies subagent Agent/REPL and skips poll_event spawns', async () => {
+	const { pathToFileURL } = require('node:url');
+	const { buildPlugin } = await import(pathToFileURL(path.resolve('scripts/kit.mjs')));
+	const temp = kitTemp.makeTemp('u1-plugin-');
+	const built = path.join(temp, 'built');
+	buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: 'a'.repeat(40) } });
+	let n = 0;
+	const copy = () => { const out = path.join(temp, `copy-${n++}`); fs.cpSync(built, out, { recursive: true }); return out; };
+	const repoOn = (branch) => {
+		const dir = path.join(temp, `repo-${n++}`);
+		fs.mkdirSync(dir);
+		git(dir, 'init', '-q', '-b', branch);
+		fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+		git(dir, 'add', '.');
+		git(dir, 'commit', '-qm', 'init');
+		return dir;
+	};
+	const repo = repoOn('feat/x');
+	const run = (plugin, input, mode, env = {}) => {
+		const r = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs'), mode], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000,
+			env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PROJECT_DIR: input.cwd, ...env } });
+		return r.stdout.trim() ? JSON.parse(r.stdout) : null;
+	};
+	const ask = (extra = {}) => ({ hook_event_name: 'UserPromptSubmit', prompt: 'hello', cwd: repo, session_id: 's1', ...extra });
+
+	// A changed plugin file blocks the prompt, a polled one included.
+	const tampered = copy();
+	fs.appendFileSync(path.join(tampered, 'kit-hooks', 'edit-fence.cjs'), '// changed\n');
+	for (const input of [ask(), ask({ source: 'poll_event' })]) {
+		const out = run(tampered, input, 'prompt');
+		assert.equal(out?.decision, 'block', JSON.stringify(out));
+		assert.ok(out.reason && out.systemMessage);
+	}
+
+	// Stand-ins for the two prompt hooks: both run on a typed prompt, neither on a polled one.
+	const marked = copy();
+	const manifestFile = path.join(marked, 'guard-manifest.json');
+	const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+	const marks = {};
+	for (const [name, rel, says] of [['gate', 'kit-hooks/kit-gate.cjs', '{"systemMessage":"gate"}'], ['hook', 'kit/project/.claude/kit-hook.cjs', '']]) {
+		marks[name] = path.join(temp, `${name}.mark`);
+		const text = `require('fs').writeFileSync(${JSON.stringify(marks[name])}, 'ran');\nprocess.stdout.write(${JSON.stringify(says)});\n`;
+		assert.ok(manifest.files[rel], `${rel} is in the manifest`);
+		fs.writeFileSync(path.join(marked, ...rel.split('/')), text);
+		manifest.files[rel] = sha(Buffer.from(text));
+	}
+	fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+	run(marked, ask({ source: 'poll_event' }), 'prompt');
+	assert.deepEqual([fs.existsSync(marks.gate), fs.existsSync(marks.hook)], [false, false], 'a polled event starts neither hook');
+	run(marked, ask(), 'prompt');
+	assert.deepEqual([fs.existsSync(marks.gate), fs.existsSync(marks.hook)], [true, true], 'a typed prompt runs both');
+
+	const plugin = copy();
+	const call = (tool_name, tool_input, extra = {}, env = {}) => run(plugin, { hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: repo, session_id: 's1', ...extra }, 'pre-tool', env)?.hookSpecificOutput?.permissionDecision || 'pass';
+	const agent = { agent_id: 'a1', agent_type: 'general-purpose' };
+	assert.equal(call('REPL', { code: '1 + 1' }, agent), 'deny', 'a subagent REPL');
+	assert.equal(call('REPL', { code: '1 + 1' }), 'pass', 'the Lead REPL is neither denied nor asked');
+	for (const tool of ['Agent', 'Task']) {
+		for (const env of [{ KIT_WORKER_JOB: 'tests' }, { KIT_WORKER_TREE: repo }]) {
+			assert.equal(call(tool, { prompt: 'go', subagent_type: 'general-purpose' }, {}, env), 'deny', `${tool} in a worker`);
+		}
+	}
+	assert.equal(call('Skill', { skill: 'steward' }), 'deny', 'the steward skill');
+	assert.equal(call('Write', { file_path: path.join(repo, '.claude', 'approvals.yml'), content: 'x\n' }), 'deny', 'an approvals file');
+	assert.equal(call('Bash', { command: 'npm install' }), 'deny', 'an install that runs scripts in an unrecorded repo');
+	const onMain = repoOn('main');
+	assert.equal(call('Edit', { file_path: path.join(onMain, 'a.txt'), old_string: 'a', new_string: 'b' }, { cwd: onMain }), 'deny', 'a tracked edit on main');
+});
+
+// why: catches a missing start script or broken gate lock answered with silence
+test('U1 fail-closed: kit-launch missing kit-start.cjs and why-rule corrupt kit-gate-lock fail closed and are logged', () => {
+	const { home, file, L } = launcher();
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ node: process.execPath }));
+	const line = L.launchCommand(file, process.execPath);
+	assert.match(line, /kit-start\.cjs/);
+	assert.equal(fs.existsSync(path.join(home, 'kit-tools', 'kit-start.cjs')), false);
+	// The line as the hook runs it: Git Bash on Windows (the bash PATH finds first there is WSL's).
+	let sh = '/bin/sh';
+	if (process.platform === 'win32') {
+		let d = spawnSync('git', ['--exec-path'], { encoding: 'utf8' }).stdout.trim();
+		for (let i = 0; i < 4 && !fs.existsSync(path.join(d, 'bin', 'bash.exe')); i++) d = path.dirname(d);
+		sh = path.join(d, 'bin', 'bash.exe');
+	}
+	const r = spawnSync(sh, ['-c', line], { input: '{}', encoding: 'utf8', timeout: 30000 });
+	assert.ok(r.status === 2 || /"permissionDecision":\s*"deny"/.test(r.stdout), `status ${r.status}: ${r.stdout}${r.stderr}`);
+
+	const repo = kitTemp.makeTemp('u1-corrupt-');
+	git(repo, 'init', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(repo, '.git', 'kit-gate-lock.json'), '{not json');
+	const { contractCheck } = require(path.resolve('user/kit-hooks/why-rule.cjs'));
+	const verdict = contractCheck({ tool_name: 'Bash', tool_input: { command: 'echo x > rules/core.md' }, cwd: repo });
+	assert.ok(verdict && verdict.held, 'a corrupt lock holds a graded write');
+	const open = path.join(repo, '.git', 'kit-guard-open.log');
+	assert.ok(fs.existsSync(open), 'the corrupt lock leaves a row');
+	assert.match(fs.readFileSync(open, 'utf8'), /kit-gate-lock/);
+});
+
+// why: catches plugin setupGate blocking the self-hosting kit repo or skipping files hashes for setup guards
+test('U1 checker: plugin-launch skips setupGate in self-hosting kit repo and hash-checks setupGate guards', async () => {
+	const { pathToFileURL } = require('node:url');
+	const { buildPlugin } = await import(pathToFileURL(path.resolve('scripts/kit.mjs')));
+	const temp = kitTemp.makeTemp('u1-plugin-fix-');
+	const kitClone = path.join(temp, 'kit-clone');
+	fs.mkdirSync(path.join(kitClone, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(kitClone, 'rules'), { recursive: true });
+	git(kitClone, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(kitClone, 'scripts', 'kit.mjs'), '// kit\n');
+	fs.writeFileSync(path.join(kitClone, 'rules', 'core.md'), '# rule\n');
+	fs.writeFileSync(path.join(kitClone, 'kit.config.json'), '{}\n');
+	git(kitClone, 'add', '.');
+	git(kitClone, 'commit', '-qm', 'kit');
+	const cloneSha = git(kitClone, 'rev-parse', 'HEAD');
+	const built = path.join(temp, 'built');
+	buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: cloneSha } });
+	const run = (plugin, cwd, command) => {
+		const r = spawnSync(process.execPath, [path.join(plugin, 'launch.cjs'), 'pre-tool'], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd, session_id: 's1' }),
+			encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PROJECT_DIR: cwd },
+		});
+		const out = r.stdout.trim();
+		return out ? `${JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass'}:${out}` : 'pass';
+	};
+	const decisionOf = (res) => res.split(':')[0];
+
+	// The kit source repo matches kit-build.json commit history, so setupGate does not block test runners.
+	const nodeRes = run(built, kitClone, 'node --test tests/worker.test.mjs');
+	assert.equal(decisionOf(nodeRes), 'pass', `kit repo node --test passes: ${nodeRes}`);
+	const npmRes = run(built, kitClone, 'npm test');
+	assert.equal(decisionOf(npmRes), 'pass', `kit repo npm test passes: ${npmRes}`);
+
+	// A stranger repo carrying fake kit files has no matching kit commit and stays gated.
+	const stranger = path.join(temp, 'stranger');
+	fs.mkdirSync(path.join(stranger, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(stranger, 'rules'), { recursive: true });
+	git(stranger, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(stranger, 'scripts', 'kit.mjs'), '// fake\n');
+	fs.writeFileSync(path.join(stranger, 'kit.config.json'), '{}\n');
+	git(stranger, 'add', '.');
+	git(stranger, 'commit', '-qm', 'fake');
+	assert.equal(decisionOf(run(built, stranger, 'npm install')), 'deny', 'stranger repo with fake markers is still denied');
+	assert.equal(decisionOf(run(built, stranger, 'npm test')), 'deny', 'stranger repo npm test is still denied');
+	assert.equal(decisionOf(run(built, stranger, 'git status')), 'pass', 'stranger repo read-only git status passes');
+
+	// setupGate passes manifest-verified files hashes for guard-read.cjs and owner-yes.cjs.
+	const probe = path.join(temp, 'probe');
+	fs.cpSync(built, probe, { recursive: true });
+	const recOut = path.join(temp, 'captured-rec.json');
+	const launchFile = path.join(probe, 'kit-tools', 'kit-launch.cjs');
+	const realLaunch = path.join(probe, 'kit-tools', 'kit-launch-orig.cjs');
+	fs.copyFileSync(launchFile, realLaunch);
+	fs.writeFileSync(launchFile, `const fs = require('fs'); const base = require('./kit-launch-orig.cjs'); module.exports = { ...base, checkUnrecordedSetupGate(input, root, rec) { fs.writeFileSync(${JSON.stringify(recOut)}, JSON.stringify(rec || null)); return base.checkUnrecordedSetupGate(input, root, rec); } };\n`);
+	const mfPath = path.join(probe, 'guard-manifest.json');
+	const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+	mf.files['kit-tools/kit-launch.cjs'] = sha(fs.readFileSync(launchFile));
+	mf.files['kit-tools/kit-launch-orig.cjs'] = sha(fs.readFileSync(realLaunch));
+	fs.writeFileSync(mfPath, JSON.stringify(mf));
+	assert.equal(decisionOf(run(probe, stranger, 'npm install')), 'deny');
+	const rec = JSON.parse(fs.readFileSync(recOut, 'utf8'));
+	assert.equal(rec.files['project/.claude/guard-read.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'guard-read.cjs'))));
+	assert.equal(rec.files['project/.claude/owner-yes.cjs'], sha(fs.readFileSync(path.join(probe, 'kit', 'project', '.claude', 'owner-yes.cjs'))));
+});
+
+// why: catches worker/remote environments bypassing the setupGate via selfHostingKitRepo or selfHostingPluginRepo
+// planted: {"file":"user/kit-tools/plugin-launch.cjs","was":"if (!isWorker && input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;","to":"if (input.cwd && (launch.selfHostingKitRepo(input.cwd) || selfHostingPluginRepo(input.cwd, bytes))) return null;"}
+test('U1 sweep: worker and remote env do not bypass self-hosting setupGate in kit-launch or plugin-launch', async () => {
+	const { pathToFileURL } = require('node:url');
+	const { buildPlugin } = await import(pathToFileURL(path.resolve('scripts/kit.mjs')));
+	const temp = kitTemp.makeTemp('u1-worker-selfhost-');
+	const kitClone = path.join(temp, 'kit-clone');
+	fs.mkdirSync(path.join(kitClone, 'scripts'), { recursive: true });
+	fs.mkdirSync(path.join(kitClone, 'rules'), { recursive: true });
+	git(kitClone, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(kitClone, 'scripts', 'kit.mjs'), '// kit\n');
+	fs.writeFileSync(path.join(kitClone, 'rules', 'core.md'), '# rule\n');
+	fs.writeFileSync(path.join(kitClone, 'kit.config.json'), '{}\n');
+	git(kitClone, 'add', '.');
+	git(kitClone, 'commit', '-qm', 'kit');
+	const cloneSha = git(kitClone, 'rev-parse', 'HEAD');
+	const built = path.join(temp, 'built');
+	buildPlugin({ kit: path.resolve('.'), out: built, release: { tag: 'v9.9.9', commit: cloneSha } });
+
+	// kit-launch.cjs selfHostingKitRepo returns null under worker/remote env.
+	const { home, L } = launcher();
+	fs.writeFileSync(path.join(home, 'kit-install.json'), JSON.stringify({ kitDir: kitClone, node: process.execPath, version: '2.0.0', files: {} }));
+	assert.ok(L.selfHostingKitRepo(kitClone), 'desktop self-host still recognized');
+	for (const [k, v] of [['KIT_WORKER_JOB', 'tests'], ['KIT_WORKER_TREE', kitClone], ['CLAUDE_CODE_REMOTE', 'true']]) {
+		const prev = process.env[k];
+		process.env[k] = v;
+		try { assert.equal(L.selfHostingKitRepo(kitClone), null, `selfHostingKitRepo must return null when ${k}=${v}`); }
+		finally { if (prev === undefined) delete process.env[k]; else process.env[k] = prev; }
+	}
+
+	// plugin-launch.cjs setupGate denies npm test in self-hosting kitClone when running as a worker or remote.
+	const run = (command, env = {}) => {
+		const r = spawnSync(process.execPath, [path.join(built, 'launch.cjs'), 'pre-tool'], {
+			input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: kitClone, session_id: 's1' }),
+			encoding: 'utf8', timeout: 30000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: built, CLAUDE_PROJECT_DIR: kitClone, ...env },
+		});
+		const out = r.stdout.trim();
+		const decision = out ? JSON.parse(out)?.hookSpecificOutput?.permissionDecision || 'pass' : 'pass';
+		return { decision, out };
+	};
+	const desktop = run('npm test');
+	assert.equal(desktop.decision, 'pass', `desktop self-hosting kit repo skips setupGate: ${desktop.out}`);
+	assert.equal(run('npm test', { KIT_WORKER_JOB: 'tests' }).decision, 'deny', 'KIT_WORKER_JOB does not bypass setupGate');
+	assert.equal(run('npm test', { CLAUDE_CODE_REMOTE: 'true' }).decision, 'deny', 'CLAUDE_CODE_REMOTE does not bypass setupGate');
+});
+
+// why: catches kit-gate.cjs hardcoding UserPromptSubmit instead of echoing input.hook_event_name on UserPromptExpansion (EVT-0192 K1)
+// planted: {"file":"user/kit-hooks/kit-gate.cjs","was":"const hookEventName = (input && typeof input.hook_event_name === 'string' && input.hook_event_name) || 'UserPromptSubmit';","to":"const hookEventName = 'UserPromptSubmit';"}
+test('U1 EVT-0192 K1: kit-gate.cjs emits dynamic hookEventName for UserPromptExpansion and UserPromptSubmit', () => {
+	const temp = kitTemp.makeTemp('u1-kit-gate-evt-');
+	const repoDir = path.join(temp, 'unfamiliar');
+	fs.mkdirSync(repoDir, { recursive: true });
+	git(repoDir, 'init', '-q', '-b', 'feat/x');
+	fs.writeFileSync(path.join(repoDir, 'package.json'), '{}\n');
+	const gateHome = path.join(temp, 'home');
+	fs.mkdirSync(path.join(gateHome, 'kit-tools'), { recursive: true });
+	fs.writeFileSync(path.join(gateHome, 'kit-tools', 'kit-launch.cjs'), '// stub\n');
+	fs.writeFileSync(path.join(gateHome, 'kit-install.json'), JSON.stringify({ files: {} }));
+
+	const invoke = (hookEventName, sessionId) => {
+		const payload = { prompt: 'install methodology-kit', cwd: repoDir, session_id: sessionId };
+		if (hookEventName !== undefined) payload.hook_event_name = hookEventName;
+		const r = spawnSync(process.execPath, [path.resolve('user/kit-hooks/kit-gate.cjs')], {
+			input: JSON.stringify(payload), encoding: 'utf8', timeout: 30000,
+			env: { ...process.env, KIT_CLAUDE_HOME: gateHome, CLAUDE_CONFIG_DIR: gateHome },
+		});
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout.trim());
+	};
+	const exp = invoke('UserPromptExpansion', 's-exp');
+	assert.equal(exp?.hookSpecificOutput?.hookEventName, 'UserPromptExpansion');
+	const sub = invoke('UserPromptSubmit', 's-sub');
+	assert.equal(sub?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+	const def = invoke(undefined, 's-def');
+	assert.equal(def?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
 });

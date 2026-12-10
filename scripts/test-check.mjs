@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The test check (T15 Part A, the owner 2026-11-10): holds each test a change adds or edits to the kit's bar for a new
 // test (rule:test-value): it fails first, it earns its place, it sits in the right lane, and it is owed at all.
-//   node scripts/test-check.mjs <base> [--strict] [--slice i/n] [--budget <seconds>] [--record <build record>]
+//   node scripts/test-check.mjs <base> [--strict] [--static-only] [--slice i/n] [--budget <seconds>] [--record <build record>]
+//   --static-only reads the files and runs no test and no mutation, so it answers in under a second; --strict still
+//   fails on what it finds.
 //   A1 fails first      the change's test files run against the base commit's code: a new test must fail there, on an
 //                       assertion. A changed test that passes there adds no catch, and is named. Two pass on the base
 //                       by design and are proven on the new code (build 16): a test tagged "// planted: {"file", "was",
@@ -13,7 +15,8 @@
 //   A2 earns its place  the test carries "// why: guards <rule or the owner's decision>", or catches a flip in the
 //                       lines the change made (the mutation check, with a map of only these tests). U21: a why line
 //                       "doc claim:", "pin:" or "guard proof:" is named as its kind and needs no flip.
-//   A3 right lane       a test that needs another machine, a real service, a browser or a live model sits in tests/slow.
+//   A3 right lane       a test that needs another machine, a real service, a browser or a live model sits in tests/slow,
+//                       and a suite takes test from tests/harness.mjs (where there is one), which the shards split.
 //   A4 owed             a change of prose, wiring or removals only, that adds a test, is named.
 //   A5 fix ledger       with --record <build record>: each test the record's sweep.fixes names gets its A1 verdict; a
 //                       fix whose test does not fail first, or is not added or changed here, is named (K105).
@@ -34,7 +37,26 @@ const { makeTemp, removeTemp } = kitTemp;
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const TEST_FILE = /^tests\/.*\.test\.mjs$/;
+// A planted bug goes only into a source file inside the temp checkout (R2-F4): a relative path with no `..`, no link,
+// that still resolves inside the checkout, and never a test file, which could plant its own bug and pass vacuously.
+// Returns the absolute path, or null when the tag is refused.
+function plantPath(at, file) {
+	const rel = typeof file === 'string' ? file.replace(/\\/g, '/') : '';
+	if (!rel || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split('/').includes('..') || TEST_FILE.test(rel.replace(/^\.\//, ''))) return null;
+	const src = path.resolve(at, rel);
+	try {
+		if (fs.lstatSync(src).isSymbolicLink()) return null;
+		const top = fs.realpathSync.native(at);
+		const real = path.relative(top, fs.realpathSync.native(src));
+		if (!real || real.startsWith('..') || path.isAbsolute(real) || TEST_FILE.test(real.replace(/\\/g, '/'))) return null;
+	} catch {
+		// A file that is not there is named by the caller as planted text not found.
+	}
+	return src;
+}
 // What a large test needs (rule:test-lanes): another host, a browser, a live model.
+// An import that takes test itself (or it) from node:test; a hook such as after or before is no test.
+const OWN_TEST = /^import\s+(?:[A-Za-z_$][\w$]*\s*(?:,\s*)?|(?:[A-Za-z_$][\w$]*\s*,\s*)?\{(?:[^}]*,)?\s*(?:test|it)\b[^}]*\}\s*)from\s*(['"])node:test\1/;
 // A URL only counts where a call reaches it: a test of a pattern names hosts in strings it never visits.
 const LARGE = /\b(fetch|https?\.(get|request)|goto)\(\s*['"`]https?:\/\/(?!127\.0\.0\.1|localhost|\[::1\])[a-z0-9.-]+\.[a-z]{2,}|\b(playwright|puppeteer|chromium\.launch)\b|ANTHROPIC_API_KEY|\bclaude(\.exe)?['"]?\s*,\s*\[\s*['"]-p['"]/i;
 
@@ -42,7 +64,7 @@ const LARGE = /\b(fetch|https?\.(get|request)|goto)\(\s*['"`]https?:\/\/(?!127\.
 // same rule this check does (K368, U21).
 import whyRule from '../user/kit-hooks/why-rule.cjs';
 
-const { NAMED, LOOP, headOf, whyFault, tests } = whyRule;
+const { NAMED, LOOP, headOf, whyFault, tests, codeLines, loadRuleIndex } = whyRule;
 export { whyFault, tests };
 
 /**
@@ -143,8 +165,10 @@ export function executingNames(dir) {
 			if (e.isDirectory()) { if (e.name !== 'node_modules') walk(p); } else if (/\.test\.mjs$/.test(e.name)) {
 				let text = '';
 				try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
-				text = text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+				// A line whose masked copy does not open with test( sits in a comment or a string.
+				const code = codeLines(text.split('\n'));
 				for (const m of text.matchAll(/^test\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1([^\n]*)/gm)) {
+					if (!code[text.slice(0, m.index).split('\n').length - 1].startsWith('test(')) continue;
 					const opt = /^\s*,\s*\{([^}]*)\}/.exec(m[3]);
 					if (opt && /\b(skip|todo)\s*:\s*(?!false\b)/.test(opt[1])) continue;
 					out.push(m[2]);
@@ -156,13 +180,24 @@ export function executingNames(dir) {
 	return out;
 }
 
-export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false, mustCoverIds = [] } = {}) {
+let cliStaticOnly = false;
+
+export function check(root, base, { strict = false, slice = null, budget = null, record = null, items = [], sweepCommit = null, windowsPart = false, mustCoverIds = [], staticOnly = false } = {}) {
+	staticOnly = staticOnly || cliStaticOnly;
 	// K95 (build 12): a step that would run past the budget is not started or is stopped, and its tests are named.
 	const deadline = budget === null ? Infinity : Date.now() + budget;
 	const left = () => Math.max(0, deadline - Date.now());
 	const say = (s) => process.stderr.write(`test check: ${s}\n`);
 	const findings = [];
-	const note = (key, rule, text) => findings.push({ key, rule, text });
+	const note = (key, rule, text, spot) => findings.push({ key, rule, text, spot });
+	// Where a test that does not fail first sits, what to add and how to run its suite alone, in one short line.
+	const spotOf = (t) => {
+		const lines = fs.readFileSync(path.join(root, t.file), 'utf8').split('\n');
+		const at = lines.findIndex((l) => l.startsWith('test(') && l.includes(t.name)) + 1 || 1;
+		const line = (only) => `      ${t.file}:${at}: make it fail first, or tag it "// planted: {\\"file\\", \\"was\\", \\"to\\"}"; rerun: node --test ${only}${t.file}`;
+		const named = /^[\w .,:-]+$/.test(t.name) ? line(`--test-name-pattern "${t.name}" `) : '';
+		return named && Buffer.byteLength(named) <= 250 ? named : line('').slice(0, 250);
+	};
 	const baseSha = git(root, 'rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).stdout.trim();
 	if (!/^[0-9a-f]{40,64}$/.test(baseSha)) return { code: 2, text: `test check: base "${base}" is not a commit` };
 	const changed = git(root, 'diff', '--name-status', '--no-renames', `${baseSha}...HEAD`).stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -261,12 +296,19 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	}
 	if (!windowsPart) {
 		// A4: a change with no code in it, that still adds a test.
-		const code = changed.filter(([s, f]) => s !== 'D' && !TEST_FILE.test(f) && /\.(c?js|mjs|sh)$|^project\/\.githooks\//.test(f));
+		const code = changed.filter(([s, f]) => s !== 'D' && !TEST_FILE.test(f) && /\.(c?js|mjs|sh)$|^(project\/)?\.githooks\//.test(f));
 		if (!code.length) for (const t of newOrChanged.filter((x) => x.isNew)) note(t.key, 'A4', 'a test added by a change of prose, wiring or removals only: is it owed?');
 		// A3: the right lane, by what the test needs.
 		for (const t of newOrChanged) if (LARGE.test(t.body) && !t.file.startsWith('tests/slow/')) note(t.key, 'A3', 'needs another machine, a real service, a browser or a model: it belongs in tests/slow');
+		// A3 too: a suite with its own node:test takes no part in the shards. Read once, by the first slice.
+		for (const f of fs.existsSync(path.join(root, 'tests', 'harness.mjs')) && (!slice || slice.i === 0) ? testFiles : []) {
+			const lines = fs.readFileSync(path.join(root, f), 'utf8').split('\n');
+			const code = codeLines(lines);
+			const own = lines.some((l, k) => /^import\b/.test(code[k]) && OWN_TEST.test(lines.slice(k, k + 8).join('\n')));
+			if (own) note(f, 'A3', `takes test from 'node:test': import it from '${path.posix.relative(path.posix.dirname(f), 'tests/harness.mjs').replace(/^(?!\.)/, './')}', or the shards cannot split this suite`);
+		}
 	}
-	if (newOrChanged.length) {
+	if (newOrChanged.length && !staticOnly) {
 		// A1: the change's test files on the base commit's code.
 		say(`A1: ${newOrChanged.length} test(s) on the base commit, ${budget === null ? 'no time budget' : `${Math.round(left() / 1000)} s of the budget left`}`);
 		kitTemp.sessionRoot();
@@ -311,7 +353,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		// no looser than deleting the test, which the check never sees) or adapted.
 		const provable = pending.filter((t) => !t.loop && (plantsOf(t).length || t.old));
 		const fail = (t, why) => note(t.key, 'A1', `${t.isNew ? 'passes on the base commit' : 'changed, and passes on the base commit'}${why}`);
-		for (const t of pending.filter((x) => !provable.includes(x))) note(t.key, 'A1', t.isNew ? 'passes on the base commit: it does not fail first' : 'changed, and passes on the base commit: it adds no catch');
+		for (const t of pending.filter((x) => !provable.includes(x))) note(t.key, 'A1', t.isNew ? 'passes on the base commit: it does not fail first' : 'changed, and passes on the base commit: it adds no catch', spotOf(t));
 		if (provable.length) {
 			const at = makeTemp('test-check-head-');
 			const home2 = makeTemp('test-check-home-');
@@ -329,7 +371,8 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 						let why = null;
 						for (const p of plants) {
 							if (!p) { why = ', and a planted tag is not JSON naming its file, was and to'; break; }
-							const src = path.join(at, p.file);
+							const src = plantPath(at, p.file);
+							if (!src) { why = `, and its planted file ${p.file} is not a source file inside the checkout`; break; }
 							const text = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : '';
 							if (text.split(p.was).length !== 2) { why = `, and its planted text is not found once in ${p.file}`; break; }
 							fs.writeFileSync(src, text.replace(p.was, () => p.to));
@@ -368,7 +411,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	// whose test does not fail first, or is not one this change adds or changes, is a finding. With slices, the slice
 	// holding the test states its verdict, and the first slice names a test no slice holds.
 	const ledger = [];
-	if (record) {
+	if (record && !staticOnly) {
 		const mine = new Map(newOrChanged.map((t) => [t.key, t]));
 		for (const f of record) {
 			if (windowsPart && !mine.has(f.test)) continue;
@@ -444,7 +487,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		// A1 is, since no slice maps a whole file.
 		const a2Pool = windowsPart ? [] : newOrChanged;
 		const untagged = a2Pool.filter((t) => !tagged(t));
-		if (untagged.length) {
+		if (untagged.length && !staticOnly) {
 			kitTemp.sessionRoot();
 			say(`A2: ${untagged.length} untagged test(s) in ${[...new Set(untagged.map((x) => x.file))].join(', ')} measured against the flips of this change, ${budget === null ? 'no time budget' : `${Math.round(left() / 1000)} s of the budget left`}`);
 			// A loop's names are made at run time, so its whole file is mapped (KIT_ONLY reads <file>::* for that).
@@ -509,8 +552,9 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 	}
 	// A6: each new or changed test names what it guards in a why line of the kit's shape; A2 names an unknown rule.
 	// A comment-only change is checked once, by the first slice.
+	const rules = loadRuleIndex(root);
 	for (const t of windowsPart ? [] : [...newOrChanged, ...(!slice || slice.i === 0 ? retagged : [])]) {
-		const fault = whyFault(t.body);
+		const fault = whyFault(t.body, rules);
 		if (fault) note(t.key, 'A6', fault);
 	}
 	// E-4: each id the build record says a test must cover is named by a test that runs. Checked once, by the first slice.
@@ -521,7 +565,7 @@ export function check(root, base, { strict = false, slice = null, budget = null,
 		for (const id of mustCoverIds) if (!names.some((n) => named(id).test(n))) note(id, 'E-4', 'no test that runs has this id in its name (a skipped, todo or commented test does not count)');
 	}
 	const lines = [`Test check: ${newOrChanged.length} new or changed test(s) since ${baseSha.slice(0, 9)}, ${findings.length} finding(s)`];
-	for (const f of findings) lines.push(`    ${f.rule} ${f.key}: ${f.text}`);
+	for (const f of findings) lines.push(`    ${f.rule} ${f.key}: ${f.text}`, ...(f.spot ? [f.spot] : []));
 	if (proven.length) lines.push(`Proven on the new code instead of the base: ${proven.length}`, ...proven);
 	// Named by count only past 20: a file split moves hundreds.
 	if (moved.length) lines.push(`Moved unchanged from another file: ${moved.length}`, ...(moved.length <= 20 ? moved : []));
@@ -559,11 +603,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
 			if (!Array.isArray(record)) bad = `test check: cannot read the fix ledger (sweep.fixes) in "${args[rt + 1] || ''}"`;
 			else if (mustCoverIds === null) bad = `test check: mustCoverIds in "${args[rt + 1] || ''}" must be a list of ids`;
 		}
-		const r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
+		let r;
+		cliStaticOnly = args.includes('--static-only');
+		try {
+			r = at >= 0 && !slice ? { code: 2, text: 'test check: --slice takes i/n, with i under n' }
 			: bt >= 0 && secs === null ? { code: 2, text: 'test check: --budget takes whole seconds' }
 				: bad ? { code: 2, text: bad }
 					: args.includes('--windows') && process.platform !== 'win32' ? { code: 2, text: 'test check: --windows measures what only Windows shows, so it runs on Windows' }
 							: check(path.resolve(top || '.'), base, { strict: args.includes('--strict'), slice, budget: secs === null ? null : secs * 1000, record, items, sweepCommit, windowsPart: args.includes('--windows'), mustCoverIds });
+		} finally {
+			cliStaticOnly = false;
+		}
 		process.stdout.write(r.text + '\n');
 		process.exitCode = r.code;
 	}

@@ -239,9 +239,11 @@
    "scripts": [],
    "tests": [
     "tests/ci-shape.test.mjs",
+    "tests/coherence-audit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-sweep-budget.test.mjs",
+    "tests/mine-rules.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/run-records-kept.test.mjs"
    ],
@@ -310,9 +312,14 @@
   "post-merge-check": {
    "guards": [],
    "scripts": [
+    "project/.claude/pr-body-audit-lean.mjs",
+    "project/.claude/pr-body-audit.mjs",
     "project/.claude/release-check.mjs",
     "project/.claude/visuals.mjs",
+    "user/kit-tools/audits/pr-body-audit-lean.mjs",
+    "user/kit-tools/audits/pr-body-audit.mjs",
     "user/kit-tools/audits/visuals.mjs",
+    "user/kit-tools/merge-gate.mjs",
     "user/skills/release-notes/audit.mjs"
    ],
    "tests": [
@@ -376,8 +383,10 @@
     "user/kit-tools/merge-gate.mjs"
    ],
    "tests": [
+    "tests/aligned-2r-sweep.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-install.test.mjs",
+    "tests/merge-gate-server.test.mjs",
     "tests/merge-gate.test.mjs",
     "tests/merge-on-green.test.mjs",
     "tests/test-value.test.mjs"
@@ -479,11 +488,16 @@
   "pre-pr-deep-sweep": {
    "guards": [],
    "scripts": [
+    "project/.claude/pr-body-audit-lean.mjs",
+    "project/.claude/pr-body-audit.mjs",
     "scripts/build-record.mjs",
     "scripts/kit.mjs",
+    "user/kit-tools/audits/pr-body-audit-lean.mjs",
+    "user/kit-tools/audits/pr-body-audit.mjs",
     "user/skills/pre-pr-sweep/audit.mjs"
    ],
    "tests": [
+    "tests/aligned-2r-sweep.test.mjs",
     "tests/approve-worktree.test.mjs",
     "tests/guard-dispatch.test.mjs",
     "tests/kit-helpers.mjs",
@@ -574,14 +588,17 @@
    "tests": [
     "tests/ci-measure.test.mjs",
     "tests/cloud-skips.test.mjs",
+    "tests/coherence-audit.test.mjs",
     "tests/gate-seen-twice.test.mjs",
     "tests/harness.test.mjs",
     "tests/kit-hooks.test.mjs",
     "tests/kit-recall.test.mjs",
     "tests/kit-rules.test.mjs",
+    "tests/mine-rules.test.mjs",
     "tests/model-override.test.mjs",
     "tests/model-table-enforcers.test.mjs",
     "tests/mutation-job.test.mjs",
+    "tests/pre-grade.test.mjs",
     "tests/recall-behave.test.mjs",
     "tests/test-lock.test.mjs",
     "tests/test-scope.test.mjs"

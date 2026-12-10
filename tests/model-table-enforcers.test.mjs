@@ -279,7 +279,8 @@ test('the agent model hook never refuses or asks, whatever the call names', () =
 });
 
 // why: catches an agent model hook that returns something other than null to the guard
-test('the agent model hook module returns null for a mismatched call', () => {
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }"}
+test('the shipped agent model hook refuses a mismatched call and returns null for a matching one', () => {
 	assert.ok(fs.existsSync(HOOK), 'user/kit-hooks/agent-model.cjs is missing');
 	const cfg = makeTemp('amodel-direct-');
 	write(cfg, 'agents/writer.md', `---\nname: writer\nmodel: ${HAIKU}\n---\n`);
@@ -296,6 +297,7 @@ test('the agent model hook module returns null for a mismatched call', () => {
 	try {
 		const hook = require(HOOK);
 		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'opus' }, cwd: repo }), null);
+		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'haiku' }, cwd: repo }), null);
 	} finally {
 		if (prev.a === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prev.a;
 		if (prev.b === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev.b;

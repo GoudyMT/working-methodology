@@ -652,3 +652,294 @@ test('build-record with sweep.findings unequal to accounted records', () => {
 	assert.match(found({ critical: 0, high: 1, medium: 1, low: 1 }), /sweep\.findings declares 3[^\n]*closeout file lists 2/);
 	assert.doesNotMatch(found({ critical: 0, high: 1, medium: 0, low: 1 }), /sweep\.findings declares/);
 });
+
+// Build 6 U4 (Intake #24): a record may carry four optional receipt fields { schema_version, requested_artifacts,
+// artifacts, extensions }. build-record.mjs exports RECEIPT_ARTIFACTS, RECEIPT_EXTENSIONS and receiptSocketProblems(rec)
+// (a list of faults), which problems(rec) calls. The renderers write the same text with or without the fields.
+// why: catches a receipt socket that lets a secret, a host path or an unknown artifact into a record
+// planted: {"file":"scripts/build-record.mjs","was":"need(!nonAscii, ","to":"need(true, "}
+test('U4 K125 Intake #24 build-record validates additive USB-C socket preserving base check and body -> U4-S4', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(typeof mod.receiptSocketProblems, 'function', 'build-record.mjs exports receiptSocketProblems');
+	assert.deepEqual([...mod.RECEIPT_ARTIFACTS].sort(), ['approval_refs', 'blueprint_pins', 'diff_summary', 'ledger_anchor', 'release_summary', 'repro_trace', 'sbom_digest', 'test_proof']);
+	assert.deepEqual([...mod.RECEIPT_EXTENSIONS].sort(), ['antibody', 'blueprint', 'governor', 'immune', 'ledger', 'notary', 'roadmap', 'role_relay']);
+	const socket = () => ({
+		...record(), schema_version: '2.0', requested_artifacts: ['test_proof', 'diff_summary'],
+		artifacts: { test_proof: { passed: 12, failed: 0 } }, extensions: { ledger: { evRef: 'EVT-0001' } },
+	});
+	assert.deepEqual(mod.receiptSocketProblems(record()), []);
+	assert.deepEqual(mod.receiptSocketProblems(socket()), []);
+	assert.deepEqual(problems(socket()), []);
+	for (const name of fs.readdirSync(path.resolve('docs/builds')).filter((n) => /^\d+\.\d+\.\d+\.json$/.test(n))) {
+		assert.deepEqual(mod.receiptSocketProblems(JSON.parse(fs.readFileSync(path.resolve('docs/builds', name), 'utf8'))), [], name);
+	}
+	assert.equal(prBody(socket()), prBody(record()));
+	assert.equal(changelog(socket()), changelog(record()));
+	assert.equal(notes(socket()), notes(record()));
+
+	const proof = (value) => (r) => { r.artifacts.test_proof = value; };
+	let deep = 1;
+	for (let i = 0; i < 8; i++) deep = { a: deep };
+	const secret = ['ghp_', 'a'.repeat(36)].join('');
+	const winPath = ['C:', ['Us', 'ers'].join(''), 'someone', 'proof.txt'].join('\\');
+	const posixPath = ['', 'home', 'someone', 'proof.txt'].join('/');
+	const wide = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`space${i}`, {}]));
+	const five = ['test_proof', 'diff_summary', 'repro_trace', 'sbom_digest', 'release_summary'];
+	const bad = {
+		'a 1.x version': (r) => { r.schema_version = '1.0'; },
+		'a 3.x version': (r) => { r.schema_version = '3.0'; },
+		'a traversal request': (r) => { r.requested_artifacts.push('../x'); },
+		'an unknown request': (r) => { r.requested_artifacts.push('shell_run'); },
+		'a repeated request': (r) => { r.requested_artifacts.push('test_proof'); },
+		'an orphan artifact': (r) => { r.artifacts.sbom_digest = { n: 1 }; },
+		'artifacts that are a list': (r) => { r.artifacts = [1]; },
+		'a secret': proof({ note: secret }),
+		'a Windows home path': proof({ note: winPath }),
+		'a posix home path': proof({ note: posixPath }),
+		'a NUL character': proof({ note: 'a\u0000b' }),
+		'an escape character': proof({ note: 'a\u001bb' }),
+		'a __proto__ key': proof(JSON.parse('{"__proto__":{"x":1}}')),
+		'a constructor key': proof({ constructor: 1 }),
+		'a prototype key': proof({ prototype: 1 }),
+		'a vendor string': proof({ note: 'anthropic' }),
+		'nesting past four levels': proof(deep),
+		'a list over 32 entries': proof({ list: Array(33).fill(1) }),
+		'one artifact over 2048 bytes': proof({ note: 'x'.repeat(2100) }),
+		'artifacts over 8192 bytes': (r) => { r.requested_artifacts = five; r.artifacts = Object.fromEntries(five.map((k) => [k, { note: 'x'.repeat(1900) }])); },
+		'extensions over 4096 bytes': (r) => { r.extensions = { ledger: { note: 'x'.repeat(4200) } }; },
+		'nine extension namespaces': (r) => { r.extensions = wide; },
+		'a bad namespace name': (r) => { r.extensions = { 'Bad-Name': {} }; },
+	};
+	for (const [what, edit] of Object.entries(bad)) {
+		const rec = socket();
+		edit(rec);
+		const faults = mod.receiptSocketProblems(rec);
+		assert.ok(faults.length > 0, `the socket accepted ${what}`);
+		assert.ok(problems(rec).includes(faults[0]), `problems() does not report ${what}`);
+	}
+	const odd = socket();
+	odd.artifacts.test_proof = { note: String.fromCharCode(0xe9) };
+	assert.match(problems(odd).join('\n'), /non-ASCII character/);
+});
+
+// Build 6 U4 (Intake #46 and #50): executingNamesOf reads a test file as whyRule.codeLines does, and a test whose
+// options say skip: false (with or without the space) runs. A record that sets
+// valueCard: true gets the value card: a "Proof:" line of at most 110 characters in the PR body, and in the notes one
+// "- <where>: <before> -> <after>" line per item with a where, above Upgrading. visuals.itemIds names record items.
+// A record with neither field renders as before.
+// why: catches a test name read out of a template, and a value card that drops the review or secrets lines
+// planted: {"file":"scripts/build-record.mjs","was":"const code = whyRule.codeLines(raw);","to":"const code = raw;"}
+test('U4 Intake #46/#50 build-record executingNamesOf matches whyRule.codeLines and emits opt-in Stage 1 Value Card -> U4-S4', async () => {
+	const { executingNamesOf } = await import('../scripts/build-record.mjs');
+	const names = (...text) => executingNamesOf(text.join('\n'));
+	const tick = String.fromCharCode(96);
+	assert.deepEqual(names('for (const n of [1, 2]) {', `\ttest(${tick}looped \${n}${tick}, () => {});`, '}', "test('after the loop', () => {});"), ['after the loop']);
+	assert.deepEqual(names("describe('x', () => {", "\ttest('nested', () => {});", '});', "test('margin', () => {});"), ['margin']);
+	assert.deepEqual(names("const g = 'src/**" + "/*.mjs';", "const h = 'tests/*';", "test('after a glob', () => {});", '// *' + '/'), ['after a glob']);
+	assert.deepEqual(names("test('skipped', { skip: true }, () => {});", "test('later', { todo: 'soon' }, () => {});", "test('runs', { skip: false }, () => {});"), ['runs']);
+	assert.deepEqual(names("test('before the sweep', () => {});", `const sample = ${tick}`, "test('inside a template', () => {});", `${tick};`, '/*', "test('inside a comment', () => {});", '*' + '/', "test('added after the sweep', () => {});"), ['before the sweep', 'added after the sweep']);
+
+	// The post-sweep half: an item may not name a test the sweep commit did not have.
+	const repo = kitTemp.makeTemp('record-parity-');
+	const git = (...a) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { cwd: repo, encoding: 'utf8' });
+		assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const put = (rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+		fs.writeFileSync(path.join(repo, rel), text);
+	};
+	git('init', '-q', '-b', 'main');
+	put('scripts/build-record.mjs', 'process.exitCode = 0;\n');
+	put('project/p.txt', 'p\n');
+	put('user/u.txt', 'u\n');
+	put('tests/x.test.mjs', "test('before the sweep', () => {});\n");
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+	const sweep = git('rev-parse', 'HEAD');
+	put('tests/x.test.mjs', "test('before the sweep', () => {});\ntest('added after the sweep', () => {});\n");
+	put('VERSION', '1.2.0\n');
+	put('docs/builds/1.2.0.json', JSON.stringify({ items: [{ id: 'T1', tests: ['tests/x.test.mjs::added after the sweep'] }], sweep: { commit: sweep } }));
+	git('add', '.');
+	git('commit', '-qm', 'later');
+	const parity = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--parity'], { encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: repo } });
+	assert.equal(parity.status, 1, parity.stdout + parity.stderr);
+	assert.match(parity.stderr, /added after the sweep: a test added after the sweep/); // pin: 1 (parity diagnostic)
+
+	const chart = `![Chart: Rules file 27,609 B to 23,834 B; tokens 9,800 to 8,500](https://github.com/o/r/raw/${'a'.repeat(40)}/docs/visuals/feat/x/chart.png)`;
+	const visual = ['Rules file loads 1,300 fewer tokens at each session start.', '', chart, '', '<details>', '<summary>Numbers behind the chart</summary>', '',
+		`${tick.repeat(3)}text`, 'Rules file, bytes (| = limit 25,000)', `before  ${'#'.repeat(36)}|###  27,609`, `after   ${'#'.repeat(35)} |     23,834`, tick.repeat(3), '',
+		'| Metric | Before | After | Change | Limit | Source |', '|---|---|---|---|---|---|',
+		'| Rules file | 27,609 B | 23,834 B | -3,775 B (-13.7%) | 25,000 B | measured: bytes at 83ab095 and 1a2b3c4 |',
+		'| Rules file: tokens read at each session start | 9,800 | 8,500 | -1,300 (-13.3%) | none | measured: session context report |',
+		'', '**Why each number moved**', '', '- **Rules file:** module text moved to the skills that use it.', '- **Rules file: tokens read at each session start:** follows from the size.', '', '</details>'].join('\n');
+	const card = { ...record(), limits: 'One known limit.', valueCard: true, visuals: { fold: false, itemIds: ['T1'], body: visual } };
+	assert.deepEqual(problems(card), []);
+	const body = prBody(card);
+	assert.match(body, /^Proof: \S/m, 'a value card record writes no Proof line');
+	for (const line of body.split('\n').filter((l) => l.startsWith('Proof:'))) assert.ok(line.length <= 110, line);
+	const shown = body.replace(/<details>[\s\S]*?<\/details>/g, '');
+	const bullets = shown.split('### Verification')[1].split('\n### ')[0].split('\n').filter((l) => l.startsWith('- ')).length;
+	assert.ok(bullets >= 1 && bullets <= 4, `${bullets} Verification bullets on screen`);
+	assert.ok(shown.includes('Every test names what it guards.'), 'the outcome is folded away');
+	assert.ok(shown.includes(chart), 'the lead chart is folded away');
+	assert.ok(body.includes('review of `abc1234`'), 'the review span is gone');
+	assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the secrets line is gone'); // pin: 1 (pr-body-audit reads this line)
+	const dir = kitTemp.makeTemp('record-card-');
+	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
+	fs.writeFileSync(path.join(dir, 'docs', 'builds', '1.2.0.json'), JSON.stringify(card));
+	fs.writeFileSync(path.join(dir, 'CHANGELOG.md'), `# Changelog\n\n${changelog(card)}`);
+	const file = path.join(dir, 'body.md');
+	fs.writeFileSync(file, body);
+	const audit = spawnSync(process.execPath, [path.resolve('project/.claude/pr-body-audit.mjs'), file, card.title, '31'], { encoding: 'utf8', cwd: dir });
+	assert.equal(audit.status, 0, audit.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join('\n'));
+	const held = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), 'body', file], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: dir } });
+	assert.equal(held.status, 0, held.stdout + held.stderr);
+
+	const text = notes(card);
+	const value = '- tests: no reason -> a why line';
+	assert.ok(text.split('\n').includes(value), text);
+	assert.ok(text.indexOf(value) < text.indexOf('## Upgrading'), 'the value line sits below Upgrading');
+	assert.ok(text.includes('A test check.'), 'an item without a where was dropped from the notes');
+	assert.doesNotMatch(prBody(record()), /^Proof: /m);
+	assert.ok(!notes(record()).includes(value), 'a record without the card changed its notes');
+	assert.match(problems({ ...card, visuals: { ...card.visuals, itemIds: ['NOPE'] } }).join('\n'), /itemIds[^\n]*NOPE/);
+});
+
+// Build 6 U4 (K392, Intake #17): when docs/ledger/asks.jsonl exists, closeout.mjs checkResult holds each correction or
+// ruling row to a root cause; and a CI fix commit on a merged side branch pairs with the cifix line current at its merge.
+// why: catches a correction closed with no root cause, and a side branch CI fix that pairs with no line
+// planted: {"file":"user/kit-tools/closeout.mjs","was":"if (!fs.existsSync(path.join(root, 'VERSION'))) return { problems: [] };","to":"if (!fs.existsSync(path.join(root, 'VERSION'))) return { problems: ['planted'] };"}
+test('U4 K392 Intake #17 closeout.mjs checks asks.jsonl rootCause and expands first-parent --reverse side-branches -> U4-S5', async () => {
+	const { checkResult } = await import('../user/kit-tools/closeout.mjs');
+	const { createHash } = await import('node:crypto');
+	const git = (root, args, date) => {
+		const env = date ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : process.env;
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', env });
+		assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+		return r.stdout.trim();
+	};
+	const put = (root, rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+		fs.writeFileSync(path.join(root, rel), text);
+	};
+	const commit = (root, message, day) => {
+		git(root, ['add', '-A']);
+		git(root, ['commit', '-q', '-m', message], `2026-11-0${day}T12:00:00Z`);
+	};
+	assert.deepEqual(checkResult(kitTemp.makeTemp('close-noversion-')).problems, []);
+
+	const root = kitTemp.makeTemp('close-asks-');
+	git(root, ['init', '-q', '-b', 'main']);
+	put(root, 'VERSION', '1.2.0\n');
+	put(root, 'docs/builds/1.2.0.json', JSON.stringify({ version: '1.2.0' }));
+	commit(root, 'base', 1);
+	assert.deepEqual(checkResult(root).problems, [], 'a repo with no asks ledger owes nothing');
+	const ask = (extra = {}) => ({ id: 'A-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-0001', kind: 'correction', askSha256: 'a'.repeat(64), rootCause: 'the brief named no base commit for the run', guardTarget: 'user/kit-hooks/agent-model.cjs', waitMs: 1, retaps: 0, count: 1, ...extra });
+	const asks = (text) => {
+		put(root, 'docs/ledger/asks.jsonl', text);
+		return checkResult(root).problems;
+	};
+	assert.deepEqual(asks(`${JSON.stringify(ask())}\n`), []);
+	const echo = 'please always name the base commit in the brief';
+	const bad = {
+		'a short root cause': ask({ rootCause: 'typo' }),
+		'the ask repeated as its cause': ask({ rootCause: echo, askSha256: createHash('sha256').update(echo).digest('hex') }),
+		'a bad ask hash': ask({ askSha256: 'abc' }),
+		'a correction with no guard target': ask({ guardTarget: '' }),
+		'a ruling with no guard target': ask({ kind: 'ruling', guardTarget: '' }),
+	};
+	for (const [what, rowText] of Object.entries(bad)) assert.match(asks(`${JSON.stringify(rowText)}\n`).join('\n'), /asks\.jsonl/, `closeout accepted ${what}`);
+	assert.match(asks('{not json\n').join('\n'), /asks\.jsonl/, 'closeout accepted a corrupt asks ledger');
+
+	// A side branch cut at the closeout commit, its fix dated before the diagnosis, merged after it.
+	const merged = (sideFile) => {
+		const repo = kitTemp.makeTemp('close-side-');
+		git(repo, ['init', '-q', '-b', 'main']);
+		put(repo, 'VERSION', '1.2.0\n');
+		put(repo, 'scripts/parser.mjs', '// parser\n');
+		put(repo, 'scripts/other.mjs', '// other\n');
+		commit(repo, 'base', 1);
+		const head = git(repo, ['rev-parse', 'HEAD']);
+		put(repo, 'docs/builds/1.2.0.closeout.json', JSON.stringify({ version: '1.2.0', head, findings: [], tickets: [] }));
+		commit(repo, 'closeout', 2);
+		git(repo, ['switch', '-q', '-c', 'side']);
+		put(repo, sideFile, '// fixed on the side\n');
+		commit(repo, 'fix(ci): repair an edge on the side branch', 3);
+		const side = git(repo, ['rev-parse', 'HEAD']);
+		git(repo, ['switch', '-q', 'main']);
+		put(repo, 'docs/builds/1.2.0.cifix.jsonl', `${JSON.stringify({ key: 'test:parser', cause: 'code', fix: 'repair the parser edge the runner reported', files: ['scripts/parser.mjs'], attempt: 1 })}\n`);
+		commit(repo, 'chore: record the diagnosis', 4);
+		git(repo, ['merge', '-q', '--no-ff', '-m', 'merge side', 'side'], '2026-11-05T12:00:00Z');
+		put(repo, 'docs/builds/1.2.0.json', JSON.stringify({ version: '1.2.0', sweep: { commit: head, findings: { critical: 0, high: 0, medium: 0, low: 0 }, fixes: [] } }));
+		return { problems: checkResult(repo).problems.join('\n'), side };
+	};
+	const saved = process.env.PR_BASE;
+	delete process.env.PR_BASE;
+	try {
+		assert.equal(merged('scripts/parser.mjs').problems, '', 'a side fix inside the diagnosed file is clean');
+		const stray = merged('scripts/other.mjs');
+		assert.ok(stray.problems.includes(`commit ${stray.side.slice(0, 12)} changes scripts/other.mjs`), `the side branch fix was never paired: ${stray.problems || 'no problem reported'}`);
+	} finally {
+		if (saved !== undefined) process.env.PR_BASE = saved;
+	}
+});
+
+// why: catches an over-long valueCard Proof line, extra verification bullets, or non-Users drive/tmp host paths slipping past problems()
+test('U4 R1-F4 R1-F5 build-record enforces valueCard Proof <=110 chars Verification 1-4 bullets and D:/ /tmp/ host paths', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	const badType = { ...record(), valueCard: 'yes' };
+	assert.match(problems(badType).join('\n'), /valueCard/i);
+
+	const longProof = { ...record(), valueCard: true };
+	longProof.sweep = { ...longProof.sweep, tier: `Feature ${'x'.repeat(80)}` };
+	assert.match(problems(longProof).join('\n'), /valueCard Proof line is over 110/);
+
+	const tooManyBullets = { ...record(), valueCard: true, verification: ['one\n- two\n- three\n- four'] };
+	assert.match(problems(tooManyBullets).join('\n'), /valueCard verification/i);
+
+	const makeSocket = () => ({
+		...record(), schema_version: '2.0', requested_artifacts: ['test_proof'],
+		artifacts: { test_proof: { note: 'ok' } }, extensions: { ledger: { note: 'ok' } },
+	});
+	for (const hostVal of ['D:/work/proof.txt', 'E:\\repo\\out.log', '/tmp/leak.json', '/var/folders/x/y']) {
+		const rec = makeSocket();
+		rec.artifacts.test_proof = { note: hostVal };
+		assert.match(mod.receiptSocketProblems(rec).join('\n'), /host path/i, `accepted host path ${hostVal}`);
+	}
+	for (const safeVal of ['https://github.com/o/r', 'docs/builds/2.0.0.json', 'tests/a.test.mjs::case']) {
+		const rec = makeSocket();
+		rec.artifacts.test_proof = { note: safeVal };
+		assert.deepEqual(mod.receiptSocketProblems(rec), [], `rejected safe value ${safeVal}`);
+	}
+	const depth4 = { a: { b: { c: { d: 1 } } } };
+	const depth5 = { a: { b: { c: { d: { e: 1 } } } } };
+	const okDepth = makeSocket();
+	okDepth.artifacts.test_proof = depth4;
+	okDepth.extensions.ledger = depth4;
+	assert.deepEqual(mod.receiptSocketProblems(okDepth), []);
+	for (const where of ['artifacts', 'extensions']) {
+		const badDepth = makeSocket();
+		if (where === 'artifacts') badDepth.artifacts.test_proof = depth5;
+		else badDepth.extensions.ledger = depth5;
+		assert.match(mod.receiptSocketProblems(badDepth).join('\n'), /nests past 4 levels/, `accepted depth 5 in ${where}`);
+	}
+});
+
+// why: catches R6-F7 receiptSocketProblems missing Windows UNC host paths and throwing TypeError on undefined artifact values
+// planted: {"file":"scripts/build-record.mjs","was":"const bytes = (v) => { const s = JSON.stringify(v); return s === undefined ? 0 : Buffer.byteLength(s); };","to":"const bytes = (v) => Buffer.byteLength(JSON.stringify(v));"}
+test('R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not throw on undefined artifact values', async () => {
+	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(typeof mod.receiptSocketProblems, 'function', 'receiptSocketProblems missing');
+	const unc = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: { note: '\\\\server\\share\\leak.txt' } } };
+	assert.match(mod.receiptSocketProblems(unc).join('\n'), /host path/i, 'accepted Windows UNC path');
+	const undef = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: undefined } };
+	let probs;
+	let err;
+	try { probs = mod.receiptSocketProblems(undef); } catch (e) { err = e; }
+	assert.equal(err, undefined, `receiptSocketProblems threw on undefined artifact value: ${err?.message}`);
+	assert.ok(Array.isArray(probs));
+});

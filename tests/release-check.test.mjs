@@ -746,3 +746,79 @@ test('repeat: K523 release-check run twice on partial kit inputs logs identical 
 	assert.equal(restOne.full, false, 'the kit repo with only the copy and installed steps is not full');
 	assert.equal(restOne.steps, 7);
 });
+
+// why: catches a release called done with no committed workbench result or a main tree never proven green
+test('U3a K260 K523 K534 release-check requires --workbench full 5-step args and matching main CI tree -> U3a-S4', () => {
+	assert.equal(argsOf(['v1.1.0', '--pr', '5', '--workbench', 'wb']).workbench, 'wb', '--workbench is a known flag');
+	const t = setup();
+	const wb = kitTemp.makeTemp('rc-wb-');
+	sh(wb, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(wb, 'README.md'), 'workbench\n');
+	sh(wb, 'add', '.');
+	sh(wb, 'commit', '-qm', 'base');
+	const logFile = path.join(t.project, '.git', 'kit-release-checks.jsonl');
+	const run = () => releaseCheck({ ...t.opts, workbench: wb }, t.deps);
+	assert.equal(run().ok, false, 'a workbench with no step 6 result');
+	fs.mkdirSync(path.join(wb, 'results', 'v1.1.0-step6'), { recursive: true });
+	fs.writeFileSync(path.join(wb, 'results', 'v1.1.0-step6', 'RESULT.md'), '# step 6\n');
+	assert.equal(run().ok, false, 'an uncommitted result is not proof');
+	assert.equal(fs.existsSync(logFile), false, 'nothing is logged while the result is missing');
+	sh(wb, 'add', '.');
+	sh(wb, 'commit', '-qm', 'result');
+	assert.equal(run().ok, true, t.lines.join('\n'));
+	assert.ok(fs.existsSync(logFile), 'the complete check is logged in the project git folder');
+	assert.match(fs.readFileSync(path.resolve('project/.claude/release-check.mjs'), 'utf8'), /commonDirFs\(dir, dir\)/); // pin: 1
+	// K534: the merge commit's own run flaked; a later green push run on main counts only when its tree is the tag's tree.
+	const followUp = (change) => {
+		const f = setup();
+		if (change) {
+			fs.writeFileSync(path.join(f.work, 'VERSION'), '1.1.1\n');
+			sh(f.work, 'add', '.');
+		}
+		sh(f.work, 'commit', '--allow-empty', '-qm', 'chore: again');
+		const next = sh(f.work, 'rev-parse', 'HEAD');
+		const flaked = [{ name: 'CI', status: 'completed', conclusion: 'failure', headBranch: 'main', event: 'push', headSha: f.merged }];
+		const green = [{ name: 'CI', status: 'completed', conclusion: 'success', headBranch: 'main', event: 'push', headSha: next }];
+		const gh = (args) => {
+			if (args[0] !== 'run') return f.deps.gh(args);
+			const own = args.includes('--commit') && args[args.indexOf('--commit') + 1] === f.merged;
+			return { status: 0, stdout: JSON.stringify(own ? flaked : [...green, ...flaked]) };
+		};
+		return { r: releaseCheck(f.opts, { ...f.deps, gh }), lines: f.lines.join('\n') };
+	};
+	const other = followUp(true);
+	assert.equal(other.r.ok, false, `a green run on other files proves nothing: ${other.lines}`);
+	const same = followUp(false);
+	assert.equal(same.r.ok, true, `a green push run on main with the tag's tree passes step 2: ${same.lines}`);
+});
+
+// why: catches a gate that skips a missing input in silence instead of failing and logging it
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"pre-grade fault: ","to":"pre-grade note: "}
+test('U3a fail-closed: release-check missing --workbench or pre-grade-check missing #anchor fails closed and is logged -> U3a-S4', async () => {
+	const empty = kitTemp.makeTemp('rc-nopath-');
+	const proj = kitTemp.makeTemp('rc-cli-');
+	sh(proj, 'init', '-q', '-b', 'main');
+	const env = { ...process.env, GH_CONFIG_DIR: empty, GH_TOKEN: '', GITHUB_TOKEN: '' };
+	for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
+	env.PATH = empty;
+	const cli = spawnSync(process.execPath, [path.resolve('project/.claude/release-check.mjs'), 'v1.1.0', '--pr', '5', '--repo', 'GoudyMT/working-methodology'], { cwd: proj, env, encoding: 'utf8', timeout: 60000 });
+	assert.notEqual(cli.status, 0, cli.stdout);
+	assert.match(`${cli.stdout}${cli.stderr}`, /--workbench/, 'the kit run names the missing --workbench');
+	const root = kitTemp.makeTemp('rc-grade-');
+	const put = (rel, text) => {
+		fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+		fs.writeFileSync(path.join(root, rel), text);
+	};
+	put('kit.config.json', JSON.stringify({ caps: { module: 14000, skill: 14000 } }));
+	put('docs/migrations/2.0.0-retired.json', JSON.stringify({ surviving: ['code-standards'], retired: [{ id: 'sweep-tiers', action: 'fold', decisionRef: 'D-1', approvalStatus: 'approved', preservedIn: 'rules/code.md#gone' }] }));
+	put('rules/code.md', '## Code Standards {#code-standards}\n\nText.\n');
+	put('user/skills/pr-body/SKILL.md', 'A skill.\n');
+	sh(root, 'init', '-q', '-b', 'main');
+	sh(root, 'add', '.');
+	sh(root, 'commit', '-qm', 'base');
+	const { preGradeCheck } = await import('../scripts/pre-grade-check.mjs');
+	const logPath = path.join(kitTemp.makeTemp('rc-gradelog-'), 'pre-grade.log');
+	await preGradeCheck(root, { baseRef: 'HEAD', logPath });
+	const logged = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+	assert.match(logged, /pre-grade fault: retired anchor missing: rules\/code\.md#gone/); // pin: 1 (pre-grade fault line)
+});

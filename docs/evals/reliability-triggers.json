@@ -1,0 +1,10 @@
+{
+  "triggers": [
+    { "id": "hooks-pr", "phase": "pr", "paths": ["^user/kit-hooks/", "^project/\\.claude/[^/]+\\.(cjs|mjs)$", "^project/\\.claude/settings\\.json$", "^project/\\.githooks/", "^\\.githooks/"] },
+    { "id": "gate-tools-pr", "phase": "pr", "paths": ["^user/kit-tools/", "^user/skills/pre-pr-sweep/", "^project/\\.agents/skills/pre-pr-sweep/", "^scripts/(verify|reliability-check|test-integrity|test-check|kit|coherence-audit|round-zero|spawn-check|test-run|pr-scope)\\.mjs$"] },
+    { "id": "ci-pr", "phase": "pr", "paths": ["^\\.github/workflows/"] },
+    { "id": "trigger-table-pr", "phase": "pr", "paths": ["^docs/evals/reliability-triggers\\.json$"] },
+    { "id": "release-post-merge", "phase": "post-merge", "paths": ["^VERSION$", "^CHANGELOG\\.md$"] },
+    { "id": "install-post-merge", "phase": "post-merge", "paths": ["^scripts/kit\\.mjs$", "^user/", "^kit\\.config\\.json$"] }
+  ]
+}

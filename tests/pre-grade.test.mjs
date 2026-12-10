@@ -40,8 +40,8 @@ const SURVIVING = [...SURVIVING_OLD, 'fix-round-limit'].sort();
 const tagRe = new RegExp(`rule:(${RETIRED_IDS.join('|')})(?![a-z0-9-])`, 'g');
 const RETIRED_TAG = `rule:${'pr-body'}`;
 
-// The 17 retired-tag occurrences the frozen U0a files and their round-zero twins still hold.
-const PINNED = { 'user/kit-tools/merge-gate.mjs': 1, 'project/.claude/pr-body-audit.mjs': 5, 'project/.claude/pr-body-audit-lean.mjs': 3, 'user/kit-tools/audits/pr-body-audit.mjs': 5, 'user/kit-tools/audits/pr-body-audit-lean.mjs': 3 };
+// The 5 formerly frozen U0a files and their round-zero twins now hold 0 retired tags (retired in B6 U3a).
+const PINNED = { 'user/kit-tools/merge-gate.mjs': 0, 'project/.claude/pr-body-audit.mjs': 0, 'project/.claude/pr-body-audit-lean.mjs': 0, 'user/kit-tools/audits/pr-body-audit.mjs': 0, 'user/kit-tools/audits/pr-body-audit-lean.mjs': 0 };
 
 // The pre-grade module, loaded only after its file is known to exist.
 async function grader() {
@@ -222,18 +222,20 @@ test('scripts/pre-grade-check.mjs exports PINNED_U0A_ALLOWLIST of 17 frozen occu
 	const mod = await grader();
 	assert.equal(typeof mod.preGradeCheck, 'function', 'preGradeCheck is exported');
 	assert.ok(mod.PINNED_U0A_ALLOWLIST, 'PINNED_U0A_ALLOWLIST is exported');
-	assert.deepEqual({ ...mod.PINNED_U0A_ALLOWLIST }, PINNED, 'the allowlist is the 5 files and their counts');
+	assert.deepEqual({ ...mod.PINNED_U0A_ALLOWLIST }, {}, 'the allowlist is retired to empty after U0a unlock');
 	assert.equal(Object.isFrozen(mod.PINNED_U0A_ALLOWLIST), true, 'the allowlist is frozen');
-	assert.equal(Object.values(mod.PINNED_U0A_ALLOWLIST).reduce((a, b) => a + b, 0), 17, '17 occurrences in all');
-	// The pinned counts are the truth of the files today: a file that gains or loses a tag changes the pin on purpose.
+	assert.equal(Object.values(mod.PINNED_U0A_ALLOWLIST).reduce((a, b) => a + b, 0), 0, '0 occurrences remain allowlisted');
+	// The formerly pinned files now hold 0 retired tags: any retired tag added back fails the check.
 	for (const [rel, n] of Object.entries(PINNED)) assert.equal((need(rel).match(tagRe) || []).length, n, `${rel} holds ${n} retired tags`);
 	// docs/builds/*.json are records of past builds: their retired tags are history.
 	const history = fixture({ 'docs/builds/1.55.2.json': `{"text":"${RETIRED_TAG}"}` });
 	assert.deepEqual(faultsOf(mod.preGradeCheck(history, { baseRef: 'HEAD' })), [], 'a retired tag in docs/builds is skipped');
-	const same = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n` });
-	assert.deepEqual(faultsOf(mod.preGradeCheck(same, { baseRef: 'HEAD' })), [], 'a pinned file at its pinned count is clean');
+	const clean = fixture({ 'user/kit-tools/merge-gate.mjs': '// rule:ci-gate\n' });
+	assert.deepEqual(faultsOf(mod.preGradeCheck(clean, { baseRef: 'HEAD' })), [], 'a formerly pinned file with 0 retired tags is clean');
+	const one = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n` });
+	assert.match(faultsOf(mod.preGradeCheck(one, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'even one retired tag in a formerly pinned file is named');
 	const more = fixture({ 'user/kit-tools/merge-gate.mjs': `// ${RETIRED_TAG}\n// ${RETIRED_TAG}\n` });
-	assert.match(faultsOf(mod.preGradeCheck(more, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'a pinned file over its count is named');
+	assert.match(faultsOf(mod.preGradeCheck(more, { baseRef: 'HEAD' })).join('\n'), /merge-gate\.mjs/, 'a formerly pinned file over 0 retired tags is named');
 	const noCap = fixture({ 'kit.config.json': JSON.stringify({ caps: { module: 14000 } }), 'user/skills/small/SKILL.md': '# small\n' });
 	assert.match(faultsOf(mod.preGradeCheck(noCap, { baseRef: 'HEAD' })).join('\n'), /caps\.skill/, 'no caps.skill fails closed');
 });
@@ -485,4 +487,43 @@ test('fail-closed: pre-grade-check holds every size-baseline file to the cap, co
 	for (const bad of ['{', 'null', '[]']) assert.match(verdict(bad), /size baseline/, `a baseline of ${bad}`);
 	for (const capBytes of [0, -1, 22001, '22000', undefined]) assert.match(verdict({ capBytes, files: held.files }, { 'project/AGENTS.md': 'x' }), /capBytes/, `capBytes ${capBytes}`);
 	for (const files of [undefined, {}, []]) assert.match(verdict({ capBytes: 22000, files }), /names no files/, `files ${JSON.stringify(files)}`);
+});
+
+// why: catches a retired rule whose preserved heading was renamed while the check still prints clean
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"ALLOWLIST = Object.freeze(","to":"ALLOWLIST = Object.assign("}
+test('U3a pre-grade-check retires PINNED_U0A_ALLOWLIST to empty frozen object and verifies K537 retired anchors -> U3a-S1', async () => {
+	const mod = await grader();
+	assert.deepEqual(Object.keys(mod.PINNED_U0A_ALLOWLIST), [], 'the U0a allowlist is retired to an empty object');
+	assert.equal(Object.isFrozen(mod.PINNED_U0A_ALLOWLIST), true, 'and stays frozen, so no caller adds an entry back');
+	const live = faultsOf(mod.preGradeCheck(KIT, { baseRef: 'HEAD' }));
+	assert.deepEqual(live.filter((f) => /retired tag|retired anchor/.test(f)), [], 'the live tree holds no retired tag and every preserved anchor resolves');
+	const moved = (preservedIn, rule = '# Code\n\n## Code Standards {#code-standards}\n') => {
+		const entry = { id: 'sweep-tiers', action: 'fold', decisionRef: 'D-1', approvalStatus: 'approved', preservedIn };
+		const map = JSON.stringify({ version: '2.0.0', surviving: ['code-standards'], retired: [entry] });
+		const root = fixture({ 'rules/code.md': rule, 'docs/migrations/2.0.0-retired.json': map });
+		return faultsOf(mod.preGradeCheck(root, { baseRef: 'HEAD' })).join('\n');
+	};
+	assert.equal(moved('rules/code.md#code-standards'), '', 'a destination heading that exists is clean');
+	assert.match(moved('rules/code.md#gone-anchor'), /retired anchor missing: rules\/code\.md#gone-anchor/, 'a destination heading that does not exist is a fault');
+	const fenced = '# Code\n\n## Code Standards {#code-standards}\n\n```\n## Fenced {#fenced}\n```\n';
+	assert.match(moved('rules/code.md#fenced', fenced), /retired anchor missing: rules\/code\.md#fenced/, 'a heading inside a code fence is no anchor');
+});
+
+// why: catches pre-grade-check passing clean when rules/ or project/.kit/size-baseline.json is deleted (R2-F7)
+// planted: {"file":"scripts/pre-grade-check.mjs","was":"faults.add('rules/ is missing or unreadable');","to":"void 0;"}
+test('R2-F7 fail-closed: a deleted rules/ or a size baseline deleted from the tree but kept at HEAD or the base fails', async () => {
+	const { preGradeCheck } = await grader();
+	const BASE = 'project/.kit/size-baseline.json';
+	const verdict = (root, baseRef = 'HEAD') => faultsOf(preGradeCheck(root, { baseRef })).join('\n');
+	assert.match(verdict(fixture({ 'rules/code.md': null })), /rules\/ is missing or unreadable/, 'no rules/ folder');
+	assert.match(verdict(fixture({ 'rules/code.md': null, rules: 'not a folder\n' })), /rules\/ is missing or unreadable/, 'rules is a file, not a folder');
+	const held = JSON.stringify({ capBytes: 22000, files: { 'project/AGENTS.md': 1 } });
+	const atHead = fixture({ [BASE]: held, 'project/AGENTS.md': 'x' });
+	fs.rmSync(path.join(atHead, BASE));
+	assert.match(verdict(atHead), /size baseline/, 'a baseline deleted from the tree but still at HEAD');
+	const atBase = fixture({ [BASE]: held, 'project/AGENTS.md': 'x' });
+	gitIn(atBase, 'rm', '-q', BASE);
+	gitIn(atBase, 'commit', '-q', '-m', 'drop the baseline');
+	assert.match(verdict(atBase, 'HEAD~1'), /size baseline/, 'a baseline deleted on the branch but present at the base');
+	assert.equal(verdict(fixture()), '', 'control: a full tree with no baseline anywhere is clean');
 });

@@ -235,3 +235,26 @@ test('send keeps nothing when the session runs on another Claude folder than the
 	assert.equal(cli.status, 1, cli.stdout + cli.stderr);
 	assert.match(cli.stdout, /another Claude folder/);
 });
+
+// scrubSeatTuple(tuple) is what a committed or consumer report may carry of a seat: its one-way seatHash, with the time
+// and commit at most, never the provider, model, family or effort; null when the hash is not a hash.
+// why: guards rule:security-standards (a seat's vendor and model, or text smuggled in a seat field, leaving the PC in a report)
+test('U2 report-scrub scrubs seatTuple safely', async () => {
+	const mod = await import('../project/.claude/report-scrub.mjs');
+	assert.equal(typeof mod.scrubSeatTuple, 'function', 'report-scrub.mjs exports scrubSeatTuple');
+	const raw = { seatHash: '0123456789abcdef', provider: 'antigravity', modelFamily: 'anthropic', model: 'antigravity/claude-opus-5-5', reasoningOption: 'xhigh', timestamp: '2026-12-01T00:00:00.000Z', commitSha: 'a'.repeat(40) };
+	const before = structuredClone(raw);
+	const out = mod.scrubSeatTuple(raw);
+	assert.equal(out.seatHash, raw.seatHash);
+	assert.deepEqual(Object.keys(out).filter((k) => !['seatHash', 'timestamp', 'commitSha'].includes(k)), []);
+	assert.doesNotMatch(JSON.stringify(out), /antigravity|anthropic|claude|opus|xhigh/i);
+	assert.deepEqual(raw, before, 'the tuple given is not changed');
+	for (const bad of [null, 'seat', {}, { ...raw, seatHash: undefined }, { ...raw, seatHash: 'claude-opus-5-5' }, { ...raw, seatHash: `${raw.seatHash}\nclaude` }]) {
+		assert.equal(mod.scrubSeatTuple(bad), null, JSON.stringify(bad));
+	}
+	const smuggled = mod.scrubSeatTuple({ ...raw, timestamp: 'C:\\work\\orbitwhale', commitSha: 'qmarsh@example.org', note: 'zebracorn' });
+	assert.doesNotMatch(JSON.stringify(smuggled), /orbitwhale|qmarsh|zebracorn/);
+	// A report that carries the raw tuple whole is still refused.
+	const { projectDir, home } = setup();
+	assert.ok(scrub({ ...CLEAN, seatTuple: raw }, knownWords(projectDir, home)).length > 0);
+});

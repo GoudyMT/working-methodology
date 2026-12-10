@@ -12,7 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { install } from '../scripts/kit.mjs';
 import { makeKit, makeTemp, read, recallTools, released } from './kit-helpers.mjs';
 
-const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+// Keys v13 asks 29 questions; the score command reads that count from the repo's keys.
+const ALL = Array.from({ length: 29 }, (_, i) => i + 1);
 // arms: { 'cand-1': [[scorer A misses], [scorer B misses]], ... }; only: the questions each run was asked.
 const scoreSets = (arms, only = ALL) => {
   const map = {};
@@ -35,9 +36,10 @@ const at = (map, iso = '2026-11-20T10:00:00.000Z') => Object.fromEntries(Object.
 const lowerOn = (q) => [[[q], [q]], clean, clean, clean, clean];
 
 // why: guards rule:ci-gate
+// planted: {"file":"scripts/recall-score.mjs","was":"if (again && !lower.length) throw new Error('nothing summed lower on the first look, so no second look is owed: score the first look alone');","to":"/* planted */"}
 test('a question lower on one look is asked again alone, and is worse only when it is lower twice', async () => {
   const { summarize } = await import('../scripts/recall-score.mjs');
-  const first = scoreSets(fiveEach(lowerOn(4)));
+  const first = scoreSets(fiveEach(lowerOn(4)), Array.from({ length: 14 }, (_, i) => i + 1));
   const look = (again) => summarize(first.sets, first.map, 14, { when: at(first.map), again });
   assert.doesNotThrow(() => look(), 'seen twice: the first look is scored');
   const one = look();
@@ -63,12 +65,12 @@ test('a question lower on one look is asked again alone, and is worse only when 
   const late = second(Array(5).fill(clean));
   assert.throws(() => look({ ...late, when: at(late.map, '2026-11-22T11:00:00.000Z') }), /same day/);
   // Under the floor the build fails whatever a second look shows: nothing is held back for one.
-  const under = scoreSets(fiveEach([[[4], [4]], [[2], [2]], [[2], [2]], [[2], [2]], clean]));
+  const under = scoreSets(fiveEach([[[4], [4]], [[2], [2]], [[2], [2]], [[2], [2]], clean]), Array.from({ length: 14 }, (_, i) => i + 1));
   const failed = summarize(under.sets, under.map, 14, { when: at(under.map) });
   assert.equal(failed.pending, false, 'no paid second look can change a verdict the floor already made');
   assert.equal(failed.pass, false);
   // Nothing lower on the first look: no second look is owed, and one handed in is refused.
-  const none = scoreSets(fiveEach(Array(5).fill(clean)));
+  const none = scoreSets(fiveEach(Array(5).fill(clean)), Array.from({ length: 14 }, (_, i) => i + 1));
   assert.throws(() => summarize(none.sets, none.map, 14, { when: at(none.map), again: second(Array(5).fill(clean)) }), /nothing summed lower/);
 });
 
@@ -94,10 +96,10 @@ test('score holds back the gate lines until a lower question is asked again, the
   const cleared = cli('--again', ...again('clear', Array(5).fill(clean)));
   assert.equal(cleared.status, 0, cleared.stdout + cleared.stderr);
   // pin: 1 (the gate reads these lines)
-  assert.match(cleared.stdout, /^scorers: 2\nasked again: 6 \(8 of 10 against 10, then 10 of 10 against 10\)\nworse: none\ncontrol: 0\ngate: kit-x median 14 baseline 14 /m);
+  assert.match(cleared.stdout, /^scorers: 2\nasked again: 6 \(8 of 10 against 10, then 10 of 10 against 10\)\nworse: none\ncontrol: 0\ngate: kit-x median 29 baseline 29 /m);
   const lines = cleared.stdout.split('\n').filter((l) => /^(scorers|asked again|worse|control|gate):/.test(l));
   const gate = lines.find((l) => l.startsWith('gate:'));
-  assert.equal(checkGate({ changed: ['rules/core.md'], added: lines, brief: Number(gate.match(/brief v(\d+)/)[1]), keys: Number(gate.match(/keys v(\d+)/)[1]), bar: 13, floor: 14 }).ok, true);
+  assert.equal(checkGate({ changed: ['rules/core.md'], added: lines, brief: Number(gate.match(/brief v(\d+)/)[1]), keys: Number(gate.match(/keys v(\d+)/)[1]), bar: 13, floor: 14, count: ALL.length }).ok, true);
   const twice = cli('--again', ...again('twice', lowerOn(6)));
   assert.equal(twice.status, 1);
   assert.match(twice.stdout, /^worse: 6$/m);
@@ -188,7 +190,7 @@ test('a recall run asks named questions alone with --only, and its header says s
   assert.ok(run.lines.includes(`Keys: v${currentVersion(text)}`));
   assert.throws(() => prepare({ projectDir: proj, label: 'x', home, text, when: 'w', only: [99] }), /no question 99/);
   // Every question still comes with no --only.
-  assert.equal(prepare({ projectDir: proj, label: 'cand-1', home, text, when: 'w' }).qs.length, 14);
+  assert.equal(prepare({ projectDir: proj, label: 'cand-1', home, text, when: 'w' }).qs.length, 29);
 });
 
 // why: guards rule:ci-gate
@@ -230,30 +232,34 @@ test('a scenario lower on one look is run again alone, and is worse only when it
 
 // The owner's second pick the same day: with no marker left to pass a miss, the old check that a same-day release score
 // may not sit under the last recorded one had no way out (1.47.0 scored 12 that day against its recorded 13). At a floor
-// of 14 of 14 a low baseline cannot help a candidate pass, so the check guarded nothing; the floor being the top score
-// is what makes that true, so it is held here.
+// of the top score a low baseline cannot help a candidate pass, so the check guarded nothing; the floor being the top
+// score is what makes that true, so it is held here: the gate takes the larger of FLOOR (14) and the set's own count.
 // why: guards rule:ci-gate
 test('a same-day release score under the last recorded one is no fault, while the floor is the top score', async () => {
   const { checkGate, FLOOR, questionCount, currentVersion } = await recallTools();
   const keysText = read(path.resolve('docs/evals/recall-questions.md'));
-  assert.equal(FLOOR, questionCount(keysText, currentVersion(keysText)), 'the floor is the top score; under it, a typed-low baseline could hide a fall, and the check against the last recorded baseline must come back');
-  const facts = (added, was) => checkGate({ changed: ['rules/core.md'], added, brief: 2, keys: 12, bar: 13, floor: FLOOR, was });
-  const record = (median, baseline) => ['scorers: 2', 'worse: none', 'control: 0', `gate: b22 median ${median} baseline ${baseline} brief v2 keys v12`];
-  const under = facts(record(14, 12), { brief: 2, keys: 12, baseline: 13 });
+  const count = questionCount(keysText, currentVersion(keysText));
+  assert.equal(count, ALL.length);
+  assert.equal(Math.max(FLOOR, count), count, 'the floor is the top score; under it, a typed-low baseline could hide a fall, and the check against the last recorded baseline must come back');
+  const facts = (added, was) => checkGate({ changed: ['rules/core.md'], added, brief: 3, keys: 13, bar: 13, floor: FLOOR, count, was });
+  const record = (median, baseline) => ['scorers: 2', 'worse: none', 'control: 0', `gate: b22 median ${median} baseline ${baseline} brief v3 keys v13`];
+  const under = facts(record(29, 27), { brief: 3, keys: 13, baseline: 28 });
   assert.equal(under.ok, true, under.detail);
-  // The floor is what stops a typed-low line: a median under 14 fails whatever baseline is typed beside it.
-  const low = facts(record(13, 1), { brief: 2, keys: 12, baseline: 13 });
+  // The floor is what stops a typed-low line: a median under 29 fails whatever baseline is typed beside it.
+  const low = facts(record(28, 1), { brief: 3, keys: 13, baseline: 28 });
   assert.equal(low.ok, false);
-  assert.match(low.detail, /under the floor of 14/);
+  assert.match(low.detail, /under the floor of 29/);
+  assert.match(facts(record(14, 1), { brief: 3, keys: 13, baseline: 28 }).detail, /under the floor of 29/, 'the old floor of 14 is no pass on a set of 29');
   assert.doesNotMatch(low.detail, /last recorded baseline/);
 });
 
 // The build 22 sweep (role 3): the gate read only "worse:", so a record whose score lines said a question was lower on
 // one look, or lower on both looks, still passed with "worse: none" typed beside it.
 // why: guards rule:ci-gate
+// planted: {"file":"scripts/recall.mjs","was":"const ASKED_LINE = /^(behaviour )?asked again: (.+)$/;","to":"const ASKED_LINE = /^$/;"}
 test('the gate refuses a record that shows a question lower once, or lower twice under "worse: none"', async () => {
   const { checkGate, FLOOR } = await recallTools();
-  const facts = (extra, behave = []) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', ...extra, 'worse: none', 'control: 0', 'gate: b22 median 14 baseline 14 brief v2 keys v12', ...behave], brief: 2, keys: 12, bar: 13, floor: FLOOR, behaviour: behave.length ? { suite: 2, bar: 12, count: FLOOR } : undefined });
+  const facts = (extra, behave = []) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', ...extra, 'worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', ...behave], brief: 3, keys: 13, bar: 13, floor: FLOOR, count: ALL.length, behaviour: behave.length ? { suite: 3, bar: 12, count: 17 } : undefined });
   assert.equal(facts([]).ok, true, facts([]).detail);
   const once = facts(['lower once: 6']);
   assert.equal(once.ok, false, 'seen twice: a question lower on one look has not been asked again');
@@ -262,7 +268,7 @@ test('the gate refuses a record that shows a question lower once, or lower twice
   assert.equal(twice.ok, false, 'lower on both looks is worse, whatever the worse line says');
   assert.match(twice.detail, /6/);
   assert.equal(facts(['asked again: 6 (8 of 10 against 10, then 10 of 10 against 10)']).ok, true);
-  const head = 'behaviour: b22 median 14 baseline 14 suite v2 control 0';
+  const head = 'behaviour: b22 median 17 baseline 17 suite v3 control 0';
   assert.equal(facts([], [head, 'behaviour worse: none']).ok, true);
   const bOnce = facts([], [head, 'behaviour lower once: 2-b', 'behaviour worse: none']);
   assert.equal(bOnce.ok, false);
@@ -272,17 +278,25 @@ test('the gate refuses a record that shows a question lower once, or lower twice
   assert.match(bTwice.detail, /2-b/);
 });
 
-// The build 22 sweep (role 3): the floor of 14 stands for the top score on both lines; a suite of more scenarios would
-// let a behaviour median under its top pass, with no check left against the last recorded baseline.
+// The build 22 sweep (role 3): the floor stands for the top score on both lines; a suite of more scenarios would let a
+// behaviour median under its top pass, with no check left against the last recorded baseline. Suite v3 holds 17, so the
+// gate takes the larger of FLOOR (14) and the suite's count.
 // why: guards rule:ci-gate
 test('the behaviour floor is the suite top score, so a grown suite fails the gate until the floor moves', async () => {
   const { checkGate, FLOOR } = await recallTools();
   const suite = JSON.parse(read(path.resolve('docs/evals/behaviour-scenarios.json')));
-  assert.equal(suite.scenarios.length, FLOOR, 'the floor is the top behaviour score');
-  const added = ['scorers: 2', 'worse: none', 'control: 0', 'gate: b22 median 14 baseline 14 brief v2 keys v12', 'behaviour: b22 median 14 baseline 14 suite v2 control 0', 'behaviour worse: none'];
-  const grown = checkGate({ changed: ['rules/core.md'], added, brief: 2, keys: 12, bar: 13, floor: FLOOR, behaviour: { suite: 2, bar: 12, count: FLOOR + 2 } });
+  assert.equal(suite.version, 3);
+  assert.equal(suite.scenarios.length, 17);
+  assert.equal(Math.max(FLOOR, suite.scenarios.length), suite.scenarios.length, 'the floor is the top behaviour score');
+  const run = (median, count) => checkGate({ changed: ['rules/core.md'], added: ['scorers: 2', 'worse: none', 'control: 0', 'gate: b22 median 29 baseline 29 brief v3 keys v13', `behaviour: b22 median ${median} baseline ${median} suite v3 control 0`, 'behaviour worse: none'], brief: 3, keys: 13, bar: 13, floor: FLOOR, count: ALL.length, behaviour: { suite: 3, bar: 12, count } });
+  const full = run(17, suite.scenarios.length);
+  assert.equal(full.ok, true, full.detail);
+  const short = run(16, suite.scenarios.length);
+  assert.equal(short.ok, false);
+  assert.match(short.detail, /behaviour median 16 is under the floor of 17 \(17 scenarios\)/); // pin: 1 (gate diagnostic)
+  const grown = run(17, suite.scenarios.length + 2);
   assert.equal(grown.ok, false);
-  assert.match(grown.detail, /16 scenarios/);
+  assert.match(grown.detail, /19 scenarios/);
 });
 
 // The build 22 sweep (role 3): a second look is new sessions asking the lower questions alone. Re-scoring the first

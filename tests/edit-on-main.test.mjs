@@ -1,0 +1,221 @@
+// Build 6 U1: three U0a enforcers move from advice to a hold. The holds file enforces the spawn and spend holds, the
+// edit-on-main hook refuses a tracked edit in any worktree that sits on main, and the design audit blocks a design with
+// no edge checklist or an oversized format contract.
+import { test } from './harness.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import kitTemp from '../project/.claude/kit-temp.cjs';
+
+kitTemp.sessionRoot();
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HOOKS = path.join(SRC, 'user', 'kit-hooks');
+const HOOK = path.join(HOOKS, 'edit-on-main.cjs');
+const AUDIT = path.join(SRC, 'user', 'kit-tools', 'design-audit.mjs');
+
+const git = (dir, ...a) => {
+	const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...a], { cwd: dir, encoding: 'utf8' });
+	assert.equal(r.status, 0, `git ${a.join(' ')}: ${r.stderr}`);
+	return r.stdout;
+};
+
+// A repo whose main checkout is on main, with one tracked file and one ignore rule.
+function repo() {
+	const dir = path.join(kitTemp.makeTemp('on-main-'), 'app');
+	fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+	git(dir, 'init', '-q', '-b', 'main');
+	fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'export const a = 1;\n');
+	fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n');
+	git(dir, 'add', '.');
+	git(dir, 'commit', '-qm', 'init');
+	return dir;
+}
+
+function edit(cwd, file, tool = 'Edit') {
+	const input = { tool_name: tool, tool_input: { file_path: file }, cwd, session_id: 's1', hook_event_name: 'PreToolUse' };
+	const r = spawnSync(process.execPath, [HOOK], { cwd, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000 });
+	let decision = '';
+	try { decision = JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { /* no JSON answer */ }
+	return { status: r.status, denied: r.status === 2 || decision === 'deny', out: `${r.stdout}${r.stderr}` };
+}
+
+// why: catches spend-breaker left in log mode or agent-model drifting from Owner #113 C4 log hold
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"spend-breaker\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"spend-breaker\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }"}
+test('U1 holds.json promotes agent-model and spend-breaker holds to enforce', () => {
+	const { holds } = JSON.parse(fs.readFileSync(path.join(HOOKS, 'holds.json'), 'utf8'));
+	for (const [id, wantMode] of [['spend-breaker', 'enforce'], ['agent-model', 'log']]) {
+		const found = holds.filter((h) => h.id === id);
+		assert.equal(found.length, 1, `holds.json needs exactly one ${id} row`);
+		assert.equal(found[0].mode, wantMode, id);
+		assert.equal(found[0].hook, 'agent-model.cjs', id);
+		assert.ok(['security', 'high', 'small'].includes(found[0].tier), `${id} tier ${found[0].tier}`);
+	}
+});
+
+// why: catches an agent editing tracked files while a worktree sits on main
+// planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (branch !== 'main') return null;","to":"if (branch !== 'mainx') return null;"}
+test('U1 edit-on-main blocks tracked edits on main worktrees across all worktree types', () => {
+	assert.ok(fs.existsSync(HOOK), 'user/kit-hooks/edit-on-main.cjs is missing');
+
+	// The main checkout on main, and a linked worktree of it on a feature branch.
+	const onMain = repo();
+	for (const tool of ['Edit', 'Write']) {
+		const r = edit(onMain, path.join(onMain, 'src', 'app.js'), tool);
+		assert.equal(r.denied, true, `${tool} in the main checkout on main: ${r.out}`);
+	}
+	const ignored = path.join(onMain, 'debug.log');
+	fs.writeFileSync(ignored, 'x\n');
+	const logged = edit(onMain, ignored);
+	assert.equal(logged.denied, false, `a gitignored file on main: ${logged.out}`);
+	assert.equal(logged.status, 0, logged.out);
+	const outside = edit(onMain, path.join(kitTemp.makeTemp('on-main-out-'), 'note.md'), 'Write');
+	assert.equal(outside.denied, false, `a file outside every repo: ${outside.out}`);
+	const featTree = path.join(path.dirname(onMain), 'feat-tree');
+	git(onMain, 'worktree', 'add', '-q', '-b', 'feat/thing', featTree);
+	const linkedFeat = edit(featTree, path.join(featTree, 'src', 'app.js'));
+	assert.equal(linkedFeat.denied, false, `a linked worktree on a feature branch: ${linkedFeat.out}`);
+	assert.equal(linkedFeat.status, 0, linkedFeat.out);
+
+	// The reverse layout: the main checkout on a feature branch, a linked worktree on main.
+	const other = repo();
+	git(other, 'checkout', '-q', '-b', 'feat/work');
+	const mainTree = path.join(path.dirname(other), 'main-tree');
+	git(other, 'worktree', 'add', '-q', mainTree, 'main');
+	const feat = edit(other, path.join(other, 'src', 'app.js'));
+	assert.equal(feat.denied, false, `the main checkout on a feature branch: ${feat.out}`);
+	assert.equal(feat.status, 0, feat.out);
+	const linked = edit(mainTree, path.join(mainTree, 'src', 'app.js'));
+	assert.equal(linked.denied, true, `a linked worktree on main: ${linked.out}`);
+	// The target's worktree decides, not the folder the call came from.
+	const across = edit(other, path.join(mainTree, 'src', 'app.js'));
+	assert.equal(across.denied, true, `an edit into the main worktree from a feature folder: ${across.out}`);
+});
+
+// why: catches a design that reaches code with no edge checklist or a sprawling contract
+// planted: {"file":"user/kit-tools/design-audit.mjs","was":"const MODE = 'block';","to":"const MODE = 'warn';"}
+test('U1 design-audit blocks missing checklist and >100-line contracts with CRLF safety', () => {
+	const dir = kitTemp.makeTemp('design-check-');
+	const checklist = (n) => ['## Pre-Code Edge Checklist', '', ...['The empty and missing input, and what the user sees.',
+		'The failure of each dependency, and that it fails closed.', 'The boundary the design must not cross.'].slice(0, n).map((t, i) => `${i + 1}. ${t}`), ''];
+	const contract = (lines) => ['## Format contract', '', ...Array.from({ length: lines }, (_, i) => `allow: key-${i}`), ''];
+	const check = (name, lines, eol = '\n') => {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, ['# Design', '', ...lines, '## Plan', '', 'Build it.', ''].join(eol));
+		return spawnSync(process.execPath, [AUDIT, 'check', file], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+	};
+	for (const eol of ['\n', '\r\n']) {
+		const how = eol === '\n' ? 'LF' : 'CRLF';
+		const good = check(`good-${how}.md`, [...checklist(3), ...contract(90)], eol);
+		assert.equal(good.status, 0, `${how}: a full checklist and a 90-line contract pass: ${good.stdout}${good.stderr}`);
+		const none = check(`none-${how}.md`, contract(5), eol);
+		assert.notEqual(none.status, 0, `${how}: no checklist is blocked`);
+		const two = check(`two-${how}.md`, checklist(2), eol);
+		assert.notEqual(two.status, 0, `${how}: a two-item checklist is blocked`);
+		const long = check(`long-${how}.md`, [...checklist(3), ...contract(120)], eol);
+		assert.notEqual(long.status, 0, `${how}: a 120-line contract is blocked`);
+	}
+});
+
+// why: catches edit-on-main missing from holds.json or left in log mode or wrong tier
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"edit-on-main\", \"hook\": \"edit-on-main.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"edit-on-main\", \"hook\": \"edit-on-main.cjs\", \"mode\": \"log\", \"tier\": \"high\" }"}
+test('U1 holds.json lists edit-on-main as an enforcing high-tier hold', () => {
+	const { holds } = JSON.parse(fs.readFileSync(path.join(HOOKS, 'holds.json'), 'utf8'));
+	const found = holds.filter((h) => h.id === 'edit-on-main');
+	assert.equal(found.length, 1, 'holds.json needs exactly one edit-on-main row');
+	assert.equal(found[0].hook, 'edit-on-main.cjs', 'edit-on-main hook');
+	assert.equal(found[0].mode, 'enforce', 'edit-on-main mode');
+	assert.equal(found[0].tier, 'high', 'edit-on-main tier');
+});
+
+// why: catches Windows extended/UNC/admin-share paths, shell writes, malformed hook input, broken HEAD, tracked-ignored files, NotebookEdit, and junctions bypassing edit-on-main
+// planted: {"file":"user/kit-hooks/edit-on-main.cjs","was":"if (SHELL_TOOLS.test(tool)) {","to":"if (false && SHELL_TOOLS.test(tool)) {"}
+test('U1 sweep: edit-on-main blocks UNC/long/admin paths, shell writes, broken input/HEAD, tracked-ignored, NotebookEdit, and junctions', async () => {
+	const { hostname } = await import('node:os');
+	const onMain = repo();
+	const featTree = path.join(path.dirname(onMain), 'feat-sweep');
+	git(onMain, 'worktree', 'add', '-q', '-b', 'feat/u1-sweep', featTree);
+	const appFile = path.join(onMain, 'src', 'app.js');
+	const featAppFile = path.join(featTree, 'src', 'app.js');
+
+	const runHook = (cwd, payload) => {
+		const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
+		const r = spawnSync(process.execPath, [HOOK], { cwd, input: raw, encoding: 'utf8', timeout: 30000 });
+		let decision = '';
+		try { decision = JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { /* no JSON answer */ }
+		return { status: r.status, denied: r.status === 2 || decision === 'deny', out: `${r.stdout}${r.stderr}` };
+	};
+
+	if (process.platform === 'win32') {
+		const drive = appFile[0];
+		const rest = appFile.slice(2);
+		const restPosix = rest.replace(/\\/g, '/');
+		const appPosix = appFile.replace(/\\/g, '/');
+		for (const p of [
+			`\\\\?\\${appFile}`,
+			`//?/${appPosix}`,
+			`\\\\.\\${appFile}`,
+			`\\\\localhost\\${drive}$${rest}`,
+			`\\\\?\\UNC\\localhost\\${drive}$${rest}`,
+			`//127.0.0.1/${drive}$${restPosix}`,
+			`\\\\${hostname()}\\${drive}$${rest}`,
+		]) {
+			assert.equal(edit(onMain, p).denied, true, `prefixed/admin path on main must be denied: ${p}`);
+		}
+		for (const p of [`\\\\?\\${featAppFile}`, `//?/${featAppFile.replace(/\\/g, '/')}`]) {
+			assert.equal(edit(featTree, p).denied, false, `prefixed path on feature branch must pass: ${p}`);
+		}
+	}
+	for (const unc of ['\\\\other-host\\share\\file.js', '//other-host/share/file.js']) {
+		assert.equal(edit(onMain, unc).denied, true, `unmapped UNC path must fail closed: ${unc}`);
+	}
+
+	// Shell writes on main or across worktrees into main are held; gitignored and read-only calls pass.
+	const shellCall = (cwd, tool_name, command) => runHook(cwd, { tool_name, tool_input: { command }, cwd, session_id: 's1', hook_event_name: 'PreToolUse' });
+	assert.equal(shellCall(onMain, 'Bash', 'echo x > src/app.js').denied, true, 'Bash redirect on main');
+	assert.equal(shellCall(onMain, 'Bash', 'echo x > debug.log').denied, false, 'Bash redirect to untracked gitignored on main');
+	assert.equal(shellCall(onMain, 'Bash', 'git status').denied, false, 'Bash read-only on main');
+	assert.equal(shellCall(featTree, 'Bash', `echo x > "${onMain.replace(/\\/g, '/')}/src/app.js"`).denied, true, 'Bash across worktree into main');
+	assert.equal(shellCall(onMain, 'PowerShell', 'Set-Content src/app.js x').denied, true, 'PowerShell Set-Content on main');
+
+	// Non-JSON stdin and broken HEAD fail closed.
+	assert.equal(runHook(onMain, '{not json').denied, true, 'non-JSON hook stdin must fail closed');
+	const brokenRepo = repo();
+	fs.writeFileSync(path.join(brokenRepo, '.git', 'HEAD'), 'broken\n');
+	assert.equal(edit(brokenRepo, path.join(brokenRepo, 'src', 'app.js')).denied, true, 'broken HEAD must fail closed');
+
+	// Tracked file under .gitignore, NotebookEdit, and directory junction/symlink into main are all held.
+	fs.writeFileSync(path.join(onMain, 'tracked.log'), '1\n');
+	git(onMain, 'add', '-f', 'tracked.log');
+	git(onMain, 'commit', '-qm', 'track ignored log');
+	assert.equal(edit(onMain, path.join(onMain, 'tracked.log')).denied, true, 'tracked file matching gitignore');
+	assert.equal(runHook(onMain, { tool_name: 'NotebookEdit', tool_input: { notebook_path: path.join(onMain, 'nb.ipynb') }, cwd: onMain, session_id: 's1', hook_event_name: 'PreToolUse' }).denied, true, 'NotebookEdit on main');
+	const linkDir = path.join(kitTemp.makeTemp('on-main-link-'), 'jt');
+	fs.symlinkSync(onMain, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+	assert.equal(edit(linkDir, path.join(linkDir, 'src', 'app.js')).denied, true, 'junction into main');
+});
+
+// why: catches design-audit allowing 100-line contracts or level-1 Format contract headings over the cap
+// planted: {"file":"user/kit-tools/design-audit.mjs","was":"if (head && head[1].length >= 1) {","to":"if (head && head[1].length >= 2) {"}
+test('U1 sweep: design-audit pins 99 pass / 100 block boundary and enforces level-1 Format contract', () => {
+	const dir = kitTemp.makeTemp('design-bound-');
+	const checklist = [
+		'## Pre-Code Edge Checklist',
+		'',
+		'1. Empty input.',
+		'2. Missing dependency.',
+		'3. Path boundary.',
+		'',
+	];
+	const runDesign = (name, heading, count) => {
+		const file = path.join(dir, name);
+		const body = Array.from({ length: count }, (_, i) => `allow: k-${i}`);
+		fs.writeFileSync(file, ['# Design', '', ...checklist, heading, '', ...body, ''].join('\n'));
+		return spawnSync(process.execPath, [AUDIT, 'check', file], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+	};
+	assert.equal(runDesign('h2-99.md', '## Format contract', 99).status, 0, '99-line ## Format contract passes');
+	assert.notEqual(runDesign('h2-100.md', '## Format contract', 100).status, 0, '100-line ## Format contract blocks');
+	assert.equal(runDesign('h1-99.md', '# Format contract', 99).status, 0, '99-line # Format contract passes');
+	assert.notEqual(runDesign('h1-100.md', '# Format contract', 100).status, 0, '100-line # Format contract blocks');
+});

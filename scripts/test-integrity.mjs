@@ -10,12 +10,14 @@
 // line in an old test is a finding. A commit whose subject starts with retest: is exempt for test paths only, must touch
 // nothing else, and is listed (--retests as JSON [{sha, subject, files}], and one "retest: <short sha> <subject>" line
 // in GITHUB_STEP_SUMMARY) for the owner's merge yes.
+// With --retests, each retest: commit, and the branch as a whole over the paths they name, may rewrite a test but not
+// weaken it: a lost or softer assertion, fewer table rows, an early return, a swallowed failure, a skip, or a test that
+// is gone and not moved word for word is a WEAKENED_ASSERTION finding.
 // Security: git is found by walking PATH for an absolute folder (never the project folder), each run starts from node's
 // own folder, replace objects and every GIT_* variable are off, and a merge is read by its combined diff (--cc).
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { mask } from './spawn-check.mjs';
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec']);
 // A test path as the pre-push scan and unit-lock count it: case-insensitive.
@@ -24,7 +26,9 @@ const isTest = (rel) => {
 	return parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 };
 const RETEST = /^retest(\([^)]*\))?!?:/;
-const isRunner = (f) => f === 'scripts/test-run.mjs' || f.startsWith('.github/workflows/');
+// A test runner's config picks which files and cases run, as the CI wiring does.
+const RUNNER_CONFIG = /(^|\/)(?:(?:vite|vitest|jest|playwright|karma|ava|cypress|wtr)\.(?:config|workspace)(?:\.[\w-]+)?\.(?:[cm]?[jt]sx?|json)|\.mocharc(?:\.\w+)?)$/i;
+const isRunner = (f) => f === 'scripts/test-run.mjs' || f.startsWith('.github/workflows/') || RUNNER_CONFIG.test(f);
 // Control characters out of anything printed; in a step-summary line, a subject sits in a code span with backticks,
 // angle brackets and ampersands taken out, so no HTML comment or tag can hide the lines after it.
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, '');
@@ -32,9 +36,82 @@ const span = (s) => `\`${clean(s).replace(/[`<>&]/g, '')}\``;
 const label = (r) => `${r.kind}: ${r.sha.slice(0, SHORT)} ${span(r.subject)}`;
 const SHORT = 7;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const WEAK_REMEDY = 'A retest: commit may rewrite a test, not weaken it: put the check back, or move the test word for word.';
 const REMEDY = 'If the change is meant: reword the commit to retest: (a retest: commit holds test files only), then force-push the feature branch after the owner\'s yes. CI lists every retest: commit for the owner\'s merge yes.';
 
 class CannotRun extends Error {}
+
+// R2-F1: spawn-check's mask blanks a template from one backtick to the next, so a ${...} expression (and a template
+// nested in one) reads as text: an assert in a nested template counted, and a process.exit inside ${...} hid. This
+// mask blanks template text only and keeps each ${...} as code, nested templates included.
+function maskJs(src) {
+	const out = src.split('');
+	const blank = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+	const n = src.length;
+	const open = [];
+	let i = 0;
+	let last = '';
+	const regexAllowed = () => !last || /[(,=:[!&|?{};+\-*%<>~^]/.test(last) || /^(return|typeof|case|do|else|in|of|new|delete|void|throw|yield|await)$/.test(last);
+	// Template text from j to its closing backtick or its next ${, blanked; returns where code resumes.
+	const text = (j) => {
+		const from = j;
+		while (j < n && src[j] !== '`') {
+			if (src[j] === '\\') { j += 2; continue; }
+			if (src[j] === '$' && src[j + 1] === '{') { blank(from, j); open.push(0); last = '{'; return j + 2; }
+			j++;
+		}
+		blank(from, Math.min(j, n));
+		last = 'str';
+		return j + 1;
+	};
+	while (i < n) {
+		const c = src[i];
+		const d = src[i + 1];
+		if (c === '/' && d === '/') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+		if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; continue; }
+		if (c === '`') { i = text(i + 1); continue; }
+		if (c === '"' || c === "'") {
+			let j = i + 1;
+			while (j < n && src[j] !== c && src[j] !== '\n') { if (src[j] === '\\') j++; j++; }
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			last = 'str';
+			continue;
+		}
+		if (c === '{' && open.length) open[open.length - 1]++;
+		if (c === '}' && open.length) {
+			if (open[open.length - 1] === 0) { open.pop(); i = text(i + 1); continue; }
+			open[open.length - 1]--;
+		}
+		if (c === '/' && regexAllowed()) {
+			let j = i + 1;
+			let cls = false;
+			while (j < n && src[j] !== '\n') {
+				if (src[j] === '\\') { j += 2; continue; }
+				if (src[j] === '[') cls = true;
+				else if (src[j] === ']') cls = false;
+				else if (src[j] === '/' && !cls) break;
+				j++;
+			}
+			blank(i + 1, Math.min(j, n));
+			i = j + 1;
+			while (i < n && /[a-z]/i.test(src[i])) i++;
+			last = 're';
+			continue;
+		}
+		if (/\s/.test(c)) { i++; continue; }
+		if (/[\w$]/.test(c)) {
+			let j = i;
+			while (j < n && /[\w$]/.test(src[j])) j++;
+			last = src.slice(i, j);
+			i = j;
+			continue;
+		}
+		last = c;
+		i++;
+	}
+	return out.join('');
+}
 
 function findGit() {
 	const here = path.resolve(process.cwd());
@@ -165,13 +242,15 @@ const text = (rev, p) => {
 // function literal. Anything else (a comma expression, a call, a bare name) runs code at load time, so it is no block.
 const STR_LIT = /^(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$\n]|\\.|\$(?!\{))*`)$/;
 const OBJ_LIT = /^\{[^{}]*\}$/;
+const RUNS = /[\w$\]).]\s*\(|(?<![=!<>])=(?![=>])|\+\+|--|=>|`|\.\.\.|\b(?:await|new|yield|delete)\b/;
+const inertOptions = (o) => OBJ_LIT.test(o) && !RUNS.test(o.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, '0'));
 const FN_LIT = /^(?:async\s+)?(?:function\b|(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>)/;
 function freshShape(lines, b) {
 	const from = [[b.at, 5], ...b.commas.map((c) => [c.line, c.col + 1])];
 	const to = [...b.commas.map((c) => [c.line, c.col]), [b.end, b.close]];
 	const args = to.map((t, n) => textBetween(lines, from[n], t).trim());
 	if (args.length === 2) return STR_LIT.test(args[0]) && FN_LIT.test(args[1]);
-	if (args.length === 3) return STR_LIT.test(args[0]) && OBJ_LIT.test(args[1]) && FN_LIT.test(args[2]);
+	if (args.length === 3) return STR_LIT.test(args[0]) && inertOptions(args[1]) && FN_LIT.test(args[2]);
 	return false;
 }
 
@@ -197,8 +276,13 @@ function argsAt(code, masked, open) {
 	}
 	return out;
 }
+// A test that ends the process, or rewrites assert or process, reports green whatever the code does.
+const ENDS = /(?<![\w$.])process\s*\.\s*(?:exit|abort|reallyExit)\s*\(/g;
+const REDEFINES = /(?<![\w$.])assert(?:\s*\.\s*\w+)?\s*=(?![=>])(?!\s*(?:require|await\s+import)\b)|(?<![\w$.])process(?:\s*\.\s*(?:exit|abort|reallyExit|emit))?\s*=(?![=>])|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*(?:assert|process)\s*[,)]|mock\s*\.\s*method\s*\(\s*assert\b/g;
 function weakness(body) {
-	const masked = mask(body);
+	const masked = maskJs(body);
+	if (masked.search(ENDS) >= 0) return 'ends the process, so the run reads green with tests unrun';
+	if (masked.search(REDEFINES) >= 0) return 'redefines assert or process, so its checks prove nothing';
 	const calls = [...masked.matchAll(ASSERT_CALL)].map((m) => ({ method: m[1] || 'ok', args: argsAt(body, masked, m.index + m[0].length - 1) }));
 	if (!calls.length) return ANY_ASSERT.test(masked) ? null : 'asserts nothing: no assertion call in its body';
 	// A constant: a value the code cannot change (true, 1, a literal), or the same text on both sides of an equality.
@@ -224,12 +308,179 @@ function weakTests(lines, list) {
 	return out;
 }
 
+// Weekly #1: what one test, or the rest of a file, checks. Tier 3 pins a value or a throw, 2 a shape, 1 only truth.
+const CASE_CALL = /(?<![\w$.])(?:test|it)(?:\s*\.\s*(?:skip|todo|only))?\s*\(/g;
+const CHECK_CALL = /(?<![\w$])(?:assert(?:\s*\.\s*(\w+))?|expect)\s*\(/g;
+const PINS = /^(?:equal|strictEqual|deepEqual|deepStrictEqual|throws|rejects)$/;
+const SHAPES = /^(?:match|doesNotMatch|notEqual|notStrictEqual|notDeepEqual|notDeepStrictEqual)$/;
+const SKIPS = /\b(?:skip|todo)\s*:(?!\s*false\b)|\bonly\s*:\s*true\b|(?<![\w$])(?:test|it|describe|suite|t|ctx|context)\s*\.\s*(?:skip|todo|only)\s*\(/g;
+// A finally that returns, breaks or continues drops the failure its try threw (R2-F1).
+const ABRUPT = /(?<![\w$.])(?:return|break|continue)\b/;
+const DROPPED_REJECTION = /\.catch\(\s*(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(?:\{\s*\}|null|undefined|0)\s*\)/g;
+// The index of the bracket that closes the one at open in masked code, or -1.
+function closer(code, open) {
+	let depth = 0;
+	for (let k = open; k < code.length; k++) {
+		if ('([{'.includes(code[k])) depth++;
+		else if (')]}'.includes(code[k]) && --depth === 0) return k;
+	}
+	return -1;
+}
+function elements(code, open) {
+	const end = closer(code, open);
+	if (end < 0) return 0;
+	let depth = 0;
+	let from = open + 1;
+	let count = 0;
+	for (let k = open + 1; k <= end; k++) {
+		if ('([{'.includes(code[k])) depth++;
+		else if (k < end && ')]}'.includes(code[k])) depth--;
+		else if (k === end || (code[k] === ',' && depth === 0)) { if (code.slice(from, k).trim()) count++; from = k + 1; }
+	}
+	return count;
+}
+// The rows of the tables a part loops over: a literal array, or a name the file gives one.
+function tableRows(whole, part) {
+	let rows = 0;
+	for (const m of part.matchAll(/\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(?:\[[^\]]*\]|\{[^}]*\}|[\w$]+)\s+of\s+(\[|[A-Za-z_$][\w$]*)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/g)) {
+		const what = m[1] || m[2];
+		if (what === '[') { rows += elements(part, m.index + m[0].length - 1); continue; }
+		const named = new RegExp(`\\b(?:const|let|var)\\s+${what.replace(/[\\$]/g, '\\$&')}\\s*=\\s*\\[`).exec(whole);
+		if (named) rows += elements(whole, named.index + named[0].length - 1);
+	}
+	return rows;
+}
+// src and code are one part, its text and its masked text; whole is the file's masked text.
+// scoped: src is one test, so a value-returning return in its own body (not a nested function's) counts as early (R2-F1).
+function measure(whole, src, code, scoped = false) {
+	const checks = [...code.matchAll(CHECK_CALL)];
+	const tiers = checks.map((m) => {
+		const open = m.index + m[0].length - 1;
+		if (m[0].startsWith('expect')) {
+			const matcher = /^\)\s*(?:\.\s*(?:resolves|rejects))?\s*\.\s*(not\s*\.\s*)?(\w+)/.exec(code.slice(closer(code, open)));
+			if (!matcher) return 1;
+			if (/^(?:toBe|toEqual|toStrictEqual|toThrow|toThrowError|toHaveBeenCalledWith|toHaveLength)$/.test(matcher[2])) return matcher[1] ? 2 : 3;
+			return /^(?:toMatch|toContain|toHaveProperty|toBeInstanceOf|toBeCloseTo|toBeGreaterThan|toBeLessThan)/.test(matcher[2]) ? 2 : 1;
+		}
+		const method = m[1] || 'ok';
+		if (PINS.test(method)) return 3;
+		const anything = /,\s*\/(?:\.|\.\*|\.\+|)\/[a-z]*\s*[,)]/.test(src.slice(open, closer(code, open) + 1));
+		return SHAPES.test(method) && !anything ? 2 : 1;
+	});
+	const last = checks.length ? checks[checks.length - 1].index : -1;
+	let swallowed = (code.match(DROPPED_REJECTION) || []).length;
+	for (const m of code.matchAll(/(?<![\w$.])try\s*\{/g)) {
+		const end = closer(code, m.index + m[0].length - 1);
+		if (end < 0 || code.slice(m.index, end).search(CHECK_CALL) < 0) continue;
+		let after = end;
+		const caught = /^\}\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(code.slice(end));
+		if (caught) {
+			const open = end + caught[0].length - 1;
+			after = closer(code, open);
+			if (!/(?<![\w$])(?:assert|expect|throw)\b/.test(code.slice(open, after))) swallowed++;
+			if (after < 0) continue;
+		}
+		const fin = /^\}\s*finally\s*\{/.exec(code.slice(after));
+		const at = fin ? after + fin[0].length - 1 : -1;
+		if (fin && ABRUPT.test(code.slice(at, closer(code, at)))) swallowed++;
+	}
+	let valued = 0;
+	if (scoped) {
+		let depth = 0;
+		for (let k = 0; k < last; k++) {
+			if (code[k] === '{') depth++;
+			else if (code[k] === '}') depth--;
+			else if (depth === 1 && /^return\b(?!\s*[;}\r\n])/.test(code.slice(k, k + 12)) && !/[\w$.]/.test(code[k - 1] || '')) valued++;
+		}
+	}
+	return {
+		tiers,
+		rows: tableRows(whole, code),
+		returns: [...code.matchAll(/(?<![\w$.])return\s*(?=[;}\r\n])/g)].filter((m) => m.index < last).length + valued,
+		swallowed,
+		skips: (code.match(SKIPS) || []).length,
+		ends: (code.match(ENDS) || []).length + (code.match(REDEFINES) || []).length,
+	};
+}
+// The tests of a file, and what the rest of it (helpers, tables) checks.
+function casesOf(source) {
+	const src = source.replace(/\r/g, '');
+	const code = maskJs(src);
+	const cases = [];
+	let rest = '';
+	let restCode = '';
+	let from = 0;
+	for (const m of code.matchAll(CASE_CALL)) {
+		if (m.index < from) continue;
+		const open = m.index + m[0].length - 1;
+		const end = closer(code, open);
+		if (end < 0) continue;
+		const named = /^\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/.exec(src.slice(open + 1, end));
+		const part = src.slice(m.index, end + 1);
+		cases.push({ name: named ? named[2] : part.slice(0, 80), text: part, measure: measure(code, part, code.slice(m.index, end + 1), true) });
+		rest += src.slice(from, m.index);
+		restCode += code.slice(from, m.index);
+		from = end + 1;
+	}
+	rest += src.slice(from);
+	restCode += code.slice(from);
+	return { cases, rest: measure(code, rest, restCode) };
+}
+function softer(was, now) {
+	const at = (m, tier) => m.tiers.filter((t) => t >= tier).length;
+	if (at(now, 1) < at(was, 1)) return 'loses an assertion';
+	if (at(now, 2) < at(was, 2) || at(now, 3) < at(was, 3)) return 'uses a weaker matcher';
+	if (now.rows < was.rows) return 'drops table rows';
+	if (now.returns > was.returns) return 'returns early above an assertion';
+	if (now.swallowed > was.swallowed) return 'swallows a failed assertion';
+	if (now.skips > was.skips) return 'is now skipped';
+	if (now.ends > was.ends) return 'now ends the process or redefines assert';
+	return null;
+}
+// What the test paths of one change weaken, as [path, why]. A test is matched word for word anywhere (a move), then by
+// its name in its own file, then (a rename in place) by a test of the same strength new to that file.
+function weakened(oldRev, newRev, paths) {
+	const read = (rev) => new Map(paths.filter((p) => holds(rev, p)).map((p) => [p, casesOf(text(rev, p))]));
+	const before = read(oldRev);
+	const after = read(newRev);
+	const left = [...after].flatMap(([p, file]) => file.cases.map((c) => ({ ...c, p })));
+	const take = (match) => {
+		const k = left.findIndex(match);
+		return k < 0 ? null : left.splice(k, 1)[0];
+	};
+	const out = [];
+	const open = [];
+	for (const [p, file] of before) {
+		for (const c of file.cases) if (!take((n) => n.p === p && n.text === c.text) && !take((n) => n.text === c.text)) open.push({ p, c });
+	}
+	const renamed = [];
+	for (const { p, c } of open) {
+		const to = take((n) => n.p === p && n.name === c.name);
+		if (!to) { renamed.push({ p, c }); continue; }
+		const why = softer(c.measure, to.measure);
+		if (why) out.push([p, `test "${c.name}" ${why}`]);
+	}
+	for (const { p, c } of renamed) {
+		const old = new Set(before.get(p).cases.map((x) => x.name));
+		if (!take((n) => n.p === p && !old.has(n.name) && !softer(c.measure, n.measure))) out.push([p, `test "${c.name}" is gone and not moved word for word`]);
+	}
+	const none = { tiers: [], rows: 0, returns: 0, swallowed: 0, skips: 0, ends: 0 };
+	for (const p of paths) {
+		const was = before.has(p) ? before.get(p).rest : none;
+		const now = after.get(p);
+		const why = now ? softer(was, before.has(p) ? now.rest : { ...now.rest, skips: 0, returns: 0, swallowed: 0 }) : (was.tiers.length && 'is gone with the checks outside its tests');
+		if (why) out.push([p, `the code outside its tests ${why}`]);
+	}
+	return out;
+}
+
 // Why a commit's change to one test path is not a pure addition, or null. parents is empty for a root commit.
 function judgePath(c, parents, p) {
 	const merge = parents.length > 1;
 	const range = merge ? ['--cc', c] : parents.length ? [parents[0], c] : ['--root', c];
 	const patch = git(['diff-tree', '-p', '-U0', '--no-renames', '--text', '--no-commit-id', '-r', ...range, '--', `:(top,literal)${p}`]);
-	if (!/^diff /m.test(patch)) return 'its change cannot be read';
+	// A clean merge has no combined hunk: each line comes from a parent, and each parent's side is judged below.
+	if (!/^diff /m.test(patch)) return merge ? null : 'its change cannot be read';
 	if (/^deleted file mode/m.test(patch)) return 'the test file is deleted or moved';
 	if (/^new file mode/m.test(patch)) {
 		const whole = text(c, p).split('\n');
@@ -268,7 +519,7 @@ function judgePath(c, parents, p) {
 	return weakTests(lines, fresh).join('; ') || null;
 }
 
-function run(base, retestsFile) {
+function run(base) {
 	GIT = findGit();
 	if (!GIT) throw new CannotRun('git was not found on PATH (only absolute PATH folders outside this checkout count)');
 	if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') throw new CannotRun('this clone is shallow, so the history a weakening could sit in may be cut off: fetch the full history (fetch-depth: 0)');
@@ -279,6 +530,14 @@ function run(base, retestsFile) {
 	if (mb.status !== 0) throw new CannotRun(`no merge base between ${base} and HEAD`);
 	const findings = [];
 	const retests = [];
+	const flagged = new Set();
+	const weaken = (at, oldRev, newRev, paths, where) => {
+		for (const [p, why] of weakened(oldRev, newRev, paths)) {
+			if (where && flagged.has(p)) continue;
+			flagged.add(p);
+			findings.push(`${at} ${p}: WEAKENED_ASSERTION: ${why}${where}`);
+		}
+	};
 	for (const c of git(['rev-list', '--reverse', '--topo-order', 'HEAD', '--not', baseSha]).split('\n').filter(Boolean)) {
 		const parents = git(['rev-list', '--parents', '-n', '1', c]).trim().split(' ').slice(1);
 		const subject = git(['log', '-1', '--format=%s', c]).split('\n')[0];
@@ -289,6 +548,7 @@ function run(base, retestsFile) {
 			const stray = files.filter((f) => !isTest(f));
 			for (const f of stray) findings.push(`${short} ${f}: a retest: commit may touch test files only`);
 			if (!stray.length) retests.push({ sha: c, subject, files, kind: 'retest' });
+			if (parents.length) weaken(short, parents[0], c, files.filter(isTest), '');
 			continue;
 		}
 		// The test runner and the CI wiring decide which tests run, so a commit that edits them is listed for the merge yes.
@@ -333,6 +593,8 @@ function run(base, retestsFile) {
 		const why = judgePath('HEAD', [baseSha], f);
 		if (why) findings.push(`${head.slice(0, SHORT)} ${f}: ${why} (the whole branch against the base)`);
 	}
+	// A path a retest: commit names is exempt from the line rule above, never from this: the branch's net change to it.
+	if (named.size) weaken(head.slice(0, SHORT), mb.stdout.trim(), head, [...named].filter(isTest).sort(), ' (the whole branch against the base)');
 	return { findings, retests };
 }
 
@@ -343,14 +605,14 @@ try {
 	if (at >= 0 && !file) throw new CannotRun('--retests needs a file');
 	const base = args.filter((a, i) => at < 0 || (i !== at && i !== at + 1))[0];
 	if (!base) throw new CannotRun('usage: node scripts/test-integrity.mjs <base-sha> [--retests <file>]');
-	const { findings, retests } = run(base, file);
+	const { findings, retests } = run(base);
 	if (file) fs.writeFileSync(file, `${JSON.stringify(retests, null, 2)}\n`);
 	const summary = process.env.GITHUB_STEP_SUMMARY;
 	if (summary && retests.length) fs.appendFileSync(summary, `${retests.map((r) => label(r)).join('\n')}\n`);
 	for (const r of retests) console.log(label(r));
 	if (findings.length) {
 		for (const f of findings) console.log(`FAIL  ${clean(f)}`);
-		console.log(`test-integrity: ${findings.length} finding(s). ${REMEDY}`);
+		console.log(`test-integrity: ${findings.length} finding(s). ${findings.every((x) => x.includes('WEAKENED_ASSERTION')) ? WEAK_REMEDY : REMEDY}`);
 		process.exitCode = 1;
 	} else console.log('test-integrity: passed');
 } catch (e) {

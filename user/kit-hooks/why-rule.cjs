@@ -33,6 +33,23 @@ const isTestFile = (rel) => {
 	return parts.slice(0, -1).some((d) => TEST_DIRS.has(d)) || /\.(test|spec)\./.test(parts[parts.length - 1]);
 };
 
+// The known rule id at most two letters away from a mistyped one, or '': the deny can then name the fix.
+function nearestRule(id, known) {
+	let best = '';
+	let bestAt = 3;
+	for (const rule of known) {
+		if (Math.abs(rule.length - id.length) >= bestAt) continue;
+		let prev = Array.from({ length: rule.length + 1 }, (_, i) => i);
+		for (let i = 1; i <= id.length; i++) {
+			const row = [i];
+			for (let j = 1; j <= rule.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (id[i - 1] === rule[j - 1] ? 0 : 1));
+			prev = row;
+		}
+		if (prev[rule.length] < bestAt) { best = rule; bestAt = prev[rule.length]; }
+	}
+	return best;
+}
+
 /**
  * A6: what is wrong with a test's why line, or null when it has one of the kit's shapes (rule:test-value; the owner,
  * 2026-11-17: "we have the standard, now we just need to enforce it").
@@ -50,7 +67,10 @@ function whyFault(body, known = null) {
 	if (/^guards\b/.test(why)) {
 		const rules = [...why.matchAll(/\brule:([a-z0-9-]+)/g)].map((m) => m[1]);
 		const unknown = known ? rules.filter((r) => !known.has(r)) : [];
-		if (unknown.length) return `its why line names rule:${unknown.join(', rule:')}, which is not in the rule index`;
+		if (unknown.length) {
+			const near = nearestRule(unknown[0], known);
+			return `its why line names rule:${unknown.join(', rule:')}, which is not in the rule index${near ? `; did you mean rule:${near}?` : ''}`;
+		}
 		return rules.length || /\bthe owner/.test(why) ? null : 'its why line says guards but names no rule (rule:<id>) and not the owner';
 	}
 	if (/^catches\b/.test(why)) return why.trim().split(/\s+/).length >= 6 ? null : 'its why line is too short to name the failure it catches (6 words or more)';
@@ -111,7 +131,7 @@ function codeLines(lines) {
 				prev = c;
 				continue;
 			}
-			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
+			if (c === '(') { pStack.push(/(?:^|[^\w$.])(?:if|while|for|for\s+await|with|catch)\s*$/.test(tail)); put(c); prev = c; k++; continue; }
 			if (c === ')') { const cond = pStack.length ? pStack.pop() : false; put(c); prev = cond ? ';' : ')'; k++; continue; }
 			if ((c === '+' && d === '+') || (c === '-' && d === '-')) { put(c + d); prev = ')'; k += 2; continue; }
 			if (c === '/' && (prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) || /\.\.\.\s*$/.test(tail) || /(?:^|[^\w$.])(?:return|typeof|case|in|delete|void|throw|await|yield|new|else|do)\s*$/.test(tail))) {
@@ -198,6 +218,42 @@ function tests(text) {
 // are required, so this file still loads alone from an installed kit's hook folder.
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+// The rule index of a project: where each rule id is listed, read once per change of the file.
+const RULE_INDEXES = ['project/standards/INDEX.md', 'standards/INDEX.md'];
+const MAX_INDEX_BYTES = 256 * 1024;
+const ruleCache = new Map();
+
+/**
+ * The rule ids a project's rule index lists.
+ *
+ * Args:
+ *     dir: the project's top folder
+ *
+ * Returns:
+ *     null when there is no index; else a Set of ids, empty when the index is a link, too big or unreadable (a why line
+ *     can then name no rule)
+ */
+function loadRuleIndex(dir) {
+	for (const rel of RULE_INDEXES) {
+		const file = path.join(dir, rel);
+		try {
+			const st = fs.lstatSync(file);
+			if (!st.isFile() || st.size > MAX_INDEX_BYTES) return new Set();
+			const hit = ruleCache.get(file);
+			if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.ids;
+			const ids = new Set([...fs.readFileSync(file, 'utf8').matchAll(/^\|[ \t]*([a-z0-9][a-z0-9-]*)[ \t]*\|/gm)].map((m) => m[1]).filter((id) => id !== 'id' && !/^-+$/.test(id)));
+			ruleCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, ids });
+			return ids;
+		} catch (e) {
+			if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) continue;
+			return new Set();
+		}
+	}
+	return null;
+}
 
 // The kit's twin pairs: one file copied to each place that loads it alone. scripts/round-zero.mjs lists the same groups
 // and tests/test-contract.test.mjs holds the two lists equal.
@@ -288,13 +344,125 @@ function activeGateLock(cwd) {
 // A lock holds graded writes once the gate starts (a startedCommit) or when its plan says no score gate runs.
 const lockHolds = (lock) => Boolean(lock && (lock.plan === 'none' || lock.startedCommit));
 
-const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
+// A shell word as the program gets it: every quote pair comes off, inside a word too, so ru"le"s reads as rules. A
+// backslash inside double quotes keeps both characters, as an inline script needs them.
+function unquote(w) {
+	let out = '';
+	let q = '';
+	for (let i = 0; i < w.length; i++) {
+		const c = w[i];
+		if (q) {
+			if (c === '\\' && q === '"' && i + 1 < w.length) out += c + w[++i];
+			else if (c === q) q = '';
+			else out += c;
+		} else if ((c === '"' || c === "'") && w.indexOf(c, i + 1) > i) q = c;
+		else out += c;
+	}
+	return out;
+}
+
+// Like unquote, also resolving shell escapes outside single quotes (or inside double quotes for escapable chars).
+function unescapeWord(w, psMode = false) {
+	if (!psMode && /^[A-Za-z]:\\/.test(w)) return unquote(w);
+	const esc = psMode ? '`' : '\\';
+	let out = '';
+	let q = '';
+	for (let i = 0; i < w.length; i++) {
+		const c = w[i];
+		if (q === "'") {
+			if (c === "'") { q = ''; continue; }
+			out += c;
+		} else if (q === '"') {
+			if (c === esc && i + 1 < w.length && (psMode || /[$`"\\]/.test(w[i + 1]))) { out += w[++i]; continue; }
+			if (c === '"') { q = ''; continue; }
+			out += c;
+		} else {
+			if (c === esc && i + 1 < w.length) { out += w[++i]; continue; }
+			if (c === '"' || c === "'") { q = c; continue; }
+			out += c;
+		}
+	}
+	return out;
+}
+
+// True when a command word relies on shell expansion, brace expansion, or globbing to hide the program name.
+function hasProgramExpansion(rawWord, psMode = false) {
+	if (rawWord === '[' || rawWord === '[[' || rawWord === ']' || rawWord === ']]' || rawWord === '{' || rawWord === '}') return false;
+	const esc = psMode ? '`' : '\\';
+	let q = '';
+	for (let i = 0; i < rawWord.length; i++) {
+		const c = rawWord[i];
+		if (q === "'") {
+			if (c === "'") q = '';
+			continue;
+		}
+		if (q === '"') {
+			if (c === esc && i + 1 < rawWord.length) { i++; continue; }
+			if (c === '"') { q = ''; continue; }
+			if (c === '$' || (!psMode && c === '`')) return true;
+			continue;
+		}
+		if (c === esc && i + 1 < rawWord.length) { i++; continue; }
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (/[$`{*?[]/.test(c)) return true;
+	}
+	return /%[^%\s]+%/.test(rawWord) && !/^'[^']*'$/.test(rawWord);
+}
+
+// Parse a Bash << or <<- heredoc delimiter word starting at start, honoring quotes and escapes.
+function readHeredoc(text, start) {
+	if (text[start] !== '<' || text[start + 1] !== '<' || text[start + 2] === '<') return null;
+	let i = start + 2;
+	const stripTabs = text[i] === '-';
+	if (stripTabs) i++;
+	while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+	const wordStart = i;
+	let delim = '';
+	let quoted = false;
+	let q = '';
+	for (; i < text.length; i++) {
+		const c = text[i];
+		if (q === "'") {
+			if (c === '\n' || c === '\r') return { end: i, blind: true };
+			if (c === "'") { q = ''; continue; }
+			delim += c;
+			continue;
+		}
+		if (q === '"') {
+			if (c === '\n' || c === '\r') return { end: i, blind: true };
+			if (c === '\\' && i + 1 < text.length && /[$`"\\\n]/.test(text[i + 1])) {
+				if (text[i + 1] === '\n') return { end: i + 2, blind: true };
+				delim += text[++i];
+				continue;
+			}
+			if (c === '"') { q = ''; continue; }
+			delim += c;
+			continue;
+		}
+		if (/[\s;|&<>()]/.test(c)) break;
+		if (c === '$' && (text[i + 1] === "'" || text[i + 1] === '"')) return { end: i + 2, blind: true };
+		if (c === "'" || c === '"') { q = c; quoted = true; continue; }
+		if (c === '\\') {
+			quoted = true;
+			if (i + 1 >= text.length) return { end: i + 1, blind: true };
+			if (text[i + 1] === '\n' || text[i + 1] === '\r') return { end: i + 2, blind: true };
+			delim += text[++i];
+			continue;
+		}
+		delim += c;
+	}
+	if (q || i === wordStart || !delim) return { end: i, blind: true };
+	return { end: i, raw: text.slice(start, i), delim, stripTabs, quoted, blind: false };
+}
+
 const REDIRECT = '>';
 
 // A command line split into its commands at ; & | and line ends outside quotes, each command as its words with quotes
 // kept, so an inline script is read whole. A redirect (>, >>, >|, &>, 2>, *>, 2>&1) becomes the word '>' wherever it
 // sits, so `echo x>file` reads as `echo x > file`; a quoted '>' keeps its quotes and is never a redirect.
-function shellCommands(cmd) {
+function shellCommands(cmd, psMode = false) {
+	const esc = psMode ? '`' : '\\';
+	const heredocs = [];
 	const cmds = [];
 	let words = [];
 	let cur = '';
@@ -304,30 +472,147 @@ function shellCommands(cmd) {
 	const end = () => { flush(); if (words.length) cmds.push(words); words = []; };
 	for (let i = 0; i < cmd.length; i++) {
 		const c = cmd[i];
-		if (q) { cur += c; if (c === '\\' && q === '"' && i + 1 < cmd.length) cur += cmd[++i]; else if (c === q) q = ''; continue; }
+		if (q) {
+			if (!psMode && q === '"' && c === '\\' && (cmd[i + 1] === '\n' || (cmd[i + 1] === '\r' && cmd[i + 2] === '\n'))) {
+				i += cmd[i + 1] === '\r' ? 2 : 1;
+				continue;
+			}
+			cur += c;
+			if (c === esc && q === '"' && i + 1 < cmd.length) cur += cmd[++i];
+			else if (c === q) q = '';
+			continue;
+		}
+		if (c === esc && (cmd[i + 1] === '\n' || (cmd[i + 1] === '\r' && cmd[i + 2] === '\n'))) {
+			if (psMode) flush();
+			i += cmd[i + 1] === '\r' ? 2 : 1;
+			continue;
+		}
+		if (c === esc && i + 1 < cmd.length && (psMode || !/\s/.test(cmd[i + 1]))) { cur += c + cmd[++i]; continue; }
+		if (psMode && cur === '' && !quoted && c === '<' && cmd[i + 1] === '#') {
+			const close = cmd.indexOf('#>', i + 2);
+			if (close < 0) break;
+			i = close + 1;
+			continue;
+		}
+		if (cur === '' && !quoted && c === '#') {
+			while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++;
+			continue;
+		}
+		if (psMode && cur === '' && !quoted && c === '@' && (cmd[i + 1] === '"' || cmd[i + 1] === "'") && (cmd[i + 2] === '\n' || (cmd[i + 2] === '\r' && cmd[i + 3] === '\n'))) {
+			const hq = cmd[i + 1];
+			const bodyStart = cmd[i + 2] === '\r' ? i + 4 : i + 3;
+			const closeRe = new RegExp(`(?:^|\\n)${hq}@(?=$|[\\s;|&)\\r\\n])`);
+			const m = closeRe.exec(cmd.slice(bodyStart - 1));
+			if (m) {
+				const endAt = (bodyStart - 1) + m.index + m[0].length;
+				cur += cmd.slice(i, endAt);
+				quoted = true;
+				i = endAt - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
+			const hd = readHeredoc(cmd, i);
+			if (hd) {
+				if (hd.blind) { cmds.blind = true; break; }
+				if (/^\d+$/.test(cur) && !quoted) cur = '';
+				heredocs.push(hd);
+				flush();
+				words.push(hd.raw);
+				i = hd.end - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '\n' && heredocs.length) {
+			end();
+			let pos = i + 1;
+			while (heredocs.length && pos <= cmd.length) {
+				const hd = heredocs.shift();
+				let closed = false;
+				while (pos <= cmd.length) {
+					const nl = cmd.indexOf('\n', pos);
+					const endPos = nl < 0 ? cmd.length : nl;
+					let line = cmd.slice(pos, endPos).replace(/\r$/, '');
+					if (hd.stripTabs) line = line.replace(/^\t+/, '');
+					pos = nl < 0 ? cmd.length + 1 : nl + 1;
+					if (line === hd.delim) { closed = true; break; }
+				}
+				if (!closed) { cmds.blind = true; break; }
+			}
+			if (cmds.blind || heredocs.length) { cmds.blind = true; break; }
+			i = Math.min(pos, cmd.length) - 1;
+			continue;
+		}
 		if (c === '"' || c === "'") { q = c; quoted = true; cur += c; continue; }
+		if (!psMode && c === '<' && cmd[i + 1] !== '(') {
+			if (/^\d+$/.test(cur) && !quoted) cur = '';
+			flush();
+			if (cmd[i + 1] === '<' && cmd[i + 2] === '<') {
+				words.push('<<<');
+				i += 2;
+			} else if (cmd[i + 1] === '&') {
+				const fm = /^(?:\d+-?|-)(?=$|[\s;|&<>()])/.exec(cmd.slice(i + 2));
+				if (fm) {
+					words.push(cmd.slice(i, i + 2 + fm[0].length));
+					i += 1 + fm[0].length;
+				} else {
+					words.push('<&');
+					i++;
+				}
+			} else if (cmd[i + 1] === '>') {
+				words.push(REDIRECT);
+				i++;
+			} else {
+				words.push('<');
+			}
+			continue;
+		}
 		if (c === '>' || (c === '&' && cmd[i + 1] === '>')) {
 			if (c === '&') i++;
-			if (/^(?:\d|\*)$/.test(cur) && !quoted) cur = '';
+			if (/^(?:\d+|\*)$/.test(cur) && !quoted) cur = '';
 			flush();
 			words.push(REDIRECT);
 			if (cmd[i + 1] === '>' || cmd[i + 1] === '|') i++;
-			// 2>&1 names a stream, not a file.
-			if (cmd[i + 1] === '&') { i++; while (/\d/.test(cmd[i + 1] || '')) i++; words.push('&'); }
+			// 2>&1, 2>&-, and 2>&3- name a stream, not a file; >&file or 2>& 1 leaves the target as the next word.
+			if (cmd[i + 1] === '&') {
+				i++;
+				const fm = /^(?:\d+-?|-)(?=$|[\s;|&<>()])/.exec(cmd.slice(i + 1));
+				if (fm) {
+					i += fm[0].length;
+					words.push('&');
+				}
+			}
+			continue;
+		}
+		if (psMode && c === '&') {
+			if (cmd[i + 1] === '&') { end(); i++; continue; }
+			const psCallOp = (words.length === 0 && cur === '' && !quoted) ||
+				(cur !== '' && !quoted && cur.endsWith('=')) ||
+				(cur === '' && !quoted && words.length > 0 && (
+					words[words.length - 1] === '=' ||
+					words[words.length - 1] === '+=' ||
+					words[words.length - 1].endsWith(')') ||
+					/^(?:return|throw)$/i.test(words[words.length - 1])
+				));
+			if (psCallOp) { end(); words.push('&'); continue; }
+			end();
 			continue;
 		}
 		if (c === ';' || c === '\n' || c === '&' || c === '|') { end(); continue; }
 		if (/\s/.test(c)) { flush(); continue; }
 		cur += c;
 	}
+	if (heredocs.length) cmds.blind = true;
 	end();
 	return cmds;
 }
 
 const SHELL_DIR = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
 const SHELL_READERS = new Set(['cat', 'head', 'tail', 'type', 'gc', 'get-content', 'grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls', 'ls', 'dir', 'gci', 'get-childitem', 'get-item', 'gi', 'wc', 'stat', 'test-path', 'diff', 'less', 'more', 'echo', 'printf', 'write-output', 'write-host', 'get-filehash', 'file', 'jq']);
+const SHELL_PREFIX = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc', 'in']);
+const SHELL_ENV = new Set(['export', 'set', 'declare', 'typeset', 'local', 'unset', 'readonly']);
 const SHELL_RUNNERS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
-const WRAPPERS = new Set(['env', 'xargs', 'time', 'nice', 'nohup', 'sudo', 'doas', 'npx', 'command', 'exec', 'builtin', 'stdbuf', 'timeout']);
+const WRAPPERS = new Set(['env', 'xargs', 'time', 'nice', 'nohup', 'sudo', 'doas', 'npx', 'command', 'exec', 'builtin', 'stdbuf', 'timeout', 'corepack']);
 const SCRIPT_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'py', 'perl', 'ruby']);
 const INLINE_FLAG = /^(?:-e|--eval|-p|--print|-c|-command|\/c|\/k|-[a-z]*[ec])$/i;
 // An inline script joined to its flag: --eval=..., -e=..., -c=....
@@ -351,7 +636,226 @@ const PIPE_WRITERS = new Set(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', '
 // A .NET static call that writes or deletes a file, as PowerShell runs it: [IO.File]::WriteAllText("a", "x").
 const DOTNET_WRITE = /\]::\s*(?:Write|Append|Delete|Move|Copy|Replace|Create|Open|SetAttributes|Encrypt|Decrypt)\w*\s*\(/i;
 // Calls in an inline script that write or delete a file.
-const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
+const SCRIPT_WRITE = /\b(?:write|append|copy|rename|link|symlink|unlink|rm|rmdir|truncate|open|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\w*\s*\(|\bopen\s*\([^)]*['"][wa]|>/i;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The words a command surely writes or deletes. shellWriteTargets' main list holds every path a command may touch, which
+// is right for the graded files but too wide for a test file or a unit's file list: `npm test -- tests/a` writes none.
+
+const NULL_DEVICE = /^(?:\/dev\/(?:null|stdout|stderr|tty)|nul:?|\$null)$/i;
+// PowerShell cmdlets and their own aliases, whose targets are named by parameter or by position.
+const PS_WRITERS = new Set(['set-content', 'sc', 'add-content', 'ac', 'clear-content', 'clc', 'out-file', 'remove-item', 'ri', 'copy-item', 'cpi', 'move-item', 'mi', 'rename-item', 'rni', 'new-item', 'ni', 'tee-object', 'set-itemproperty', 'sp']);
+const PS_VALUED = ['path', 'literalpath', 'filepath', 'destination', 'target', 'value', 'newname', 'name', 'itemtype', 'type', 'encoding', 'filter', 'include', 'exclude', 'stream', 'width', 'inputobject', 'erroraction', 'warningaction', 'variable'];
+
+// The words of a PowerShell file cmdlet that name what it writes; null when it names nothing the guard can see.
+function cmdletWrites(name, args) {
+	const named = {};
+	const free = [];
+	for (let i = 0; i < args.length; i++) {
+		const m = /^-([A-Za-z]+)(?::(.*))?$/s.exec(args[i]);
+		if (!m) { free.push(args[i]); continue; }
+		const key = m[1].toLowerCase();
+		const full = PS_VALUED.find((p) => p === key) || (key.length > 1 ? PS_VALUED.find((p) => p.startsWith(key)) : undefined);
+		if (m[2] !== undefined) named[full || key] = m[2];
+		else if (full) named[full] = args[++i];
+	}
+	const where = named.path ?? named.literalpath ?? named.filepath;
+	const first = where ?? free[0];
+	const second = named.destination ?? free[where === undefined ? 1 : 0];
+	if (name === 'copy-item' || name === 'cpi' || name === 'cp' || name === 'copy') return second === undefined ? null : [second];
+	if (name === 'move-item' || name === 'mi' || name === 'mv' || name === 'move') return first === undefined ? null : [first, ...(second === undefined ? [] : [second])];
+	if (name === 'rename-item' || name === 'rni' || name === 'ren') {
+		const to = named.newname ?? free[where === undefined ? 1 : 0];
+		return first === undefined ? null : [first, ...(to === undefined ? [] : [path.join(path.dirname(unquote(first)), unquote(to))])];
+	}
+	if (name === 'new-item' || name === 'ni') {
+		const itemType = unquote(named.itemtype ?? named.type ?? '');
+		if (/^dir/i.test(itemType)) return [];
+		const dest = named.name !== undefined ? path.join(unquote(first ?? '.'), unquote(named.name)) : first;
+		if (/^(?:hardlink|symboliclink|junction)$/i.test(itemType)) {
+			const linkTarget = named.target ?? named.value;
+			const out = [...(dest !== undefined ? [dest] : []), ...(linkTarget !== undefined ? [linkTarget] : [null])];
+			return out.length ? out : null;
+		}
+		if (named.name !== undefined) return [dest];
+	}
+	if (name === 'remove-item' || name === 'ri' || name === 'rm' || name === 'del') return where !== undefined ? [where] : free.length ? free : null;
+	if (name === 'tee-object' && first === undefined && named.variable !== undefined) return [];
+	return first === undefined ? null : [first];
+}
+
+// The words a command surely writes, read by its name; an empty list for a command that is no file writer.
+function writerWords(name, args, dir) {
+	const values = (flags) => args.flatMap((w, i) => (flags.test(w) && i + 1 < args.length ? [args[i + 1]] : []));
+	const outFile = values(/^-outfile$/i);
+	if (outFile.length) return outFile;
+	if (PS_WRITERS.has(name)) return cmdletWrites(name, args) ?? [null];
+	if (args.some((w) => /^-(?:path|literalpath|destination|filepath)$/i.test(w))) return cmdletWrites(name, args) ?? [];
+	const dosFlags = ['copy', 'move', 'del', 'erase', 'rd', 'rmdir', 'ren', 'rename', 'xcopy', 'robocopy', 'mklink'].includes(name);
+	const operands = (valued = null) => {
+		const out = [];
+		for (let i = 0; i < args.length; i++) {
+			if (valued && valued.test(args[i])) { i++; continue; }
+			if (/^-./.test(args[i]) || (dosFlags && /^\/[A-Za-z?](?::.*)?$/.test(args[i]))) continue;
+			out.push(args[i]);
+		}
+		return out;
+	};
+	if (['cp', 'copy', 'ln', 'install', 'mv', 'move'].includes(name)) {
+		const into = [...values(/^(?:-t|--target-directory)$/), ...args.flatMap((w) => { const m = /^--target-directory=(.+)$/s.exec(w); return m ? [m[1]] : []; })];
+		const rest = operands(/^(?:-t|--target-directory)$/);
+		const dest = into[0] ?? (rest.length > 1 ? rest.pop() : undefined);
+		if (dest === undefined) return [];
+		let written = [dest];
+		try { if (fs.statSync(path.resolve(dir, unquote(dest))).isDirectory()) written = rest.map((s) => path.join(unquote(dest), path.basename(unquote(s)))); } catch { /* the destination is a file */ }
+		return name === 'mv' || name === 'move' || name === 'ln' ? [...rest, ...written] : written;
+	}
+	if (['rm', 'del', 'erase', 'rd', 'rmdir', 'unlink', 'shred', 'ren', 'rename', 'tee', 'patch'].includes(name)) return operands();
+	if (name === 'touch') return operands(/^-[drt]$/);
+	if (name === 'truncate') return operands(/^(?:-s|-r|--size|--reference)$/);
+	if (name === 'sed' && args.some((w) => /^(?:-[A-Za-z]*i|--in-place)/.test(w))) {
+		const scripted = args.some((w) => /^(?:-[A-Za-z]*[ef]|--expression|--file)/.test(w));
+		const rest = operands(/^(?:-e|-f|--expression|--file)$/);
+		return scripted ? rest : rest.slice(1);
+	}
+	if (name === 'tar') {
+		const plain = args.map((w) => unquote(w));
+		const bsd = plain.length > 0 && !/^-/.test(plain[0]) ? plain[0] : '';
+		const isList = plain.some((w) => /^--(?:list|diff|compare)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[td]/.test(w))) || (bsd && /[td]/.test(bsd) && !/[xcru]/.test(bsd));
+		if (isList) return [];
+		const isExtract = plain.some((w) => /^--(?:extract|get)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /x/.test(w))) || (bsd && /x/.test(bsd));
+		if (isExtract) {
+			const dirs = [];
+			for (let i = 0; i < plain.length; i++) {
+				const w = plain[i];
+				if ((w === '-C' || w === '--directory') && i + 1 < plain.length) dirs.push(plain[++i]);
+				else if (/^--directory=(.+)$/s.test(w)) dirs.push(w.slice('--directory='.length));
+				else if (/^-C(.+)$/s.test(w)) dirs.push(w.slice(2));
+			}
+			return [...dirs, null];
+		}
+		const isCreate = plain.some((w) => /^--(?:create|append|update)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[cru]/.test(w))) || (bsd && /[cru]/.test(bsd));
+		if (isCreate) {
+			let archive = null;
+			for (let i = 0; i < plain.length; i++) {
+				const w = plain[i];
+				if ((w === '--file' || (/^-[A-Za-z]*f$/.test(w) && !w.startsWith('--'))) && i + 1 < plain.length) { archive = plain[i + 1]; break; }
+				const eq = /^--file=(.+)$/s.exec(w);
+				if (eq) { archive = eq[1]; break; }
+				const joined = /^-[A-Za-z]*f(.+)$/s.exec(w);
+				if (joined && !w.startsWith('--')) { archive = joined[1]; break; }
+			}
+			if (archive === null && bsd && /f/.test(bsd) && plain.length > 1) archive = plain[1];
+			return archive && archive !== '-' ? [archive] : [null];
+		}
+		return [];
+	}
+	if (name === 'unzip') {
+		const plain = args.map((w) => unquote(w));
+		if (plain.some((w) => /^--(?:list|help|version)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[lZtpvh]/.test(w)))) return [];
+		if (!plain.length) return [];
+		const dests = [];
+		for (let i = 0; i < plain.length; i++) {
+			const w = plain[i];
+			if ((w === '-d' || w === '--directory') && i + 1 < plain.length) dests.push(plain[++i]);
+			else if (/^-d(.+)$/s.test(w)) dests.push(w.slice(2));
+			else if (/^--directory=(.+)$/s.test(w)) dests.push(w.slice('--directory='.length));
+		}
+		return [...dests, null];
+	}
+	if (name === 'xcopy' || name === 'robocopy') {
+		const ops = operands();
+		if (name === 'robocopy') return ops.length >= 2 ? [ops[1], null] : ops.length ? [null] : [];
+		return ops.length >= 2 ? [ops[1], null] : ops.length ? [null] : [];
+	}
+	if (name === 'rsync') {
+		const plain = args.map((w) => unquote(w));
+		if (plain.some((w) => /^--(?:dry-run|list-only|help|version)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[nh]/.test(w)))) return [];
+		const valued = /^(?:-e|--rsh|--exclude|--exclude-from|--include|--include-from|--files-from|--filter|--chmod|--chown|--bwlimit|--timeout|--compare-dest|--copy-dest|--link-dest|--backup-dir|--suffix|--log-file|--out-format|--port|--address|--password-file|--temp-dir|--partial-dir|--sockopts)$/;
+		const ops = operands(valued);
+		if (ops.length < 2) return ops.length ? [null] : [];
+		const dest = ops[ops.length - 1];
+		const recursive = ops.length > 2 || plain.some((w) => /^--(?:recursive|archive)$/.test(w) || (/^-[A-Za-z]+$/.test(w) && !w.startsWith('--') && /[ra]/.test(w))) || /[\\/]$/.test(unquote(dest)) || (() => { try { return fs.statSync(path.resolve(dir, unquote(dest))).isDirectory(); } catch { return false; } })();
+		return recursive ? [dest, null] : [dest];
+	}
+	if (name === 'awk' || name === 'gawk') {
+		const plain = args.map((w) => unquote(w));
+		const inplace = plain.some((w, i) => (w === '-i' && /^(?:inplace|xml)$/i.test(plain[i + 1] || '')) || /^-(?:i|l)inplace$/i.test(w) || /^--(?:include|load)=inplace$/i.test(w));
+		if (!inplace) return [];
+		const ops = operands(/^(?:-[ilvFfeEW]|--(?:include|load|assign|field-separator|file|source|exec))$/);
+		const hasProg = plain.some((w) => /^(?:-[efE]|--(?:file|source|exec))(?:=|$)/.test(w));
+		const files = hasProg ? ops : ops.slice(1);
+		return files.length ? files : [null];
+	}
+	if (name === 'mklink') {
+		const ops = operands();
+		return ops.length >= 2 ? ops : ops.length ? [...ops, null] : [null];
+	}
+	if (name === 'dd') return args.flatMap((w) => { const m = /^of=(.+)$/s.exec(unquote(w)); return m ? [m[1]] : []; });
+	if (name === 'sort' || name === 'curl' || name === 'wget') {
+		const flag = name === 'wget' ? 'O' : 'o';
+		const long = name === 'wget' ? '--output-document' : '--output';
+		return args.flatMap((w, i) => {
+			const text = unquote(w);
+			if (text.startsWith(`${long}=`)) return [text.slice(long.length + 1)];
+			const m = new RegExp(`^-[A-Za-z0-9]*?${flag}(.*)$`, 's').exec(text);
+			if (text !== long && (!m || text.startsWith('--'))) return [];
+			return m && m[1] ? [m[1]] : args.slice(i + 1, i + 2);
+		});
+	}
+	return [];
+}
+
+// A string literal at the start of a call's argument list, followed by the next argument or the end of the call.
+const FIRST_LITERAL = /^\s*(?:[rRbBu]{1,2})?(['"`])((?:\\.|(?!\1)[^\\])*)\1\s*(?=[,)])/;
+const SCRIPT_CALL = /\b(writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|copyFileSync|copyFile|cpSync|renameSync|renames|rename|linkSync|link|symlinkSync|symlink|unlinkSync|unlink|rmSync|rmdirSync|rmtree|rmdir|rm|truncateSync|truncate|openSync|open|copytree|copyfile|copy2|copy|move|remove|writeSync|write|Set-Content|Add-Content|Out-File|Remove-Item|Clear-Content)\s*\(/g;
+
+/**
+ * What an inline node or python script writes.
+ *
+ * Args:
+ *     script: the script text
+ *
+ * Returns:
+ *     { files, blind }: the paths named as plain literals, and true when a write's target is not one
+ */
+function scriptWrites(script) {
+	const s = String(script).replace(/\\(["'])/g, '$1');
+	const files = [];
+	let blind = /\[\s*(['"`])(?:write|append|rm|unlink|rename|copy|truncate)\w*\1\s*\]\s*\(/.test(s);
+	for (const m of s.matchAll(SCRIPT_CALL)) {
+		const name = m[1];
+		const before = s.slice(0, m.index);
+		const method = before.endsWith('.');
+		const owner = (/([\w$]+)\.$/.exec(before) || [])[1] || '';
+		// A method on an open handle or a list (f.write, a.remove, d.copy) names no path; the open that made it did.
+		if (method && (name === 'write' || ((name === 'copy' || name === 'remove') && !/^(?:os|fs|shutil)$/.test(owner)) || (name === 'open' && !/^(?:fs|io|codecs|gzip|promises)$/.test(owner)))) continue;
+		const rest = s.slice(m.index + m[0].length);
+		if (/^\s*\)/.test(rest) || (name === 'writeSync' && /^\s*[12]\s*,/.test(rest))) continue;
+		const first = FIRST_LITERAL.exec(rest);
+		if (!first || (first[1] === '`' && first[2].includes('${'))) { blind = true; continue; }
+		const after = rest.slice(first[0].length);
+		if (name === 'open' || name === 'openSync') {
+			const mode = /^,\s*(['"])([^'"]*)\1/.exec(after);
+			if (after.startsWith(')') || (mode && /^r[bt]?$/.test(mode[2]))) continue;
+		}
+		if (/^(?:copy|cpSync|rename|move|link|symlink)/.test(name)) {
+			const second = FIRST_LITERAL.exec(after.replace(/^,/, ''));
+			if (!second || (second[1] === '`' && second[2].includes('${'))) { blind = true; continue; }
+			if (/^(?:rename|move|link|symlink)/.test(name)) files.push(first[2]);
+			files.push(second[2]);
+			continue;
+		}
+		files.push(first[2]);
+	}
+	// A python Path object carries its own path, so its writing methods are read from the Path( ) before them.
+	for (const m of s.matchAll(/\.(?:write_text|write_bytes)\s*\(/g)) {
+		const made = /\bPath\s*\(\s*(['"])([^'"]*)\1\s*\)\s*$/.exec(s.slice(0, m.index));
+		if (made) files.push(made[2]);
+		else blind = true;
+	}
+	return { files, blind };
+}
 
 /**
  * The files and folders a shell command may write or delete, as absolute paths: redirect targets, the words of a
@@ -366,11 +870,14 @@ const SCRIPT_WRITE = /\b(?:write|append|copy|rename|unlink|rm|rmdir|truncate|ope
  *     depth: the nesting of inline shells (internal)
  *
  * Returns:
- *     the absolute target paths, with .dynamic: the targets the guard cannot read
+ *     the absolute target paths, with .dynamic: the targets the guard cannot read; .writes: the paths the command surely
+ *     writes or deletes; and .blind: the surely written targets it cannot read
  */
 function shellWriteTargets(cmd, cwd, depth = 0) {
 	const out = [];
 	out.dynamic = [];
+	out.writes = [];
+	out.blind = [];
 	let dir = path.resolve(cwd || '.');
 	let dirKnown = true;
 	// A Git Bash drive path ("/c/work/x") names "C:/work/x" on win32; path.resolve would read it from the current drive.
@@ -386,10 +893,22 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			if (p !== raw) out.push(path.resolve(dir, raw));
 		}
 	};
+	// A surely written word; null stands for a writer that names no target the guard can see.
+	const written = (w) => {
+		if (w === null) { out.blind.push('an unnamed target'); return; }
+		const p = native(unquote(w));
+		if (!p || p === '&' || p === '--' || NULL_DEVICE.test(p)) return;
+		if (DYNAMIC.test(p) || (!dirKnown && !path.isAbsolute(p))) out.blind.push(p);
+		else out.writes.push(path.resolve(dir, p));
+	};
 	const nested = (script, shell) => {
-		if (depth >= 3) { out.dynamic.push(script); return; }
+		if (depth >= 3) { out.dynamic.push(script); out.blind.push(script); return; }
 		const inner = shell ? shellWriteTargets(script, dir, depth + 1) : null;
-		if (inner) { out.push(...inner); out.dynamic.push(...inner.dynamic); return; }
+		if (inner) { out.push(...inner); out.dynamic.push(...inner.dynamic); out.writes.push(...inner.writes); out.blind.push(...inner.blind); return; }
+		const named = scriptWrites(script);
+		named.files.forEach(written);
+		// A write whose target is built when the script runs cannot be told apart from a write to a graded file.
+		if (named.blind) { out.blind.push(script); out.dynamic.push(script); }
 		if (!SCRIPT_WRITE.test(script)) return;
 		const literals = [...script.matchAll(/(['"`])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2].replace(/\\\\/g, '\\'));
 		// A script that writes with no path the guard can read in it writes somewhere it cannot name.
@@ -401,13 +920,25 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 	const subs = [...text.matchAll(/\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 	for (const inner of subs) nested(inner, true);
 	if (!subs.length && /\$\(|`|[<>]\(/.test(text)) out.dynamic.push(text);
-	for (const all of shellCommands(text)) {
+	const parsed = shellCommands(text);
+	if (parsed.blind) { out.dynamic.push(text); out.blind.push(text); }
+	for (const all of parsed) {
 		const words = [...all];
 		// Wrappers that run the next word as the program; their own flags, numbers and assignments go with them.
 		let fromStdin = false;
 		for (;;) {
-			while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+			if (words.length && words[0] === REDIRECT) {
+				words.shift();
+				if (words.length) { const t = words.shift(); written(t); at(t); }
+				continue;
+			}
+			if (words.length && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
+			if (words.length && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
+			let strippedAssign = false;
+			while (words.length && /^[A-Za-z_][\w-]*(?:\[[^\]]*\])?\+?=/.test(words[0])) { words.shift(); strippedAssign = true; }
+			if (strippedAssign) continue;
 			const first = words.length ? unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '') : '';
+			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
 			if (!WRAPPERS.has(first)) break;
 			if (first === 'xargs') fromStdin = true;
 			words.shift();
@@ -420,8 +951,9 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		// A .NET static call names its file in a quoted argument; with none the guard can read, it writes somewhere unknown.
 		if (words.some((w) => DOTNET_WRITE.test(w))) {
 			const literals = [...words.join(' ').matchAll(/(['"])((?:\\.|(?!\1).)+)\1/g)].map((m) => m[2]);
-			if (!literals.length) out.dynamic.push(words.join(' '));
+			if (!literals.length) { out.dynamic.push(words.join(' ')); out.blind.push(words.join(' ')); }
 			literals.forEach(at);
+			literals.slice(0, 1).forEach(written);
 			continue;
 		}
 		// xargs hands the program its arguments from the input, which the guard cannot read.
@@ -429,7 +961,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		const args = [];
 		for (let i = 0; i < words.length; i++) {
 			if (words[i] !== REDIRECT) { if (i > 0) args.push(words[i]); continue; }
-			if (i + 1 < words.length) at(words[++i]);
+			if (i + 1 < words.length) { written(words[i + 1]); at(words[++i]); }
 		}
 		if (words[0] === REDIRECT) continue;
 		const name = unquote(words[0]).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
@@ -440,12 +972,19 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			continue;
 		}
 		if (SHELL_READERS.has(name)) continue;
+		if (name === '[' || name === '[[' || name === 'test') continue;
+		if (SHELL_ENV.has(name)) continue;
 		if (EVALS.has(name)) {
 			nested(args.map(unquote).join(' '), true);
 			continue;
 		}
+		if ((name === 'return' || name === 'throw') && args.length && !/^['"\d$@\[+-]/.test(args[0])) {
+			nested(args.join(' '), true);
+			continue;
+		}
 		if (PIPE_WRITERS.has(name) && !args.some((w) => w !== REDIRECT && !/^-/.test(w))) {
 			out.dynamic.push(words.join(' '));
+			out.blind.push(words.join(' '));
 			continue;
 		}
 		if (SHELL_RUNNERS.has(name) || SCRIPT_RUNNERS.has(name)) {
@@ -459,7 +998,7 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 			if (shell && args.some((w) => /^-e(ncodedcommand|nc|c)?$/i.test(w) && !/^-e$/i.test(w))) out.dynamic.push(args.join(' '));
 			if (script !== null) nested(script, shell);
 			// perl -i and -pi edit their file arguments in place.
-			if (name === 'perl' && args.some((w) => /^-[a-z]*i/.test(w))) args.filter((w, k) => !/^-/.test(w) && k !== flag + 1).forEach(at);
+			if (name === 'perl' && args.some((w) => /^-[a-z]*i/.test(w))) args.filter((w, k) => !/^-/.test(w) && k !== flag + 1).forEach((w) => { written(w); at(w); });
 			continue;
 		}
 		if (name === 'git') {
@@ -497,9 +1036,17 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 					const target = rest.slice(1).find((w) => !/^-/.test(unquote(w)));
 					if (target !== undefined) at(target);
 				}
+			const applyReadOnly = sub === 'apply' && rest.some((w) => /^--(?:check|stat|numstat|summary)$/.test(unquote(w))) && !rest.some((w) => unquote(w) === '--apply');
 			if (runs || (sub && !GIT_WRITES.has(sub) && !GIT_CONTENT.has(sub) && !GIT_KNOWN.has(sub))) out.dynamic.push(words.join(' '));
-			else if (GIT_CONTENT.has(sub) && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) out.dynamic.push(words.join(' '));
+			else if (GIT_CONTENT.has(sub) && !applyReadOnly && !(sub === 'stash' && /^(?:list|show)$/i.test(unquote(paths[0] || '')))) {
+				out.dynamic.push(words.join(' '));
+				if (sub === 'apply') out.blind.push(words.join(' '));
+			}
 			else if (GIT_WRITES.has(sub)) {
+				// checkout also names a branch: only a path after "--" or one on disk is surely a file it writes.
+				const dashed = rest.indexOf('--');
+				if (sub === 'rm' || sub === 'mv' || sub === 'restore') paths.forEach(written);
+				else if (sub === 'checkout') paths.filter((w) => (dashed >= 0 && rest.indexOf(w) > dashed) || fs.existsSync(path.resolve(dir, unquote(w)))).forEach(written);
 				paths.forEach(at);
 				// clean and restore with no path write the whole tree.
 				if (!paths.length && (sub === 'clean' || sub === 'restore')) out.dynamic.push(words.join(' '));
@@ -514,6 +1061,9 @@ function shellWriteTargets(cmd, cwd, depth = 0) {
 		}
 		// dd writes the file its of= word names.
 		if (name === 'dd') for (const w of args) { const of = /^of=(.+)$/s.exec(unquote(w)); if (of) at(of[1]); }
+		// sort writes the file joined to its -o (sort -orules/core.md).
+		if (name === 'sort') for (const w of args) { const o = /^-[A-Za-z0-9]*o(.+)$/s.exec(unquote(w)); if (o && !unquote(w).startsWith('--')) at(o[1]); }
+		writerWords(name, args, dir).forEach(written);
 		args.filter((w) => !/^-/.test(w)).forEach(at);
 	}
 	return out;
@@ -792,7 +1342,11 @@ function fileFaults(src) {
 		if (!reason) faults.push([`skip:${lines[i].trim()}`, `line ${i + 1}: a skipped, only or todo test with no skip-reason line`]);
 	});
 	// A raw temp folder outside comments (rule:test-integrity): tests make temp folders through kit-temp.cjs.
-	if (/(?:\btmpdir|\b(?:mkdtempSync|mkdtemp))\s*\(/.test(code.join('\n')) && !/\bkit-?temp\b|\bkitTemp\b/i.test(stripComments(src))) faults.push(['raw-temp', 'a raw temp folder: use kit-temp.cjs']);
+	// A bracket call (fs['mkdtempSync']) is the same call: it counts when its "[" is code, not text in a string.
+	const bracketTemp = lines.some((l, i) => [...l.matchAll(/\[\s*(['"`])(?:mkdtempSync|mkdtemp|tmpdir)\1\s*\]\s*\(/g)].some((m) => code[i][m.index] === '['));
+	// The helper counts when the code uses its name or a string names its file; a string that merely says kitTemp does not.
+	const helper = /\bkit_?temp\b/i.test(code.join('\n')) || /(['"`])(?:[^'"`\n]*\/kit-temp(?:\.[cm]?js)?|kit-temp\.[cm]?js)\1/i.test(stripComments(src));
+	if ((bracketTemp || /(?:\btmpdir|\b(?:mkdtempSync|mkdtemp))\s*\(/.test(code.join('\n'))) && !helper) faults.push(['raw-temp', 'a raw temp folder: use kit-temp.cjs']);
 	for (const name of tests(src).twice) faults.push([`dup:${name}`, `two tests named ${name}`]);
 	return faults;
 }
@@ -929,6 +1483,938 @@ function textAfter(tool, given, current) {
 	return edits.length ? text : null;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Under a gate lock a script file is run only when the kit's installer recorded its bytes: any other script could write
+// a graded file where no guard reads the command. The record is kit-install.json in the Claude folder, outside the repo;
+// nothing inside the repo (.kit/kit-version.json included) names a script as trusted.
+
+// The Claude folder: beside an installed copy of this file, else the one the environment or the user's home names.
+function claudeHome() {
+	const beside = path.dirname(__dirname);
+	if (path.basename(__dirname) === 'kit-hooks' && path.basename(beside) !== 'user' && fs.existsSync(path.join(beside, 'kit-install.json'))) return beside;
+	return process.env.KIT_CLAUDE_HOME || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+// True when a part of rel under root is a link or junction.
+function linkUnder(root, rel) {
+	let at = root;
+	for (const part of rel.split('/')) {
+		at = path.join(at, part);
+		try { if (fs.lstatSync(at).isSymbolicLink()) return true; } catch { return false; }
+	}
+	return false;
+}
+
+// True when the file is a script of the kit's release copy with the bytes the installer recorded.
+function recordedKitScript(file) {
+	try {
+		const record = JSON.parse(fs.readFileSync(path.join(claudeHome(), 'kit-install.json'), 'utf8'));
+		if (typeof record.kitRoot !== 'string' || !path.isAbsolute(record.kitRoot) || !record.kitScripts) return false;
+		const root = path.resolve(record.kitRoot);
+		const rel = relTo(root, file);
+		if (!rel || rel === '.' || !Object.hasOwn(record.kitScripts, rel) || linkUnder(root, rel)) return false;
+		return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === record.kitScripts[rel];
+	} catch {
+		return false;
+	}
+}
+
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|ps1|bat|cmd|py|js|mjs|cjs|ts|pl|rb)$/i;
+// Runner options whose next word is a value, not the script.
+const VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|--test-reporter-destination|-C|--conditions|--title|--input-type|-W|-X|-I|-executionpolicy|-ex|-ep|-version|-windowstyle|-o|-O)$/i;
+const NODE_VALUED_OPTS = /^(?:--test-name-pattern|--test-skip-pattern|--test-concurrency|--test-timeout|--test-shard|-C|--conditions|--title|--input-type)$/;
+const SAFE_NODE_BOOL = /^(?:--test|--test-only|--test-force-exit|--no-warnings|--no-deprecation|--enable-source-maps|--trace-warnings|--trace-uncaught|--preserve-symlinks|--preserve-symlinks-main|--expose-gc|--experimental-strip-types|--experimental-transform-types|--experimental-test-coverage|--experimental-test-module-mocks|--no-experimental-detect-module|--no-experimental-require-module|--no-experimental-strip-types|--pending-deprecation|--throw-deprecation|--frozen-intrinsics|--disallow-code-generation-from-strings|--jitless|--no-addons)$/;
+const SAFE_NODE_JOINED_OPTS = /^(?:--disable-warning|--max-old-space-size|--max-semi-space-size|--v8-pool-size|--unhandled-rejections|--dns-result-order|--experimental-test-isolation)$/;
+const PRELOAD_OPTS = /^(?:-r|--require|--import|--loader|--experimental-loader|--preload|--env-file|--env-file-if-exists|--experimental-config-file|--experimental-default-config-file|--snapshot-blob|--build-snapshot|--build-snapshot-config|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect|--inspect-brk|--inspect-wait|--test-reporter|--test-global-setup|--rcfile|--init-file)$/;
+const UNCONDITIONAL_PRELOAD = /^(?:--env-file(?:-if-exists)?|--experimental-(?:default-)?config-file|--snapshot-blob|--build-snapshot(?:-config)?|--experimental-sea-config|--openssl-config|--entry-url|--run|--inspect(?:-brk|-wait)?)$/;
+const EXEC_ENV_NAME = /^(?:NODE_OPTIONS|BASH_ENV|ENV|PYTHONSTARTUP|PERL5OPT|RUBYOPT|NODE_REPL_EXTERNAL_MODULE|LD_PRELOAD|DYLD_INSERT_LIBRARIES|OPENSSL_CONF|npm_config_[\w-]+|YARN_(?:RC_FILENAME|PLUGINS)|GIT_(?:EXEC_PATH|EXTERNAL_DIFF|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_GLOBAL|CONFIG_SYSTEM))$/i;
+const EXTRA_RUNNERS = new Set(['tsx', 'ts-node', 'ts-node-esm', 'jiti', 'esno', 'babel-node']);
+const PKG_EXEC = new Set(['npx', 'pnpx', 'bunx', 'dlx']);
+const PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn']);
+const SAFE_PKG_SUBS = {
+	npm: new Set(['list', 'ls', 'info', 'view', 'show', 'why', 'explain', 'config', 'cache', 'bin', 'outdated', 'audit', 'root', 'prefix', 'whoami', 'ping']),
+	pnpm: new Set(['list', 'ls', 'info', 'view', 'why', 'config', 'outdated', 'audit', 'licenses', 'root', 'bin']),
+	yarn: new Set(['list', 'info', 'why', 'versions', 'config', 'cache', 'bin', 'global', 'outdated', 'audit', 'licenses']),
+};
+
+// Strip a leading shell `case` pattern ending in an unquoted `)`, returning the remainder of the word or null.
+function stripCasePattern(word, psMode = false) {
+	if (!word || psMode) return null;
+	let i = word[0] === '(' ? 1 : 0;
+	let q = '';
+	for (; i < word.length; i++) {
+		const c = word[i];
+		if (q === "'") {
+			if (c === "'") q = '';
+			continue;
+		}
+		if (q === '"') {
+			if (c === '\\' && i + 1 < word.length) { i++; continue; }
+			if (c === '"') q = '';
+			continue;
+		}
+		if (c === '\\' && i + 1 < word.length) { i++; continue; }
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === '(') return null;
+		if (c === ')') return word.slice(i + 1);
+	}
+	return null;
+}
+
+// True when w contains an unquoted, unescaped '(' or ')'.
+function hasUnquotedParen(w) {
+	let q = '';
+	for (let i = 0; i < w.length; i++) {
+		const c = w[i];
+		if (q === "'") { if (c === "'") q = ''; continue; }
+		if (q === '"') { if (c === '\\' && i + 1 < w.length) { i++; continue; } if (c === '"') q = ''; continue; }
+		if (c === '\\' && i + 1 < w.length) { i++; continue; }
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === '(' || c === ')') return true;
+	}
+	return false;
+}
+
+// True when a GNU long option without '=' uniquely prefixes one of valued and none of bools.
+function isLongOptPrefix(w, valued, bools = []) {
+	if (!w.startsWith('--') || w.includes('=')) return false;
+	const body = w.slice(2).toLowerCase();
+	return body.length >= 1 && valued.some((n) => n.startsWith(body)) && !bools.some((b) => b.startsWith(body));
+}
+const SAFE_PKG_BOOL = /^(?:--version|--help|-v|-V|-h|--json|--all|-a|--long|-l|--silent|-s|--quiet|-q|--parseable|-p|--no-color|--offline)$/;
+const SAFE_PKG_VALUED = {
+	npm: /^(?:--prefix|-C|-w|--workspace|--depth)$/,
+	pnpm: /^(?:--prefix|-C|--dir|--filter|-F|--depth)$/,
+	yarn: /^(?:--cwd)$/,
+};
+const SAFE_PKG_POST_BOOL = /^(?:--version|--help|-v|-V|-h|--json|--all|-a|--long|-l|--silent|-s|--quiet|-q|--parseable|-p|--no-color|--offline|-g|--global|--prod|--production|--dev|--development|--workspaces|-ws|--include-workspace-root|--link|--package-lock-only|--unicode|--no-unicode|--summary)$/;
+const SAFE_PKG_POST_VALUED = {
+	npm: /^(?:--prefix|-C|-w|--workspace|--depth|--omit|--include|--audit-level|--loglevel)$/,
+	pnpm: /^(?:--prefix|-C|--dir|--filter|-F|--depth|--audit-level|--loglevel)$/,
+	yarn: /^(?:--cwd|--depth)$/,
+};
+const DENO_SAFE_SUBS = new Set(['info', 'doc', 'completions', 'help', 'types', 'lint', 'check']);
+const PS_ENV_WRITERS = new Set(['set-item', 'new-item', 'si', 'ni', 'set-content', 'sc', 'add-content', 'ac', 'set-itemproperty', 'sp', 'copy-item', 'cpi', 'cp', 'copy', 'move-item', 'mi', 'mv', 'move', 'rename-item', 'rni', 'ren']);
+const BUILTIN_TEST_REPORTER = /^(?:tap|spec|dot|junit|lcov)$/;
+const STARTS_PROGRAMS = /child_process|worker_threads|\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*)|\beval\s*\(|\bFunction\s*\(|\bexec\s*\(\s*(?:open|compile)|\brunpy\b|\bimportlib\b|['"](?:node:)?vm['"]|process\s*\.\s*(?:binding|dlopen)/;
+
+// The matching closing delimiter index for openCh at open, respecting quotes, escapes, and comments, or -1.
+function findBalancedDelim(text, open, openCh, closeCh, psMode = false) {
+	const esc = psMode ? '`' : '\\';
+	let depth = 0;
+	let q = '';
+	for (let i = open; i < text.length; i++) {
+		const c = text[i];
+		if (q) {
+			if (c === esc && q === '"' && i + 1 < text.length) { i++; continue; }
+			if (c === q) q = '';
+			continue;
+		}
+		if (c === esc && i + 1 < text.length) { i++; continue; }
+		if (psMode && c === '<' && text[i + 1] === '#') {
+			const close = text.indexOf('#>', i + 2);
+			if (close < 0) return -1;
+			i = close + 1;
+			continue;
+		}
+		if (c === '#' && (i === open || /[\s;|&(\n]/.test(text[i - 1]) || (text[i - 1] === '{' && text[i - 2] !== '$'))) {
+			while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+			continue;
+		}
+		if (c === "'" || c === '"') { q = c; continue; }
+		if (c === openCh) depth++;
+		else if (c === closeCh) { depth--; if (depth === 0) return i; }
+	}
+	return -1;
+}
+
+// The matching unescaped backtick index after start, or -1.
+function findClosingBacktick(text, start) {
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === '\\' && i + 1 < text.length) { i++; continue; }
+		if (text[i] === '`') return i;
+	}
+	return -1;
+}
+
+// Subexpressions inside $(...), `...`, <(...), >(...), @(...), ${...:=...}, heredocs, here-strings, and unquoted (...)/{...}.
+function subExprs(text, psMode = false) {
+	const esc = psMode ? '`' : '\\';
+	const exprs = [];
+	const heredocs = [];
+	let blind = false;
+	const scanExpandable = (body) => {
+		for (let k = 0; k < body.length; k++) {
+			const ch = body[k];
+			if (ch === esc && k + 1 < body.length) { k++; continue; }
+			if (ch === '$' && body[k + 1] === '(') {
+				const end = findBalancedDelim(body, k + 1, '(', ')', psMode);
+				if (end < 0) { blind = true; return; }
+				exprs.push(body.slice(k + 2, end));
+				k = end;
+			} else if (!psMode && ch === '`') {
+				const end = findClosingBacktick(body, k + 1);
+				if (end < 0) { blind = true; return; }
+				exprs.push(body.slice(k + 1, end).replace(/\\([`$\\])/g, '$1'));
+				k = end;
+			}
+		}
+	};
+	let q = '';
+	let qStart = -1;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (q === "'") {
+			if (c === "'") { q = ''; qStart = -1; }
+			continue;
+		}
+		if (q === '"') {
+			if (c === esc && i + 1 < text.length) { i++; continue; }
+			if (c === '"') { q = ''; qStart = -1; continue; }
+			if (c === '$') {
+				let next = i + 1;
+				if (!psMode) {
+					while (text[next] === '\\' && (text[next + 1] === '\n' || (text[next + 1] === '\r' && text[next + 2] === '\n'))) {
+						next += text[next + 1] === '\r' ? 3 : 2;
+					}
+				}
+				if (text[next] === '(') {
+					const end = findBalancedDelim(text, next, '(', ')', psMode);
+					if (end < 0) { blind = true; break; }
+					exprs.push(text.slice(next + 1, end));
+					i = end;
+					continue;
+				}
+				if (text[next] === '{') {
+					const end = findBalancedDelim(text, next, '{', '}', psMode);
+					if (end < 0) { blind = true; break; }
+					const inner = text.slice(next + 1, end);
+					const assign = /^([A-Za-z_][\w-]*):?=([\s\S]*)$/.exec(inner);
+					if (assign && EXEC_ENV_NAME.test(assign[1]) && assign[2].trim()) exprs.push(`${assign[1]}=${assign[2]}`);
+					scanExpandable(inner);
+					i = end;
+					continue;
+				}
+			} else if (!psMode && c === '`') {
+				const end = findClosingBacktick(text, i + 1);
+				if (end < 0) { blind = true; break; }
+				exprs.push(text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1'));
+				i = end;
+			}
+			continue;
+		}
+		if (c === esc && i + 1 < text.length) { i++; continue; }
+		if (psMode && c === '<' && text[i + 1] === '#') {
+			const close = text.indexOf('#>', i + 2);
+			if (close < 0) { blind = true; break; }
+			i = close + 1;
+			continue;
+		}
+		if (psMode && c === '@' && (text[i + 1] === '"' || text[i + 1] === "'") && (text[i + 2] === '\n' || (text[i + 2] === '\r' && text[i + 3] === '\n'))) {
+			const hq = text[i + 1];
+			const bodyStart = text[i + 2] === '\r' ? i + 4 : i + 3;
+			const closeRe = new RegExp(`(?:^|\\n)${hq}@(?=$|[\\s;|&)\\r\\n])`);
+			const m = closeRe.exec(text.slice(bodyStart - 1));
+			if (!m) { blind = true; break; }
+			const closeStart = (bodyStart - 1) + m.index + (m[0].startsWith('\n') ? 1 : 0);
+			if (hq === '"') scanExpandable(text.slice(bodyStart, closeStart));
+			i = closeStart + 1;
+			continue;
+		}
+		if (c === '#' && (i === 0 || /[\s;|&(\n]/.test(text[i - 1]) || (text[i - 1] === '{' && text[i - 2] !== '$'))) {
+			while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+			continue;
+		}
+		if (!psMode && c === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+			const hd = readHeredoc(text, i);
+			if (hd) {
+				if (hd.blind) { blind = true; break; }
+				heredocs.push(hd);
+				i = hd.end - 1;
+				continue;
+			}
+		}
+		if (!psMode && c === '\n' && heredocs.length) {
+			let pos = i + 1;
+			while (heredocs.length && pos <= text.length) {
+				const hd = heredocs.shift();
+				const bodyStart = pos;
+				let bodyEnd = text.length;
+				let closed = false;
+				while (pos <= text.length) {
+					const nl = text.indexOf('\n', pos);
+					const lineEnd = nl < 0 ? text.length : nl;
+					let line = text.slice(pos, lineEnd).replace(/\r$/, '');
+					if (hd.stripTabs) line = line.replace(/^\t+/, '');
+					if (line === hd.delim) {
+						bodyEnd = pos;
+						pos = nl < 0 ? text.length + 1 : nl + 1;
+						closed = true;
+						break;
+					}
+					pos = nl < 0 ? text.length + 1 : nl + 1;
+				}
+				if (!hd.quoted) {
+					const body = text.slice(bodyStart, bodyEnd);
+					scanExpandable(body);
+				}
+				if (!closed) { blind = true; break; }
+			}
+			if (blind || heredocs.length) { blind = true; break; }
+			i = Math.min(pos, text.length) - 1;
+			continue;
+		}
+		if (c === "'" || c === '"') { q = c; qStart = i; continue; }
+		if (!psMode && c === '`') {
+			const end = findClosingBacktick(text, i + 1);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1'));
+			i = end;
+			continue;
+		}
+		if (c === '$') {
+			let next = i + 1;
+			if (!psMode) {
+				while (text[next] === '\\' && (text[next + 1] === '\n' || (text[next + 1] === '\r' && text[next + 2] === '\n'))) {
+					next += text[next + 1] === '\r' ? 3 : 2;
+				}
+			}
+			if (text[next] === '(') {
+				const end = findBalancedDelim(text, next, '(', ')', psMode);
+				if (end < 0) { blind = true; break; }
+				exprs.push(text.slice(next + 1, end));
+				i = end;
+				continue;
+			}
+			if (text[next] === '{') {
+				const end = findBalancedDelim(text, next, '{', '}', psMode);
+				if (end < 0) { blind = true; break; }
+				const inner = text.slice(next + 1, end);
+				const assign = /^([A-Za-z_][\w-]*):?=([\s\S]*)$/.exec(inner);
+				if (assign && EXEC_ENV_NAME.test(assign[1]) && assign[2].trim()) exprs.push(`${assign[1]}=${assign[2]}`);
+				scanExpandable(inner);
+				i = end;
+				continue;
+			}
+		}
+		if ((c === '<' || c === '>' || c === '@') && text[i + 1] === '(') {
+			const end = findBalancedDelim(text, i + 1, '(', ')', psMode);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 2, end));
+			i = end;
+			continue;
+		}
+		if (c === '(' || c === '{') {
+			const closeCh = c === '(' ? ')' : '}';
+			const end = findBalancedDelim(text, i, c, closeCh, psMode);
+			if (end < 0) { blind = true; break; }
+			exprs.push(text.slice(i + 1, end));
+			i = end;
+		}
+	}
+	if (heredocs.length) blind = true;
+	if (!blind && q && qStart >= 0) {
+		const tail = text.slice(qStart + 1);
+		if (psMode ? /\$\(/.test(tail) : /\$\(|`/.test(tail)) blind = true;
+	}
+	return { exprs, blind };
+}
+
+/**
+ * The script a command runs that the installer did not record, in words, or null.
+ *
+ * Args:
+ *     cmd: the command text
+ *     cwd: the folder it runs in
+ *     top: the worktree top
+ *     depth: the nesting of inline shells (internal)
+ *
+ * Returns:
+ *     what would run, or null
+ */
+function unrecordedRun(cmd, cwd, top, depth = 0, forcePs = null) {
+	if (depth > 3) return 'a command nested too deep to read';
+	const rawCmd = String(cmd || '');
+	if (forcePs === null && /[\\`]|@["']|<#|&\s*@?\(/.test(rawCmd)) {
+		return unrecordedRun(rawCmd, cwd, top, depth, false) || unrecordedRun(rawCmd, cwd, top, depth, true);
+	}
+	const psMode = Boolean(forcePs);
+	let dir = path.resolve(cwd);
+	let inEnvDrive = false;
+	const native = (p) => (process.platform === 'win32' ? p.replace(/^\/([A-Za-z])(\/.*)?$/s, (m, d, rest) => `${d}:${rest || '/'}`) : p);
+	const file = (word) => {
+		if (DYNAMIC.test(word)) return word;
+		const full = path.resolve(dir, native(word));
+		return recordedKitScript(full) ? null : word;
+	};
+	// node --test runs test files only: each named one must be a test file that is there and is no link.
+	const testFile = (word) => {
+		const full = path.resolve(dir, native(word));
+		const where = placeOf(full);
+		if (/[*?[]/.test(word)) return isTestFile(word) ? null : word;
+		const ok = where && isTestFile(where.rel) && fs.existsSync(full) && !linkUnder(where.top, where.rel);
+		return ok ? null : file(word);
+	};
+	const inline = (script) => {
+		if (STARTS_PROGRAMS.test(script)) return 'an inline script that starts a program or runs code it builds';
+		for (const m of script.matchAll(/\b(?:require|import)\s*\(\s*([^)]*)\)|\bfrom\s+(['"])((?:\.|\/|[A-Za-z]:)[^'"]*)\2/g)) {
+			const lit = m[3] !== undefined ? [m[0], '', m[3]] : /^\\?(['"`])([^'"`$]*)\\?\1\s*$/.exec(m[1].trim());
+			if (!lit) return 'an inline script that loads a module it builds';
+			if (/^(?:\.|\/|\\|[A-Za-z]:)/.test(lit[2]) && !/\.json$/i.test(lit[2])) { const held = file(lit[2]); if (held) return held; }
+		}
+		// A python import of a module that sits in the folder runs that file.
+		for (const m of script.matchAll(/(?:^|[;\n])\s*(?:from|import)\s+([A-Za-z_]\w*)/g)) {
+			if (fs.existsSync(path.join(dir, `${m[1]}.py`)) || fs.existsSync(path.join(dir, m[1], '__init__.py'))) return `${m[1]}.py`;
+		}
+		return null;
+	};
+	const checkPreload = (opt, loaded) => {
+		if (UNCONDITIONAL_PRELOAD.test(opt)) return `${opt} ${loaded || 'preload'}`;
+		if (!loaded) return `${opt} preload`;
+		if (opt === '--test-reporter' && BUILTIN_TEST_REPORTER.test(loaded)) return null;
+		return file(loaded);
+	};
+	const subs = subExprs(rawCmd, psMode);
+	if (subs.blind) return 'a command substitution the guard cannot parse';
+	for (const inner of subs.exprs) {
+		const held = unrecordedRun(inner, dir, top, depth + 1);
+		if (held) return held;
+	}
+	const parsed = shellCommands(rawCmd, psMode);
+	if (parsed.blind) return 'a command with an unclosed heredoc the guard cannot parse';
+	let caseDepth = 0;
+	for (const all of parsed) {
+		const words = [...all];
+		for (;;) {
+			if (words.length && words[0] === REDIRECT) { words.shift(); if (words.length) words.shift(); continue; }
+			if (!psMode && words.length && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
+			if (!psMode && words.length && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
+			if (psMode && words.length && words[0] === '&') {
+				words.shift();
+				if (words.length && (words[0].startsWith('(') || words[0].startsWith('@('))) return `& ${words[0]}`;
+				continue;
+			}
+			let strippedAssign = false;
+			while (words.length && /^[A-Za-z_][\w-]*(?:\[[^\]]*\])?\+?=/.test(unquote(words[0]))) {
+				const m = /^([A-Za-z_][\w-]*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/.exec(unquote(words[0]));
+				if (m && EXEC_ENV_NAME.test(m[1]) && (m[2] === '+' || m[3].trim())) return words[0];
+				words.shift();
+				strippedAssign = true;
+			}
+			if (strippedAssign) continue;
+			const first = words.length ? unescapeWord(words[0], psMode).toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/, '') : '';
+			if (!psMode && first === 'case') {
+				const inIdx = words.findIndex((w, idx) => idx >= 2 && unescapeWord(w, psMode).toLowerCase() === 'in');
+				caseDepth++;
+				if (inIdx >= 2) { words.splice(0, inIdx + 1); continue; }
+				words.length = 0;
+				break;
+			}
+			if (!psMode && first === 'esac' && caseDepth > 0) {
+				caseDepth--;
+				words.shift();
+				continue;
+			}
+			if (!psMode && caseDepth > 0) {
+				const afterCase = words.length ? stripCasePattern(words[0], false) : null;
+				if (afterCase !== null) {
+					if (afterCase) words[0] = afterCase;
+					else words.shift();
+					continue;
+				}
+				if (words.length >= 2 && words[1].startsWith(')') && !hasUnquotedParen(words[0].startsWith('(') ? words[0].slice(1) : words[0])) {
+					words.shift();
+					const rest = words[0].slice(1);
+					if (rest) words[0] = rest;
+					else words.shift();
+					continue;
+				}
+				if (words.length >= 2 && words[0] === '(') {
+					if (words.length >= 3 && !hasUnquotedParen(words[1]) && words[2].startsWith(')')) {
+						words.splice(0, 2);
+						const rest = words[0].slice(1);
+						if (rest) words[0] = rest;
+						else words.shift();
+						continue;
+					}
+					const spacedAfter = stripCasePattern(words[1], false);
+					if (spacedAfter !== null) {
+						words.shift();
+						if (spacedAfter) words[0] = spacedAfter;
+						else words.shift();
+						continue;
+					}
+				}
+			}
+			if (SHELL_PREFIX.has(first)) { words.shift(); continue; }
+			if (!WRAPPERS.has(first) || PKG_EXEC.has(first)) break;
+			words.shift();
+			while (words.length) {
+				if (words[0] === REDIRECT) { words.shift(); if (words.length) words.shift(); continue; }
+				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(words[0])) { words.shift(); if (words.length) words.shift(); continue; }
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(words[0])) { words.shift(); continue; }
+				const peek = unescapeWord(words[0], psMode);
+				if (peek === '--') { words.shift(); break; }
+				const isTimeoutDur = first === 'timeout' && /^(?:\d+(?:\.\d+)?[smhd]?|infinity)$/i.test(peek);
+				if (!/^-/.test(peek) && !isTimeoutDur) break;
+				const w = unescapeWord(words.shift(), psMode);
+				const sm = /^--([a-z-]+)(?:=|$)/i.exec(w);
+				if (first === 'env' && (/^-[a-zA-Z0]*S/.test(w) || (sm && sm[1].length >= 1 && 'split-string'.startsWith(sm[1].toLowerCase())))) return all.join(' ');
+				const takesVal =
+					(first === 'env' && ((!w.startsWith('--') && /^-[a-zA-Z0]*[uCa]$/.test(w)) || isLongOptPrefix(w, ['unset', 'chdir', 'argv0', 'block-signal', 'default-signal', 'ignore-signal'], ['ignore-environment', 'null', 'debug', 'help', 'version']))) ||
+					(first === 'timeout' && ((!w.startsWith('--') && /^-[a-zA-Z]*[sk]$/.test(w)) || isLongOptPrefix(w, ['signal', 'kill-after'], ['preserve-status', 'foreground', 'verbose', 'help', 'version']))) ||
+					(first === 'nice' && (w === '-n' || isLongOptPrefix(w, ['adjustment'], ['help', 'version']))) ||
+					((first === 'sudo' || first === 'doas') && ((!w.startsWith('--') && /^-[a-zA-Z]*[ugCDhprRtTU]$/.test(w)) || isLongOptPrefix(w, ['user', 'other-user', 'group', 'close-from', 'chdir', 'host', 'prompt', 'role', 'chroot', 'type', 'command-timeout'], ['askpass', 'background', 'bell', 'edit', 'help', 'keep-timestamp', 'list', 'login', 'non-interactive', 'preserve-env', 'remove-timestamp', 'reset-timestamp', 'set-home', 'shell', 'stdin', 'validate', 'version']))) ||
+					(first === 'xargs' && ((!w.startsWith('--') && /^-[a-zA-Z0]*[adEILlnPs]$/.test(w)) || isLongOptPrefix(w, ['arg-file', 'delimiter', 'eof', 'replace', 'max-lines', 'max-args', 'max-procs', 'max-chars', 'process-slot-var'], ['null', 'exit', 'interactive', 'no-run-if-empty', 'open-tty', 'verbose', 'show-limits', 'help', 'version']))) ||
+					(first === 'exec' && !w.startsWith('--') && /^-[a-zA-Z]*a$/.test(w)) ||
+					(first === 'stdbuf' && ((!w.startsWith('--') && /^-[a-zA-Z]*[ioe]$/.test(w)) || isLongOptPrefix(w, ['input', 'output', 'error'], ['help', 'version']))) ||
+					(first === 'time' && ((!w.startsWith('--') && /^-[a-zA-Z]*[fo]$/.test(w)) || isLongOptPrefix(w, ['format', 'output'], ['append', 'portability', 'quiet', 'verbose', 'help', 'version'])));
+				if (takesVal && words.length) words.shift();
+			}
+		}
+		if (!words.length || words[0] === REDIRECT) continue;
+		const args = [];
+		for (let i = 1; i < words.length; i++) {
+			if (words[i] === REDIRECT) i++;
+			else args.push(words[i]);
+		}
+		const program = unescapeWord(words[0], psMode);
+		const name = program.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+		const rawAll = all.join(' ');
+		const joinedAll = all.map((w) => unescapeWord(w, psMode)).join(' ');
+		if (/::\s*(?:\$|['"(\[])|(?:\$\w+|\]|\))\s*\.\s*(?:\$\w+|['"][^'"]*['"]|\([^)]*\))\s*\(/.test(rawAll) || /(?:::|\.)\s*SetEnvironmentVariable\b|\.\s*(?:GetMethods?|GetMembers?|InvokeMember)\s*\(/i.test(joinedAll)) return 'SetEnvironmentVariable';
+		if (/::\s*Create\s*\(|\.\s*(?:InvokeScript|NewScriptBlock|ExpandString)\s*\(|(?:Diagnostics\.)?Process\]\s*::\s*(?:Start|new)\s*\(/i.test(joinedAll)) return 'an inline PowerShell script evaluator';
+		const checkPsAssignRhs = () => {
+			let rhs = [];
+			const eq = words[0].indexOf('=');
+			if (eq >= 0) {
+				const tail = words[0].slice(eq + 1);
+				rhs = tail ? [tail, ...args] : args;
+			} else if (/^\+?=$/.test(args[0] || '')) {
+				rhs = args.slice(1);
+			}
+			if (rhs.length && !/^['"\d$@\[+-]/.test(rhs[0])) return unrecordedRun(rhs.join(' '), dir, top, depth + 1);
+			return null;
+		};
+		const psEnv = /^\$\{?env:([A-Za-z_][\w-]*)\}?(?:(\+?)=([\s\S]*))?$/i.exec(program);
+		if (psEnv && (psEnv[3] !== undefined || /^\+?=$/.test(args[0] || ''))) {
+			if (EXEC_ENV_NAME.test(psEnv[1])) {
+				const val = psEnv[3] !== undefined ? psEnv[3] : (args[0] === '=' ? (args.length > 1 ? unquote(args[1]) : '1') : '1');
+				if (psEnv[2] === '+' || val.trim()) return program;
+			}
+			const held = checkPsAssignRhs();
+			if (held) return held;
+			continue;
+		}
+		const isPlainPsAssign = words[0].startsWith('$') && /^\$\{?[A-Za-z_][\w:]*\}?(?:\+?=|$)/.test(program) && (program.includes('=') || /^\+?=$/.test(args[0] || ''));
+		if (isPlainPsAssign) {
+			const held = checkPsAssignRhs();
+			if (held) return held;
+			continue;
+		}
+		if (hasProgramExpansion(words[0], psMode)) return program;
+		if (/^\.(?:@?\(|['"])/.test(words[0])) return program;
+		if (words[0].startsWith('(')) {
+			const cmdText = [words[0], ...args].join(' ');
+			if (/^\(\s*(?:['"+$[\]`]|-)/.test(cmdText)) return program;
+			const closeIdx = findBalancedDelim(cmdText, 0, '(', ')', psMode);
+			if (closeIdx < 0 || cmdText.slice(closeIdx + 1).trim()) return program;
+		}
+		if ((name === 'return' || name === 'throw') && args.length && !/^['"\d$@\[+-]/.test(args[0])) {
+			const held = unrecordedRun(args.join(' '), dir, top, depth + 1);
+			if (held) return held;
+			continue;
+		}
+		if (name === 'start-process' || name === 'saps' || name === 'start' || name === 'invoke-command' || name === 'icm' || name === 'add-type' || name === 'start-job' || name === 'sajb' || name === 'start-threadjob' || name === 'invoke-item' || name === 'ii' || name === 'invoke-cimmethod' || name === 'invoke-wmimethod' || name === 'iwmi' || name === 'cscript' || name === 'wscript' || name === 'mshta' || name === 'rundll32' || name === 'regsvr32') return program;
+		if (name === 'wmic') {
+			const badFmt = args.some((a) => {
+				const u = unescapeWord(a, psMode);
+				if (/^\/format$/i.test(u)) return true;
+				const fm = /^\/format\s*:(.*)$/i.exec(u);
+				return Boolean(fm && !/^(?:csv|hform|htable|list|mof|rawxml|table|value|xml)$/i.test(fm[1].trim()));
+			});
+			if (/\b(?:call|create)\b/i.test(joinedAll) || badFmt || args.some((a) => DYNAMIC.test(unquote(a)))) return program;
+		}
+		if (name === 'new-object' && (args.some((a) => { const m = /^-([a-z]+)(?:$|:)/i.exec(unescapeWord(a, psMode)); return Boolean(m && 'comobject'.startsWith(m[1].toLowerCase())); }) || /Diagnostics\.Process|ScriptControl|(?:System\.)?Management\.Automation\.PowerShell|WScript\.Shell|Shell\.Application/i.test(joinedAll) || args.some((a) => DYNAMIC.test(unquote(a)) || /^@[A-Za-z_]/.test(unquote(a)) || /[+(]/.test(a)))) return program;
+		if (name === 'watch') {
+			if (args.length === 1 && /^(?:--version|--help|-v|-h)$/.test(unescapeWord(args[0], psMode))) continue;
+			let wi = 0;
+			while (wi < args.length) {
+				if (!psMode && /^(?:\d+)?(?:<<<|<>|<&|<)$/.test(args[wi])) { wi += 2; continue; }
+				if (!psMode && /^(?:\d+)?(?:<<[^<]|<<<.+|<(?:&|\d|<|>)?[^(\s].*)$/.test(args[wi])) { wi++; continue; }
+				const w = unescapeWord(args[wi], psMode);
+				if (w === '--') { wi++; break; }
+				if (!/^-/.test(w)) break;
+				wi++;
+				if ((!w.startsWith('--') && /^-[a-zA-Z]*[nq]$/.test(w)) || isLongOptPrefix(w, ['interval', 'equexit'], ['errexit'])) wi++;
+			}
+			const rest = args.slice(wi).map((w) => unescapeWord(w, psMode)).join(' ');
+			if (!rest.trim()) return program;
+			const held = unrecordedRun(rest, dir, top, depth + 1);
+			if (held) return held;
+			continue;
+		}
+		if (PS_ENV_WRITERS.has(name)) {
+			const envPath = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)[\\/]*([A-Za-z_][\w-]*)$/i;
+			const envPrefix = /^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)/i;
+			const envGlobOrExpr = /[*?[\](+,]/;
+			const collapsed = args.join(' ').replace(/['"]\s*\+\s*['"]/g, '');
+			const rawTokens = [...args, ...collapsed.split(/\s+/)];
+			const normTokens = [];
+			for (const a of rawTokens) {
+				const stripped = unquote(a).replace(/^-[A-Za-z]+:/i, '');
+				for (const part of stripped.split(',')) {
+					const tok = part.replace(/^(?:@?\()+/, '').replace(/\)+$/, '').trim();
+					if (tok) normTokens.push(tok);
+				}
+			}
+			const hasEnv = inEnvDrive || normTokens.some((n) => envPrefix.test(n));
+			if (normTokens.some((n) => { const em = envPath.exec(n); return Boolean(em && EXEC_ENV_NAME.test(em[1])); })) return program;
+			if (normTokens.some((n) => envPrefix.test(n) && (envGlobOrExpr.test(n) || DYNAMIC.test(n)))) return program;
+			if (hasEnv && normTokens.some((n) => EXEC_ENV_NAME.test(n) || DYNAMIC.test(n) || envGlobOrExpr.test(n) || n === '+' || /^-f$/i.test(n))) return program;
+			if (/^(?:set-item|new-item|si|ni|set-itemproperty|sp)$/.test(name) && args.some((a) => /[+(]/.test(a) && !/^@\(\s*(['"])[^'"*?$+()]+\1(?:\s*,\s*(['"])[^'"*?$+()]+\2)*\s*\)$/.test(a))) return program;
+			if (args.some((a) => /^@[A-Za-z_]/.test(unquote(a)))) return program;
+		}
+		if (name === 'new-psdrive' || name === 'ndr' || name === 'mount') {
+			const collapsed = args.join(' ').replace(/['"]\s*\+\s*['"]/g, '');
+			const check = `${args.map(unquote).join(' ')} ${unquote(collapsed)}`;
+			if (/(?:^|[\s:=\\(\[])(?:Microsoft\.PowerShell\.Core\\)?Environment(?:$|[\s)\],])/i.test(check) || args.some((a) => DYNAMIC.test(unquote(a)) || /^@[A-Za-z_]/.test(unquote(a)) || /[+(]/.test(a))) return program;
+		}
+		if (name === 'setx' && args[0] && EXEC_ENV_NAME.test(unquote(args[0])) && unquote(args[1] || '').trim()) return args[0];
+		if (name === 'export' || name === 'set' || name === 'declare' || name === 'typeset' || name === 'local' || name === 'readonly') {
+			let afterDash = false;
+			let cmdPrompt = false;
+			for (const a of args) {
+				const w = unquote(a);
+				if (!afterDash && w === '--') { afterDash = true; continue; }
+				if (!afterDash && /^-/.test(w)) {
+					if (/^-[a-zA-Z]*n/.test(w)) return a;
+					continue;
+				}
+				if (name === 'set' && /^\/p$/i.test(w)) { cmdPrompt = true; continue; }
+				const eq = w.indexOf('=');
+				const lhs = eq >= 0 ? w.slice(0, eq) : w;
+				if (DYNAMIC.test(lhs)) return a;
+				const m = /^([A-Za-z_][\w-]*)(?:\[[^\]]*\])?(?:(\+?)=([\s\S]*))?$/.exec(w);
+				if (m && EXEC_ENV_NAME.test(m[1]) && (cmdPrompt || m[3] === undefined || m[2] === '+' || m[3].trim())) return a;
+			}
+			continue;
+		}
+		if (name === 'read' || name === 'mapfile' || name === 'readarray') {
+			const valued = name === 'read' ? /^-[dinNptu]$/ : /^-[dnOsuCc]$/;
+			let afterDash = false;
+			for (let i = 0; i < args.length; i++) {
+				const w = unquote(args[i]);
+				if (!afterDash && w === '--') { afterDash = true; continue; }
+				if (!afterDash && /^-/.test(w)) {
+					if (name === 'read') {
+						const am = /^-[A-Za-z]*a(.+)$/.exec(w);
+						if (am && (DYNAMIC.test(am[1]) || EXEC_ENV_NAME.test(am[1]))) return args[i];
+					}
+					if (valued.test(w)) i++;
+					continue;
+				}
+				if (DYNAMIC.test(w)) return args[i];
+				const m = /^([A-Za-z_]\w*)(?:\[|$)/.exec(w);
+				if (m && EXEC_ENV_NAME.test(m[1])) return args[i];
+			}
+			continue;
+		}
+		if (name === 'printf') {
+			for (let i = 0; i < args.length; i++) {
+				const w = unquote(args[i]);
+				if (w === '--') break;
+				if (w === '-v' || (w.startsWith('-v') && w.length > 2)) {
+					const target = w === '-v' ? unquote(args[++i] || '') : w.slice(2);
+					if (DYNAMIC.test(target)) return target;
+					const m = /^([A-Za-z_]\w*)(?:\[|$)/.exec(target);
+					if (m && EXEC_ENV_NAME.test(m[1])) return target;
+				}
+			}
+			continue;
+		}
+		if ((name === 'for' || name === 'select') && args[0] && (DYNAMIC.test(unquote(args[0])) || EXEC_ENV_NAME.test(unquote(args[0])))) return args[0];
+		if (SHELL_DIR.has(name)) {
+			const target = args.find((w) => !/^-/.test(w) || /^-(?:path|literalpath):/i.test(unquote(w)));
+			if (target) {
+				const t = unquote(target).replace(/^-(?:path|literalpath):/i, '');
+				if (/^(?:(?:Microsoft\.PowerShell\.Core\\)?Environment::|env:)/i.test(t)) inEnvDrive = true;
+				else if (!DYNAMIC.test(t)) { inEnvDrive = false; dir = path.resolve(dir, native(t)); }
+			}
+			continue;
+		}
+		if (EVALS.has(name)) {
+			const evalArgs = [...args];
+			if (name === 'eval') {
+				if (evalArgs.length && unescapeWord(evalArgs[0], psMode) === '--') evalArgs.shift();
+			} else {
+				if (evalArgs.some((a) => /[+(]/.test(a) || /^@[A-Za-z_]/.test(unescapeWord(a, psMode)))) return program;
+				if (evalArgs.length) {
+					const head = unescapeWord(evalArgs[0], psMode);
+					const cm = /^-([a-z]+)(?::([\s\S]*))?$/i.exec(head);
+					if (cm) {
+						if (!'command'.startsWith(cm[1].toLowerCase())) return program;
+						if (cm[2] !== undefined) {
+							if (cm[2].trim()) evalArgs[0] = cm[2];
+							else evalArgs.shift();
+						} else {
+							evalArgs.shift();
+						}
+					} else if (/^-/.test(head)) {
+						return program;
+					}
+				}
+				if (!evalArgs.length) return `${name} reading its script from the input`;
+				if (evalArgs.some((a) => /^-/.test(unescapeWord(a, psMode)))) return program;
+			}
+			const held = unrecordedRun(evalArgs.map((w) => unescapeWord(w, psMode)).join(' '), dir, top, depth + 1);
+			if (held) return held;
+			continue;
+		}
+		if (name === 'source' || name === '.') { const held = args.length ? file(unquote(args[0])) : null; if (held) return held; continue; }
+		if (PKG_EXEC.has(name)) {
+			if (args.length === 1 && /^(?:--version|--help|-v|-V|-h)$/.test(unquote(args[0]))) continue;
+			return `${name} running an unrecorded package or script`;
+		}
+		if (PKG_MANAGERS.has(name)) {
+			const valued = SAFE_PKG_VALUED[name];
+			const safeSubs = SAFE_PKG_SUBS[name];
+			let subcmd = '';
+			let subIdx = -1;
+			let sawSafeFlag = false;
+			for (let i = 0; i < args.length; i++) {
+				const w = unquote(args[i]);
+				if (w === '--') return `${name} --`;
+				if (/^-/.test(w)) {
+					const jm = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(w);
+					const opt = jm ? jm[1] : w;
+					if (/^(?:--version|--help|-v|-V|-h)$/.test(w)) { sawSafeFlag = true; continue; }
+					if (!jm && SAFE_PKG_BOOL.test(opt)) continue;
+					if (valued && valued.test(opt)) { if (!jm) i++; continue; }
+					return `${name} ${w}`;
+				}
+				subcmd = w;
+				subIdx = i;
+				break;
+			}
+			if (!subcmd) {
+				if (sawSafeFlag) continue;
+				return `${name} running with no read-only subcommand`;
+			}
+			const lower = subcmd.toLowerCase();
+			const rest = args.slice(subIdx + 1).map(unquote);
+			if (!safeSubs || !safeSubs.has(lower)) return `${name} ${subcmd}`;
+			const postValued = SAFE_PKG_POST_VALUED[name];
+			for (const a of rest) {
+				if (a === '--') break;
+				if (!/^-/.test(a)) continue;
+				const jm = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(a);
+				const opt = jm ? jm[1] : a;
+				if (!jm && SAFE_PKG_POST_BOOL.test(opt)) continue;
+				if (postValued && postValued.test(opt)) continue;
+				return `${name} ${subcmd} ${a}`;
+			}
+			if (lower === 'audit' && rest.some((a) => /^(?:fix|--fix)$/i.test(a))) return `${name} audit fix`;
+			if (lower === 'config' && !(rest.length > 0 && /^(?:list|ls|get)$/i.test(rest[0]))) return `${name} config`;
+			if (lower === 'global' && !(rest.length > 0 && /^(?:list|ls|bin|dir)$/i.test(rest[0]))) return `${name} global`;
+			if (lower === 'cache' && !(rest.length > 0 && /^(?:ls|list|verify|dir)$/i.test(rest[0]))) return `${name} cache`;
+			continue;
+		}
+		const shell = SHELL_RUNNERS.has(name) || name === 'dash' || name === 'ksh';
+		const runner = SCRIPT_RUNNERS.has(name) || EXTRA_RUNNERS.has(name) || name === 'nodejs' || /^python\d(?:\.\d+)?$/.test(name);
+		if (!shell && !runner) {
+			// A program named by its path, or by a script's file name, is a script file when it is one or sits in the worktree.
+			const full = path.resolve(dir, native(program));
+			const pathed = /[\\/]/.test(program);
+			if ((pathed && (SCRIPT_FILE.test(program) || (relTo(top, full) && fs.existsSync(full)))) || (!pathed && SCRIPT_FILE.test(program) && fs.existsSync(full))) {
+				const held = file(program);
+				if (held) return held;
+			}
+			continue;
+		}
+		if (args.some((w) => w.startsWith('<'))) return `${name} reading its script from the input`;
+		const node = name === 'node' || name === 'nodejs';
+		const bunOrDeno = name === 'bun' || name === 'deno';
+		const normOpt = (o) => (node && o.startsWith('--') ? o.replace(/_/g, '-') : o);
+		const isBunDenoConfig = (o) => bunOrDeno && (o === '--config' || o === '-c' || o === '--import-map' || o === '--cwd');
+		let testing = false;
+		let sawTestFile = false;
+		let ran = false;
+		let sub = bunOrDeno;
+		const trailingPreload = (start) => {
+			for (let j = start; j < args.length; j++) {
+				const a = unquote(args[j]);
+				if (a === '--') break;
+				const jm = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(a);
+				const jopt = normOpt(jm ? jm[1] : a);
+				if (isBunDenoConfig(jopt)) return `${name} ${jopt}`;
+				if (PRELOAD_OPTS.test(jopt)) {
+					const held = checkPreload(jopt, jm ? jm[2] : unquote(args[++j] || ''));
+					if (held) return held;
+				} else if (node && !jm && a.startsWith('-r') && a.length > 2) {
+					const held = checkPreload('-r', a.slice(2));
+					if (held) return held;
+				} else if (node && jopt === '--test-reporter-destination') {
+					const dest = jm ? jm[2] : unquote(args[++j] || '');
+					if (!/^(?:stdout|stderr)$/i.test(dest)) return `${name} --test-reporter-destination ${dest}`;
+				} else if (node && /^-/.test(a)) {
+					if (jm) {
+						if (!NODE_VALUED_OPTS.test(jopt) && !SAFE_NODE_JOINED_OPTS.test(jopt)) return `${name} ${a}`;
+					} else if (NODE_VALUED_OPTS.test(jopt)) {
+						j++;
+					} else if (!SAFE_NODE_BOOL.test(jopt)) {
+						return `${name} ${a}`;
+					}
+				} else if (!jm && VALUED_OPTS.test(jopt)) {
+					j++;
+				}
+			}
+			return null;
+		};
+		for (let i = 0; i < args.length; i++) {
+			const w = unquote(args[i]);
+			if (node && w === '--') {
+				if (testing) {
+					for (let k = i + 1; k < args.length; k++) {
+						const held = testFile(unquote(args[k]));
+						if (held) return held;
+						sawTestFile = true;
+					}
+					break;
+				}
+				if (i + 1 >= args.length) return `${name} reading its script from the input`;
+				const held = file(unquote(args[i + 1]));
+				if (held) return held;
+				ran = true;
+				break;
+			}
+			const joined = /^(--?[A-Za-z][\w-]*)=(.*)$/s.exec(w);
+			const opt = normOpt(joined ? joined[1] : w);
+			const value = () => (joined ? joined[2] : unquote(args[++i] || ''));
+			if (isBunDenoConfig(opt)) return `${name} ${opt}`;
+			if (node && opt === '--test-reporter-destination') {
+				const dest = value();
+				if (!/^(?:stdout|stderr)$/i.test(dest)) return `${name} --test-reporter-destination ${dest}`;
+				continue;
+			}
+			if (PRELOAD_OPTS.test(opt)) {
+				const held = checkPreload(opt, value());
+				if (held) return held;
+				continue;
+			}
+			if (node && !joined && w.startsWith('-r') && w.length > 2) {
+				const held = checkPreload('-r', w.slice(2));
+				if (held) return held;
+				continue;
+			}
+			if (/^(?:--version|--help)$|^-[vVh]$|^-version$/i.test(w) && (node || runner)) {
+				const pre = trailingPreload(i + 1);
+				if (pre) return pre;
+				ran = true;
+				break;
+			}
+			if (shell) {
+				const isPs = /^(?:pwsh|powershell)$/.test(name);
+				if (isPs) {
+					const pm = /^-([a-z]+)(?::([\s\S]*))?$/i.exec(w);
+					const p = pm ? pm[1].toLowerCase() : '';
+					if (p === 'c' || (p.length >= 2 && ('command'.startsWith(p) || 'commandwithargs'.startsWith(p)))) {
+						const rest = args.slice(i + 1).map(unquote);
+						const script = pm[2] !== undefined ? [pm[2], ...rest].join(' ') : rest.join(' ');
+						if (!script.trim() || script.trim() === '-') return `${name} reading its script from the input`;
+						const held = unrecordedRun(script, dir, top, depth + 1);
+						if (held) return held;
+						ran = true;
+						break;
+					}
+					if (p === 'e' || p === 'ec' || (p.length >= 2 && 'encodedcommand'.startsWith(p))) return 'an encoded command';
+					if (p === 'f' || (p.length >= 2 && 'file'.startsWith(p))) {
+						const target = pm[2] !== undefined ? pm[2] : unquote(args[++i] || '');
+						const held = file(target);
+						if (held) return held;
+						ran = true;
+						break;
+					}
+				} else if (name === 'cmd' ? /^\/[ck]$/i.test(w) : /^-(?:c|command)$/i.test(w) || /^-[a-z]*c[a-z]*$/.test(w)) {
+					const script = name === 'cmd' ? args.slice(i + 1).map(unquote).join(' ') : unquote(args[i + 1] || '');
+					const held = unrecordedRun(script, dir, top, depth + 1);
+					if (held) return held;
+					ran = true;
+					break;
+				}
+				if (w === '-n' && /^(?:bash|sh|zsh|dash|ksh)$/.test(name)) { ran = true; break; }
+				if (name === 'cmd' && /^\//.test(w)) continue;
+			} else {
+				if (w === '-') return `${name} reading its script from the input`;
+				if (node && !joined && (opt === '-p' || opt === '--print')) {
+					const next = unquote(args[i + 1] || '');
+					if (!next) return `${name} reading its script from the input`;
+					if (next.startsWith('-')) continue;
+				}
+				if (node && (w === '-c' || w === '--check')) { const pre = trailingPreload(i + 1); if (pre) return pre; ran = true; break; }
+				if (/^(?:-e|--eval|--print)$/.test(opt) || ((node || name === 'bun') && /^-p[e]?$/.test(w)) || (!node && !bunOrDeno && w === '-c')) {
+					const script = value();
+					const pre = trailingPreload(i + 1);
+					if (pre) return pre;
+					const held = inline(script);
+					if (held) return held;
+					ran = true;
+					break;
+				}
+				if (name === 'deno' && sub && w === 'eval') {
+					const script = unquote(args[i + 1] || '');
+					const pre = trailingPreload(i + 2);
+					if (pre) return pre;
+					const held = inline(script);
+					if (held) return held;
+					ran = true;
+					break;
+				}
+				if (/^python|^py$/.test(name) && opt === '-m') {
+					const mod = value().split('.')[0];
+					if (fs.existsSync(path.join(dir, `${mod}.py`)) || fs.existsSync(path.join(dir, mod))) return mod;
+					ran = true;
+					break;
+				}
+			}
+			if (opt === '--test' && node) { testing = true; continue; }
+			if (/^-/.test(w)) {
+				if (node) {
+					if (joined) {
+						if (NODE_VALUED_OPTS.test(opt) || SAFE_NODE_JOINED_OPTS.test(opt)) continue;
+						return `${name} ${w}`;
+					}
+					if (NODE_VALUED_OPTS.test(opt)) { i++; continue; }
+					if (!SAFE_NODE_BOOL.test(opt)) return `${name} ${w}`;
+					continue;
+				}
+				if (sub) return `${name} ${w}`;
+				if (!joined && VALUED_OPTS.test(w)) i++;
+				continue;
+			}
+			if (sub) {
+				sub = false;
+				if (w === 'test') { testing = true; continue; }
+				if (w === 'run') continue;
+				if (name === 'deno' && DENO_SAFE_SUBS.has(w)) { const pre = trailingPreload(i + 1); if (pre) return pre; ran = true; break; }
+				if (name === 'bun' && w === 'help') { const pre = trailingPreload(i + 1); if (pre) return pre; ran = true; break; }
+				if (!SCRIPT_FILE.test(w)) return `${name} ${w}`;
+			}
+			if (testing) { const held = testFile(w); if (held) return held; sawTestFile = true; continue; }
+			const held = file(w);
+			if (held) return held;
+			ran = true;
+			break;
+		}
+		// A runner given no script, no inline text and no test run reads its script from the pipe or the keyboard.
+		if (!ran && (!testing || (bunOrDeno && !sawTestFile))) return `${name} reading its script from the input`;
+	}
+	return null;
+}
+
+// A repo that opted out of the kit holds no test write and no script run.
+const optedOut = (top) => fs.existsSync(path.join(top, '.kit', 'no-kit'));
+
 const CONTRACT_SHELLS = new Set(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal']);
 const CONTRACT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
@@ -944,23 +2430,51 @@ const CONTRACT_WRITES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
  *     { held: { file, reason } }, { note }, or null
  */
 function contractCheck(call) {
+	const answer = judgeCall(call);
+	if (answer && answer.held) logCorruptLock(call.cwd);
+	return answer;
+}
+
+// A hold made by a gate lock that cannot be read leaves a row where the lead reads hook errors, so the lock gets fixed.
+function logCorruptLock(cwd) {
+	try {
+		const state = activeGateLock(cwd);
+		const common = state.corrupt ? gitDirs(worktreeTop(cwd))[1] : null;
+		if (!common) return;
+		const row = { kind: 'hook-error', id: 'why-rule', hook: 'why-rule.cjs', tier: 'high', error: `corrupt gate lock (kit-gate-lock): ${state.file}`, at: new Date().toISOString() };
+		fs.appendFileSync(path.join(common, 'kit-guard-open.log'), `${JSON.stringify(row)}\n`);
+	} catch { /* the hold stands without its row */ }
+}
+
+const lockedState = (state) => Boolean(state.corrupt || lockHolds(state.lock));
+
+// The holds on one shell command: the records and graded files first, then, under a gate lock, a test file written past
+// the test contract, a target the guard cannot read, and a script the installer did not record.
+function judgeShell(command, cwd) {
+	const targets = shellWriteTargets(command, cwd);
+	for (const abs of targets) {
+		const held = pathHold(abs);
+		if (held) return { held };
+	}
+	for (const abs of targets.writes) {
+		const where = placeOf(path.resolve(openedName(abs)));
+		if (!where || !isTestFile(where.rel) || optedOut(where.top) || !lockedState(activeGateLock(where.top))) continue;
+		return { held: { file: where.rel, reason: `Held: ${where.rel} is a test file and a gate-lock file is in force; write it with Write or Edit, so the test contract reads it.` } };
+	}
+	const top = worktreeTop(cwd);
+	if (!top || !lockedState(activeGateLock(cwd))) return null;
+	if (targets.dynamic.length) return { held: { file: targets.dynamic[0], reason: `Held: this command writes to ${targets.dynamic[0].slice(0, 80)}, a target the guard cannot read while a gate-lock file is in force; name the file plainly.` } };
+	if (optedOut(top)) return null;
+	const run = unrecordedRun(command, cwd, top);
+	return run ? { held: { file: run, reason: `Held: ${run.slice(0, 80)} is no script the kit's installer recorded, and a gate-lock file is in force; stop and ask the lead.` } } : null;
+}
+
+function judgeCall(call) {
 	const tool = String((call && call.tool_name) || '');
 	const cwd = call && call.cwd;
 	const given = (call && call.tool_input) || {};
 	if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
-	if (CONTRACT_SHELLS.has(tool)) {
-		if (typeof given.command !== 'string') return null;
-		const targets = shellWriteTargets(given.command, cwd);
-		for (const abs of targets) {
-			const held = pathHold(abs);
-			if (held) return { held };
-		}
-		if (targets.dynamic.length) {
-			const state = activeGateLock(cwd);
-			if (state.corrupt || lockHolds(state.lock)) return { held: { file: targets.dynamic[0], reason: `Held: this command writes to ${targets.dynamic[0].slice(0, 80)}, a target the guard cannot read while a gate-lock file is in force; name the file plainly.` } };
-		}
-		return null;
-	}
+	if (CONTRACT_SHELLS.has(tool)) return typeof given.command === 'string' ? judgeShell(given.command, cwd) : null;
 	if (!CONTRACT_WRITES.has(tool)) return null;
 	const file = String(given.file_path || given.notebook_path || '');
 	if (!file) return null;
@@ -980,7 +2494,7 @@ function contractCheck(call) {
 		try { current = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n'); } catch { /* a new file */ }
 		const next = textAfter(tool, given, current);
 		if (next !== null) {
-			const res = lint(next, { file: rel, ...(current !== null ? { oldText: current } : {}) });
+			const res = lint(next, { file: rel, knownRules: loadRuleIndex(where.top), ...(current !== null ? { oldText: current } : {}) });
 			if (!res.ok) return { held: { file: rel, reason: `Held: this write breaks the test contract in ${rel}: ${res.faults.slice(0, 3).join('; ')}.` } };
 		}
 	}
@@ -991,5 +2505,5 @@ function contractCheck(call) {
 module.exports = {
 	NAMED, LOOP, headOf, isTestFile, whyFault, tests, testStarts, codeLines,
 	TWINS, GRADED_FILES, GATE_LOCK_RE, worktreeTop, activeGateLock, lockHolds, shellWriteTargets, relTo, gateHold,
-	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck,
+	heldKind, pathHold, kindFor, hasWeakBody, assertHelpers, lint, movedSame, normImports, textAfter, contractCheck, loadRuleIndex,
 };

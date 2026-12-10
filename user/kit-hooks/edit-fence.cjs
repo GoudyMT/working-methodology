@@ -1,16 +1,18 @@
 // The builder's edit fence (rule:agent-role-table): a PreToolUse hook on Edit and Write in the builder role file.
 // A builder works in its own git worktree; an edit outside it would land in someone else's checkout. When the
 // worktree has a unit file list (one path per line, relative to the worktree) at `git rev-parse --git-path
-// kit-unit-files.txt`, edits are also kept to that list. That path is inside the worktree's own git folder, so the
-// list is never committed and binds only its own worktree. Exit 2 blocks the tool call and tells the builder why; a crash in the fence answers by its tier (K375, below),
-// and the checker and the lead's integration still review the unit.
+// kit-unit-files.txt`, edits are also kept to that list, shell writes included. That path is inside the worktree's own
+// git folder, so the list is never committed and binds only its own worktree. A builder spawned into a new worktree gets
+// its list from the signed ticket the spawn hook staged, on its first call only. Exit 2 blocks the tool call and tells the
+// builder why; a crash in the fence answers by its tier (K375, below), and the checker and the lead's integration still
+// review the unit.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 // The two kit modules load inside the try at the bottom (K375 S1F3): a load crash answers by the tier, not as a bare exit 1.
 let safeSpawn = null;
-let isTestFile = null;
-let tests = null;
-let whyFault = null;
+let whyRule = null;
 
 // K375 (U10): a crash in this hook obeys its tier. hook-error.cjs decides (a deny under high); with the helper missing the
 // call is refused and one row is written, found with fs reads only (no child process, so a stubbed or planted git cannot
@@ -76,6 +78,162 @@ const norm = (p) => {
 	return process.platform === 'win32' ? s.toLowerCase() : s;
 };
 
+const listOf = (listFile) => fs.readFileSync(listFile, 'utf8').split(/\r?\n/).map(norm).filter((p) => p && !p.startsWith('#'));
+const outsideOf = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+
+// A refusal in at most 128 bytes: what, where, the fix and the next step. A long path keeps its end.
+const MAX_DENY = 128;
+function refuse(head, at, tail) {
+	let shown = String(at);
+	const room = MAX_DENY - Buffer.byteLength(head + tail) - 3;
+	if (Buffer.byteLength(shown) > room + 3) shown = `...${Buffer.from(shown).subarray(-Math.max(room, 8)).toString('utf8').replace(/^\uFFFD+/, '')}`;
+	process.stderr.write(`${head}${shown}${tail}\n`);
+	return 2;
+}
+const noList = (type) => refuse('Blocked: ', String(type).slice(0, 40), ' has no file list. Lead: write kit-unit-files.txt (unit-lock.mjs). Report it and stop.');
+const offList = (rel) => refuse('Blocked: ', rel, " is not in this unit's file list. Report it to the lead (kit-unit-files.txt).");
+
+// The Lead's own folders outside any worktree: its auto-memory and the T3 scratch folder.
+function leadFolder(target) {
+	const rel = path.relative(real(os.homedir()), target).replace(/\\/g, '/');
+	const spelled = process.platform === 'win32' ? rel.toLowerCase() : rel;
+	return /^\.claude\/projects\/[^/]+\/memory\/[^/]/.test(spelled) || /^\.t3\/scratch\/[^/]/.test(spelled);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The unit list of an isolated builder, from the signed ticket in <common>/kit-unit-locks/ that the spawn hook keyed by the
+// sha256 of the brief. The ticket is read only before the agent has finished any call that could write: after one, the
+// agent could have made the ticket itself.
+const MUTATING = /^(?:Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|run_command|edit_file|write_file)$/;
+const DAY_MS = 86400000;
+const MAX_TRANSCRIPT = 8 * 1024 * 1024;
+
+const textOf = (content) => (Array.isArray(content) ? content.filter((c) => c && c.type === 'text').map((c) => c.text).join('') : typeof content === 'string' ? content : '');
+const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+const regular = (file) => {
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	return Boolean(st && st.isFile() && !st.isSymbolicLink());
+};
+
+// The agent's own transcript: the one the call names when it is that file, else subagents/agent-<id>.jsonl beside it.
+function transcriptOf(input) {
+	const want = `agent-${input.agent_id}.jsonl`;
+	const named = [input.agent_transcript_path, input.transcript_path].filter((p) => typeof p === 'string' && p);
+	for (const p of named) {
+		const found = path.basename(p) === want ? [p] : [path.join(path.dirname(p), path.basename(p, '.jsonl'), 'subagents', want), path.join(path.dirname(p), 'subagents', want)];
+		const hit = found.find(regular);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+// The brief the agent was started with, when its transcript shows no finished call that could write; else null. A line
+// that cannot be read answers null.
+function turnZeroBrief(file) {
+	if (fs.statSync(file).size > MAX_TRANSCRIPT) return null;
+	let brief = null;
+	const reads = new Set();
+	for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+		if (!line.trim()) continue;
+		const row = JSON.parse(line);
+		if (row.type === 'TOOL_RESULT') {
+			if (!row.tool_name && !row.name) return null;
+			if (MUTATING.test(String(row.tool_name || '')) || MUTATING.test(String(row.name || ''))) return null;
+			continue;
+		}
+		if (row.type === 'USER_INPUT') {
+			if (brief === null) brief = String(row.text || row.content || '');
+			continue;
+		}
+		const message = row.message;
+		if (!message || typeof message !== 'object') continue;
+		const parts = Array.isArray(message.content) ? message.content : [];
+		for (const part of parts) {
+			if (part && part.type === 'tool_use' && !MUTATING.test(String(part.name))) reads.add(part.id);
+			// A result of a call that is not a known reader closes the window, one whose call is not shown included.
+			if (part && part.type === 'tool_result' && !reads.has(part.tool_use_id)) return null;
+		}
+		if (brief === null && message.role === 'user') brief = textOf(message.content);
+	}
+	return brief || null;
+}
+
+// Every red-run key of the repo's worktrees: the spawn hook signs with the key of the folder it ran in.
+function proofKeys(contracts, rootTop, common) {
+	const dirs = new Set([rootTop, path.dirname(common)]);
+	const listed = safeSpawn.gitRead(rootTop, ['worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+	if (listed.status === 0) for (const m of listed.stdout.matchAll(/^worktree (.+)$/gm)) dirs.add(path.resolve(m[1].trim()));
+	return [...dirs].map((d) => contracts.readRedRunKey([d])).filter(Boolean);
+}
+
+// True when the unit has a close row, or the close log cannot be read in full.
+function unitClosed(common, unit) {
+	const file = path.join(common, 'kit-unit-close.jsonl');
+	const st = fs.lstatSync(file, { throwIfNoEntry: false });
+	if (!st) return false;
+	if (!st.isFile()) return true;
+	try {
+		return fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l))
+			.some((row) => String(row.unit).toUpperCase() === unit.toUpperCase() && row.testIntegrity === 0 && row.unitCheck === 0);
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * Writes the unit list of an isolated builder from its signed ticket, claiming the ticket so it is used once.
+ *
+ * Args:
+ *     input: the hook payload
+ *     rootTop: the worktree top of the call
+ *     listFile: where the unit list belongs
+ *
+ * Returns:
+ *     nothing; the list is there afterwards only when a ticket passed every check
+ */
+function hydrateIsolatedUnitList(input, rootTop, listFile) {
+	if (!listFile || fs.existsSync(listFile) || !/^[\w-]+$/.test(String(input.agent_id || '')) || !LISTED_ROLE.test(String(input.agent_type))) return;
+	// Only a linked worktree (a .git file) gets a list this way, never the main checkout.
+	if (!regular(path.join(rootTop, '.git'))) return;
+	const common = commonDirFs(rootTop);
+	const log = common ? transcriptOf(input) : null;
+	if (!log) return;
+	const locks = path.join(common, 'kit-unit-locks');
+	const held = fs.lstatSync(locks, { throwIfNoEntry: false });
+	if (!held || !held.isDirectory() || held.isSymbolicLink()) return;
+	let brief = null;
+	try { brief = turnZeroBrief(log); } catch { return; }
+	if (brief === null) return;
+	// The raw brief first, as the spawn hook hashes it; then the CRLF-folded, trimmed form a client may hand on.
+	const sha = [sha256(brief), sha256(brief.replace(/\r\n/g, '\n').trim())].find((s) => regular(path.join(locks, `${s}.json`)));
+	if (!sha) return;
+	const ticket = path.join(locks, `${sha}.json`);
+	const text = fs.readFileSync(ticket, 'utf8');
+	const row = JSON.parse(text);
+	const age = Date.now() - row.createdAtMs;
+	if (row.promptSha256 !== sha || row.role !== String(input.agent_type).toLowerCase().split(':').pop()) return;
+	if (typeof row.listText !== 'string' || !row.listText.trim() || typeof row.unit !== 'string') return;
+	if (!Number.isInteger(row.createdAtMs) || age < -60000 || age > DAY_MS) return;
+	if (typeof row.crossSession !== 'boolean' || (!row.crossSession && row.session !== input.session_id)) return;
+	const contracts = require('../kit-tools/contracts.mjs');
+	if (!proofKeys(contracts, rootTop, common).some((key) => contracts.verifyProofRow(row, key))) return;
+	if (unitClosed(common, row.unit)) return;
+	const claim = `${ticket}.claim-${process.pid}`;
+	// Another call of this agent claimed it first: the list it writes is the answer.
+	try { fs.renameSync(ticket, claim); } catch (e) { if (e && e.code === 'ENOENT') return; throw e; }
+	if (fs.readFileSync(claim, 'utf8') !== text) return;
+	const tmp = `${listFile}.${process.pid}.tmp`;
+	fs.writeFileSync(tmp, row.listText, { flag: 'wx' });
+	fs.renameSync(tmp, listFile);
+	fs.unlinkSync(claim);
+}
+
+// The list's path in the worktree's own git folder, or '' when git cannot say.
+function listPath(rootTop) {
+	const gitPath = safeSpawn.gitRead(rootTop, ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' });
+	return gitPath.status === 0 ? gitPath.stdout.trim() : '';
+}
+
 // The text a write leaves in its file: Write's content, or the file with each Edit applied in turn. Null when an edit
 // cannot be applied (its old_string is absent or empty, or the content is not text), so the test cannot be parsed.
 function resultOf(tool, input, old) {
@@ -88,18 +246,21 @@ function resultOf(tool, input, old) {
 }
 
 // K368 S1-S5: a test file's write must give each new test( a why line whyFault passes, and a write this check cannot
-// parse is refused and logged. Returns the refusal for stderr, or null to let the write through.
+// parse is refused and logged. Returns the refusal's exit code, or 0 to let the write through.
 function whyRefusal(tool, input, rel, abs, root) {
+	const { tests, whyFault } = whyRule;
 	const old = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
 	const next = resultOf(tool, input, old);
-	if (next === undefined) return null;
+	if (next === undefined) return 0;
 	if (next === null) {
 		try {
 			const common = safeSpawn.gitRead(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
 			if (common.status === 0) fs.appendFileSync(path.join(common.stdout.trim(), 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'edit-fence', file: rel, tool, reason: 'unparsable' })}\n`);
 		} catch { /* the refusal stands without its log row */ }
-		return `Blocked: ${rel} is an unparsable test file: the ${tool} cannot be applied to it, so its tests cannot be checked. Stop and report it.`;
+		process.stderr.write(`Blocked: ${rel} is an unparsable test file: the ${tool} cannot be applied to it, so its tests cannot be checked. Stop and report it.\n`);
+		return 2;
 	}
+	const known = whyRule.loadRuleIndex(root);
 	const oldTests = tests(old);
 	const nextTests = tests(next);
 	const faults = [];
@@ -111,34 +272,73 @@ function whyRefusal(tool, input, rel, abs, root) {
 		// Judged: a new name, a name that newly repeats, and a test whose old why passed and whose new one does not. A legacy
 		// test that never had a passing why stays editable.
 		const fresh = !oldTests.has(name) || (nextTests.twice.has(name) && !oldTests.twice.has(name));
-		const regressed = oldTests.has(name) && !whyFault(oldTests.get(name)) && whyFault(body);
+		const regressed = oldTests.has(name) && !whyFault(oldTests.get(name), known) && whyFault(body, known);
 		if (!fresh && !regressed) continue;
-		const fault = whyFault(body);
+		const fault = whyFault(body, known);
 		if (fault) faults.push(`test "${name}": ${fault}`);
 	}
-	return faults.length ? `Blocked: ${rel} cannot be saved as written. ${faults.join('; ')}. Give each test its own name and a usable why line above it, or report it if you cannot.` : null;
+	if (!faults.length) return 0;
+	// A mistyped rule id is answered with the near one, in the short form.
+	const typo = faults.map((f) => /names rule:([a-z0-9-]+).*did you mean rule:([a-z0-9-]+)\?/.exec(f)).find(Boolean);
+	if (typo) return refuse('Blocked: ', rel, `: unknown rule:${typo[1].slice(0, 30)}; use rule:${typo[2]} and save again.`);
+	process.stderr.write(`Blocked: ${rel} cannot be saved as written. ${faults.join('; ')}. Give each test its own name and a usable why line above it, or report it if you cannot.\n`);
+	return 2;
 }
 
-function main() {
-	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-	where = input.cwd || where;
-	const file = input.tool_input && (input.tool_input.file_path || input.tool_input.notebook_path);
-	const cwd = input.cwd || process.cwd();
-	if (!file) {
-		// A shell call names no file, so which files it writes stays with guard.cjs; but a listed role with no list to be held
-		// to must not run shell calls either, or a unit started before its list was written could write anything.
-		if (!SHELL_TOOL.test(String(input.tool_name)) || !LISTED_ROLE.test(String(input.agent_type))) return 0;
-		const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-		if (top.status !== 0) {
-			// The same answer the Edit path gives: no git top level means no worktree to hold the list against.
-			process.stderr.write(`Blocked: ${input.agent_type} edit has no git worktree to check its file list against. Stop and report it.\n`);
-			return 2;
-		}
-		const gitPath = safeSpawn.gitRead(top.stdout.trim(), ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' });
-		if (gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;
-		process.stderr.write(`Blocked: ${input.agent_type} has no file list. The lead writes kit-unit-files.txt before the unit starts; stop and report it.\n`);
+// A listed role's shell call runs only with a list, and only writes the list's files in its own worktree.
+function shellCall(input, cwd) {
+	if (!SHELL_TOOL.test(String(input.tool_name)) || !LISTED_ROLE.test(String(input.agent_type))) return 0;
+	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+	if (top.status !== 0) {
+		// The same answer the Edit path gives: no git top level means no worktree to hold the list against.
+		process.stderr.write(`Blocked: ${input.agent_type} edit has no git worktree to check its file list against. Stop and report it.\n`);
 		return 2;
 	}
+	const rootTop = path.resolve(top.stdout.trim());
+	const gitPath = safeSpawn.gitRead(rootTop, ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' });
+	const listFile = gitPath.status === 0 ? gitPath.stdout.trim() : '';
+	hydrateIsolatedUnitList(input, rootTop, listFile);
+	const command = input.tool_input && input.tool_input.command;
+	const targets = typeof command === 'string' ? whyRule.shellWriteTargets(command, cwd) : { writes: [], blind: [] };
+	if (targets.writes.length || targets.blind.length) return writingCall(input, rootTop, listFile, targets);
+	// A call that writes nothing needs only the list.
+	if (gitPath.status === 0 && fs.existsSync(gitPath.stdout.trim())) return 0;
+	return noList(input.agent_type);
+}
+
+// A plain file with multiple hard links shares an inode across paths, which may point outside this worktree.
+function hasHardLinks(filePath) {
+	try {
+		const st = fs.lstatSync(filePath);
+		return st.isFile() && st.nlink > 1;
+	} catch { return false; }
+}
+
+// A shell call that writes: every target is one the fence can read, in this worktree and on the list.
+function writingCall(input, rootTop, listFile, targets) {
+	if (!listFile || !fs.existsSync(listFile)) return noList(input.agent_type);
+	if (targets.blind.length) return refuse('Blocked: ', String(input.tool_name), ' writes a target the fence cannot read. Name the file plainly, or use Edit.');
+	const root = real(rootTop);
+	const allowed = listOf(listFile);
+	for (const abs of targets.writes) {
+		const target = real(abs);
+		const rel = path.relative(root, target);
+		if (outsideOf(rel)) return refuse('Blocked: write outside your worktree: ', target, ". Write only your unit's files.");
+		if (hasHardLinks(abs) || (target !== abs && hasHardLinks(target))) return refuse('Blocked: ', rel, ' has multiple hard links (nlink > 1); refuse editing a shared inode.');
+		if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) return refuse('Blocked: ', rel, ' is a test file or the unit list; a builder reports it to the lead.');
+		if (!allowed.includes(norm(rel))) return offList(rel);
+	}
+	return 0;
+}
+
+function main(input) {
+	const file = input.tool_input && (input.tool_input.file_path || input.tool_input.notebook_path);
+	const cwd = input.cwd || process.cwd();
+	// A shell call names no file: what it writes is read from its command.
+	if (!file) return shellCall(input, cwd);
+	// Only the top-level Lead, never a subagent, writes its memory and scratch folders outside the worktree.
+	const isLead = !input.agent_id && !LISTED_ROLE.test(String(input.agent_type));
+	if (isLead && leadFolder(real(path.resolve(cwd, file)))) return 0;
 	// git from node's own folder, never the worktree (build 23).
 	const top = safeSpawn.gitRead(cwd, ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
 	if (top.status !== 0) {
@@ -150,41 +350,41 @@ function main() {
 		return 0;
 	}
 	const root = real(path.resolve(top.stdout.trim()));
-	const target = real(path.resolve(cwd, file));
+	const abs = path.resolve(cwd, file);
+	const target = real(abs);
 	const rel = path.relative(root, target);
 	if (rel.startsWith('..') || path.isAbsolute(rel)) {
 		process.stderr.write(`Blocked: ${target} is outside this builder's worktree (${root}). Edit only files of your unit, in your worktree.\n`);
 		return 2;
 	}
-	if (BUILDER_ROLE.test(String(input.agent_type)) && (isTestFile(rel) || path.basename(rel) === LIST)) {
+	if (LISTED_ROLE.test(String(input.agent_type)) && (hasHardLinks(abs) || (target !== abs && hasHardLinks(target)))) {
+		process.stderr.write(`Blocked: ${rel} has multiple hard links (nlink > 1); refuse editing a shared inode.\n`);
+		return 2;
+	}
+	if (BUILDER_ROLE.test(String(input.agent_type)) && (whyRule.isTestFile(rel) || path.basename(rel) === LIST)) {
 		process.stderr.write(`Blocked: ${rel} is a test file or the unit list, which a builder does not edit. Report it to the lead instead of editing it.\n`);
 		return 2;
 	}
-	const gitPath = safeSpawn.gitRead(root, ['rev-parse', '--path-format=absolute', '--git-path', LIST], { encoding: 'utf8' });
-	const listFile = gitPath.status === 0 ? gitPath.stdout.trim() : '';
+	const listFile = listPath(root);
+	hydrateIsolatedUnitList(input, path.resolve(top.stdout.trim()), listFile);
 	if (listFile && fs.existsSync(listFile)) {
-		const allowed = fs.readFileSync(listFile, 'utf8').split(/\r?\n/).map(norm).filter((p) => p && !p.startsWith('#'));
-		if (!allowed.includes(norm(rel))) {
-			process.stderr.write(`Blocked: ${rel} is not in this unit's file list (git rev-parse --git-path kit-unit-files.txt). Report it to the lead instead of editing it.\n`);
-			return 2;
-		}
+		if (!listOf(listFile).includes(norm(rel))) return offList(rel);
 	} else if (LISTED_ROLE.test(String(input.agent_type))) {
 		// A builder, tester or writer edits only what the lead listed, so with no list it stops.
-		process.stderr.write(`Blocked: ${input.agent_type} has no file list. The lead writes kit-unit-files.txt before the unit starts; stop and report it.\n`);
-		return 2;
+		return noList(input.agent_type);
 	}
-	if (isTestFile(rel)) {
-		const refusal = whyRefusal(input.tool_name, input.tool_input || {}, rel, target, root);
-		if (refusal) { process.stderr.write(`${refusal}\n`); return 2; }
-	}
+	if (whyRule.isTestFile(rel)) return whyRefusal(input.tool_name, input.tool_input || {}, rel, target, root);
 	return 0;
 }
 
 // A crash obeys the tier: under high a deny is exit 2 with its reason on stderr, so an unchecked edit never gets through.
+// The input is read before any kit module loads (K476), so a load crash is logged in the repo of the call.
 try {
-	({ isTestFile, tests, whyFault } = require('./why-rule.cjs'));
+	const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+	where = input.cwd || where;
+	whyRule = require('./why-rule.cjs');
 	safeSpawn = require('./safe-spawn.cjs');
-	process.exitCode = main();
+	process.exitCode = main(input);
 } catch (error) {
 	const reason = failed(error);
 	if (reason) {

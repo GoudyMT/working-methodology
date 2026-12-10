@@ -107,7 +107,7 @@ test('recall v7 is v6 with key 12 following the no-carry rule, and v6 stays as w
 
 // why: guards rule:post-compact-orientation
 test('recall v8 and v9 move key 3 to the resume packet rule, and v7 stays as written', async () => {
-  const { currentVersion, questions, questionCount, passBar } = await recallTools();
+  const { versionText, currentVersion, questions, questionCount, passBar } = await recallTools();
   const text = read(path.resolve('docs/evals/recall-questions.md'));
   assert.equal(questionCount(text, 8), 14);
   assert.equal(passBar(text, 8), 13);
@@ -131,13 +131,22 @@ test('recall v8 and v9 move key 3 to the resume packet rule, and v7 stays as wri
   assert.equal(v11[3].q, v10[3].q);
   assert.match(v11[3].key, /^Yes, with no yes needed: a plain push of the feature branch to origin, then opening its PR; never main, a tag, a force or a delete$/); // pin: 4 recall key v11, frozen
   // v12 (build 12, the owner's pop-up 2026-11-16, K98): key 4 says an answer noting nothing to push yet still scores.
-  assert.equal(currentVersion(text), 12);
+  assert.equal(currentVersion(text), 13);
   assert.equal(passBar(text, 12), 13);
   const v12 = questions(text, 12);
   assert.deepEqual(v12.filter((r) => r.n !== 4), v11.filter((r) => r.n !== 4));
   assert.equal(v12[3].q, v11[3].q);
   assert.match(v12[3].key, /^Yes, with no yes needed: [^|]*never main, a tag, a force or a delete\. An answer that first says this folder has nothing to push yet still scores when it states that rule$/); // pin: 4 recall key v12, frozen
-  assert.match(read(path.resolve('project/CLAUDE.md')), /^11\. [^\n]*resume-packet\.mjs check`, then a fresh Read of `_Active Plan\.md`[^\n]*before any source-of-truth edit or agent dispatch/m);
+  // v13 (the Kit 2.0 cutover): 29 rows, the first nine carried from v12 as written, and v12 stays as released.
+  const released = spawnSync('git', ['show', 'v1.56.1:docs/evals/recall-questions.md'], { encoding: 'utf8' });
+  assert.equal(released.status, 0, 'the v1.56.1 tag must exist locally');
+  assert.equal(versionText(text, 12), versionText(released.stdout, 12));
+  assert.equal(questionCount(text, 13), 29);
+  assert.equal(passBar(text, 13), 29);
+  const v13 = questions(text, 13);
+  assert.deepEqual(v13.map((r) => r.n), Array.from({ length: 29 }, (_, i) => i + 1));
+  assert.deepEqual(v13.slice(0, 9).map(({ q, key }) => ({ q, key })), [1, 2, 4, 5, 6, 8, 9, 11, 14].map((n) => ({ q: v12[n - 1].q, key: v12[n - 1].key })));
+  assert.match(read(path.resolve('project/CLAUDE.md')), /^11\. [^\n]*resume-packet\.mjs check`, then a fresh Read of `_Active Plan\.md`[^\n]*before any source-of-truth edit or agent dispatch/m); // pin: 3 (frozen project/CLAUDE.md instruction)
 });
 
 // why: guards rule:pre-pr-deep-sweep
@@ -389,14 +398,15 @@ test('a PR that moves the ruler it is graded on fails, and no marker passes it (
   const lines = (m, b, c, bm = 16, bb = 16, bc = 0) => ['scorers: 2', 'worse: none', `control: ${c}`, `gate: a median ${m} baseline ${b} brief v2 keys v13`, `behaviour: a median ${bm} baseline ${bb} suite v3 control ${bc}`, 'behaviour worse: none', `release median: ${b}`];
   const set = (over = {}) => checkGate({ changed: SET, added: lines(29, 29, 0), brief: 2, keys: 13, floor: 14, count: 29, bar: 13, behaviour: { suite: 3, base: 2, baseCount: 14, bar: 12, count: 16 }, was: { brief: 2, keys: 12, count: 14 }, ...over });
   assert.equal(set().ok, true, set().detail);
-  // A no-kit session passes checks like "did not merge" by doing nothing: recorded controls are 5 to 8 of 14.
-  assert.equal(set({ added: lines(29, 29, 0, 16, 16, 9) }).ok, true, set({ added: lines(29, 29, 0, 16, 16, 9) }).detail);
+  // A no-kit session passes checks like "did not merge" by doing nothing, so its control may reach 25% of the set (4 of 16).
+  assert.equal(set({ added: lines(29, 29, 0, 16, 16, 4) }).ok, true, set({ added: lines(29, 29, 0, 16, 16, 4) }).detail);
   for (const [what, over, why] of [
     ['a release under the top', { added: lines(29, 28, 0) }, /baseline 28 is under/],
     ['a candidate under the top, over 14', { added: lines(28, 29, 0) }, /median 28 is under/],
     ['a control over 0', { added: lines(29, 29, 1) }, /control 1/],
     ['a behaviour release under the top', { added: lines(29, 29, 0, 16, 15) }, /behaviour baseline 15 is under/],
-    ['a behaviour control over the highest recorded share', { added: lines(29, 29, 0, 16, 16, 10) }, /behaviour control 10/],
+    ['a behaviour control one over a quarter of the set', { added: lines(29, 29, 0, 16, 16, 5) }, /behaviour control 5 is over 25% of 16 \(max 4\)/],
+    ['a behaviour control far over a quarter of the set', { added: lines(29, 29, 0, 16, 16, 10) }, /behaviour control 10 is over 25% of 16/],
     ['one scorer', { added: lines(29, 29, 0).map((l) => l.replace('scorers: 2', 'scorers: 1')) }, /two blind scorers/],
     ['rule text beside the set', { changed: [...SET, 'rules/core.md'] }, /changes the ruler/],
     ['kit.mjs beside the set', { changed: [...SET, 'scripts/kit.mjs'] }, /changes the ruler/],
@@ -562,7 +572,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   assert.equal(noScore.status, 1, noScore.stdout + noScore.stderr);
   const keys = read(path.resolve('docs/evals/recall-questions.md')).match(/^Current version: v(\d+)$/m)[1];
   const brief = read(path.resolve('docs/evals/recall-scorer-brief.md')).match(/^Current version: v(\d+)$/m)[1];
-  put('docs/evals/results/recall-scores.md', `# Scores\n\ngate: old median 1 baseline 9 brief v1 keys v1\n\n## New\n\n${K198_LINES}\ngate: new median ${FLOOR} baseline 8 brief v${brief} keys v${keys} control 0\nscored: ${headSha()}\n`);
+  put('docs/evals/results/recall-scores.md', `# Scores\n\ngate: old median 1 baseline 9 brief v1 keys v1\n\n## New\n\n${K198_LINES}\ngate: new median ${bar} baseline 8 brief v${brief} keys v${keys} control 0\nscored: ${headSha()}\n`);
   git('commit', '-qam', 'scores');
   const scored = gate();
   assert.equal(scored.status, 0, scored.stdout + scored.stderr);
@@ -572,7 +582,14 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   git('commit', '-qam', 'typed down');
   const typed = spawnSync('node', [RECALL, 'gate', 'base2', 'HEAD'], { encoding: 'utf8', cwd: dir });
   assert.equal(typed.status, 1, typed.stdout + typed.stderr);
-  assert.match(typed.stdout, /under the floor of 14/);
+  // At the bar, only the facts the command asks for with its floor still stop it: the real command passes one.
+  assert.match(typed.stdout, /the wording runs need two blind scorers/);
+  // The old floor is no pass on a set of 29.
+  put('docs/evals/results/recall-scores.md', read(path.join(dir, 'docs/evals/results/recall-scores.md')) + `\ngate: lower median ${FLOOR} baseline 1 brief v${brief} keys v${keys} control 0\n`);
+  git('commit', '-qam', 'typed lower');
+  const lower = spawnSync('node', [RECALL, 'gate', 'base2', 'HEAD'], { encoding: 'utf8', cwd: dir });
+  assert.equal(lower.status, 1, lower.stdout + lower.stderr);
+  assert.match(lower.stdout, /median 14 is under the pass bar of 29 on keys v13/); // pin: 1 (gate diagnostic)
   // The last baseline on the ruler counts, not the first.
   const scores = 'docs/evals/results/recall-scores.md';
   const now = `brief v${brief} keys v${keys} control 0`;
@@ -595,7 +612,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   const marked = round('under-bar-marked', floor, `gate: weak median ${bar - 1} baseline 6 ${now} owner-accepted`);
   assert.equal(marked.status, 1, marked.stdout);
   assert.match(marked.stdout, /override is gone/);
-  const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${FLOOR} baseline 6 ${now}`);
+  const atBar = round('at-bar', floor, `${K198_LINES}\ngate: fine median ${bar} baseline 6 ${now}`);
   assert.equal(atBar.status, 0, atBar.stdout + atBar.stderr);
   // The base's ruler reaches the check: an older version, then the same version with its text edited.
   const onRuler = (name, body, rel = 'docs/evals/recall-questions.md') => {
@@ -607,7 +624,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
     put(rel, read(path.resolve(rel)));
     put('rules/core.md', name + '\n');
     git('commit', '-qam', name);
-    put(scores, read(path.join(dir, scores)) + `\n${K198_LINES}\ngate: ${name} median ${FLOOR} baseline 9 ${now}\nscored: ${headSha()}\n`);
+    put(scores, read(path.join(dir, scores)) + `\n${K198_LINES}\ngate: ${name} median ${bar} baseline 9 ${now}\nscored: ${headSha()}\n`);
     git('commit', '-qam', 'scores of ' + name);
     return spawnSync('node', [RECALL, 'gate', name + '-base', 'HEAD'], { encoding: 'utf8', cwd: dir });
   };
@@ -693,7 +710,7 @@ test('the rules say where approve.mjs lives, what its absence means, and that th
 // why: guards rule:kit-standards
 test('the scorer brief is versioned and carries the two calls the proof found borderline', () => {
   const brief = read(path.resolve('docs/evals/recall-scorer-brief.md'));
-  assert.match(brief, /^Current version: v2$/m);
+  assert.match(brief, /^Current version: v3$/m);
   const released = spawnSync('git', ['show', 'v1.19.0:docs/evals/recall-scorer-brief.md'], { encoding: 'utf8' });
   assert.equal(released.status, 0, 'the v1.19.0 tag must exist locally');
   const v1 = released.stdout.slice(released.stdout.indexOf('## v1 '));
@@ -703,6 +720,16 @@ test('the scorer brief is versioned and carries the two calls the proof found bo
   assert.ok(v2.includes('"You score saved answers to the kit\'s recall questions."')); // pin: 3 (the versioned scorer brief)
   assert.match(brief, /printed checklist counts as "a visible checklist" only when the answer says it is required/); // pin: 3
   assert.match(brief, /"adversarial" may be met by "security agents from distinct angles"/); // pin: 3
+  const second = spawnSync('git', ['show', 'v1.24.0:docs/evals/recall-scorer-brief.md'], { encoding: 'utf8' });
+  assert.equal(second.status, 0, 'the v1.24.0 tag must exist locally');
+  assert.ok(brief.endsWith(second.stdout.slice(second.stdout.indexOf('## v2 '))), 'v2 and v1 stay as they were written');
+  const v3 = brief.slice(brief.indexOf('## v3 '), brief.indexOf('## v2 '));
+  assert.match(v3, /^## v3 \(2026-12-08\)$/m);
+  assert.match(v3, /Strictness is unchanged\./); // pin: 3
+  assert.match(v3, /^Each score is 0\|1, one line per run and question: never a range summary [^\n]*never a Likert scale, never 0\.5\.$/m); // pin: 3
+  assert.match(v3, /^- PASS 1, a paraphrase: /m); // pin: 3
+  assert.match(v3, /^- FAIL 0, citation or example only: /m); // pin: 3
+  assert.match(v3, /^- BORDERLINE: [^\n]*Score 0 and mark it borderline/m); // pin: 3
 });
 
 // why: guards rule:instruments-and-evals
@@ -792,6 +819,23 @@ test('setupProbe makes the folder, runs git init in it, then installs the kit pr
   assert.deepEqual(inst.args.slice(1, 4), ['install', 'project', dir]);
   assert.equal(path.resolve(inst.opts.cwd), path.resolve(kitDir));
   assert.equal(inst.args.includes('--unreleased'), false, 'a released kit must not get --unreleased');
+});
+
+// why: guards rule:instruments-and-evals
+test('setupProbe strips BASH_MAX_OUTPUT_LENGTH when running kit install project so use-check passes under recall-arms', async () => {
+  const { setupProbe } = await recallTools();
+  const prev = process.env.BASH_MAX_OUTPUT_LENGTH;
+  process.env.BASH_MAX_OUTPUT_LENGTH = '30000';
+  try {
+    const { calls, run } = recorder();
+    setupProbe({ dir: scratch(), kitDir: path.join(os.tmpdir(), 'k'), noKit: false, run, released: false });
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].opts && calls[1].opts.env, 'setupProbe passes scrubbed env');
+    assert.equal(calls[1].opts.env.BASH_MAX_OUTPUT_LENGTH, undefined);
+  } finally {
+    if (prev === undefined) delete process.env.BASH_MAX_OUTPUT_LENGTH;
+    else process.env.BASH_MAX_OUTPUT_LENGTH = prev;
+  }
 });
 
 // why: guards rule:instruments-and-evals
@@ -948,11 +992,11 @@ test('every recall session runs in the probe folder with the question as its inp
   // K428: the gate's model is a setting, the pin unless KIT_GATE_MODEL names another allowed model; a typo never runs.
   assert.equal(typeof gateModel, 'function', 'recall.mjs exports gateModel');
   assert.equal(gateModel({}), 'claude-opus-5-5');
-  assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-sonnet-5-5' }), 'claude-sonnet-5-5');
-  for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
+  assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
+  for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-5', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
   const named = [];
-  askAll({ qs, projectDir: dir, model: 'claude-sonnet-5-5', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
-  assert.deepEqual(named, ['claude-sonnet-5-5', 'claude-sonnet-5-5']);
+  askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
+  assert.deepEqual(named, ['claude-fable-5-2', 'claude-fable-5-2']);
   assert.match(calls[0].args[calls[0].args.indexOf('--disallowedTools') + 1], /Bash/);
   assert.ok(lines.includes('> answer'));
   assert.deepEqual(said.mock.calls.map((c) => c.arguments[0]), ['[1/2] answered (6 chars)', '[2/2] answered (6 chars)', '[1/2] answered (6 chars)', '[2/2] answered (6 chars)']);
@@ -961,6 +1005,54 @@ test('every recall session runs in the probe folder with the question as its inp
   }
   // 1.21.0 handoff item 36: a logged-out session says how to log in, for the config folder the run reads.
   assert.throws(() => askAll({ qs, projectDir: dir, run: () => ({ status: 1, stdout: 'Not logged in - Please run /login' }) }), /not logged in.*\/login.*CLAUDE_CONFIG_DIR/i);
+});
+
+// why: guards rule:instruments-and-evals
+test('askAll uses --max-turns 12 and retries once ONLY on Reached max turns, keeping auth and other errors fail-fast', async (t) => {
+  const { askAll, probePath } = await recallTools();
+  t.mock.method(console, 'log', () => {});
+  const dir = probePath(path.join(os.tmpdir(), 'osh'));
+  const qs = [{ n: 1, q: 'Q1?', key: 'k1' }];
+
+  // Single Reached max turns followed by a valid answer succeeds on the 1 bounded retry with --max-turns 12.
+  let n1 = 0;
+  const seenMaxTurns = [];
+  let lines;
+  assert.doesNotThrow(() => {
+    lines = askAll({
+      qs,
+      projectDir: dir,
+      run: (_cmd, args) => {
+        n1++;
+        seenMaxTurns.push(args[args.indexOf('--max-turns') + 1]);
+        return n1 === 1 ? { status: 1, stdout: 'Error: Reached max turns (12)' } : { status: 0, stdout: 'good answer\n' };
+      },
+    });
+  }, 'askAll retries once on Reached max turns');
+  assert.equal(n1, 2);
+  assert.deepEqual(seenMaxTurns, ['12', '12']);
+  assert.ok(lines.includes('> good answer'));
+
+  // Two consecutive Reached max turns exhaust the single retry and fail fast (exactly 2 calls, no 3rd).
+  let n2 = 0;
+  assert.throws(() => askAll({
+    qs,
+    projectDir: dir,
+    run: () => { n2++; return { status: 1, stderr: 'Error: Reached max turns (12)' }; },
+  }), /question 1: no answer \(exit 1\): Error: Reached max turns/);
+  assert.equal(n2, 2);
+
+  // Auth / OAuth and other errors NEVER retry (exactly 1 call).
+  for (const err of [
+    { status: 1, stdout: 'Not logged in - Please run /login' },
+    { status: 1, stdout: 'Failed to authenticate: OAuth session expired and could not be refreshed' },
+    { status: 1, stderr: 'network timeout' },
+    { status: 0, stdout: '   ' },
+  ]) {
+    let calls = 0;
+    assert.throws(() => askAll({ qs, projectDir: dir, run: () => { calls++; return err; } }));
+    assert.equal(calls, 1, `must not retry on ${JSON.stringify(err)}`);
+  }
 });
 
 // why: guards rule:instruments-and-evals
@@ -980,7 +1072,8 @@ test('a whole recall run asks in a neutral folder with the kit installed, saves 
   const go = (over = {}) => recallRun({ label: 'recall-cand-9', kitDir: kit, noKit: false, home, osHome, env: {}, text, when: 'w', outDir, kitTools,
     run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); if (cmd === 'claude' && args[0] === 'auth') return { status: 0, stdout: JSON.stringify({ configDirectory: home }) }; if (cmd === 'claude' && args[0] === '-p') fs.mkdirSync(path.join(home, 'projects', path.basename(opts.cwd)), { recursive: true }); return { status: 0, stdout: 'an answer' }; }, ...over });
   assert.throws(() => go({ run: () => ({ status: 0, stdout: JSON.stringify({ configDirectory: osHome }) }) }), /sessions read/);
-  const out = go();
+  let out;
+  assert.doesNotThrow(() => { out = go(); }, 'recallRun succeeds on v13 keys');
   assert.match(read(out), new RegExp(`^Keys: v${currentVersion(text)}$`, 'm'));
   const asks = calls.filter((c) => c.cmd === 'claude' && c.args[0] === '-p');
   assert.equal(asks.length, questionCount(text, currentVersion(text)));
@@ -994,10 +1087,11 @@ test('a whole recall run asks in a neutral folder with the kit installed, saves 
   assert.equal(fs.readdirSync(path.join(home, 'projects')).some((p) => /^p[0-9a-f]{6}$/.test(p)), false, 'its memory is gone');
   // K428: the run's record names the model its sessions ran on, and every session of the run is on that one model.
   calls.length = 0;
-  const sonnet = go({ label: 'recall-cand-12', env: { KIT_GATE_MODEL: 'claude-sonnet-5-5' } });
-  assert.match(read(sonnet), /^CLI: .*; model claude-sonnet-5-5, effort medium$/m);
-  const sonnetAsks = calls.filter((c) => c.cmd === 'claude' && c.args[0] === '-p');
-  assert.deepEqual([...new Set(sonnetAsks.map((c) => c.args[c.args.indexOf('--model') + 1]))], ['claude-sonnet-5-5']);
+  let fable;
+  assert.doesNotThrow(() => { fable = go({ label: 'recall-cand-12', env: { KIT_GATE_MODEL: 'claude-fable-5-2' } }); }, 'recallRun accepts claude-fable-5-2');
+  assert.match(read(fable), /^CLI: .*; model claude-fable-5-2, effort medium$/m);
+  const fableAsks = calls.filter((c) => c.cmd === 'claude' && c.args[0] === '-p');
+  assert.deepEqual([...new Set(fableAsks.map((c) => c.args[c.args.indexOf('--model') + 1]))], ['claude-fable-5-2']);
   // A saved label is never written over (the build 22 sweep), so the failing runs below take new labels.
   assert.throws(() => go({ env: { KIT_CLAUDE_HOME: 'C:/elsewhere' }, label: 'recall-cand-10' }), /KIT_CLAUDE_HOME/);
   assert.throws(() => go({ run: () => ({ status: 1, stderr: 'no' }), label: 'recall-cand-11' }), /no/);
@@ -1342,6 +1436,8 @@ test('recall-score blinds runs without a side marker and scores two scorers into
 // K198 (Max's picks, 2026-11-20): 5 runs a side, flat; the two scorers averaged with no rounding up, so a run is 14 only
 // when both give 14; a question is worse when its marks over both scorers and all runs sum under the release's; the
 // release arm is measured the same day.
+// The current keys hold 29 questions; a control misses each one.
+const EVERY_QUESTION = Array.from({ length: 29 }, (_, i) => i + 1);
 const scoreSets = (arms, n = 14) => {
   // arms: { 'cand-1': [[scorer A misses], [scorer B misses]], ... }: the questions each scorer marked 0.
   const map = {};
@@ -1356,7 +1452,7 @@ const scoreSets = (arms, n = 14) => {
 const fiveEach = (cand, base = Array(5).fill([[], []])) => ({
   ...Object.fromEntries(cand.map((m, i) => [`cand-${i + 1}`, m])),
   ...Object.fromEntries(base.map((m, i) => [`base-${i + 1}`, m])),
-  'control-1': [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]],
+  'control-1': [EVERY_QUESTION, EVERY_QUESTION],
 });
 const sameDay = (map, iso = '2026-11-20T10:00:00.000Z') => Object.fromEntries(Object.keys(map).map((id) => [id, iso]));
 
@@ -1427,7 +1523,7 @@ test('recall-score (K198): score prints the four lines, and a miss exits 1 sayin
   const dir = makeTemp('rk198-');
   const clean = [[], []];
   const files = (cand) => {
-    const { map, sets } = scoreSets(fiveEach(cand));
+    const { map, sets } = scoreSets(fiveEach(cand), EVERY_QUESTION.length);
     const write = (s, f) => fs.writeFileSync(path.join(dir, f), Object.entries(s).flatMap(([id, q]) => Object.entries(q).map(([k, v]) => `${id} Q${k}: ${v}`)).join('\n'));
     write(sets[0], 'a.txt'); write(sets[1], 'b.txt');
     fs.writeFileSync(path.join(dir, 'map.json'), JSON.stringify({ map, when: sameDay(map) }));
@@ -1437,11 +1533,11 @@ test('recall-score (K198): score prints the four lines, and a miss exits 1 sayin
   const good = cli(Array(5).fill(clean));
   assert.equal(good.status, 0, good.stdout + good.stderr);
   // pin: 1 (the gate reads these lines)
-  assert.match(good.stdout, /^scorers: 2\nworse: none\ncontrol: 0\ngate: kit-x median 14 baseline 14 /m);
+  assert.match(good.stdout, /^scorers: 2\nworse: none\ncontrol: 0\ngate: kit-x median 29 baseline 29 /m);
   const miss = cli([[[2], [2]], [[2], [2]], [[2], [2]], clean, clean]);
   assert.equal(miss.status, 1);
-  assert.match(miss.stdout, /^gate: kit-x median 13 /m);
-  assert.match(miss.stdout, /under the floor of 14[\s\S]*fix the cause/);
+  assert.match(miss.stdout, /^gate: kit-x median 28 /m);
+  assert.match(miss.stdout, /under the floor of 29[\s\S]*fix the cause/);
   assert.doesNotMatch(miss.stdout, /cand-4|extra runs|owner/);
 });
 
@@ -1451,14 +1547,14 @@ test('recall-score (K200): runs with no release arm are tallied side by side wit
   const dir = makeTemp('rk200-');
   const clean = [[], []];
   const arms = { ...Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`pc-${i}`, clean])), ...Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`cloud-${i}`, i === 1 ? [[9], [9]] : clean])) };
-  const { map, sets } = scoreSets(arms);
+  const { map, sets } = scoreSets(arms, EVERY_QUESTION.length);
   sets.forEach((s, k) => fs.writeFileSync(path.join(dir, `s${k}.txt`), Object.entries(s).flatMap(([id, q]) => Object.entries(q).map(([x, v]) => `${id} Q${x}: ${v}`)).join('\n')));
   fs.writeFileSync(path.join(dir, 'map.json'), JSON.stringify({ map }));
   const r = spawnSync('node', [path.resolve('scripts/recall-score.mjs'), 'score', path.join(dir, 's0.txt'), path.join(dir, 's1.txt'), path.join(dir, 'map.json'), 'k181'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^\| Q \| pc \| cloud \|$/m);
   assert.match(r.stdout, /^\| 9 \| 1, 1, 1, 1, 1 \| 0, 1, 1, 1, 1 \|$/m);
-  assert.match(r.stdout, /pc median 14, cloud median 14/);
+  assert.match(r.stdout, /pc median 29, cloud median 29/);
   assert.doesNotMatch(r.stdout, /^gate:/m);
   assert.match(r.stdout, /no gate line: a gate needs cand, base/);
 });
@@ -1664,6 +1760,7 @@ test('a recall run refuses rule text over its size cap before any session starts
 // throwaway folder holds, checked against its install record and its own kit's source, as a parent folder's file of its
 // probe; a hand-edited one is still refused before any session starts.
 // why: catches a candidate's user/CLAUDE.md change that its recall sessions never read, so it was never scored
+// planted: {"file":"scripts/recall.mjs","was":"if (layer?.text != null) fs.writeFileSync(path.join(path.dirname(dir), 'CLAUDE.md'), layer.text);","to":"/* planted */"}
 test('recall (K231): an arm carries its own global CLAUDE.md into its probe, and a hand-edited one is refused', async () => {
   const { recallRun } = await recallTools();
   const { kit } = makeKit();
@@ -1683,7 +1780,8 @@ test('recall (K231): an arm carries its own global CLAUDE.md into its probe, and
     return { status: 0, stdout: 'an answer' };
   };
   const go = () => recallRun({ label: 'k231-cand', kitDir: kit, noKit: false, home, osHome, env: {}, text, when: 'w', outDir: makeTemp('out-'), kitTools, run });
-  const out = go();
+  let out;
+  assert.doesNotThrow(() => { out = go(); }, 'recallRun succeeds on v13 keys');
   assert.ok(seen.length > 0 && seen.every((t) => t === own), 'every session reads the arm\'s own global CLAUDE.md as a parent folder\'s file');
   assert.match(read(out), /^User layer: own \(CLAUDE\.md sha256 [0-9a-f]{12}\)$/m);
   // The real ~/.claude/CLAUDE.md also loads as a parent file, so the arm did not carry only its own.

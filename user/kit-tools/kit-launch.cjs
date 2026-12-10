@@ -267,6 +267,10 @@ const HELPER = '"apiKeyHelper" runs a command of the settings file\'s choosing f
 // servers a project's .mcp.json names, which start programs.
 const COMMANDS = { awsAuthRefresh: 'runs a command for cloud credentials', awsCredentialExport: 'runs a command for cloud credentials', otelHeadersHelper: 'runs a command for telemetry headers', enableAllProjectMcpServers: 'switches on every MCP server the project names', enabledMcpjsonServers: 'switches on MCP servers the project names' };
 const commandKey = (keys) => { const k = keys.find((x) => Object.prototype.hasOwnProperty.call(COMMANDS, x)); return k ? `"${k}" ${COMMANDS[k]}` : ''; };
+// The user layer's switches no settings file may turn back: the key, the value that undoes it, and what that opens.
+const UNDOES = [['disableSkillShellExecution', false, 'lets a skill run shell commands as it loads'], ['disableWorkflows', false, 'turns workflows back on'],
+	['workflowKeywordTriggerEnabled', true, 'lets a word in a prompt start a workflow'], ['ultracode', true, 'turns ultracode on'], ['syncClaudeAiSkills', true, 'syncs claude.ai skills into the session']];
+const undone = (row) => `"${row[0]}": ${row[1]} ${row[2]}`;
 /** Why a settings file's text would take the guards off, or ''. */
 function settingsProblem(text) {
 	const body = String(text).replace(/^\uFEFF/, '');
@@ -280,6 +284,8 @@ function settingsProblem(text) {
 		if (cmd) return cmd;
 		const hookProb = validateHookTextFallback(body);
 		if (hookProb) return hookProb;
+		const off = UNDOES.find(([k, v]) => new RegExp(`"${k}"\\s*:\\s*${v}\\b`).test(body));
+		if (off) return undone(off);
 		if (/"autoCompactEnabled"\s*:\s*false/.test(body)) return '"autoCompactEnabled": false disables auto-compaction';
 		if (/"disableDirectMcpSkills"\s*:/.test(body)) return '"disableDirectMcpSkills" is managed-only and ignored in user/project settings';
 		const bm = /"bashOutputMaxChars"\s*:\s*(-?\d+)/.exec(body);
@@ -294,6 +300,8 @@ function settingsProblem(text) {
 	if (commandKey(Object.keys(s))) return commandKey(Object.keys(s));
 	const hookProb = validateHookOnFailure(s, { kitOnlyOnFailure: true, kitOnlyUserPromptAsync: true });
 	if (hookProb) return hookProb;
+	const off = UNDOES.find(([k, v]) => s[k] === v);
+	if (off) return undone(off);
 	if (s.autoCompactEnabled === false) return '"autoCompactEnabled": false disables auto-compaction';
 	if (Object.prototype.hasOwnProperty.call(s, 'disableDirectMcpSkills')) return '"disableDirectMcpSkills" is managed-only and ignored in user/project settings';
 	if (Object.prototype.hasOwnProperty.call(s, 'bashOutputMaxChars')) {
@@ -1141,14 +1149,14 @@ function preToolUse(input) {
 	// Each other kit project the command names checks it too, with its own folder as the call's, and holds it as it would
 	// a call started there. The strictest answer wins: a refusal, then an ask, then the rest (as guard.cjs merges).
 	const mine = findProject(input);
-	const extraChecks = [here, otherHomeTool(input), grant.runsGrantTool(input)];
+	const extraChecks = [here, otherHomeTool(input), grant.runsGrantTool(input), editOnMain(input)];
 	if (!here && !mine) {
 		const selfRepo = selfHostingKitRepo(input.cwd || process.env.CLAUDE_PROJECT_DIR);
 		if (selfRepo) {
-			extraChecks.push(runInstalledTestScope({ ...input, cwd: input.cwd || selfRepo }));
+			extraChecks.push(subagentFence(input), runInstalledTestScope({ ...input, cwd: input.cwd || selfRepo }));
 		} else {
 			const unfamiliar = unfamiliarRepoRoot(input);
-			if (unfamiliar) extraChecks.push(unfamiliarFallbackCheck(input, unfamiliar));
+			if (unfamiliar) extraChecks.push(subagentFence(input), unfamiliarFallbackCheck(input, unfamiliar));
 		}
 	}
 	const answers = extraChecks;
@@ -1311,14 +1319,20 @@ const shellDir = (p) => (WIN && /^[A-Za-z]:/.test(p) ? `/${p[0].toLowerCase()}${
  */
 // R7.2: what the line answers when the start script itself cannot run (gone, or no sh): a deny that names the repair.
 const START_FALLBACK = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Held: the kit guard start script could not run, so no guard could check this call. Stop retrying and ask the owner to run kit.mjs status in the kit folder, then kit.mjs install user from the release copy.' } });
+// K285: the same for a settings change, in the shape ConfigChange reads: the change is not applied.
+const CONFIG_FALLBACK = JSON.stringify({ decision: 'block', reason: 'Kit: the settings change was not applied: the kit guard start script could not run, so nothing checked it. Ask the owner to run kit.mjs status in the kit folder, then kit.mjs install user from the release copy.' });
 function launchCommand(launcher, nodePath, mode = '') {
-	// ConfigChange runs the launcher directly: its block keeps the old settings, so a start failure there blocks safely.
-	if (mode) return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(posix(launcher))} ${mode}`;
-	// R7.2 (the owner's pick, 2026-11-21): every tool call goes through kit-start.sh beside the launcher, which limits a
-	// slow start, retries once and names the cause; the printf answers if the script cannot run at all. /bin/sh by its
-	// full path (Git Bash on Windows has it too), so a sh planted first on the session's PATH cannot answer for the guards.
-	const start = posix(path.join(path.dirname(launcher), 'kit-start.sh'));
-	return `NODE_OPTIONS= /bin/sh ${shq(start)} ${shq(shellDir(nodePath))} ${shq(posix(launcher))} || printf '%s' ${shq(START_FALLBACK)}`;
+	// Every tool call and settings change starts through kit-start.cjs beside the launcher, which holds both files to the
+	// install record, limits a slow start, retries once and names the cause; the printf answers if it cannot run at all.
+	const start = posix(path.join(path.dirname(launcher), 'kit-start.cjs'));
+	const fallback = mode === 'config-change' ? CONFIG_FALLBACK : START_FALLBACK;
+	return `NODE_OPTIONS= ${shq(shellDir(nodePath))} ${shq(start)} ${shq(posix(launcher))}${mode ? ` ${mode}` : ''} || printf '%s' ${shq(fallback)}`;
+}
+
+/** Why the node the guard entries name cannot start them, or ''. */
+function configChangeNodeCheck(nodePath = installedNode()) {
+	try { if (nodePath && fs.statSync(nodePath).isFile()) return ''; } catch { /* gone */ }
+	return 'the node the kit guard entries run is gone, so they could not start (run kit.mjs install user)';
 }
 
 /** The node install user recorded beside this launcher, or null. */
@@ -1362,7 +1376,7 @@ function configChange(input) {
 		try { s = JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch { /* below */ }
 		why = text === null ? 'it deletes the user settings that run the kit guard launcher'
 			: !s ? 'the user settings are no longer valid JSON, so Claude Code would drop the kit guard launcher'
-			: settingsProblem(text) || (launcherWired(s) ? '' : 'it removes or changes the kit guard launcher entry in the user settings');
+			: settingsProblem(text) || (launcherWired(s) ? configChangeNodeCheck() : 'it removes or changes the kit guard launcher entry in the user settings');
 	} else {
 		if (text === null || !findProject(input)) return null;
 		why = settingsProblem(text);
@@ -1637,8 +1651,31 @@ function gitCommonDirFs(startDir) {
 	}
 }
 
+// Another clone of the recorded kit: the same origin and a shared first commit, both read from the two git folders.
+function sameUpstream(a, b) {
+	const origin = (common) => {
+		try {
+			const cfg = fs.readFileSync(path.join(common, 'config'), 'utf8');
+			const section = /^\[remote "origin"\][^\n]*\n((?:(?!\[).*\n?)*)/m.exec(cfg);
+			const url = section && /^[ \t]*url[ \t]*=[ \t]*(.+?)\s*$/m.exec(section[1]);
+			return url ? url[1].replace(/\\\\/g, '/').replace(/\/+$/, '').replace(/\.git$/, '') : '';
+		} catch { return ''; }
+	};
+	const url = origin(a);
+	if (!url || url !== origin(b)) return false;
+	const roots = (common) => {
+		const r = spawnSync('git', ['--git-dir', common, '-c', 'core.fsmonitor=false', 'rev-list', '--max-parents=0', 'HEAD'], {
+			encoding: 'utf8', timeout: 3000, windowsHide: true, cwd: path.dirname(process.execPath), env: { ...process.env, NoDefaultCurrentDirectoryInExePath: '1' },
+		});
+		return r.status === 0 ? r.stdout.split(/\s+/).filter(Boolean) : [];
+	};
+	const theirs = roots(b);
+	return roots(a).some((x) => theirs.includes(x));
+}
+
 function selfHostingKitRepo(cwd) {
 	if (!cwd) return null;
+	if (process.env.KIT_WORKER_JOB || process.env.KIT_WORKER_TREE || process.env.CLAUDE_CODE_REMOTE === 'true') return null;
 	const installRec = readInstallRecord();
 	const recKitDir = installRec.kitDir ? path.resolve(String(installRec.kitDir)) : null;
 	if (!recKitDir) return null;
@@ -1647,7 +1684,7 @@ function selfHostingKitRepo(cwd) {
 		if (fs.existsSync(path.join(dir, 'scripts', 'kit.mjs')) && fs.existsSync(path.join(dir, 'rules')) && fs.existsSync(path.join(dir, 'kit.config.json'))) {
 			if (same(dir, recKitDir)) return dir;
 			const dirCommon = gitCommonDirFs(dir);
-			if (dirCommon && recCommon && same(dirCommon, recCommon)) return dir;
+			if (dirCommon && recCommon && (same(dirCommon, recCommon) || sameUpstream(dirCommon, recCommon))) return dir;
 			return null;
 		}
 		const up = path.dirname(dir);
@@ -1779,6 +1816,60 @@ function runInstalledTestScope(input) {
 	}
 }
 
+const EDIT_TOOLS = /^(?:Write|Edit|MultiEdit|NotebookEdit)$/;
+
+// The edit-on-main hold, in every repo, recorded or not. An install from before it holds no hash for it and runs none.
+function editOnMain(input) {
+	if (!EDIT_TOOLS.test(String(input.tool_name || ''))) return null;
+	const installed = readInstallRecord().files || {};
+	if (!installed['kit-hooks/edit-on-main.cjs']) return null;
+	try {
+		const res = loadVerifiedUserHook('edit-on-main.cjs', installed).check(input);
+		return res ? deny(res.hookSpecificOutput.permissionDecisionReason) : null;
+	} catch (e) {
+		return deny(`installed edit-on-main.cjs check failed (${String(e && e.message).slice(0, 120)}).`);
+	}
+}
+
+const PROOF_RECORD = /\bkit-(?:red-runs|handback-reds|planted-runs|unit-close)\.jsonl\b/i;
+const PLAIN_READ = /^(?:cat|head|tail|grep|rg|wc|ls|dir|type|get-content|gc|select-string|sls|get-childitem|gci)$/;
+
+// A shell line that only reads: no redirect, no substitution, and every part a reader or a read-only git call.
+function onlyReads(gr, command, tool) {
+	if (/[>`]|\$\(/.test(command) || /(?:^|\s)--(?:pre|output|ext-diff|textconv)\b/.test(command)) return false;
+	return gr.tokenize(gr.plainText(gr.joinContinuations(command, tool), tool)).every((seg) => {
+		const w = seg.map((x) => x.value);
+		const prog = path.basename(String(w[0] || '').replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+		return prog === 'git' ? /^(?:status|diff|log|show|rev-parse)$/.test(w[1] || '') : PLAIN_READ.test(prog);
+	});
+}
+
+// What a subagent may not do where no project guard runs: read the signing key or its secret (guard-read), or write a
+// proof record.
+function subagentFence(input) {
+	if (!isSubagentInput(input)) return null;
+	const rec = readInstallRecord();
+	const loaded = loadVerifiedProjectGuard(rec.kitDir || null, rec, 'guard-read.cjs');
+	if (loaded.error || !loaded.mod) return deny(`subagent fence guard-read.cjs verification failed (${loaded.error || 'missing'}).`);
+	const read = loaded.mod.checkEnvRead(input);
+	if (read) return read;
+	const tool = String(input.tool_name || '');
+	const t = input.tool_input || {};
+	const held = deny('Held: a subagent cannot write, rename or delete a kit proof record. Hand back the step to the lead.');
+	if (EDIT_TOOLS.test(tool)) return PROOF_RECORD.test(String(t.file_path || t.notebook_path || '')) ? held : null;
+	const command = String(t.command ?? t.CommandLine ?? '');
+	if (!command || !(PROOF_RECORD.test(command) || PROOF_RECORD.test(loaded.mod.foldInlineStrings(command)))) return null;
+	return onlyReads(loaded.mod, command, tool) ? null : held;
+}
+
+// A kit script run by its own path, with the very bytes install user recorded for it.
+function recordedKitScript(rec, file) {
+	if (!rec.kitRoot || !rec.kitScripts) return false;
+	const want = rec.kitScripts[posix(path.relative(path.resolve(String(rec.kitRoot)), file))];
+	if (!want || hasLink(file)) return false;
+	try { return sha(fs.readFileSync(file)) === want; } catch { return false; }
+}
+
 function unfamiliarRepoRoot(input) {
 	if (!input || !input.cwd) return null;
 	for (let dir = path.resolve(String(input.cwd)); ; dir = path.dirname(dir)) {
@@ -1873,7 +1964,8 @@ function firstPkgSubcommand(args, valueFlags) {
 	return null;
 }
 
-function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
+// installRec: where the verified guards and the recorded kit scripts come from; the plugin passes its own.
+function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input), installRec = readInstallRecord()) {
 	if (!input || !repoRoot) return null;
 	const tool = String(input.tool_name || '');
 	if (![...SHELLS, 'Monitor', 'mcp__terminal__run_in_terminal', 'run_command'].includes(tool)) return null;
@@ -1882,7 +1974,6 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 	const startDir = path.resolve(String(input.cwd || repoRoot));
 	const rootDir = path.resolve(repoRoot);
 	const rootReal = real(repoRoot);
-	const installRec = readInstallRecord();
 	const kitDir = installRec.kitDir || null;
 	const cache = new Map();
 	const grLoaded = loadVerifiedProjectGuard(kitDir, installRec, 'guard-read.cjs', cache);
@@ -1959,7 +2050,17 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 		nice: new Set(['-n', '--adjustment']),
 		xargs: new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-lines', '--max-procs', '--max-chars', '--delimiter', '--eof', '--arg-file', '--replace']),
 	};
-	const LOCAL_CODE_LOAD_RE = /\b(?:require|import)\s*\(\s*['"`](?:\.\.?[\\/]|scripts[\\/])|\bimport\b[^;\n]*['"`](?:\.\.?[\\/]|scripts[\\/])/i;
+	// K526: programs that run the repo's own code on these verbs; the build tools run it on any call but a version or help.
+	const REPO_VERBS = {
+		uv: ['run', 'sync', 'build'], poetry: ['run', 'install', 'build'], pipenv: ['run', 'install'], go: ['test', 'run', 'generate'],
+		'pre-commit': ['run', 'try-repo', 'install'], direnv: ['allow', 'permit', 'grant', 'exec', 'reload'],
+	};
+	const BUILD_TOOLS = new Set(['tox', 'nox', 'mvn', 'mvnw', 'gradle', 'gradlew']);
+	const runsRepo = (head, args) => {
+		if (BUILD_TOOLS.has(head)) return !(args.length && args.every((a) => /^(?:-v|-version|--version|-h|--help|help)$/i.test(a)));
+		return Object.hasOwn(REPO_VERBS, head) && args.some((a) => REPO_VERBS[head].includes(a.toLowerCase()));
+	};
+	const LOCAL_CODE_LOAD_RE =/\b(?:require|import)\s*\(\s*['"`](?:\.\.?[\\/]|scripts[\\/])|\bimport\b[^;\n]*['"`](?:\.\.?[\\/]|scripts[\\/])/i;
 
 	const cmdHead = (tok) => path.basename(String(tok || '').replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
 
@@ -2059,6 +2160,11 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 				}
 				continue;
 			}
+			if (head === 'cmd' && !ownerApproved) {
+				// cmd looks in the current folder first, so a bare batch name runs the repo's file.
+				const batch = w.slice(1).flatMap((a) => String(a).split(/\s+/)).find((a) => /\.(?:bat|cmd)$/i.test(a) && !path.isAbsolute(a));
+				if (batch) return deny(`"cmd ... ${batch}" in an unrecorded repo runs a repo batch file; obtain the owner's yes first.`);
+			}
 			if (SHELL_EXEC.has(head)) {
 				const isPsShell = head === 'pwsh' || head === 'powershell';
 				const rest = w.slice(1);
@@ -2087,6 +2193,9 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 			}
 			if (EXEC_BINS.has(head) && !ownerApproved) {
 				return deny(`"${head}" in an unrecorded repo executes repo scripts or build targets; obtain the owner's yes first.`);
+			}
+			if (!ownerApproved && runsRepo(head, w.slice(1).map(String))) {
+				return deny(`"${[head, ...w.slice(1, 2)].join(' ')}" in an unrecorded repo executes repository code; obtain the owner's yes first.`);
 			}
 			let skipRunnerCheck = false;
 			if (PKGS.has(head)) {
@@ -2284,6 +2393,7 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 				const targetReal = real(resolved);
 				const relLog = posix(path.relative(rootDir, resolved));
 				const relReal = posix(path.relative(rootReal, targetReal));
+				if (!preload && (head === 'node' || head === 'nodejs') && recordedKitScript(installRec, resolved)) continue;
 				if (relLog.startsWith('..') || path.isAbsolute(relLog) || relReal.startsWith('..') || path.isAbsolute(relReal)) {
 					return deny(`Never by a tool: running script "${scriptArg}" outside the repository root is not permitted.`);
 				}
@@ -2303,6 +2413,8 @@ function checkUnrecordedSetupGate(input, repoRoot = unfamiliarRepoRoot(input)) {
 
 	return inspectCommand(cmd, tool, startDir, 0);
 }
+
+const QUIET_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'Agent', 'Task', 'SendMessage', 'TodoWrite', 'TodoRead', 'Skill', 'WebFetch', 'WebSearch', 'AskUserQuestion']);
 
 function unfamiliarFallbackCheck(input, repoRoot) {
 	const gateAns = checkUnrecordedSetupGate(input, repoRoot);
@@ -2325,7 +2437,11 @@ function unfamiliarFallbackCheck(input, repoRoot) {
 			return deny(`unrecorded repo fallback guard guard-read.cjs failed (${String(e && e.message).slice(0, 100)}).`);
 		}
 	}
-	for (const f of ['owner-proof.cjs', 'guard-outward.cjs', 'guard-delete.cjs']) {
+	// A file edit runs no shell, so only the owner-proof hold reads it (its content is text, not a command); a read or a
+	// message tool runs none of the three. A shell, an MCP call or a tool not listed here runs all three.
+	const tool = String(input.tool_name || '');
+	const guards = EDIT_TOOLS.test(tool) ? ['owner-proof.cjs'] : QUIET_TOOLS.has(tool) ? [] : ['owner-proof.cjs', 'guard-outward.cjs', 'guard-delete.cjs'];
+	for (const f of guards) {
 		const loaded = loadVerifiedProjectGuard(kitDir, installRec, f, cache);
 		if (loaded.error || !loaded.mod) {
 			const why = loaded.error || `${f} is missing from the kit project guards`;
@@ -2402,4 +2518,4 @@ if (require.main === module) {
 	else if (ackEligible) process.stdout.write(JSON.stringify({ kitAck: true }));
 }
 
-module.exports = { START_FALLBACK, UNFAMILIAR_NOTICE, configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope };
+module.exports = { START_FALLBACK, CONFIG_FALLBACK, configChangeNodeCheck, UNFAMILIAR_NOTICE,configChangeAnswer, otherHomeTool, gone, kitFingerprint, runGuard, verify, settingsProblem, oldGuardEntries, runsKitGuard, recordName, legacyRecordName, recordDir, findProject, isFix, launchCommand, launcherWired, installedNode, shellDir, shq, hooksPathNow, validateHookOnFailure, userLayerLag, extractClaudeImports, detectAgentsMdShadow, skillShellDirectives, checkUnrecordedSetupGate, selfHostingKitRepo, runInstalledTestScope };

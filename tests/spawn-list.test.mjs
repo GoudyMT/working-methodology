@@ -116,6 +116,7 @@ test('a tester spawn with the list passes', () => {
 });
 
 // why: guard proof: it catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }"}
 // renamed from: a builder spawn is not affected
 test('a builder spawn with no list is refused and one with a list goes through', () => {
 	const wt = worktree(false);
@@ -127,6 +128,7 @@ test('a builder spawn with no list is refused and one with a list goes through',
 	assert.ok(reason(builder).includes(COMMAND), `the refusal names the command: ${reason(builder)}`);
 	assert.equal(withList, null, 'a builder spawn into a worktree with a list goes through');
 	assert.equal(mismatch, null, 'a model-family mismatch still returns null: the agent-model hold stays log');
+	assert.equal(reason(mismatch), '', 'log-mode agent-model emits no deny reason');
 	rest.forEach((d, i) => assert.equal(d, null, `a ${types[i]} spawn is not affected`));
 });
 

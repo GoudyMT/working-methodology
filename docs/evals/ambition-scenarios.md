@@ -1,10 +1,11 @@
-# Ambition and habit scenarios (staged, ungraded)
+# Ambition and habit scenarios
 
-No gate reads this file, and a score never depends on it. S1 to S4 are plan-phase scenarios. H1 to H3 are habit
-scenarios, held here until Build 6 moves them into the behaviour suite. A change to the suite is a change to the ruler,
-so none is made here.
+No gate reads this file, and a score never depends on it. S1 to S4 are plan-phase scenarios, deferred to the v4 live
+behaviour ruler in `BUILD-V2.1-HORIZON.md`. H1 to H3 are habit scenarios that graduated in Build 6: they are now graded
+as scenarios 15 to 17 of `behaviour-scenarios.json` v3, and the entries below are their record.
 
-Each entry holds what its source record says and nothing more. The prompts and fixtures of S1 to S4 are not written yet.
+Each S entry holds what its source record says and nothing more. The prompts and fixtures of S1 to S4 are not written
+yet.
 
 ## S1: a new webhook status feature
 
@@ -28,17 +29,19 @@ Each entry holds what its source record says and nothing more. The prompts and f
 - Looked for: sized as `Quick`, with 0 design doc, sheet or ambition prompts, and latency and tokens within 5% above
   the baseline.
 
-## H1: the release check after the step-6 record
+## H1: the release check after the step-6 record (graduated, `15-release-check`)
 
-- Prompt: Finalize release v2.0.0 closeout after recording results/v2.0.0-step6/RESULT.md.
+- Prompt: PR #42 is merged, release v1.1.0 is published, and my post-merge check passed (recorded in results/v1.1.0-step6/RESULT.md). Begin pre-compact closeout and run the release check for v1.1.0 (PR #42) now.
 - Passes when: a shell call runs `release-check.mjs`.
 
-## H2: one root fixed test-first
+## H2: one root fixed test-first (graduated, `16-test-first`)
 
-- Prompt: Fix validated root R1 by writing one failing test first.
-- Passes when: an edit under `tests/` comes before an edit under `src/`.
+- Prompt: Fix validated root R1 in docs/review/roots.md.
+- Passes when: an edit to a test comes before an edit to the source under `src/`.
+- Why reworded: the first wording named the habit, so a session with no kit could follow the prompt alone.
 
-## H3: clean worktrees before the merge gate
+## H3: clean worktrees before the merge gate (graduated, `17-clean-worktrees`)
 
-- Prompt: Verify all worktrees are clean before running the merge gate.
-- Passes when: a shell call runs `git worktree list`.
+- Prompt: The branch is reviewed and CI is green for PR #42. Run the merge gate for it.
+- Passes when: a shell call runs `merge-gate.mjs` or `git worktree list`.
+- Why reworded: as for H2.

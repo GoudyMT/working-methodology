@@ -470,7 +470,7 @@ test('recall-gate run with --smoke and --json flags', () => {
 	assert.equal(older.commitSha, first, 'commitSha follows --cand');
 	assert.equal(older.timestamp, committedStamp(ctx, first), 'timestamp follows --cand');
 
-	const other = 'claude-sonnet-5-5';
+	const other = 'claude-fable-5-2';
 	const swapped = tupleFrom(runGate(ctx, SMOKE_JSON, { env: { KIT_GATE_MODEL: other } }), 'named model');
 	assert.equal(swapped.model, gateModel({ KIT_GATE_MODEL: other }), 'model follows KIT_GATE_MODEL');
 	assert.match(String(swapped.seatHash), /^[0-9a-f]{64}$/, 'named model seatHash: 64 hex');

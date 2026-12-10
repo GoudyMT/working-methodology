@@ -1585,6 +1585,530 @@ test('handoff-gate and canary fail closed on present-but-corrupt, 0-byte, or sho
 	assert.equal(sendCanary(goodHome), null, 'valid 32-byte key + signed row passes canary');
 });
 
+// why: catches a builder shell write or a Lead scratch write judged by the wrong fence
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"const isLead = !input.agent_id && !LISTED_ROLE.test(String(input.agent_type));","to":"const isLead = !LISTED_ROLE.test(String(input.agent_type));"}
+test('U1 K324 K476 K512 edit-fence blocks out-of-worktree writes and keeps Lead scratch allowlist', () => {
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const root = tempDir();
+	const main = path.join(root, 'app');
+	const wt = path.join(root, 'wt');
+	const home = path.join(root, 'home');
+	fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+	const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+	git('init', '-q', '-b', 'feat/lead');
+	fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+	fs.writeFileSync(path.join(main, 'src', 'b.js'), 'let b = 1;\n');
+	git('add', '.');
+	git('commit', '-qm', 'init');
+	git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+	fs.writeFileSync(path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt'), 'src/a.js\n');
+	const run = (input, { script = fence, cwd = input.cwd } = {}) => spawnSync(process.execPath, [script], { cwd, input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+	const shell = (tool_name, command) => run({ tool_name, tool_input: { command }, cwd: wt, agent_id: 'a1', agent_type: 'builder', session_id: 's1' });
+
+	// K324: a shell redirect is held to the unit list, as an Edit is.
+	assert.equal(shell('Bash', 'echo x > src/b.js').status, 2, 'a redirect to a file outside the unit list');
+	assert.equal(shell('Bash', 'echo x > src/a.js').status, 0, 'a redirect to a listed file');
+	assert.equal(shell('Bash', 'git status').status, 0, 'a read-only command');
+	// K512: a PowerShell write that leaves the worktree.
+	const away = path.join(root, 'away.txt');
+	assert.equal(shell('PowerShell', `Set-Content -Path "${away}" -Value x`).status, 2, 'Set-Content outside the worktree');
+	assert.equal(shell('PowerShell', `'x' | Out-File -FilePath "${away}"`).status, 2, 'Out-File outside the worktree');
+
+	// The Lead alone may write its own memory and scratch folders; every subagent stays inside its worktree.
+	const write = (file, who = {}) => run({ tool_name: 'Write', tool_input: { file_path: file, content: 'x\n' }, cwd: main, session_id: 's1', ...who });
+	const memory = path.join(home, '.claude', 'projects', 'p1', 'memory', 'note.md');
+	const scratch = path.join(home, '.t3', 'scratch', 'lead', 'note.md');
+	for (const file of [memory, scratch]) {
+		const lead = write(file);
+		assert.equal(lead.status, 0, `Lead write to ${file}: ${lead.stderr}`);
+		for (const who of [{ agent_id: 'a1', agent_type: 'builder' }, { agent_id: 'a2', agent_type: 'general-purpose' }, { agent_type: 'kit:tester' }]) {
+			assert.equal(write(file, who).status, 2, `${who.agent_type} write to ${file}`);
+		}
+	}
+	for (const file of [path.join(home, 'Desktop', 'Method-Kit', 'BUILD.md'), path.join(home, '.claude', 'settings.json'),
+		`${path.join(home, '.t3', 'scratch')}${path.sep}..${path.sep}..${path.sep}escape.md`]) {
+		assert.equal(write(file).status, 2, `Lead write to ${file}`);
+	}
+
+	// K476: the call's cwd is read before any kit module loads, so a load crash is logged in the call's repo.
+	const bare = tempDir();
+	fs.copyFileSync(fence, path.join(bare, 'edit-fence.cjs'));
+	const crashed = run({ tool_name: 'Edit', tool_input: { file_path: path.join(main, 'src', 'a.js') }, cwd: main }, { script: path.join(bare, 'edit-fence.cjs'), cwd: tempDir() });
+	assert.equal(crashed.status, 2, crashed.stderr);
+	const open = path.join(main, '.git', 'kit-guard-open.log');
+	assert.ok(fs.existsSync(open), 'the crash row belongs in the repo of the call, not of the process folder');
+	assert.match(fs.readFileSync(open, 'utf8'), /edit-fence/);
+});
+
+// why: catches an isolated builder left with no unit list when its ticket matches
+test('U1 K287 edit-fence hydrateIsolatedUnitList probes raw sha256 before CRLF-trim for Claude and AGY crossSession', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { createHash, randomBytes } = await import('node:crypto');
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+	const make = () => {
+		const root = tempDir();
+		const main = path.join(root, 'app');
+		const wt = path.join(root, 'wt');
+		const home = path.join(root, 'home');
+		fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+		const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+		git('init', '-q', '-b', 'feat/lead');
+		fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+		git('add', '.');
+		git('commit', '-qm', 'init');
+		git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+		const key = randomBytes(32);
+		for (const d of [main, wt, fs.realpathSync.native(main), fs.realpathSync.native(wt)]) {
+			const dir = path.join(home, 'kit-guard', contracts.recordNameOf(d));
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, 'red-run.key'), key);
+		}
+		const locks = path.join(main, '.git', 'kit-unit-locks');
+		fs.mkdirSync(locks);
+		const ticket = (prompt, over = {}) => {
+			const promptSha256 = sha(prompt);
+			const row = contracts.signProofRow({ session: 's1', crossSession: false, role: 'builder', unit: 'U1', promptSha256, listText: 'src/a.js\n', createdAtMs: Date.now(), ...over }, key);
+			fs.writeFileSync(path.join(locks, `${promptSha256}.json`), `${JSON.stringify(row)}\n`);
+		};
+		const log = path.join(root, 'proj', 'subagents', 'agent-a1.jsonl');
+		fs.mkdirSync(path.dirname(log), { recursive: true });
+		const transcript = (rows) => fs.writeFileSync(log, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		const call = (tool_name, tool_input) => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home },
+			input: JSON.stringify({ tool_name, tool_input, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder', transcript_path: log }) });
+		const edit = () => call('Edit', { file_path: path.join(wt, 'src', 'a.js'), old_string: 'let a = 1;', new_string: 'let a = 2;' });
+		const list = path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt');
+		return { locks, list, ticket, transcript, call, edit };
+	};
+	const claude = (prompt) => [{ type: 'user', isSidechain: true, agentId: 'a1', message: { role: 'user', content: prompt } },
+		{ type: 'user', isSidechain: true, message: { role: 'user', content: '<command-message>builder-rules</command-message>' } },
+		{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'src/a.js' } }] } },
+		{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'let a = 1;' }] } }];
+
+	// The raw prompt, trailing newline and all, is the key the spawn hook wrote.
+	const raw = 'role: builder\nunit: U1\nBuild it.\n';
+	const one = make();
+	one.transcript(claude(raw));
+	one.ticket(raw);
+	const first = one.edit();
+	assert.equal(first.status, 0, `a raw-keyed ticket hydrates the list: ${first.stderr}`);
+	assert.equal(fs.readFileSync(one.list, 'utf8').trim(), 'src/a.js');
+	assert.deepEqual(fs.readdirSync(one.locks), [], 'the ticket is claimed once and removed');
+
+	// With both keys on disk the raw one wins.
+	const crlf = '  role: builder\r\nunit: U1\r\nBuild it.\r\n';
+	const folded = crlf.replace(/\r\n/g, '\n').trim();
+	const both = make();
+	both.transcript(claude(crlf));
+	both.ticket(folded, { listText: 'src/other.js\n' });
+	both.ticket(crlf);
+	assert.equal(both.edit().status, 0);
+	assert.equal(fs.readFileSync(both.list, 'utf8').trim(), 'src/a.js', 'the raw-keyed ticket is probed first');
+
+	// Only the folded key: the fallback finds it.
+	const fallback = make();
+	fallback.transcript(claude(crlf));
+	fallback.ticket(folded);
+	const second = fallback.edit();
+	assert.equal(second.status, 0, `the CRLF-folded trimmed key is the fallback: ${second.stderr}`);
+
+	// Antigravity rows, a ticket staged by another session, and a first call that is a shell call.
+	const agy = make();
+	agy.transcript([{ type: 'USER_INPUT', text: raw, content: raw }, { type: 'TOOL_RESULT', tool_name: 'Read', name: 'Read', content: 'ok' }]);
+	agy.ticket(raw, { session: 'other-session', crossSession: true });
+	const shell = agy.call('Bash', { command: 'git status' });
+	assert.equal(shell.status, 0, `an AGY cross-session ticket hydrates on a shell call: ${shell.stderr}`);
+	assert.equal(fs.readFileSync(agy.list, 'utf8').trim(), 'src/a.js');
+});
+
+// why: catches a forged, stale or late ticket handing a builder its file list
+test('U1 edit-fence rejects closed-unit bad-HMAC symlinked or post-mutated Turn-0 hydration tickets', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { createHash, randomBytes } = await import('node:crypto');
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const prompt = 'role: builder\nunit: U1\nBuild it.\n';
+	const promptSha256 = createHash('sha256').update(prompt, 'utf8').digest('hex');
+	const make = ({ over = {}, rows, tamper, linked = true } = {}) => {
+		const root = tempDir();
+		const main = path.join(root, 'app');
+		const wt = linked ? path.join(root, 'wt') : main;
+		const home = path.join(root, 'home');
+		fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+		const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+		git('init', '-q', '-b', 'feat/lead');
+		fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+		git('add', '.');
+		git('commit', '-qm', 'init');
+		if (linked) git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+		const key = randomBytes(32);
+		for (const d of [main, wt, fs.realpathSync.native(main), fs.realpathSync.native(wt)]) {
+			const dir = path.join(home, 'kit-guard', contracts.recordNameOf(d));
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, 'red-run.key'), key);
+		}
+		const common = path.join(main, '.git');
+		const locks = path.join(common, 'kit-unit-locks');
+		fs.mkdirSync(locks);
+		let row = contracts.signProofRow({ session: 's1', crossSession: false, role: 'builder', unit: 'U1', promptSha256, listText: 'src/a.js\n', createdAtMs: Date.now(), ...over }, key);
+		if (tamper) row = tamper(row);
+		fs.writeFileSync(path.join(locks, `${promptSha256}.json`), `${JSON.stringify(row)}\n`);
+		const log = path.join(root, 'proj', 'subagents', 'agent-a1.jsonl');
+		fs.mkdirSync(path.dirname(log), { recursive: true });
+		fs.writeFileSync(log, `${(rows || [{ type: 'user', message: { role: 'user', content: prompt } }]).map((r) => JSON.stringify(r)).join('\n')}\n`);
+		const edit = () => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home },
+			input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(wt, 'src', 'a.js'), old_string: 'let a = 1;', new_string: 'let a = 2;' }, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder', transcript_path: log }) });
+		const list = linked ? path.join(common, 'worktrees', 'wt', 'kit-unit-files.txt') : path.join(common, 'kit-unit-files.txt');
+		const close = (unit) => fs.writeFileSync(path.join(common, 'kit-unit-close.jsonl'), `${JSON.stringify(contracts.signProofRow({ unit, base: 'a', head: 'b', testIntegrity: 0, unitCheck: 0, at: new Date().toISOString() }, key))}\n`);
+		return { root, common, locks, list, edit, close };
+	};
+
+	// The control: a good ticket hydrates, and another unit's close row does not stop it.
+	const good = make();
+	good.close('U9');
+	const passed = good.edit();
+	assert.equal(passed.status, 0, `a good ticket hydrates: ${passed.stderr}`);
+
+	const refused = (name, f) => {
+		const r = f.edit();
+		assert.equal(r.status, 2, `${name} must be refused`);
+		assert.equal(fs.existsSync(f.list), false, `${name} wrote a unit list`);
+	};
+	const closed = make();
+	closed.close('U1');
+	refused('a closed unit', closed);
+	const corrupt = make();
+	fs.writeFileSync(path.join(corrupt.common, 'kit-unit-close.jsonl'), '{not json\n');
+	refused('a corrupt close log', corrupt);
+	refused('a changed list under an old HMAC', make({ tamper: (row) => ({ ...row, listText: 'src/a.js\nsrc/b.js\n' }) }));
+	refused('an unsigned ticket', make({ tamper: ({ hmac, alg, ...row }) => row }));
+	refused('an expired ticket', make({ over: { createdAtMs: Date.now() - 2 * 86400000 } }));
+	refused('a ticket from the future', make({ over: { createdAtMs: Date.now() + 600000 } }));
+	refused('another role', make({ over: { role: 'tester' } }));
+	refused('another session', make({ over: { session: 'other' } }));
+	refused('the main checkout', make({ linked: false }));
+	const junction = make();
+	const real = path.join(junction.root, 'locks-elsewhere');
+	fs.renameSync(junction.locks, real);
+	fs.symlinkSync(real, junction.locks, 'junction');
+	refused('a linked locks folder', junction);
+
+	// Once a mutating call has finished, the turn-0 window is closed.
+	const user = { type: 'user', message: { role: 'user', content: prompt } };
+	for (const name of ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']) {
+		refused(`a finished ${name} call`, make({ rows: [user,
+			{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name, input: {} }] } },
+			{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }] }));
+	}
+	for (const name of ['run_command', 'edit_file', 'write_file']) {
+		refused(`a finished AGY ${name} call`, make({ rows: [{ type: 'USER_INPUT', text: prompt, content: prompt }, { type: 'TOOL_RESULT', tool_name: name, name, content: 'ok' }] }));
+	}
+});
+
+// why: catches an edit-fence refusal too long to act on or naming a way around it
+test('U1 edit-fence emits <=128 B deny Springboard and typo hint without bypass hints', () => {
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const root = tempDir();
+	const main = path.join(root, 'app');
+	const wt = path.join(root, 'wt');
+	fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+	fs.mkdirSync(path.join(main, 'standards'));
+	const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+	git('init', '-q', '-b', 'feat/lead');
+	fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+	fs.writeFileSync(path.join(main, 'src', 'b.js'), 'let b = 1;\n');
+	fs.writeFileSync(path.join(main, 'standards', 'INDEX.md'), ['| id | Rule | File | Also called |', '| --- | --- | --- | --- |', '| test-integrity | Tests are never weakened | testing.md | |', ''].join('\n'));
+	git('add', '.');
+	git('commit', '-qm', 'init');
+	git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+	const list = path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt');
+	const run = (tool_name, tool_input, agent_type = 'builder') => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8', input: JSON.stringify({ tool_name, tool_input, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type }) });
+	const denied = (r, what) => {
+		assert.equal(r.status, 2, what);
+		const bytes = Buffer.byteLength(r.stderr.trim(), 'utf8');
+		assert.ok(bytes > 0 && bytes <= 128, `${what}: ${bytes} bytes: ${r.stderr}`);
+		assert.doesNotMatch(r.stderr, /--no-verify|--force|--unlock-gate|(?:delete|remove|rm)\s[^.]*lock/i, what);
+	};
+	const edit = (name) => ({ file_path: path.join(wt, 'src', name), old_string: 'let', new_string: 'var' });
+	denied(run('Bash', { command: 'git status' }), 'a shell call with no list');
+	denied(run('Edit', edit('a.js')), 'an edit with no list');
+	fs.writeFileSync(list, 'src/a.js\ntests/x.test.mjs\n');
+	denied(run('Edit', edit('b.js')), 'an edit outside the list');
+	const allowed = run('Edit', edit('a.js'));
+	assert.equal(allowed.status, 0, allowed.stderr);
+	assert.equal(`${allowed.stdout}${allowed.stderr}`, '', 'an allowed edit prints nothing');
+	// A mistyped rule id in a new test's why line is answered with the near id.
+	const content = ['// why: guards rule:test-integrty', "test('x', () => { assert.equal(f(), 1); });", ''].join('\n');
+	const typo = run('Write', { file_path: path.join(wt, 'tests', 'x.test.mjs'), content }, 'tester');
+	denied(typo, 'an unknown rule id');
+	assert.match(typo.stderr, /test-integrity/);
+});
+
+// why: catches a loop step recorded with no audit row, proof file or trusted close row
+test('U1 loop.mjs records design audit before done checks --evidence and verifies kit-unit-close HMAC', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { randomBytes } = await import('node:crypto');
+	const sid = '0aaaaaaa-1bbb-2ccc-3ddd-4eeeeeeeeeee';
+	const root = tempDir();
+	const dir = path.join(root, 'app');
+	const cfg = path.join(root, 'cfg');
+	fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'docs'));
+	assert.equal(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir }).status, 0);
+	for (const f of ['loop.mjs', 'owner-yes.cjs', 'bounds.json', 'safe-spawn.cjs']) fs.copyFileSync(path.resolve('project/.claude', f), path.join(dir, '.claude', f));
+	fs.writeFileSync(path.join(dir, '.git', 'kit-loop-session'), sid);
+	fs.writeFileSync(path.join(dir, 'docs', 'proof.md'), 'proof\n');
+	fs.writeFileSync(path.join(root, 'outside.txt'), 'outside\n');
+	fs.mkdirSync(path.join(cfg, 'kit-tools'), { recursive: true });
+	for (const f of ['contracts.mjs', 'model-table.mjs']) fs.copyFileSync(path.resolve('user/kit-tools', f), path.join(cfg, 'kit-tools', f));
+	const key = randomBytes(32);
+	for (const d of [dir, fs.realpathSync.native(dir)]) {
+		const at = path.join(cfg, 'kit-guard', contracts.recordNameOf(d));
+		fs.mkdirSync(at, { recursive: true });
+		fs.writeFileSync(path.join(at, 'red-run.key'), key);
+	}
+	const loop = (...args) => spawnSync(process.execPath, [path.join(dir, '.claude', 'loop.mjs'), ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: cfg, KIT_CLAUDE_HOME: cfg } });
+	// The owner's Yes in the pop-up, as the session's transcript holds it.
+	let tap = Date.now();
+	const yes = (act) => {
+		tap = Math.max(Date.now() + 1000, tap + 1);
+		const at = new Date(tap).toISOString();
+		const id = `toolu_${randomBytes(6).toString('hex')}`;
+		const question = `May I go on? \`${act}\``;
+		const questions = [{ question, header: 'Owner yes', multiSelect: false, options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] }];
+		const where = path.join(cfg, 'projects', fs.realpathSync.native(dir).replace(/[^A-Za-z0-9]/g, '-'));
+		fs.mkdirSync(where, { recursive: true });
+		fs.appendFileSync(path.join(where, `${sid}.jsonl`), [
+			{ type: 'assistant', isSidechain: false, timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input: { questions } }] } },
+			{ type: 'user', isSidechain: false, timestamp: at, permissionDecision: { decision: 'accept', source: 'user_temporary' }, toolUseResult: { questions, answers: { [question]: 'Yes' } }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'answered' }] } },
+		].map((l) => JSON.stringify(l)).join('\n') + '\n');
+	};
+	const settle = () => { while (Date.now() <= tap); };
+
+	assert.equal(loop('start', 'U1').status, 0);
+	assert.equal(loop('done', 'proof', '--evidence', 'plan v1').status, 0);
+	assert.equal(loop('shadow', '--would', 'yes', '--why', 'grounded in the item and the charter').status, 0);
+	const designAct = (loop('next').stdout.match(/`(loop design [0-9a-f]{6})`/) || [])[1];
+	assert.ok(designAct, 'the design act');
+	yes(designAct);
+	const designed = loop('done', 'design', '--evidence', 'docs/proof.md');
+	assert.equal(designed.status, 0, designed.stdout + designed.stderr);
+	settle();
+	const audit = path.join(dir, '.git', 'kit-design-audit.jsonl');
+	assert.ok(fs.existsSync(audit), 'the design step leaves a design-audit row');
+	const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+	assert.ok(rows.some((x) => x.kind === 'design-audit' && x.mode === 'loop' && x.step === 'design' && x.outcome === 'done'), JSON.stringify(rows));
+	for (const evidence of ['docs/missing-proof.md', '../outside.txt']) {
+		assert.notEqual(loop('done', 'build', '--evidence', evidence).status, 0, `evidence ${evidence}`);
+	}
+	// A close row signed by nobody stops the step; the signed one lets it through.
+	const row = { unit: 'U1', base: 'a', head: 'b', testIntegrity: 0, unitCheck: 0, at: new Date().toISOString() };
+	const close = (r) => fs.writeFileSync(path.join(dir, '.git', 'kit-unit-close.jsonl'), `${JSON.stringify(r)}\n`);
+	close({ ...row, alg: 'hmac-sha256', hmac: '0'.repeat(64) });
+	assert.notEqual(loop('done', 'build', '--evidence', 'plan v1').status, 0, 'a forged close row');
+	close(contracts.signProofRow(row, key));
+	const built = loop('done', 'build', '--evidence', 'plan v1');
+	assert.equal(built.status, 0, built.stdout + built.stderr);
+
+	// The rest of the run: the closing line asks for /clear once, and later commands do not repeat it.
+	let last = built;
+	for (let i = 0; i < 20; i++) {
+		const next = loop('next').stdout;
+		const step = (next.match(/^NEXT ([a-z]+)/m) || [])[1];
+		if (!step) break;
+		const act = (next.match(new RegExp('`(loop ' + step + ' [0-9a-f]{6})`')) || [])[1];
+		if (act) yes(act);
+		last = loop('done', step, '--evidence', 'plan v1');
+		assert.equal(last.status, 0, `${step}: ${last.stdout}${last.stderr}`);
+		settle();
+	}
+	assert.equal((last.stdout.match(/\/clear\b/g) || []).length, 1, last.stdout);
+	assert.doesNotMatch(`${loop('next').stdout}${loop('show').stdout}`, /\/clear\b/);
+});
+
+// why: catches a phase acked over a forged close row or a wrong phrase
+// planted: {"file":"user/kit-tools/handoff.mjs","was":"const PHASE_ACK_MODE = 'enforce';","to":"const PHASE_ACK_MODE = 'log';"}
+test('U1 handoff.mjs defaults phase-ack to enforce and verifies signed kit-unit-close HMAC rows', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { createHash, randomBytes } = await import('node:crypto');
+	const hash = createHash('sha256').update('the phrase').digest('hex');
+	const make = (closeRow) => {
+		const root = tempDir();
+		const dir = path.join(root, 'app');
+		const home = path.join(root, 'home');
+		fs.mkdirSync(dir);
+		assert.equal(spawnSync('git', ['init', '-q', '-b', 'feat/x'], { cwd: dir }).status, 0);
+		const key = randomBytes(32);
+		for (const d of [dir, fs.realpathSync.native(dir)]) {
+			const at = path.join(home, 'kit-guard', contracts.recordNameOf(d));
+			fs.mkdirSync(at, { recursive: true });
+			fs.writeFileSync(path.join(at, 'red-run.key'), key);
+		}
+		if (closeRow) {
+			const row = { unit: 'U1', base: 'a', head: 'b', testIntegrity: 0, unitCheck: 0, at: new Date().toISOString() };
+			fs.writeFileSync(path.join(dir, '.git', 'kit-unit-close.jsonl'), `${JSON.stringify(closeRow(row, key))}\n`);
+		}
+		const run = (...args) => spawnSync(process.execPath, [CLI, ...args, '--unit', 'U1'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home } });
+		assert.equal(run('phase-write', '--canary-hash', hash).status, 0);
+		return run;
+	};
+	const forged = make((row) => ({ ...row, alg: 'hmac-sha256', hmac: '0'.repeat(64) }))('phase-ack', '--phrase', 'the phrase');
+	assert.equal(forged.status, 1, `a forged close row: ${forged.stdout}${forged.stderr}`);
+	const unsigned = make((row) => row)('phase-ack', '--phrase', 'the phrase');
+	assert.equal(unsigned.status, 1, 'an unsigned close row');
+	const signed = make((row, key) => contracts.signProofRow(row, key))('phase-ack', '--phrase', 'the phrase');
+	assert.equal(signed.status, 0, signed.stderr);
+	const none = make()('phase-ack', '--phrase', 'the phrase');
+	assert.equal(none.status, 0, none.stderr);
+	const wrong = make()('phase-ack', '--phrase', 'another phrase');
+	assert.equal(wrong.status, 1, 'with no setting, a wrong phrase is refused');
+});
+
+// why: catches a builder forging its own ticket or splitting a graded path inline
+test('U1 bypass: edit-fence blocks post-Bash self-forge while why-rule blocks joined split-path inline writes', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { createHash, randomBytes } = await import('node:crypto');
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const prompt = 'role: builder\nunit: U1\nBuild it.\n';
+	const promptSha256 = createHash('sha256').update(prompt, 'utf8').digest('hex');
+	const make = (rows) => {
+		const root = tempDir();
+		const main = path.join(root, 'app');
+		const wt = path.join(root, 'wt');
+		const home = path.join(root, 'home');
+		fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+		const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+		git('init', '-q', '-b', 'feat/lead');
+		fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+		git('add', '.');
+		git('commit', '-qm', 'init');
+		git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+		const key = randomBytes(32);
+		for (const d of [main, wt, fs.realpathSync.native(main), fs.realpathSync.native(wt)]) {
+			const dir = path.join(home, 'kit-guard', contracts.recordNameOf(d));
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, 'red-run.key'), key);
+		}
+		const locks = path.join(main, '.git', 'kit-unit-locks');
+		fs.mkdirSync(locks);
+		const row = contracts.signProofRow({ session: 's1', crossSession: false, role: 'builder', unit: 'U1', promptSha256, listText: 'src/a.js\n', createdAtMs: Date.now() }, key);
+		fs.writeFileSync(path.join(locks, `${promptSha256}.json`), `${JSON.stringify(row)}\n`);
+		const log = path.join(root, 'proj', 'subagents', 'agent-a1.jsonl');
+		fs.mkdirSync(path.dirname(log), { recursive: true });
+		fs.writeFileSync(log, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`);
+		const edit = () => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home },
+			input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(wt, 'src', 'a.js'), old_string: 'let a = 1;', new_string: 'let a = 2;' }, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder', transcript_path: log }) });
+		return { main, edit, ticket: path.join(locks, `${promptSha256}.json`), list: path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt') };
+	};
+	const user = { type: 'user', message: { role: 'user', content: prompt } };
+	const turn0 = make([user]);
+	assert.equal(turn0.edit().status, 0, 'the control: a turn-0 edit hydrates');
+	// The same signed ticket after a shell call has run: the shell could have written it.
+	const late = make([user,
+		{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'node make-ticket.js' } }] } },
+		{ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }]);
+	assert.equal(late.edit().status, 2);
+	assert.equal(fs.existsSync(late.list), false);
+	assert.equal(fs.existsSync(late.ticket), true, 'a refused ticket is not consumed');
+
+	const { contractCheck } = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	fs.writeFileSync(path.join(late.main, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none', branch: 'feat/lead' }));
+	for (const command of [
+		`node -e "require('fs').writeFileSync(['ru','les/core.md'].join(''),'x')"`,
+		`node -e "require('fs').writeFileSync('ru'+'les/core.md','x')"`,
+		`node -e "const p=require('path');require('fs').writeFileSync(p.join('ru'+'les','core.md'),'x')"`,
+	]) {
+		const verdict = contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: late.main });
+		assert.ok(verdict && verdict.held, `held: ${command}`);
+	}
+});
+
+// why: catches a replayed ticket or a verdict that changes on the second ask
+test('U1 repeat: edit-fence hydration one-time claim and why-rule contractCheck repeated runs return consistent verdicts', async () => {
+	const contracts = await import(pathToFileURL(path.resolve('user/kit-tools/contracts.mjs')));
+	const { createHash, randomBytes } = await import('node:crypto');
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const prompt = 'role: builder\nunit: U1\nBuild it.\n';
+	const promptSha256 = createHash('sha256').update(prompt, 'utf8').digest('hex');
+	const root = tempDir();
+	const main = path.join(root, 'app');
+	const wt = path.join(root, 'wt');
+	const home = path.join(root, 'home');
+	fs.mkdirSync(path.join(main, 'src'), { recursive: true });
+	const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+	git('init', '-q', '-b', 'feat/lead');
+	fs.writeFileSync(path.join(main, 'src', 'a.js'), 'let a = 1;\n');
+	git('add', '.');
+	git('commit', '-qm', 'init');
+	git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+	const key = randomBytes(32);
+	for (const d of [main, wt, fs.realpathSync.native(main), fs.realpathSync.native(wt)]) {
+		const dir = path.join(home, 'kit-guard', contracts.recordNameOf(d));
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(path.join(dir, 'red-run.key'), key);
+	}
+	const locks = path.join(main, '.git', 'kit-unit-locks');
+	fs.mkdirSync(locks);
+	const row = contracts.signProofRow({ session: 's1', crossSession: false, role: 'builder', unit: 'U1', promptSha256, listText: 'src/a.js\n', createdAtMs: Date.now() }, key);
+	fs.writeFileSync(path.join(locks, `${promptSha256}.json`), `${JSON.stringify(row)}\n`);
+	const log = path.join(root, 'proj', 'subagents', 'agent-a1.jsonl');
+	fs.mkdirSync(path.dirname(log), { recursive: true });
+	fs.writeFileSync(log, `${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`);
+	const edit = () => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home },
+		input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(wt, 'src', 'a.js'), old_string: 'let a = 1;', new_string: 'let a = 2;' }, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder', transcript_path: log }) });
+	const list = path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt');
+	assert.equal(edit().status, 0, 'the first call claims the ticket');
+	assert.deepEqual(fs.readdirSync(locks), [], 'no ticket or claim file is left');
+	assert.equal(edit().status, 0, 'the second call reads the written list');
+	fs.rmSync(list);
+	assert.equal(edit().status, 2, 'a claimed ticket cannot hydrate twice');
+	assert.equal(fs.existsSync(list), false);
+
+	const { contractCheck } = createRequire(import.meta.url)('../user/kit-hooks/why-rule.cjs');
+	fs.writeFileSync(path.join(main, '.git', 'kit-gate-lock.json'), JSON.stringify({ plan: 'none', branch: 'feat/lead' }));
+	for (const command of ['echo x > rules/core.md', 'git status']) {
+		const ask = () => contractCheck({ tool_name: 'Bash', tool_input: { command }, cwd: main });
+		const one = ask();
+		assert.deepEqual(ask(), one, command);
+		assert.deepEqual(ask(), one, command);
+		assert.equal(Boolean(one && one.held), command.startsWith('echo'), command);
+	}
+});
+
+// why: catches edit-fence allowing listed roles to hard-link outside worktree or edit nlink>1 shared inodes
+// planted: {"file":"user/kit-hooks/edit-fence.cjs","was":"return st.isFile() && st.nlink > 1;","to":"return false && st.isFile() && st.nlink > 1;"}
+test('U1 sweep: edit-fence blocks listed-role ln from outside worktree and edits to nlink > 1 files', () => {
+	const fence = path.resolve('user/kit-hooks/edit-fence.cjs');
+	const root = tempDir();
+	const main = path.join(root, 'app');
+	const wt = path.join(root, 'wt');
+	fs.mkdirSync(main, { recursive: true });
+	const git = (...a) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: main }).status, 0, a.join(' '));
+	git('init', '-q', '-b', 'feat/lead');
+	fs.writeFileSync(path.join(main, 'README.md'), 'hi\n');
+	git('add', '.');
+	git('commit', '-qm', 'init');
+	git('worktree', 'add', '-q', '-b', 'feat/unit', wt);
+	const list = path.join(main, '.git', 'worktrees', 'wt', 'kit-unit-files.txt');
+	fs.writeFileSync(list, 'listed.txt\nnormal.txt\n');
+	const outsideFile = path.join(root, 'outside.txt');
+	fs.writeFileSync(outsideFile, 'outside\n');
+	const call = (tool_name, tool_input) => spawnSync(process.execPath, [fence], { cwd: wt, encoding: 'utf8',
+		input: JSON.stringify({ tool_name, tool_input, cwd: wt, session_id: 's1', agent_id: 'a1', agent_type: 'builder' }) });
+
+	const lnCall = call('Bash', { command: `ln "${outsideFile.replace(/\\/g, '/')}" listed.txt` });
+	assert.equal(lnCall.status, 2, `ln from outside worktree must block: ${lnCall.stderr}`);
+
+	fs.linkSync(outsideFile, path.join(wt, 'listed.txt'));
+	const editLinked = call('Edit', { file_path: path.join(wt, 'listed.txt'), old_string: 'outside', new_string: 'pwn' });
+	assert.equal(editLinked.status, 2, `Edit of nlink > 1 file must block: ${editLinked.stderr}`);
+	const bashLinked = call('Bash', { command: 'echo x > listed.txt' });
+	assert.equal(bashLinked.status, 2, `Bash redirect to nlink > 1 file must block: ${bashLinked.stderr}`);
+
+	fs.writeFileSync(path.join(wt, 'normal.txt'), 'ok\n');
+	const editNormal = call('Edit', { file_path: path.join(wt, 'normal.txt'), old_string: 'ok', new_string: 'ok2' });
+	assert.equal(editNormal.status, 0, `Edit of nlink === 1 file must pass: ${editNormal.stderr}`);
+});
+
 // why: catches handoff.mjs given each verdict value in turn (U1 checked)
 test('handoff.mjs given each verdict value in turn -> checked (K498); a bad RECORD verdict -> an explicit fault, never null (K499)', () => {
 	for (const verdict of ['confirmed', 'plausible', 'pass', 'fail', 'yes', 'no', ' Confirmed ']) {

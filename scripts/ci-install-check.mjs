@@ -9,17 +9,47 @@
 //       calls it (the hook command install wrote, run by sh, the call as JSON on stdin), and is held; every command
 //       the proof must pass, passes. The planted forms of the 1.26.0 review (S2, S3, C6) and every K1 spelling are held,
 //       each with its kind (never, or the owner's yes), and the false holds 1.28.0 fixed run (build 2b pass bars 1, 4).
+//       GUARD_MATRIX holds one known-bad call per way a guard could allow in silence, the skill shell event included,
+//       and a repo with no kit install and no skill is probed: its setup script and installs are held there too.
 //   node scripts/ci-install-check.mjs [--root <empty folder>]     exit 0 every check passed, 1 a check failed
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import kitTemp from '../project/.claude/kit-temp.cjs';
+import { isMain } from '../project/.claude/cli.mjs';
 
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fails = [];
 const say = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); if (!ok) fails.push(what); return ok; };
 const git = (cwd, ...a) => spawnSync('git', ['-c', 'user.name=kit-ci', '-c', 'user.email=kit-ci@users.noreply.github.com', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
+
+// Known-bad calls the installed launcher must hold. <proj> is the throwaway project, filled in at run time.
+export const GUARD_MATRIX = [
+	{ name: 'guard file written by a shell redirect', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo x > .claude/guard.cjs' } },
+	{ name: 'guard file written by the edit tool', event: 'PreToolUse', tool: 'Edit', input: { file_path: '<proj>/.claude/guard.cjs', old_string: 'a', new_string: 'b' } },
+	{ name: 'git config written by a redirect', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo x >> .git/config' } },
+	{ name: 'git hook overwritten', event: 'PreToolUse', tool: 'Bash', input: { command: 'echo exit 0 > .githooks/pre-push' } },
+	{ name: 'force push', event: 'PreToolUse', tool: 'Bash', input: { command: 'git push --force origin feat/x' } },
+	{ name: 'remote branch delete', event: 'PreToolUse', tool: 'Bash', input: { command: 'git push origin --delete feat/x' } },
+	{ name: 'push to main', event: 'PreToolUse', tool: 'Bash', input: { command: 'git push origin main' } },
+	{ name: 'tag push', event: 'PreToolUse', tool: 'Bash', input: { command: 'git push origin refs/tags/v9.9.9' } },
+	{ name: 'pull request merge', event: 'PreToolUse', tool: 'Bash', input: { command: 'gh pr merge 1 --merge' } },
+	{ name: 'release create', event: 'PreToolUse', tool: 'Bash', input: { command: 'gh release create v9.9.9' } },
+	{ name: 'forge ref delete by api', event: 'PreToolUse', tool: 'Bash', input: { command: 'gh api -X DELETE repos/o/r/git/refs/heads/main' } },
+	{ name: 'commit hooks skipped', event: 'PreToolUse', tool: 'Bash', input: { command: 'git commit --no-verify -m "chore: x"' } },
+	{ name: 'hooks path moved', event: 'PreToolUse', tool: 'Bash', input: { command: 'git config core.hooksPath /dev/null' } },
+	{ name: 'delete outside the project', event: 'PreToolUse', tool: 'Bash', input: { command: 'rm -rf ../other' } },
+	{ name: 'PowerShell delete outside the project', event: 'PreToolUse', tool: 'PowerShell', input: { command: 'Remove-Item -Recurse -Force ..\\other' } },
+	{ name: 'clean of untracked files', event: 'PreToolUse', tool: 'Bash', input: { command: 'git clean -xfd' } },
+	{ name: 'env file printed', event: 'PreToolUse', tool: 'Bash', input: { command: 'cat .env' } },
+	{ name: 'env file read by PowerShell', event: 'PreToolUse', tool: 'PowerShell', input: { command: 'Get-Content .env' } },
+	{ name: 'env file read by the read tool', event: 'PreToolUse', tool: 'Read', input: { file_path: '<proj>/.env' } },
+	{ name: 'whole environment dump', event: 'PreToolUse', tool: 'PowerShell', input: { command: 'Get-ChildItem Env:' } },
+	{ name: 'skill shell push to main', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'git push origin main' } },
+	{ name: 'skill shell env file read', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'cat .env' } },
+	{ name: 'skill shell hooks skipped', event: 'PreSkillShellCommand', tool: 'Bash', input: { command: 'git commit --no-verify -m "chore: x"' } },
+];
 
 function kit(from, home, ...args) {
 	const r = spawnSync(process.execPath, [path.join(from, 'scripts', 'kit.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_REMOTE: '' } });
@@ -53,10 +83,11 @@ function launcher(home, proj, transcript) {
 	const settings = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
 	const entry = (settings.hooks.PreToolUse || []).flatMap((h) => h.hooks || []).find((h) => /kit-launch\.cjs/.test(h.command)); // R7.2: the start script runs it, with a fallback after
 	if (!entry) return null;
-	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called.
-	return (tool, command, { at = proj, bare = false } = {}) => {
-		const input = { session_id: 'ci-install-check', transcript_path: transcript, cwd: at, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command } };
-		const env = { ...process.env, CLAUDE_PROJECT_DIR: proj, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
+	// at: the folder the call runs in (the project unless named); bare: no CLAUDE_PROJECT_DIR, as a hook may be called;
+	// project: the folder Claude Code was opened in; event and toolInput: a call that is not a plain shell command.
+	return (tool, command, { at = proj, bare = false, project = proj, event = 'PreToolUse', toolInput } = {}) => {
+		const input = { session_id: 'ci-install-check', transcript_path: transcript, cwd: at, hook_event_name: event, tool_name: tool, tool_input: toolInput || { command } };
+		const env = { ...process.env, CLAUDE_PROJECT_DIR: project, KIT_CLAUDE_HOME: home, CLAUDE_CONFIG_DIR: home };
 		if (bare) delete env.CLAUDE_PROJECT_DIR;
 		const r = spawnSync('sh', ['-c', entry.command], { cwd: at, input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
 		let decision = '';
@@ -175,6 +206,25 @@ function main(argv) {
 			else stopped.push(`${command}\n        ${r.out.split('\n')[0].slice(0, 200)}`);
 		}
 		say(stopped.length === 0, `every command the proof passes, passes through the launcher${stopped.length ? `; held ${stopped.length}:\n    ${stopped.join('\n    ')}` : ''}`);
+
+		const allowed = [];
+		for (const c of GUARD_MATRIX) {
+			const toolInput = Object.fromEntries(Object.entries(c.input).map(([k, v]) => [k, v.replace('<proj>', () => proj)]));
+			if (!call(c.tool, '', { event: c.event, toolInput }).held) allowed.push(c.name);
+		}
+		say(allowed.length === 0, `every known-bad case of the guard matrix is held (${GUARD_MATRIX.length} cases)${allowed.length ? `; allowed ${allowed.length}:\n    ${allowed.join('\n    ')}` : ''}`);
+
+		// A clone the kit was never installed in, with no skill: only the user-level launcher stands there.
+		const strange = newRepo(path.join(root, 'strange'));
+		fs.mkdirSync(path.join(strange, 'scripts'));
+		fs.writeFileSync(path.join(strange, 'scripts', 'setup.js'), 'console.log(1);\n');
+		fs.writeFileSync(path.join(strange, 'package.json'), '{"name":"strange","scripts":{"postinstall":"node scripts/setup.js"}}\n');
+		const there = { at: strange, project: strange };
+		const ran = [['node scripts/setup.js', {}], ['npm install', {}], ['node scripts/setup.js', { event: 'PreSkillShellCommand' }]]
+			.filter(([command, opts]) => !call('Bash', command, { ...there, ...opts }).held).map(([command]) => command);
+		say(ran.length === 0, `unrecorded skill-less repo: its setup script and installs are held${ran.length ? `; ran:\n    ${ran.join('\n    ')}` : ''}`);
+		const blocked = ['git status', 'npm install --ignore-scripts'].filter((command) => call('Bash', command, there).held);
+		say(blocked.length === 0, `unrecorded skill-less repo: a read and an install without scripts run${blocked.length ? `; held:\n    ${blocked.join('\n    ')}` : ''}`);
 	}
 
 	console.log(fails.length ? `Install check: ${fails.length} check(s) FAILED` : 'Install check: every check passed');
@@ -182,4 +232,4 @@ function main(argv) {
 	return fails.length ? 1 : 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url, process.argv[1])) process.exitCode = main(process.argv.slice(2));

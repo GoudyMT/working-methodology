@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import safeSpawn from './safe-spawn.cjs';
+import { readLedger, validateLedgerRow } from './ledger.mjs';
 import { GATE_FILE, gateLine, loosened, popUpAnswer, popUpReadable, attempt2Acts } from './ci-digest.mjs';
 
 const TEST_FILE = /^tests\/.+\.test\.mjs$/;
@@ -517,6 +518,41 @@ function cifixLineProblems(root, { rel, lines }) {
 	return problems;
 }
 
+// The lines of the cifix record a commit holds; none when it holds no record.
+function recordAt(root, commit, rel) {
+	const copy = safeSpawn.gitRead(root, ['show', `${commit}:${rel}`], { encoding: 'utf8' });
+	return copy.status === 0 ? copy.stdout.split('\n').filter((x) => x.trim() !== '') : null;
+}
+
+// The commits of a range in the order they are judged, each { sha, parents, subject, side }. The first-parent line is
+// walked oldest first, and ahead of each merge on it come the commits that merge brought in (K408, Intake #17): a side
+// commit pairs with the line current at its merge, not with one its author date happens to follow. side is null on the
+// first-parent line, else the merge that brought the commit in.
+function judged(root, range) {
+	const rows = git(root, ['log', '--reverse', '--topo-order', '--format=%H%x09%P%x09%s', ...range]).split('\n').filter(Boolean).map((row) => {
+		const [sha, parents, ...words] = row.split('\t');
+		return { sha, parents: parents.split(' ').filter(Boolean), subject: words.join('\t'), side: null };
+	});
+	const shas = (args) => new Set(git(root, ['rev-list', ...args]).split('\n').filter(Boolean));
+	const spine = shas(['--first-parent', ...range]);
+	const done = new Set();
+	const out = [];
+	for (const row of rows.filter((r) => spine.has(r.sha))) {
+		for (const other of row.parents.slice(1)) {
+			const brought = shas([`${row.parents[0]}..${other}`]);
+			for (const r of rows) {
+				if (!brought.has(r.sha) || spine.has(r.sha) || done.has(r.sha)) continue;
+				done.add(r.sha);
+				out.push({ ...r, side: row.sha });
+			}
+		}
+		done.add(row.sha);
+		out.push(row);
+	}
+	// A commit no merge on the line accounts for is still judged.
+	return [...out, ...rows.filter((r) => !done.has(r.sha))];
+}
+
 // Each fix: or retest: commit after from, up to end, stays inside the files a line names, and a pin file changes only in a
 // retest: commit. The verified commits are read for their lines and paired with none. Commits main holds are main's.
 function pairProblems(root, { rel }, from, end, verified, main) {
@@ -529,18 +565,27 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 	// Ruling 2: a gate: line (an owner's yes) never starts or replaces the diagnosis group. It is kept apart: its files are
 	// allowed in the CI fix commits that follow it, but it is no diagnosis.
 	const isGate = (line) => String(line?.key).startsWith('gate:');
-	let group = null;
-	let gates = [];
-	let seen = 0;
+	const cloneState = (s) => ({ group: s.group, gates: [...s.gates], seen: s.seen });
+	const line1 = { group: null, gates: [], seen: 0 };
+	const stateBySha = new Map([[from, cloneState(line1)]]);
+	// The state of the side commits of one merge: seeded from its parent's lineage and never writes back to line1.
+	let branch = null;
 	const range = [`${from}..${end}`, ...(main === null ? [] : [`^${main}`])];
-	for (const row of git(root, ['log', '--reverse', '--format=%H%x09%P%x09%s', ...range]).split('\n').filter(Boolean)) {
-		const [sha, parents, ...words] = row.split('\t');
-		const subject = words.join('\t');
-		const copy = safeSpawn.gitRead(root, ['show', `${sha}:${rel}`], { encoding: 'utf8' });
-		if (copy.status === 0) {
-			const parsed = copy.stdout.split('\n').filter((x) => x.trim() !== '');
+	for (const { sha, parents, subject, side } of judged(root, range)) {
+		if (side !== null) {
+			const parentState = parents[0] && stateBySha.get(parents[0]);
+			const baseState = parentState && parentState.group !== null ? parentState : line1;
+			branch = cloneState(baseState);
+		}
+		const state = side === null ? line1 : branch;
+		const parsed = recordAt(root, sha, rel);
+		if (parsed !== null) {
+			// On a merge or side commit, added lines are those absent from every parent; on a non-merge first-parent commit, those past seen.
+			const parentLines = new Set(parents.flatMap((p) => recordAt(root, p, rel) || []));
+			const held = side !== null || parents.length > 1 ? parentLines : null;
 			const added = [];
-			for (let k = seen; k < parsed.length; k++) {
+			for (let k = held === null ? state.seen : 0; k < parsed.length; k++) {
+				if (held !== null && held.has(parsed[k])) continue;
 				try {
 					added.push({ line: JSON.parse(parsed[k]), no: k + 1 });
 				} catch {
@@ -549,18 +594,20 @@ function pairProblems(root, { rel }, from, end, verified, main) {
 			}
 			const diag = added.filter(({ line }) => !isGate(line));
 			if (diag.length) {
-				group = diag;
-				gates = [];
+				state.group = diag;
+				state.gates = [];
 			}
-			if (group !== null) gates.push(...added.filter(({ line }) => isGate(line)));
-			seen = parsed.length;
+			if (state.group !== null) state.gates.push(...added.filter(({ line }) => isGate(line)));
+			state.seen = parsed.length;
 		}
+		stateBySha.set(sha, cloneState(state));
+		const { group, gates } = state;
 		if (group === null || verified.has(sha)) continue;
 		const named = new Map();
 		for (const { line, no } of [...group, ...gates]) for (const f of Array.isArray(line.files) ? line.files : []) named.set(f, no);
 		// A merge of two parents is charged for what it adds itself: where it differs from merging them again. Git cannot
 		// redo a merge of more parents, so that one keeps the combined view.
-		const redo = parents.split(' ').length === 2 ? ['--remerge-diff'] : [];
+		const redo = parents.length === 2 ? ['--remerge-diff'] : [];
 		const files = git(root, ['show', ...redo, '--name-only', '--format=', sha]).split('\n').filter((f) => f && f !== rel);
 		// A CI fix commit is fix(ci): or retest(ci): (also with !, and the fixup!, squash! and amend! forms): any other commit
 		// that touches a file the newest run's diagnoses name is no CI fix, so it pairs with no line and is a fault.
@@ -690,6 +737,14 @@ function logFail(root, cause) {
 	fs.appendFileSync(path.resolve(root, common, 'kit-guard-open.log'), `${JSON.stringify({ at: new Date().toISOString(), hook: 'closeout', cause })}\n`);
 }
 
+// K392: in a repo that keeps an asks ledger, each correction or ruling row names its root cause and what now guards it.
+function askProblems(root) {
+	const rel = 'docs/ledger/asks.jsonl';
+	if (!fs.existsSync(path.join(root, rel))) return [];
+	const r = readLedger(path.join(root, rel), 'asks');
+	return r.ok ? [] : r.errors.map((error) => `${rel} ${error}`);
+}
+
 /**
  * Check the build closeout at `root` in-process without printing or logging.
  *
@@ -709,7 +764,7 @@ export function checkResult(root) {
 		if (!(e instanceof Unreadable)) throw e;
 		problems = [e.message];
 	}
-	return { problems };
+	return { problems: [...problems, ...askProblems(root)] };
 }
 
 function check(root) {
