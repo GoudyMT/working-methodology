@@ -1990,7 +1990,8 @@ test('R6-F5 askProblems validates every asks.jsonl row with ledger rules includi
 	const root = mk();
 	const sha = 'a'.repeat(64);
 	const fakeKey = `${'sk'}-${'ant'}-${'a'.repeat(24)}`;
-	const badKind = JSON.stringify({ id: 'A-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', kind: 'clarification', askSha256: sha, rootCause: `leaked C:/Users/alice/x ${fakeKey}` });
+	const fakePath = ['C:', 'Users', 'alice', 'x'].join('/');
+	const badKind = JSON.stringify({ id: 'A-1', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', kind: 'clarification', askSha256: sha, rootCause: `leaked ${fakePath} ${fakeKey}` });
 	const padded = `${JSON.stringify({ id: 'A-2', build: 'B6', ts: '2026-12-08T00:00:00Z', evRef: 'EVT-1', kind: 'correction', askSha256: sha, rootCause: 'twenty plus characters explaining the root cause', guardTarget: 'user/kit-hooks/g.cjs' })}${' '.repeat(400)}`;
 	write(root, 'docs/ledger/asks.jsonl', `${badKind}\n${padded}\n`);
 	const got = closeoutMod.checkResult(root);

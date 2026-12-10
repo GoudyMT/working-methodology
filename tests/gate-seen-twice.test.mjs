@@ -38,8 +38,8 @@ const lowerOn = (q) => [[[q], [q]], clean, clean, clean, clean];
 // why: guards rule:ci-gate
 test('a question lower on one look is asked again alone, and is worse only when it is lower twice', async () => {
   const { summarize } = await import('../scripts/recall-score.mjs');
-  const first = scoreSets(fiveEach(lowerOn(4)));
-  const look = (again) => summarize(first.sets, first.map, ALL.length, { when: at(first.map), again });
+  const first = scoreSets(fiveEach(lowerOn(4)), Array.from({ length: 14 }, (_, i) => i + 1));
+  const look = (again) => summarize(first.sets, first.map, 14, { when: at(first.map), again });
   assert.doesNotThrow(() => look(), 'seen twice: the first look is scored');
   const one = look();
   assert.deepEqual(one.lower, [4], 'seen twice: the first look names what summed lower');
@@ -64,13 +64,13 @@ test('a question lower on one look is asked again alone, and is worse only when 
   const late = second(Array(5).fill(clean));
   assert.throws(() => look({ ...late, when: at(late.map, '2026-11-22T11:00:00.000Z') }), /same day/);
   // Under the floor the build fails whatever a second look shows: nothing is held back for one.
-  const under = scoreSets(fiveEach([[[4], [4]], [[2], [2]], [[2], [2]], [[2], [2]], clean]));
-  const failed = summarize(under.sets, under.map, ALL.length, { when: at(under.map) });
+  const under = scoreSets(fiveEach([[[4], [4]], [[2], [2]], [[2], [2]], [[2], [2]], clean]), Array.from({ length: 14 }, (_, i) => i + 1));
+  const failed = summarize(under.sets, under.map, 14, { when: at(under.map) });
   assert.equal(failed.pending, false, 'no paid second look can change a verdict the floor already made');
   assert.equal(failed.pass, false);
   // Nothing lower on the first look: no second look is owed, and one handed in is refused.
-  const none = scoreSets(fiveEach(Array(5).fill(clean)));
-  assert.throws(() => summarize(none.sets, none.map, ALL.length, { when: at(none.map), again: second(Array(5).fill(clean)) }), /nothing summed lower/);
+  const none = scoreSets(fiveEach(Array(5).fill(clean)), Array.from({ length: 14 }, (_, i) => i + 1));
+  assert.throws(() => summarize(none.sets, none.map, 14, { when: at(none.map), again: second(Array(5).fill(clean)) }), /nothing summed lower/);
 });
 
 // why: guards rule:ci-gate
@@ -291,7 +291,7 @@ test('the behaviour floor is the suite top score, so a grown suite fails the gat
   assert.equal(full.ok, true, full.detail);
   const short = run(16, suite.scenarios.length);
   assert.equal(short.ok, false);
-  assert.match(short.detail, /behaviour median 16 is under the floor of 17 \(17 scenarios\)/);
+  assert.match(short.detail, /behaviour median 16 is under the floor of 17 \(17 scenarios\)/); // pin: 1 (gate diagnostic)
   const grown = run(17, suite.scenarios.length + 2);
   assert.equal(grown.ok, false);
   assert.match(grown.detail, /19 scenarios/);

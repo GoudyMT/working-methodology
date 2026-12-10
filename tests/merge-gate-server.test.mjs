@@ -503,7 +503,7 @@ test('all kit gh --json callers ask only for fields that exist in the real gh', 
 		const text = fs.readFileSync(path.join(KIT, file), 'utf8');
 		for (const m of text.matchAll(/['"`](pr|run|release|repo|issue)['"`],\s*['"`](view|list|checks|status)['"`],[^\n]*?['"`]--json['"`](?:,\s*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_$][\w$]*)))?/g)) {
 			const [, noun, verb, single, double, name] = m;
-			const fields = single ?? double ?? (name && (text.match(new RegExp(`\\bconst ${name.replace(/\$/g, '\\$')} = '([^'\\n]*)';`)) || [])[1]);
+			const fields = single ?? double ?? (name && (text.match(new RegExp(`\\bconst ${name.replace(/[\\$]/g, '\\$&')} = '([^'\\n]*)';`)) || [])[1]);
 			assert.ok(fields, `${file}: gh ${noun} ${verb} --json takes a field list this test cannot read`);
 			calls.push({ file, noun, verb, fields: fields.split(',') });
 		}
@@ -595,6 +595,7 @@ test('U2 regression: merge-gate allows removed-worktree historical red-run rows 
 // planted: {"file":"user/kit-tools/merge-gate.mjs","was":"if (retests.length > 0)","to":"if (false && retests.length > 0)"}
 test('U2 sweep hardening: checkCommonDir, verify, reliability-check, and merge-gate retest receipt fail closed', () => {
 	// R7-F1: checkCommonDir rejects junctions/symlinks, missing commondir, and non-.git commonDir.
+	assert.equal(typeof contracts.checkCommonDir, 'function', 'contracts.checkCommonDir missing');
 	const realRepo = repo();
 	const linkedGit = makeTemp('u2-link-git-');
 	fs.symlinkSync(path.join(realRepo, '.git'), path.join(linkedGit, '.git'), process.platform === 'win32' ? 'junction' : 'dir');

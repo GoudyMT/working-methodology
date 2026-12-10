@@ -766,7 +766,7 @@ test('U4 Intake #46/#50 build-record executingNamesOf matches whyRule.codeLines 
 	git('commit', '-qm', 'later');
 	const parity = spawnSync(process.execPath, [path.resolve('scripts/build-record.mjs'), '--parity'], { encoding: 'utf8', env: { ...process.env, KIT_RECORD_ROOT: repo } });
 	assert.equal(parity.status, 1, parity.stdout + parity.stderr);
-	assert.match(parity.stderr, /added after the sweep: a test added after the sweep/);
+	assert.match(parity.stderr, /added after the sweep: a test added after the sweep/); // pin: 1 (parity diagnostic)
 
 	const chart = `![Chart: Rules file 27,609 B to 23,834 B; tokens 9,800 to 8,500](https://github.com/o/r/raw/${'a'.repeat(40)}/docs/visuals/feat/x/chart.png)`;
 	const visual = ['Rules file loads 1,300 fewer tokens at each session start.', '', chart, '', '<details>', '<summary>Numbers behind the chart</summary>', '',
@@ -786,7 +786,7 @@ test('U4 Intake #46/#50 build-record executingNamesOf matches whyRule.codeLines 
 	assert.ok(shown.includes('Every test names what it guards.'), 'the outcome is folded away');
 	assert.ok(shown.includes(chart), 'the lead chart is folded away');
 	assert.ok(body.includes('review of `abc1234`'), 'the review span is gone');
-	assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the secrets line is gone');
+	assert.ok(body.includes('- **Secrets:** no secrets or account information in the diff.'), 'the secrets line is gone'); // pin: 1 (pr-body-audit reads this line)
 	const dir = kitTemp.makeTemp('record-card-');
 	fs.mkdirSync(path.join(dir, 'docs', 'builds'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'VERSION'), '1.2.0\n');
@@ -933,6 +933,7 @@ test('U4 R1-F4 R1-F5 build-record enforces valueCard Proof <=110 chars Verificat
 // planted: {"file":"scripts/build-record.mjs","was":"const bytes = (v) => { const s = JSON.stringify(v); return s === undefined ? 0 : Buffer.byteLength(s); };","to":"const bytes = (v) => Buffer.byteLength(JSON.stringify(v));"}
 test('R6-F7 receiptSocketProblems blocks Windows UNC host paths and does not throw on undefined artifact values', async () => {
 	const mod = await import('../scripts/build-record.mjs');
+	assert.equal(typeof mod.receiptSocketProblems, 'function', 'receiptSocketProblems missing');
 	const unc = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: { note: '\\\\server\\share\\leak.txt' } } };
 	assert.match(mod.receiptSocketProblems(unc).join('\n'), /host path/i, 'accepted Windows UNC path');
 	const undef = { ...record(), schema_version: '2.0', requested_artifacts: ['test_proof'], artifacts: { test_proof: undefined } };

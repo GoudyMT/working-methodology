@@ -96,6 +96,7 @@ const denied = (d) => d && d.hookSpecificOutput && d.hookSpecificOutput.permissi
 const reason = (d) => (d && d.hookSpecificOutput && d.hookSpecificOutput.permissionDecisionReason) || '';
 
 // why: catches a fresh tester spawn is held while a tester of that lane is open and under the limit (K364 S1)
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }"}
 test('a fresh tester spawn is held while a tester of that lane is open and under the limit', () => {
 	const s = session();
 	agent(s, 'a1', { role: 'tester', lane: 'A', tokens: 50000 });
@@ -106,12 +107,10 @@ test('a fresh tester spawn is held while a tester of that lane is open and under
 	assert.equal(otherLane, null, 'another lane is not held');
 	assert.equal(noLane, null, 'a spawn with no Lane line is not held');
 	assert.equal(builder, null, 'a builder is not held by an open tester');
-	// The shipped agent-model hold refuses a checker with no guard-path plan row, so the checker here names one.
-	fs.writeFileSync(path.join(dir, 'PLAN.md'), '## Units\n\n| ID | Files |\n|---|---|\n| U1 | `user/kit-hooks/agent-model.cjs` |\n');
-	const [checker, general, planless] = checkInputs(dir, s, [spawn('checker', 'A', 'Plan: PLAN.md\nUnit: U1\n'), spawn('general-purpose', 'A'), spawn('checker', 'A')]);
+	const [checker, general, planless] = checkInputs(dir, s, [spawn('checker', 'A'), spawn('general-purpose', 'A'), spawn('checker', 'A')]);
 	assert.equal(checker, null, 'a checker spawn is not held by an open tester');
 	assert.equal(general, null, 'a general-purpose spawn with no Role line is not held');
-	assert.match(reason(planless), /^checker with no plan named: /, 'a planless checker is refused for its plan, never by the warm hold');
+	assert.equal(planless, null, 'a planless checker is not held by warm-agents while agent-model stays log');
 	const over = session();
 	agent(over, 'a9', { role: 'tester', lane: 'A', tokens: 200000 });
 	const [fresh] = checkInputs(dir, over, [spawn('tester', 'A')]);

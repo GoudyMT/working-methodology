@@ -966,8 +966,16 @@ test('U1 kit-launch selfHostingKitRepo handles release-clone kitDir and preserve
 		const out = r.stdout.trim() ? JSON.parse(r.stdout) : null;
 		return out?.hookSpecificOutput?.permissionDecision || 'pass';
 	};
-	// The installed test-scope hold still covers a wide run in the owner's clone.
-	assert.equal(run('Bash', { command: 'node --test' }), 'deny', 'a wide test run');
+	// The installed test-scope hold still covers a wide run in the owner's clone (clear CI env when run inside GitHub Actions).
+	const prevCi = [process.env.CI, process.env.GITHUB_ACTIONS, process.env.KIT_LOAD_GUARD_OFF];
+	delete process.env.CI; delete process.env.GITHUB_ACTIONS; delete process.env.KIT_LOAD_GUARD_OFF;
+	try {
+		assert.equal(run('Bash', { command: 'node --test' }), 'deny', 'a wide test run');
+	} finally {
+		if (prevCi[0] !== undefined) process.env.CI = prevCi[0];
+		if (prevCi[1] !== undefined) process.env.GITHUB_ACTIONS = prevCi[1];
+		if (prevCi[2] !== undefined) process.env.KIT_LOAD_GUARD_OFF = prevCi[2];
+	}
 	// No subagent writes a proof record or reads the signing key.
 	const agent = { agent_id: 'a1', agent_type: 'general-purpose' };
 	for (const name of ['kit-red-runs.jsonl', 'kit-handback-reds.jsonl', 'kit-unit-close.jsonl']) {

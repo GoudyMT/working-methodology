@@ -1017,7 +1017,7 @@ test('why-rule holds assign-redirect chains, PowerShell call and dot-source oper
 // why: catches shellWriteTargets missing archive/sync/patch/awk/link writers or ln/New-Item link sources
 // planted: {"file":"user/kit-hooks/why-rule.cjs","was":"return name === 'mv' || name === 'move' || name === 'ln' ? [...rest, ...written] : written;","to":"return name === 'mv' || name === 'move' ? [...rest, ...written] : written;"}
 test('U1 sweep: shellWriteTargets catches archive sync patch awk mklink fs.link and link sources without blinding readers', () => {
-	need('shellWriteTargets');
+	assert.equal(typeof wr.shellWriteTargets, 'function', 'shellWriteTargets missing');
 	const cwd = kitTemp.makeTemp('swt-sweep-');
 	for (const cmd of ['tar -xf a.tar', 'tar xf a.tar -C out', 'unzip -o a.zip', 'unzip a.zip -d out', 'xcopy src dst /s', 'robocopy src dst', 'rsync -a src/ dst/', 'git apply p.patch']) {
 		const t = wr.shellWriteTargets(cmd, cwd);

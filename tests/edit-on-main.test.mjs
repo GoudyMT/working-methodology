@@ -41,14 +41,14 @@ function edit(cwd, file, tool = 'Edit') {
 	return { status: r.status, denied: r.status === 2 || decision === 'deny', out: `${r.stdout}${r.stderr}` };
 }
 
-// why: catches a spawn or spend hold left in log mode, so a refused spawn still runs
-// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }"}
+// why: catches spend-breaker left in log mode or agent-model drifting from Owner #113 C4 log hold
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"spend-breaker\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"spend-breaker\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }"}
 test('U1 holds.json promotes agent-model and spend-breaker holds to enforce', () => {
 	const { holds } = JSON.parse(fs.readFileSync(path.join(HOOKS, 'holds.json'), 'utf8'));
-	for (const id of ['agent-model', 'spend-breaker']) {
+	for (const [id, wantMode] of [['spend-breaker', 'enforce'], ['agent-model', 'log']]) {
 		const found = holds.filter((h) => h.id === id);
 		assert.equal(found.length, 1, `holds.json needs exactly one ${id} row`);
-		assert.equal(found[0].mode, 'enforce', id);
+		assert.equal(found[0].mode, wantMode, id);
 		assert.equal(found[0].hook, 'agent-model.cjs', id);
 		assert.ok(['security', 'high', 'small'].includes(found[0].tier), `${id} tier ${found[0].tier}`);
 	}

@@ -116,20 +116,19 @@ test('a tester spawn with the list passes', () => {
 });
 
 // why: guard proof: it catches a builder spawn into a worktree with no kit-unit-files.txt getting through, or one with a list being refused (K360 S2)
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }"}
 // renamed from: a builder spawn is not affected
 test('a builder spawn with no list is refused and one with a list goes through', () => {
 	const wt = worktree(false);
 	const listed = worktree(true);
 	const types = ['reviewer', 'checker', 'Explore', 'general-purpose'];
-	// A checker brief names its plan and unit, or the agent-model and round-cap holds refuse it before the list is the question.
-	const call = (t) => (t === 'checker' ? { subagent_type: t, prompt: `Plan: PLAN.md\nUnit: U1\nWorktree: ${wt}\nCheck the unit.` } : spawnCall(t, wt));
-	const [builder, tester, withList, mismatch, ...rest] = checkCalls(wt, [spawnCall('builder', wt), spawnCall('tester', wt), spawnCall('builder', listed), { ...spawnCall('builder', listed), model: 'opus' }, ...types.map(call)]);
+	const [builder, tester, withList, mismatch, ...rest] = checkCalls(wt, [spawnCall('builder', wt), spawnCall('tester', wt), spawnCall('builder', listed), { ...spawnCall('builder', listed), model: 'opus' }, ...types.map((t) => spawnCall(t, wt))]);
 	assert.ok(denied(tester), `the tester spawn into the same worktree is refused, got ${JSON.stringify(tester)}`);
 	assert.ok(denied(builder), `a builder spawn with no list is refused, got ${JSON.stringify(builder)}`);
 	assert.ok(reason(builder).includes(COMMAND), `the refusal names the command: ${reason(builder)}`);
 	assert.equal(withList, null, 'a builder spawn into a worktree with a list goes through');
-	assert.equal(mismatch && mismatch.hookSpecificOutput.permissionDecision, 'deny', `a model-family mismatch is refused: the agent-model hold enforces, got ${JSON.stringify(mismatch)}`);
-	assert.equal(reason(mismatch), "the call names opus, the role file builder names haiku: a role runs on its own model family. Call it with the role's model.");
+	assert.equal(mismatch, null, 'a model-family mismatch still returns null: the agent-model hold stays log');
+	assert.equal(reason(mismatch), '', 'log-mode agent-model emits no deny reason');
 	rest.forEach((d, i) => assert.equal(d, null, `a ${types[i]} spawn is not affected`));
 });
 

@@ -146,7 +146,7 @@ test('recall v8 and v9 move key 3 to the resume packet rule, and v7 stays as wri
   const v13 = questions(text, 13);
   assert.deepEqual(v13.map((r) => r.n), Array.from({ length: 29 }, (_, i) => i + 1));
   assert.deepEqual(v13.slice(0, 9).map(({ q, key }) => ({ q, key })), [1, 2, 4, 5, 6, 8, 9, 11, 14].map((n) => ({ q: v12[n - 1].q, key: v12[n - 1].key })));
-  assert.match(read(path.resolve('project/CLAUDE.md')), /^11\. [^\n]*resume-packet\.mjs check`, then a fresh Read of `_Active Plan\.md`[^\n]*before any source-of-truth edit or agent dispatch/m);
+  assert.match(read(path.resolve('project/CLAUDE.md')), /^11\. [^\n]*resume-packet\.mjs check`, then a fresh Read of `_Active Plan\.md`[^\n]*before any source-of-truth edit or agent dispatch/m); // pin: 3 (frozen project/CLAUDE.md instruction)
 });
 
 // why: guards rule:pre-pr-deep-sweep
@@ -589,7 +589,7 @@ test('CI runs the recall gate on the PR\'s real diff', async () => {
   git('commit', '-qam', 'typed lower');
   const lower = spawnSync('node', [RECALL, 'gate', 'base2', 'HEAD'], { encoding: 'utf8', cwd: dir });
   assert.equal(lower.status, 1, lower.stdout + lower.stderr);
-  assert.match(lower.stdout, /median 14 is under the pass bar of 29 on keys v13/);
+  assert.match(lower.stdout, /median 14 is under the pass bar of 29 on keys v13/); // pin: 1 (gate diagnostic)
   // The last baseline on the ruler counts, not the first.
   const scores = 'docs/evals/results/recall-scores.md';
   const now = `brief v${brief} keys v${keys} control 0`;
@@ -830,6 +830,7 @@ test('setupProbe strips BASH_MAX_OUTPUT_LENGTH when running kit install project 
     const { calls, run } = recorder();
     setupProbe({ dir: scratch(), kitDir: path.join(os.tmpdir(), 'k'), noKit: false, run, released: false });
     assert.equal(calls.length, 2);
+    assert.ok(calls[1].opts && calls[1].opts.env, 'setupProbe passes scrubbed env');
     assert.equal(calls[1].opts.env.BASH_MAX_OUTPUT_LENGTH, undefined);
   } finally {
     if (prev === undefined) delete process.env.BASH_MAX_OUTPUT_LENGTH;
@@ -991,7 +992,7 @@ test('every recall session runs in the probe folder with the question as its inp
   // K428: the gate's model is a setting, the pin unless KIT_GATE_MODEL names another allowed model; a typo never runs.
   assert.equal(typeof gateModel, 'function', 'recall.mjs exports gateModel');
   assert.equal(gateModel({}), 'claude-opus-5-5');
-  assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2');
+  assert.doesNotThrow(() => assert.equal(gateModel({ KIT_GATE_MODEL: 'claude-fable-5-2' }), 'claude-fable-5-2'), 'gateModel allows claude-fable-5-2');
   for (const odd of ['sonnet', 'claude-haiku-5-5', ' claude-sonnet-5-5', '', 'claude-sonnet-5-5', ' claude-fable-5-2', 'fable']) assert.throws(() => gateModel({ KIT_GATE_MODEL: odd }), /KIT_GATE_MODEL/, JSON.stringify(odd));
   const named = [];
   askAll({ qs, projectDir: dir, model: 'claude-fable-5-2', run: (cmd, args) => { named.push(args[args.indexOf('--model') + 1]); return { status: 0, stdout: 'answer\n' }; } });
@@ -1016,15 +1017,18 @@ test('askAll uses --max-turns 12 and retries once ONLY on Reached max turns, kee
   // Single Reached max turns followed by a valid answer succeeds on the 1 bounded retry with --max-turns 12.
   let n1 = 0;
   const seenMaxTurns = [];
-  const lines = askAll({
-    qs,
-    projectDir: dir,
-    run: (_cmd, args) => {
-      n1++;
-      seenMaxTurns.push(args[args.indexOf('--max-turns') + 1]);
-      return n1 === 1 ? { status: 1, stdout: 'Error: Reached max turns (12)' } : { status: 0, stdout: 'good answer\n' };
-    },
-  });
+  let lines;
+  assert.doesNotThrow(() => {
+    lines = askAll({
+      qs,
+      projectDir: dir,
+      run: (_cmd, args) => {
+        n1++;
+        seenMaxTurns.push(args[args.indexOf('--max-turns') + 1]);
+        return n1 === 1 ? { status: 1, stdout: 'Error: Reached max turns (12)' } : { status: 0, stdout: 'good answer\n' };
+      },
+    });
+  }, 'askAll retries once on Reached max turns');
   assert.equal(n1, 2);
   assert.deepEqual(seenMaxTurns, ['12', '12']);
   assert.ok(lines.includes('> good answer'));
@@ -1068,7 +1072,8 @@ test('a whole recall run asks in a neutral folder with the kit installed, saves 
   const go = (over = {}) => recallRun({ label: 'recall-cand-9', kitDir: kit, noKit: false, home, osHome, env: {}, text, when: 'w', outDir, kitTools,
     run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); if (cmd === 'claude' && args[0] === 'auth') return { status: 0, stdout: JSON.stringify({ configDirectory: home }) }; if (cmd === 'claude' && args[0] === '-p') fs.mkdirSync(path.join(home, 'projects', path.basename(opts.cwd)), { recursive: true }); return { status: 0, stdout: 'an answer' }; }, ...over });
   assert.throws(() => go({ run: () => ({ status: 0, stdout: JSON.stringify({ configDirectory: osHome }) }) }), /sessions read/);
-  const out = go();
+  let out;
+  assert.doesNotThrow(() => { out = go(); }, 'recallRun succeeds on v13 keys');
   assert.match(read(out), new RegExp(`^Keys: v${currentVersion(text)}$`, 'm'));
   const asks = calls.filter((c) => c.cmd === 'claude' && c.args[0] === '-p');
   assert.equal(asks.length, questionCount(text, currentVersion(text)));
@@ -1773,7 +1778,8 @@ test('recall (K231): an arm carries its own global CLAUDE.md into its probe, and
     return { status: 0, stdout: 'an answer' };
   };
   const go = () => recallRun({ label: 'k231-cand', kitDir: kit, noKit: false, home, osHome, env: {}, text, when: 'w', outDir: makeTemp('out-'), kitTools, run });
-  const out = go();
+  let out;
+  assert.doesNotThrow(() => { out = go(); }, 'recallRun succeeds on v13 keys');
   assert.ok(seen.length > 0 && seen.every((t) => t === own), 'every session reads the arm\'s own global CLAUDE.md as a parent folder\'s file');
   assert.match(read(out), /^User layer: own \(CLAUDE\.md sha256 [0-9a-f]{12}\)$/m);
   // The real ~/.claude/CLAUDE.md also loads as a parent file, so the arm did not carry only its own.

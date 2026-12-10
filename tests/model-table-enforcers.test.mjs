@@ -154,8 +154,7 @@ test('the real table holds a writer-large step on opus, medium, enforced by pr-s
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// 3. the agent model hook. hookSetup copies it with no hold-mode.cjs beside it, so those runs read the hold as log;
-//    shipped agent-model also stays in log mode per Owner #113 C4 hold til V2.1 shadow-113-c4 soak.
+// 3. the agent model hook (log only)
 // ---------------------------------------------------------------------------------------------------------------
 
 const HOOK = path.resolve('user/kit-hooks/agent-model.cjs');
@@ -279,7 +278,8 @@ test('the agent model hook never refuses or asks, whatever the call names', () =
 	assert.ok(lines().some((r) => r.type === 'writer' && /opus/.test(r.model) && /haiku/.test(r.want)), 'the mismatched writer call on opus logged no line');
 });
 
-// why: catches the shipped agent-model log hold denying or crashing on mismatched/matching calls (Owner #113 C4 hold til V2.1 shadow-113-c4 soak)
+// why: catches an agent model hook that returns something other than null to the guard
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"log\", \"tier\": \"high\" }","to":"{ \"id\": \"agent-model\", \"hook\": \"agent-model.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }"}
 test('the shipped agent model hook refuses a mismatched call and returns null for a matching one', () => {
 	assert.ok(fs.existsSync(HOOK), 'user/kit-hooks/agent-model.cjs is missing');
 	const cfg = makeTemp('amodel-direct-');
@@ -296,9 +296,7 @@ test('the shipped agent model hook refuses a mismatched call and returns null fo
 	process.env.USERPROFILE = home;
 	try {
 		const hook = require(HOOK);
-		// Owner #113 C4 hold til V2.1 shadow-113-c4 soak: shipped agent-model stays in log mode and returns null.
-		const logged = hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'opus' }, cwd: repo });
-		assert.equal(logged, null);
+		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'opus' }, cwd: repo }), null);
 		assert.equal(hook.check({ tool_name: 'Agent', tool_input: { subagent_type: 'writer', model: 'haiku' }, cwd: repo }), null);
 	} finally {
 		if (prev.a === undefined) delete process.env.KIT_CLAUDE_HOME; else process.env.KIT_CLAUDE_HOME = prev.a;

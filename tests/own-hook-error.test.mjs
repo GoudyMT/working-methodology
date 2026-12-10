@@ -221,6 +221,7 @@ test('a crash at module load in edit-fence, clean-tree and canary blocks like an
 });
 
 // why: guard proof: it catches a crash in the real kit-gate or sweep-guard (both high) answering nothing on the real holds.json (sweep S8F3, K496)
+// planted: {"file":"user/kit-hooks/holds.json","was":"{ \"id\": \"sweep-guard\", \"hook\": \"sweep-guard.cjs\", \"mode\": \"enforce\", \"tier\": \"high\" }","to":"{ \"id\": \"sweep-guard\", \"hook\": \"sweep-guard.cjs\", \"mode\": \"enforce\", \"tier\": \"small\" }"}
 // renamed from: a crash in the real kit-gate (high) and the real grounding id (process tier) denies with a row on the real holds.json
 test('a crash in the real kit-gate and the real sweep-guard run as their own processes denies with a row on the real holds.json', () => {
 	const holds = JSON.parse(fs.readFileSync(path.join(HOOK_SRC, 'holds.json'), 'utf8')).holds;

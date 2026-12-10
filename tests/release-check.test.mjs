@@ -820,5 +820,5 @@ test('U3a fail-closed: release-check missing --workbench or pre-grade-check miss
 	const logPath = path.join(kitTemp.makeTemp('rc-gradelog-'), 'pre-grade.log');
 	await preGradeCheck(root, { baseRef: 'HEAD', logPath });
 	const logged = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-	assert.match(logged, /pre-grade fault: retired anchor missing: rules\/code\.md#gone/);
+	assert.match(logged, /pre-grade fault: retired anchor missing: rules\/code\.md#gone/); // pin: 1 (pre-grade fault line)
 });

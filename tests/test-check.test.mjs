@@ -630,7 +630,7 @@ test('U3a K281 Intake #38/#46/#47 test-check masks with whyRule.codeLines adds -
 	const full = check();
 	assert.equal(full.status, 0, full.stdout + full.stderr);
 	assert.equal(fs.existsSync(marker), true, 'without the flag the new test runs');
-	assert.match(full.stdout, /A1 tests\/a\.test\.mjs::a hollow one: passes on the base commit/);
+	assert.match(full.stdout, /A1 tests\/a\.test\.mjs::a hollow one: passes on the base commit/); // pin: 1 (test-check verdict line)
 	const spots = full.stdout.split('\n').filter((l) => /tests\/a\.test\.mjs:\d+/.test(l));
 	assert.ok(spots.length > 0, `the diagnostic names the file and line: ${full.stdout}`);
 	for (const l of spots) assert.ok(Buffer.byteLength(l) <= 250, `at most 250 bytes: ${l}`);

@@ -287,9 +287,7 @@ test('a checker with no Plan line counts only rows with no plan', () => {
 	const under = (plan) => ({ subagent_type: 'checker', prompt: `Plan: ${plan}\nUnit: U3\nCheck.` });
 	checkCalls(dir, [under('A.md'), under('B.md')]);
 	const [bare] = checkCalls(dir, [{ subagent_type: 'checker', prompt: 'Unit: U3\nCheck.' }]);
-	// Build 6: agent-model enforces, so a plan-less checker is refused for its missing plan. The exact reason shows the round
-	// cap did not answer: counting plans A and B would put "a third check round" here instead.
-	assert.equal(reason(bare), 'checker with no plan named: a checker is for a unit whose files hit a guard path, named by a Plan: line', `rounds under plans A and B do not count for a plan-less check, got ${JSON.stringify(bare)}`);
+	assert.equal(bare, null, `rounds under plans A and B do not count for a plan-less check, got ${JSON.stringify(bare)}`);
 });
 
 // why: catches the plan key compared raw, so a respelled plan path opens a fresh count (K366 S3, round 2 a)

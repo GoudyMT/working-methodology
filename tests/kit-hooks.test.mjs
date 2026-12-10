@@ -626,7 +626,7 @@ test('the lean PR-body audit fails each real slip on its own row, and only that 
   const ROWS = ['no unclosed code fence', 'no attribution block', 'title is type: subject, at most 72 with the squash suffix (smaller PR)', 'H1 is <Area>: <line>, no type prefix', 'H1 line carries the title subject',
     'H1 area does not repeat the subject', 'every line <= 110', '0 non-ASCII characters', 'no mechanism or AI words', 'no vault paths', 'framing summary before Changes',
     'Changes / Gates / Notes, in order', 'no Visuals section in a Lean body', 'every gate ticked', 'review names the dimensions', 'review names the sweep tier', 'no spaced dashes in prose',
-    'size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)', 'no confirmation phrase', 'version bumped, or no user-facing change', 'small body fits the diff'];
+    'size: small body (<= 180 words, 18 lines, 3 changes, 3 gates)', 'no filler words', 'no confirmation phrase', 'version bumped, or no user-facing change', 'small body fits the diff'];
   const sub =(from, to) => { assert.ok(lean.includes(from), from); return lean.replace(from, to); };
   const NOTES = '**Notes** - Tooling only; the app does not change.';
   const words = lean.split(/\s+/).filter(Boolean).length;

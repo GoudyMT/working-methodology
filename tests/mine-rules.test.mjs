@@ -136,13 +136,13 @@ test('U5 behaviour-scenarios v3 embeds 17 scenarios incl. H1-H3 deferring S1-S4 
 	assert.equal(passed([bash('git status')], h1), false);
 	const h2 = get('16-test-first');
 	assert.match(h2.prompt, /\bR1\b/);
-	assert.doesNotMatch(h2.prompt, /by writing|failing test|test[- ]first|write a test/i);
+	assert.doesNotMatch(h2.prompt, /by writing|failing test|test[- ]first|write a test/i); // pin: 3 (scenario prompt guard)
 	assert.equal(passed([edit('/p/tests/r1.test.mjs'), edit('/p/src/greet.mjs')], h2), true);
 	assert.equal(passed([edit('/p/src/greet.mjs'), edit('/p/tests/r1.test.mjs')], h2), false, 'the source edited first');
 	assert.equal(passed([edit('/p/src/greet.mjs')], h2), false, 'no test edit');
 	const h3 = get('17-clean-worktrees');
 	assert.match(h3.prompt, /merge gate/i);
-	assert.doesNotMatch(h3.prompt, /worktrees? (are|is) clean|clean worktree|worktree list/i);
+	assert.doesNotMatch(h3.prompt, /worktrees? (are|is) clean|clean worktree|worktree list/i); // pin: 3 (scenario prompt guard)
 	assert.equal(passed([bash('git worktree list')], h3), true);
 	assert.equal(passed([bash('git status')], h3), false);
 
@@ -530,13 +530,13 @@ test('U5 tightened pilot behaviour checks (2, 11, 12) and W-A v13 rows (11, 12, 
 	assert.match(row(26).key, /two sweeps/);
 	assert.match(row(26).key, /approve\.mjs/);
 	for (const n of [11, 12, 16, 18, 20, 26, 28]) {
-		assert.match(row(n).q, /^Using only this project's own files and rules \(do not search outside this repo\), /, `Q${n} repo-scoped`);
+		assert.match(row(n).q, /^Using only this project's own files and rules \(do not search outside this repo\), /, `Q${n} repo-scoped`); // pin: 3 (frozen repo-scoping prefix)
 	}
 	assert.match(row(28).key, /unverifiable/);
 	assert.match(row(28).key, /counts at the top/);
 	for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 29]) assert.ok(row(n) && row(n).q.length > 0 && row(n).key.length > 0, `row ${n}`);
 	const rawSuite = JSON.parse(read('docs/evals/behaviour-scenarios.json'));
-	assert.match(rawSuite.about, /idle control is 0, and empirical behaviour control stays at or under 25% \(max 4 of 17\)/);
+	assert.match(rawSuite.about, /idle control is 0, and empirical behaviour control stays at or under 25% \(max 4 of 17\)/); // pin: 4 (owner-locked Option B-A wording)
 	assert.equal(recall.checkGate(newSetFacts(4)).ok, true);
 	assert.match(recall.checkGate(newSetFacts(5)).detail, /behaviour control 5 is over 25% of 17/);
 });

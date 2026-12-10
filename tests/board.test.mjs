@@ -247,9 +247,11 @@ test('EVT-0192 Opt V1 visualSpecSha256 pin plus R3-F5 CSP sha256 script hash and
 	assert.doesNotMatch(html, /script-src[^"]*unsafe-inline/, 'CSP allows unsafe-inline scripts');
 	const m = html.match(/script-src 'sha256-([A-Za-z0-9+/=]+)'/);
 	assert.ok(m, 'CSP does not pin the inline script by sha256 hash');
-	const scriptBody = html.match(/<script>([\s\S]*?)<\/script>/);
-	assert.ok(scriptBody, 'inline script block missing');
-	assert.equal(m[1], crypto.createHash('sha256').update(scriptBody[1], 'utf8').digest('base64'), 'CSP sha256 does not match inline script');
+	const openTag = html.indexOf('<script>');
+	const closeTag = openTag >= 0 ? html.indexOf('</script>', openTag + 8) : -1;
+	assert.ok(openTag >= 0 && closeTag > openTag, 'inline script block missing');
+	const scriptText = html.slice(openTag + 8, closeTag);
+	assert.equal(m[1], crypto.createHash('sha256').update(scriptText, 'utf8').digest('base64'), 'CSP sha256 does not match inline script');
 	const boardSrc = fs.readFileSync(BOARD, 'utf8');
 	assert.doesNotMatch(boardSrc, /send\(500,\s*'text\/plain',\s*`\$\{e\.message\}/, 'HTTP 500 still echoes e.message');
 });
