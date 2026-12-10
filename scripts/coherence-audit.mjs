@@ -84,6 +84,11 @@ async function preload(root, rels) {
 	return { cache, rawBytes };
 }
 
+const LEX_CACHE = new Map();
+const WORDS_CACHE = new Map();
+const CACHE_MAX = 500;
+const cacheSet = (map, k, v) => { if (map.size >= CACHE_MAX) map.clear(); map.set(k, v); return v; };
+
 /** One read of the tree: the file list once, each file's text the first time a check asks for it. */
 async function scan(root) {
 	const files = [];
@@ -115,17 +120,15 @@ async function scan(root) {
 		return cache.get(norm);
 	};
 	const lexed = new Map();
-	const lexedByText = new Map();
 	// The code of a script with strings, comments and patterns blanked; the raw text when it cannot be lexed.
 	const code = (rel) => {
 		const norm = normRel(rel);
 		if (!lexed.has(norm)) {
 			const text = read(norm) ?? '';
-			let out = lexedByText.get(text);
+			let out = LEX_CACHE.get(text);
 			if (out === undefined) {
 				const got = lexJs(text);
-				out = got.error ? text : got.code;
-				lexedByText.set(text, out);
+				out = cacheSet(LEX_CACHE, text, got.error ? text : got.code);
 			}
 			lexed.set(norm, out);
 		}
@@ -161,7 +164,12 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const frontmatter = (text) => /^---\n([\s\S]*?)\n---\n/.exec(text || '')?.[1] ?? null;
 const field = (head, name) => new RegExp(`^${name}:[ \\t]*(.*)$`, 'm').exec(head)?.[1].trim() ?? null;
 // Fenced blocks and comments hold examples, not instructions.
-const prose = (text) => text.replace(/<!--[\s\S]*?-->/g, '').replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[^\n]*$/gm, '');
+const stripHtmlComments = (s) => {
+	let cur = s;
+	for (let prev = ''; prev !== cur;) { prev = cur; cur = cur.replace(/<!--[\s\S]*?-->/g, ''); }
+	return cur;
+};
+const prose = (text) => stripHtmlComments(text).replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[^\n]*$/gm, '');
 
 // Check 1: every hold names a real hook and a real mode, and no guide says an enforced one only logs.
 function modeToDoc(t, fault) {
@@ -241,7 +249,7 @@ function ciAndOrphans(t, fault) {
 	const text = t.read(ci);
 	if (text === null) fault(ci, 'is missing');
 	else {
-		const needs = /^ {2}kit-tests:\n(?: {4}.*\n|\s*\n)*? {4}needs:\s*\[([^\]]*)\]/m.exec(text)?.[1].split(',').map((s) => s.trim());
+		const needs = /^ {2}kit-tests:\n(?: {4}[^\n]*\n|[ \t]*\n)*? {4}needs:\s*\[([^\]]*)\]/m.exec(text)?.[1].split(',').map((s) => s.trim());
 		if (!needs) fault(ci, 'has no kit-tests job with a needs list');
 		else for (const job of ['unit-tests', 'windows-tests', 'test-check-all', 'test-integrity', 'static']) if (!needs.includes(job)) fault(ci, `kit-tests does not wait on ${job}`);
 		if (/^\s*continue-on-error:\s*true/m.test(text)) fault(ci, 'a step may fail without failing the run');
@@ -483,9 +491,12 @@ const CJS_LIST = /^module\.exports\s*=\s*\{([^{}]*)\}/gm;
 const LOCAL_FN = /^[ \t]*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm;
 
 function wordCounts(src) {
+	const cached = WORDS_CACHE.get(src);
+	if (cached) return cached;
 	const counts = new Map();
-	for (const w of src.match(/[A-Za-z_$][\w$]*/g) || []) counts.set(w, (counts.get(w) || 0) + 1);
-	return counts;
+	const re = /[A-Za-z_$][\w$]*/g;
+	for (let m; (m = re.exec(src)) !== null;) counts.set(m[0], (counts.get(m[0]) || 0) + 1);
+	return cacheSet(WORDS_CACHE, src, counts);
 }
 
 // Check 13: no shipped script, export or function that nothing uses, and no branch a literal has switched off. A cheap
@@ -506,7 +517,11 @@ function deadSurfaceAudit(t, fault) {
 	}
 	const words = new Map();
 	for (const text of t.uniqueTexts) {
-		for (const w of text.match(/[A-Za-z_$][\w$]*/g) || []) if (declared.has(w)) words.set(w, (words.get(w) || 0) + 1);
+		const wc = wordCounts(text);
+		for (const name of declared.keys()) {
+			const c = wc.get(name);
+			if (c) words.set(name, (words.get(name) || 0) + c);
+		}
 	}
 	for (const file of prod) {
 		if (!PRE_V21_LEGACY.includes(file) && !mentioned(t, file, path.posix.basename(file))) fault(file, 'nothing names this file');

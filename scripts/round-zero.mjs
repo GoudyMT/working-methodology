@@ -173,7 +173,21 @@ export function lexJs(src) {
 		return Boolean(top && top.isFor && !top.semi && /[\p{L}\p{N}_$\]}]/u.test(last));
 	};
 	// async is a modifier only when what it decorates follows on the same line; before an operator it is a plain name.
-	const isAsyncModifier = (from) => /^(?:[ \t]|\/\*.*?\*\/)*[\p{L}\p{N}_$([*'"#]/u.test(src.slice(from, from + 200));
+	const isAsyncModifier = (from) => {
+		let p = from;
+		const lim = Math.min(n, from + 200);
+		while (p < lim) {
+			if (src[p] === ' ' || src[p] === '\t') { p++; continue; }
+			if (src[p] === '/' && src[p + 1] === '*') {
+				const end = src.indexOf('*/', p + 2);
+				if (end < 0 || end >= lim || src.slice(p + 2, end).includes('\n')) return false;
+				p = end + 2;
+				continue;
+			}
+			return /^[\p{L}\p{N}_$([*'"#]/u.test(src.slice(p, p + 2));
+		}
+		return false;
+	};
 	// Whether a value (not a statement) starts at the next token; `arrow` also counts the position after =>.
 	const valueAfter = (arrow) => regexOk && (last === ':' ? colonValue : OBJECT_AFTER.has(last) || (arrow && last === '=>')
 		|| (isName() && (REGEX_AFTER.has(lastWord) || lastWord === 'of') && lastWord !== 'else' && lastWord !== 'do'));

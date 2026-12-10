@@ -345,7 +345,7 @@ function tableRows(whole, part) {
 	for (const m of part.matchAll(/\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(?:\[[^\]]*\]|\{[^}]*\}|[\w$]+)\s+of\s+(\[|[A-Za-z_$][\w$]*)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*forEach\s*\(/g)) {
 		const what = m[1] || m[2];
 		if (what === '[') { rows += elements(part, m.index + m[0].length - 1); continue; }
-		const named = new RegExp(`\\b(?:const|let|var)\\s+${what.replace(/\$/g, '\\$')}\\s*=\\s*\\[`).exec(whole);
+		const named = new RegExp(`\\b(?:const|let|var)\\s+${what.replace(/[\\$]/g, '\\$&')}\\s*=\\s*\\[`).exec(whole);
 		if (named) rows += elements(whole, named.index + named[0].length - 1);
 	}
 	return rows;
